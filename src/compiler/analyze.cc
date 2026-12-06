@@ -14561,19 +14561,18 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                   expr.lhs->span,
                                   lit_str("checked arithmetic requires .value or .overflow before "
                                           "a pipe stage"));
-        bool ordered_builtin_pipe = false;
-        if (expr.rhs->kind == AstExprKind::Call &&
+        const bool numeric_builtin_pipe =
+            expr.rhs->kind == AstExprKind::Call &&
             (expr.rhs->name.eq({"max", 3}) || expr.rhs->name.eq({"min", 3})) &&
-            !user_bound_ident_name(mod, locals, local_count, binding, expr.rhs->name)) {
-            ordered_builtin_pipe = true;
-        } else if (expr.rhs->kind == AstExprKind::MethodCall && expr.rhs->lhs != nullptr &&
-                   bitwise_namespace_receiver(*expr.rhs->lhs) &&
-                   !user_bound_ident_name(mod, locals, local_count, binding, {"bitwise", 7}) &&
-                   (expr.rhs->name.eq({"and", 3}) || expr.rhs->name.eq({"or", 2}) ||
-                    expr.rhs->name.eq({"xor", 3}) || expr.rhs->name.eq({"shiftLeft", 9}) ||
-                    expr.rhs->name.eq({"shiftRight", 10}) || expr.rhs->name.eq({"flip", 4}))) {
-            ordered_builtin_pipe = true;
-        }
+            !user_bound_ident_name(mod, locals, local_count, binding, expr.rhs->name);
+        const bool bitwise_builtin_pipe =
+            expr.rhs->kind == AstExprKind::MethodCall && expr.rhs->lhs != nullptr &&
+            bitwise_namespace_receiver(*expr.rhs->lhs) &&
+            !user_bound_ident_name(mod, locals, local_count, binding, {"bitwise", 7}) &&
+            (expr.rhs->name.eq({"and", 3}) || expr.rhs->name.eq({"or", 2}) ||
+             expr.rhs->name.eq({"xor", 3}) || expr.rhs->name.eq({"shiftLeft", 9}) ||
+             expr.rhs->name.eq({"shiftRight", 10}) || expr.rhs->name.eq({"flip", 4}));
+        const bool ordered_builtin_pipe = numeric_builtin_pipe || bitwise_builtin_pipe;
         if (ordered_builtin_pipe && lhs_guard_end != guard_begin) {
             auto wrapped =
                 embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
