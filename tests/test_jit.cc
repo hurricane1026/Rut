@@ -3531,26 +3531,26 @@ route GET "/format-high" {
     return response(200, body: text)
 }
 route GET "/any" {
-    let zero: i32 = 0
-    let value = any(7, 10 / zero)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let value = any(7, i32(i8(large)))
     if value == 7 { return 204 } else { return 500 }
 }
 route GET "/all" {
-    let zero: i32 = 0
-    let value = all(10 / zero, 7)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let value = all(i32(i8(large)), 7)
     if value == 7 { return 204 } else { return 500 }
 }
 route GET "/loop" {
-    let zero: i32 = 0
+    let large = parseInt(req.header("X-N").or("128")).or(128)
     for item in [1] {
-        let unused = 10 / zero
+        let unused = i32(i8(large))
         guard item == 1 else { return 400 }
     }
     return 204
 }
 route GET "/tuple" {
-    let zero: i32 = 0
-    let value = (10 / zero, 7).1
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let value = (i32(i8(large)), 7).1
     if value == 7 { return 204 } else { return 500 }
 }
 route GET "/slice-range" {
@@ -6305,17 +6305,19 @@ TEST(jit, imported_repeated_local_expansion_is_bounded_and_preserves_scoped_valu
         std::string previous = "seed";
         for (u32 i = 0; i < 7; ++i) {
             const std::string current = "step" + std::to_string(i);
-            out << "    let " << current << " = " << previous << " + " << previous << "\n";
+            out << "    let " << current << " = " << previous << " &+ " << previous << "\n";
             previous = current;
         }
-        out << "    " << previous << " + " << previous << "\n";
+        out << "    " << previous << " &+ " << previous << "\n";
         out << "}\n";
         out << "func scoped() -> i32 {\n";
         out << "    if let query = req.query(\"q\") { parseInt(query).or(-1) } else { 9 }\n";
         out << "}\n";
         out << "func step(_ bytes: Bytes, _ position: i32) -> (i32, i32, bool) {\n";
         out << "    guard let value = bytes[position] else { nil }\n";
-        out << "    (position + 1, value, position + 1 == bytes.count)\n";
+        out << "    let next = position + 1\n";
+        out << "    guard !next.overflow else { nil }\n";
+        out << "    (next.value, value, next.value == bytes.count)\n";
         out << "}\n";
         out << "func collect(_ bytes: Bytes) -> Collected<i32> {\n";
         out << "    collectBytes(bytes, 0, 8, step)\n";
@@ -36951,7 +36953,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             var acc: i32 = 0
             for i in 0..<n {
                 guard i != 2 else { continue }
-                acc = acc + i
+                acc = acc &+ i
                 guard acc <= 20 else { break }
             }
             if acc == 13 { return 200 } else { return 400 }
@@ -36960,7 +36962,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             let n = parseInt(req.query("n").or("0")).or(0)
             var acc: i32 = 0
             for i in 1...n {
-                acc = acc + i
+                acc = acc &+ i
             }
             if acc == 15 { return 200 } else { return 400 }
         }
@@ -36972,14 +36974,14 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             for i in 0..<count {
                 guard let elem = json.at(doc, i) else { continue }
                 let text = json.string(elem).or("")
-                if text == "deny" { blocked = blocked + 1 } else { blocked = blocked }
+                if text == "deny" { blocked = blocked &+ 1 } else { blocked = blocked }
             }
             if blocked > 0 { return 403 } else { return 200 }
         }
         route GET "/range_cap" {
             var count: i32 = 0
             for i in -9000000000000000000..<9000000000000000000 {
-                count = count + 1
+                count = count &+ 1
             }
             if count == 1024 { return 200 } else { return 400 }
         }
@@ -36990,7 +36992,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             for i in low..<high {
                 low = 2
                 high = 1
-                count = count + 1
+                count = count &+ 1
             }
             if count == 3 { return 200 } else { return 400 }
         }
@@ -37002,7 +37004,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         }
         route GET "/bind_after_loop" {
             var count: i32 = 0
-            for i in 0..<3 { count = count + 1 }
+            for i in 0..<3 { count = count &+ 1 }
             var observed = count
             if observed == 3 { return 200 } else { return 400 }
         }
@@ -37010,7 +37012,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             var count = 0
             for i in 0..<2 {
                 let current = i
-                count = count + current
+                count = count &+ current
             }
             let observed = count
             if observed == 1 { return 200 } else { return 400 }
@@ -37034,13 +37036,13 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             let lo: i64 = -9000000000000000000
             let hi: i64 = 9000000000000000000
             var count: i32 = 0
-            for i in lo..<hi { count = count + 1 }
+            for i in lo..<hi { count = count &+ 1 }
             if count == 1024 { return 200 } else { return 400 }
         }
         route GET "/closed_max_range" {
             let max: i64 = 9223372036854775807
             var count: i32 = 0
-            for i in max...max { count = count + 1 }
+            for i in max...max { count = count &+ 1 }
             if count == 1 { return 200 } else { return 400 }
         }
     )";
@@ -37253,38 +37255,50 @@ struct Counts { retries: u8 total: int }
 func total(_ c: Counts) -> int => c.total
 route POST "/wide" {
     guard let n = parseInt(req.body) else { return 400 }
-    let counts = Counts(retries: n, total: int(n) + 9223372036854775807)
+    let total = int(n) + 9223372036854775807
+    let counts = Counts(retries: n, total: total.value)
     if total(counts) == 9223372036854775808 { return 204 } else { return 409 }
 }
 route POST "/upper" {
     guard let n = parseInt(req.body) else { return 400 }
     let x = 170141183460469231731687303715884105727
-    if (x + int(n)) - int(n) == x { return 204 } else { return 409 }
+    let result = (x + int(n)) - int(n)
+    guard !result.overflow else { return 422 }
+    if result.value == x { return 204 } else { return 409 }
 }
 route POST "/lower" {
     guard let n = parseInt(req.body) else { return 400 }
     let x = -170141183460469231731687303715884105728
-    if x - int(n) < 0 { return 204 } else { return 409 }
+    let result = x - int(n)
+    guard !result.overflow else { return 422 }
+    if result.value < 0 { return 204 } else { return 409 }
 }
 route POST "/narrow" {
     guard let n = parseInt(req.body) else { return 400 }
     let c = Counts(retries: n, total: 0)
-    if c.retries + 1 > 0 { return 204 } else { return 409 }
+    let result = c.retries + 1
+    guard !result.overflow else { return 422 }
+    if result.value > 0 { return 204 } else { return 409 }
 }
 route POST "/product" {
     guard let n = parseInt(req.body) else { return 400 }
     let x = 170141183460469231731687303715884105727
-    if x * int(n) / int(n) == x { return 204 } else { return 409 }
+    let result = x * int(n) / int(n)
+    guard !result.overflow else { return 422 }
+    if result.value == x { return 204 } else { return 409 }
 }
 route POST "/remainder" {
     guard let n = parseInt(req.body) else { return 400 }
-    if -170141183460469231731687303715884105728 % int(n) == 0 { return 204 } else { return 409 }
+    let result = -170141183460469231731687303715884105728 % int(n)
+    guard !result.overflow else { return 422 }
+    if result.value == 0 { return 204 } else { return 409 }
 }
 route POST "/guard" {
     guard let n = parseInt(req.body) else { return 400 }
     guard n != 0 else { return 422 }
     let quotient = 10 / n
-    if quotient > 0 { return 204 } else { return 409 }
+    guard !quotient.overflow else { return 422 }
+    if quotient.value > 0 { return 204 } else { return 409 }
 }
 route POST "/proven" {
     guard let n = parseInt(req.body) else { return 400 }
@@ -37292,7 +37306,9 @@ route POST "/proven" {
 }
 route POST "/min-division" {
     guard let n = parseInt(req.body) else { return 400 }
-    if -170141183460469231731687303715884105728 / int(n) < 0 { return 204 } else { return 409 }
+    let result = -170141183460469231731687303715884105728 / int(n)
+    guard !result.overflow else { return 422 }
+    if result.value < 0 { return 204 } else { return 409 }
 }
 )rut";
     struct Case {
@@ -37303,20 +37319,20 @@ route POST "/min-division" {
     const Case cases[] = {
         {"handler_route_0", "1", 204},
         {"handler_route_0", "256", 500},
-        {"handler_route_1", "1", 500},
+        {"handler_route_1", "1", 422},
         {"handler_route_1", "0", 204},
-        {"handler_route_2", "1", 500},
+        {"handler_route_2", "1", 422},
         {"handler_route_2", "-1", 204},
-        {"handler_route_3", "255", 500},
+        {"handler_route_3", "255", 422},
         {"handler_route_3", "254", 204},
-        {"handler_route_4", "2", 500},
+        {"handler_route_4", "2", 422},
         {"handler_route_4", "1", 204},
         {"handler_route_5", "-1", 204},
-        {"handler_route_5", "0", 500},
+        {"handler_route_5", "0", 422},
         {"handler_route_6", "0", 422},
         {"handler_route_6", "1", 204},
         {"handler_route_7", "2147483647", 204},
-        {"handler_route_8", "-1", 500},
+        {"handler_route_8", "-1", 422},
         {"handler_route_8", "1", 204},
     };
     auto tokens = lex(lit(source));
@@ -37369,8 +37385,8 @@ func code(_ ok: bool) {
     n
 }
 route GET "/tuple" {
-    let zero: i32 = 0
-    guard let value = (10 / zero, 5) else { return 422 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    guard let value = (i32(i8(large)), 5) else { return 422 }
     return 204
 }
 route GET "/wide" {
@@ -37410,13 +37426,15 @@ route GET "/loop-fail" {
     REQUIRE(mir);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
-    i64 divisions = 0;
+    i64 narrow_casts = 0;
     for (i64 fi = 0; fi < rir.module.func_count; ++fi)
         for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
             for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
-                    ++divisions;
-    CHECK_EQ(divisions, 1);
+                if (const auto& inst = rir.module.functions[fi].blocks[bi].insts[ii];
+                    inst.op == rir::Opcode::IntegerCast &&
+                    rir.module.functions[fi].values[inst.result.id].type->kind == rir::TypeKind::I8)
+                    ++narrow_casts;
+    CHECK_EQ(narrow_casts, 1);
     for (auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto cg = codegen(rir.module);
         REQUIRE(cg.ok);
@@ -37451,13 +37469,12 @@ TEST(jit, chain_after_checked_initializer_is_rejected_and_literal_headers_work) 
 func decorate(_ req: i32, _ resp: Response) -> i32 {
     let divisor: i32 = 1
     let value = 10 / divisor
-    let text = formatInt(value).or("bad")
+    let text = formatInt(value.value).or("bad")
     resp.add("X-Test", text)
     0
 }
 func reject(_ req: i32, _ resp: Response) -> i32 {
-    let divisor: i32 = 0
-    let unused = 10 / divisor
+    let unused = i8(req)
     resp.add("X-Test", "should-not-commit")
     0
 }
@@ -37495,32 +37512,34 @@ TEST(jit, eager_all_and_guard_failure_iflet_preserve_checked_order) {
     const char* source = R"rut(
 func deny(n: i32) -> i32 {
     guard n != 0 else { respond 403 }
-    n + 1
+    let next = n + 1
+    guard !next.overflow else { respond 500 }
+    next.value
 }
 func deny_plain(n: i32) -> i32 {
     guard n != 0 else { respond 403 }
     n
 }
 route GET "/" {
-    let zero: i32 = 0
-    let value = all(10 / zero, deny(0))
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let value = all(i32(i8(large)), deny(0))
     return 204
 }
 route GET "/if" {
-    let zero: i32 = 0
+    let large = parseInt(req.header("X-N").or("128")).or(128)
     guard false else {
-        if let value = 10 / zero { return 204 } else { return 422 }
+        if let value = b"abc"[i32(i8(large))] { return 204 } else { return 422 }
     }
     return 200
 }
 route GET "/reverse" {
-    let zero: i32 = 0
-    let value = all(deny(0), 10 / zero)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let value = all(deny(0), i32(i8(large)))
     return 204
 }
 route GET "/pure-reverse" {
-    let zero: i32 = 0
-    let value = all(deny_plain(0), 10 / zero)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let value = all(deny_plain(0), i32(i8(large)))
     return 204
 }
 )rut";
