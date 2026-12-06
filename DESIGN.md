@@ -175,10 +175,9 @@ status matrix above.
   or isolated behind explicit escape hatches.
 - **Three-layer model**: `listen` (downstream/client) → .rut file (gateway logic) → `upstream` (backend). No `gateway` or `downstream` keyword — the .rut file IS the gateway, `listen` IS the downstream config
 - **Minimal keyword set**: `func`, `let`, `var`, `const`, `guard`, `struct`, `variant`, `protocol`, `impl`, `type`, `route`, `match`, `if`, `else`, `for`, `in`, `break`, `continue`, `return`, `respond`, `defer`, `upstream`, `listen`, `tls`, `defaults`, `forward`, `websocket`, `fire`, `submit`, `wait`, `timer`, `init`, `shutdown`, `firewall`, `throttle`, `per`, `notify`, `import`, `using`, `as`, `package`, `nil`, `true`, `false`
-- **Swift-exact or absent**: any surface form that looks like Swift must behave
-  exactly like Swift. Near-miss variants (Swift-looking syntax with different
-  semantics) are removed rather than documented, because they are the primary
-  source of LLM-generated errors.
+- **Swift-exact or absent**: Swift-derived features follow Swift's semantics.
+  Rut's ordinary integer operators are a deliberate exception. They produce a
+  result with an explicit overflow status that the caller can handle.
 
 ### 3.2 File Extension
 
@@ -274,12 +273,13 @@ an explicit conversion. With `retries: u8` equal to 255, `retries + 1` fails
 at the addition and `int(retries) + 1` gives 256. Field construction checks the
 completed value against its destination before publication.
 
-Constant overflow and zero divisors produce a checked result with an overflow
-status; they are not implicit HTTP 500s. A dynamic result exposes `.overflow`
-and `.value`, and `.value` is available only after a same-result success guard
-or a compiler proof that the status is false. Checked chains evaluate each
-operand once and propagate earlier failure through their status; the caller
-chooses the failure response. Division rounds toward zero. At each signed
+Ordinary integer addition, subtraction, multiplication, division and remainder
+produce a result with `.overflow` and `.value`. The same flag covers overflow,
+underflow and a zero divisor. Rut exposes `.value` on a successful branch of the
+same result or when static range analysis proves the flag is always false.
+The compiler emits no runtime overflow check for an operation it proves safe.
+Checked chains evaluate each operand once and propagate earlier failure.
+The caller chooses how to handle a set flag. Division rounds toward zero. At each signed
 type's minimum, division by −1 fails and remainder by −1 yields zero. The same
 rules apply at both ends of the signed 128-bit range. Expressions such as
 `(x + 1) - 1` check the inner addition even when the final value would fit.
@@ -5342,9 +5342,8 @@ func auth(_ req: Request, role: string) -> User {
 
 ### 3.8 Swift Syntax Features Used
 
-The rule is **Swift-exact or absent**: every construct below keeps Swift's exact
-semantics. Anything that would look like Swift but behave differently was
-removed from the language instead of documented as a variation.
+The constructs below use Swift syntax. Ordinary integer operators have Rut's
+checked-result semantics, described in the integer arithmetic section.
 
 | Feature | Example | Why |
 |---------|---------|-----|

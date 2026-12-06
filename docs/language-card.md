@@ -350,12 +350,12 @@ struct Budget { retries: u8 deadline: int }
 ```
 
 At 255 retries, `budget.retries + 1` produces a checked failure and
-`int(budget.retries) + 1` produces 256. Converting 256 to `u8` fails. A
-potentially failing arithmetic result exposes `.overflow` and `.value`; the
-value requires a same-producer successful guard or a compiler proof that the
-status is false. Checked chains evaluate each operand once and propagate prior
-failure through their status; they do not implicitly return HTTP 500. Division
-and remainder by zero fail. A signed minimum divided by −1 fails at the
+`int(budget.retries) + 1` produces 256. Converting 256 to `u8` fails. Each ordinary integer
+operator exposes `.overflow` and `.value`. A successful check of the same
+result makes `.value` available. A static range proof makes `.overflow`
+constant `false` and removes the runtime overflow check. Checked chains evaluate
+each operand once and propagate prior failure. The caller chooses how to handle
+overflow, underflow and zero divisors. A signed minimum divided by −1 fails at the
 operation's width and its remainder is zero. Intentional modular arithmetic
 uses Swift-exact `&+`, `&-` and `&*`, which return the wrapped operand-width
 scalar without an overflow status.
@@ -366,7 +366,8 @@ concrete struct field and use that struct as the payload.
 
 An unannotated `int` may cross a fallible helper boundary and be recovered with
 `guard let`, `if let` or `.or(...)`. Its error carrier preserves the full
-128-bit payload. Fixed-width fallible results use the same success-proof rule.
+128-bit payload. A fallible `i64` result requires explicit recovery before it
+crosses a helper's return boundary.
 
 The same decoder and field-specific bounds apply to integer configuration
 arguments, status codes, match patterns and bare integer `wait` milliseconds.
@@ -377,7 +378,7 @@ radix prefixes and separators are not supported there. In the existing
 ByteSize configuration positions, separate a radix integer and unit with
 whitespace (`0x10 kb`); decimal forms such as `16kb` remain accepted.
 Runtime `parseInt`/`parseInt64` continue to accept decimal text only.
-Floating-point literals and source unsigned integer types remain absent.
+Floating-point literals remain absent.
 
 ## Decimal integer parsing
 
