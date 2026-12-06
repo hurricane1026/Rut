@@ -14859,10 +14859,13 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     }
     if (expr.kind == AstExprKind::Eq || expr.kind == AstExprKind::Lt ||
         expr.kind == AstExprKind::Gt) {
+        const i64 guard_begin = route->guards.len;
         auto lhs = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
         if (!lhs) return core::make_unexpected(lhs.error());
+        const i64 lhs_guard_end = route->guards.len;
         auto rhs = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
         if (!rhs) return core::make_unexpected(rhs.error());
+        const i64 rhs_guard_end = route->guards.len;
         auto project_safe_checked = [&](HirExpr& value) -> FrontendResult<void> {
             if (!value.checked_arithmetic) return {};
             if (value.tuple_len != 2) {
@@ -14938,6 +14941,16 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
                 }
             }
+        }
+        if (rhs_guard_end != guard_begin) {
+            auto left = embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
+            if (!left) return core::make_unexpected(left.error());
+            auto right =
+                embed_operand_guards(rhs.value(), *route, mod, lhs_guard_end, rhs_guard_end);
+            if (!right) return core::make_unexpected(right.error());
+            lhs.value() = left.value();
+            rhs.value() = right.value();
+            while (route->guards.len > guard_begin) route->guards.len--;
         }
         if (expr.kind == AstExprKind::Eq && (lhs_maybe_missing || rhs_maybe_missing)) {
             LexicalCallArguments evaluated{route, {}};

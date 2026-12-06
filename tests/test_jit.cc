@@ -37962,6 +37962,20 @@ route GET "/loop" {
     }
     return 204
 }
+route GET "/eq-deny-first" {
+    let n = 2147483648
+    let equal = deny(0) == i32(n)
+    if equal { return 204 } else { return 409 }
+}
+route GET "/eq-cast-first" {
+    let n = 2147483648
+    let equal = i32(n) == deny(0)
+    if equal { return 204 } else { return 409 }
+}
+route GET "/eq-safe" {
+    let equal = deny(7) == i32(7)
+    if equal { return 204 } else { return 409 }
+}
 )rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -37994,13 +38008,21 @@ route GET "/loop" {
     static constexpr const char kLoopSafe[] = "GET /loop HTTP/1.1\r\nHost: local\r\nX-N: 7\r\n\r\n";
     static constexpr const char kLoopOverflow[] =
         "GET /loop HTTP/1.1\r\nHost: local\r\nX-N: 127\r\n\r\n";
+    static constexpr const char kEqDenyFirst[] =
+        "GET /eq-deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kEqCastFirst[] =
+        "GET /eq-cast-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kEqSafe[] = "GET /eq-safe HTTP/1.1\r\nHost: local\r\n\r\n";
     const Case cases[] = {{0, kAll, sizeof(kAll) - 1, 422},
                           {1, kDenyFirst, sizeof(kDenyFirst) - 1, 403},
                           {2, kCastFirst, sizeof(kCastFirst) - 1, 500},
                           {3, kChainSafe, sizeof(kChainSafe) - 1, 204},
                           {3, kChainOverflow, sizeof(kChainOverflow) - 1, 422},
                           {4, kLoopSafe, sizeof(kLoopSafe) - 1, 204},
-                          {4, kLoopOverflow, sizeof(kLoopOverflow) - 1, 422}};
+                          {4, kLoopOverflow, sizeof(kLoopOverflow) - 1, 422},
+                          {5, kEqDenyFirst, sizeof(kEqDenyFirst) - 1, 403},
+                          {6, kEqCastFirst, sizeof(kEqCastFirst) - 1, 500},
+                          {7, kEqSafe, sizeof(kEqSafe) - 1, 204}};
     for (const auto& test : cases) {
         auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));
