@@ -274,12 +274,18 @@ an explicit conversion. With `retries: u8` equal to 255, `retries + 1` fails
 at the addition and `int(retries) + 1` gives 256. Field construction checks the
 completed value against its destination before publication.
 
-Constant overflow and zero divisors produce diagnostics. A dynamic arithmetic
-failure returns HTTP 500 or closes the current message callback. Earlier effects
-stand. Division rounds toward zero. At each signed type's minimum, division by
-−1 fails and remainder by −1 yields zero. The same rules apply at both ends of
-the signed 128-bit range. Expressions such as `(x + 1) - 1` check the inner
-addition even when the final value would fit.
+Constant overflow and zero divisors produce a checked result with an overflow
+status; they are not implicit HTTP 500s. A dynamic result exposes `.overflow`
+and `.value`, and `.value` is available only after a same-result success guard
+or a compiler proof that the status is false. Checked chains evaluate each
+operand once and propagate earlier failure through their status; the caller
+chooses the failure response. Division rounds toward zero. At each signed
+type's minimum, division by −1 fails and remainder by −1 yields zero. The same
+rules apply at both ends of the signed 128-bit range. Expressions such as
+`(x + 1) - 1` check the inner addition even when the final value would fit.
+
+When modular rollover is intentional, Swift-exact `&+`, `&-` and `&*` return
+the operand width's wrapped scalar value and do not produce an overflow status.
 
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
