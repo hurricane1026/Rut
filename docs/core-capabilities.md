@@ -48,11 +48,11 @@ same explicit async discipline before they are treated as stable core syntax.
 They must produce verifier-visible operations, replay events, and fail-closed
 paths.
 
-The next proposed S2.1a slice is narrower: bounded sequential `httpCall`
-composition using the existing canonical syntax and loop model. Its observable
-contract must cover different bounded request inputs per iteration, an immutable
-inbound `frame->request` snapshot, zero-trip loops, pending-resume without
-replay, response consumption, failure short-circuit, and cancellation on both
+S2.1a is merged in #1395: bounded sequential `httpCall` composition using the
+existing canonical syntax and loop model. Its observable contract covers
+different bounded request inputs per iteration, an immutable inbound
+`frame->request` snapshot, zero-trip loops, pending-resume without replay,
+response consumption, failure short-circuit, and cancellation on both
 backends. The dynamic per-request HTTP budget applies only to `httpCall` and is
 16 semantic invocations per request, including immediate invalid/capacity/
 transport outcomes; pending repoll is not charged. It is independent of the

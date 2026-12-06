@@ -125,8 +125,8 @@ S1.3 的相关 PR 已合并；本表只记录当前 main 已验证的边界，�
 | K072 | URL 重定向与 HTTP 跳转 HTTPS | 部分支持 | H1 cleartext `return redirect({...})` serialization 支持 `authority: .requestHost`、`port: .actualListener`、`query: .preserveRaw`，并有 inline/forward sibling 覆盖 | 缺任意表达式目标、HTTPS upgrade policy 与 H2 redirect coverage（`P2`） | S2.3 |
 | K073 | REST/GraphQL 适配 | 缺失 | 无 | `P1` + `P2` + `P3` + `.rut` 模块 | S4.1 |
 | K074 | 批量 HTTP 请求及响应汇总 | 缺失 | 当前仅有固定端点、顺序 `httpCall`；parallel fanout/handles 未实现 | `P1`（`submit`/`wait` 扇出）+ `.rut` 模块 | S2.1 |
-| K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall(policy, request, timeoutMs)` 已由 codegen/runtime 实现并有 `test_http_call.py` 双后端覆盖；可顺序消费 bounded response | 缺通用异步 response handles、fanout/submit/wait-any、取消与配额组合 | S2.1a / S2.1 |
-| K076 | 条件工作流 | 部分支持 | handler 内 `if`/`match`/`guard`，以及已合并的局部 `var`/有界范围循环 | 顺序 callout 组合仍需明确上限与响应生命周期证明；并行/回调工作流不支持 | S2.1a / S2.3 |
+| K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall(policy, request, timeoutMs)` 与 S2.1a 有界循环组合已合并（[#1395](https://github.com/hurricane1026/Rut/pull/1395)），可顺序消费 bounded response | 缺通用异步 response handles、fanout/submit/wait-any、取消与独立配额 `fire` 组合 | S2.1 |
+| K076 | 条件工作流 | 部分支持 | handler 内 `if`/`match`/`guard`、局部 `var`/有界范围循环及已合并顺序 callout 组合 | 并行/回调工作流、通用 handles 与更广泛 response 编排不支持 | S2.1 / S2.3 |
 | K077 | API Mock | 部分支持 | 可直接 `return response(200, body: ...)` | 结合 `P3`/`P4`（动态 JSON 生成） | S1.2 |
 | K078 | 故障、延迟注入 | 部分支持 | 已有 `wait(ms)` 与 `return status` | 解除 `wait` 路由限制（`P1`）+ 百分比随机（`P3`） | S1.2 / S2.1 |
 
