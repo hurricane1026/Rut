@@ -49767,6 +49767,39 @@ route POST "/" {
     rir.destroy();
 }
 
+TEST(frontend, analyze_http_race_scoped_bind_phases_consume_reply_once) {
+    const char* source = R"rut(
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let saved = a
+      guard let reply = saved else { return 502 }
+      let echoed = reply
+      guard let text = json.stringify(echoed) else { return 503 }
+      if text == "{}" { return 204 } else { return 422 }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    auto rir_module = std::make_unique<FrontendRirModule>();
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), *rir_module));
+    CHECK_FALSE(rir::verify_function(&rir_module->module.functions[0]).ok);
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    REQUIRE(rir::verify_function(&rir_module->module.functions[0], 0, internal).ok);
+    rir_module->destroy();
+}
+
 TEST(frontend, analyze_two_http_race_arms_bind_in_selected_cases) {
     const char* source = R"rut(
 route POST "/" {
