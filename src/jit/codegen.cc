@@ -4830,7 +4830,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     LLVMBasicBlockRef* exits =
         fn.block_cap <= 64 ? small_exits : maps.arena.alloc_array<LLVMBasicBlockRef>(fn.block_cap);
     if (!c.value_map || !c.arithmetic_error_map || !c.block_map || !exits) return false;
-    memset(c.arithmetic_error_map, 0, sizeof(LLVMValueRef) * fn.value_cap);
+    memset(static_cast<void*>(c.arithmetic_error_map), 0, sizeof(LLVMValueRef) * fn.value_cap);
 
     // Create all basic blocks upfront (forward references from Br/Jmp).
     for (u32 i = 0; i < fn.block_count; i++) {

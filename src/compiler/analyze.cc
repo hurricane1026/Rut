@@ -4577,20 +4577,14 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
     HirExprKind arith_kind = HirExprKind::Add;
     switch (expr.kind) {
         case AstExprKind::Add:
-            arith_kind = HirExprKind::Add;
-            break;
         case AstExprKind::WrappingAdd:
             arith_kind = HirExprKind::Add;
             break;
         case AstExprKind::Sub:
-            arith_kind = HirExprKind::Sub;
-            break;
         case AstExprKind::WrappingSub:
             arith_kind = HirExprKind::Sub;
             break;
         case AstExprKind::Mul:
-            arith_kind = HirExprKind::Mul;
-            break;
         case AstExprKind::WrappingMul:
             arith_kind = HirExprKind::Mul;
             break;
