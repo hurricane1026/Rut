@@ -1323,6 +1323,37 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     worker.stop();
 }
 
+TEST(https_fetch, callout_worker_batch_timeout_uses_original_start_deadline) {
+    TlsOrigin origin;
+    origin.responses[0] =
+        lit_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+    origin.count = 1;
+    REQUIRE(origin.init());
+    HttpCallWorker worker;
+    REQUIRE(worker.start().has_value());
+    using ConnectionId = HttpCallWorker::ConnectionId;
+    using TimeoutMs = HttpCallWorker::TimeoutMs;
+    const auto reservation = worker.reserve_batch(ConnectionId::constant<3>(), 31, 301);
+    REQUIRE(reservation.valid());
+    const auto endpoint = origin.endpoint();
+    const HttpsEndpoint endpoints[2] = {endpoint, endpoint};
+    const Str requests[2] = {lit_str(R"({"method":"GET"})"), lit_str(R"({"method":"GET"})")};
+    const u64 started = jwt_monotonic_ms();
+    REQUIRE(
+        worker.publish_batch(reservation, endpoints, requests, started, TimeoutMs::constant<1>()));
+    HttpCallReply reply;
+    CHECK(worker.poll_batch(reservation, 0, reply, started + 1) ==
+          HttpCallWorker::BatchPoll::TimedOut);
+    CHECK_EQ(reply.status, -2);
+    bool retired = false;
+    for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+        retired = worker.retire_batch(reservation);
+        if (!retired) usleep(1000);
+    }
+    CHECK(retired);
+    worker.stop();
+}
+
 TEST(net_client, fixed_endpoint_policy_rejects_unknown_duplicate_and_unsafe_tls_fields) {
     NetEndpoint endpoint;
     CHECK(net_endpoint(lit_str(R"({"address":"127.0.0.1","port":6379})"), false, endpoint));

@@ -39,7 +39,7 @@ public:
                    count <= 2;
         }
     };
-    enum class BatchPoll : u8 { Invalid, Pending, Ready, Cancelled };
+    enum class BatchPoll : u8 { Invalid, Pending, Ready, Cancelled, TimedOut };
     HttpCallWorker() = default;
     HttpCallWorker(const HttpCallWorker&) = delete;
     HttpCallWorker& operator=(const HttpCallWorker&) = delete;
@@ -62,7 +62,10 @@ public:
                                      const Str* requests,
                                      u64 now_ms,
                                      TimeoutMs timeout_ms);
-    [[nodiscard]] BatchPoll poll_batch(BatchReservation reservation, u8 arm, HttpCallReply& reply);
+    [[nodiscard]] BatchPoll poll_batch(BatchReservation reservation,
+                                       u8 arm,
+                                       HttpCallReply& reply,
+                                       u64 now_ms = 0);
     [[nodiscard]] bool cancel_batch_arm(BatchReservation reservation, u8 arm);
     [[nodiscard]] bool cancel_batch(BatchReservation reservation);
     [[nodiscard]] bool retire_batch(BatchReservation reservation);

@@ -375,7 +375,8 @@ bool HttpCallWorker::publish_batch(BatchReservation reservation,
 }
 HttpCallWorker::BatchPoll HttpCallWorker::poll_batch(BatchReservation reservation,
                                                      u8 arm,
-                                                     HttpCallReply& reply) {
+                                                     HttpCallReply& reply,
+                                                     u64 now) {
     reply = {};
     if (!batch_shape(reservation, this) || arm >= reservation.count) return BatchPoll::Invalid;
     auto& slot = slots[reservation.slots[arm]];
@@ -385,6 +386,18 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_batch(BatchReservation reservatio
         return BatchPoll::Invalid;
     const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
     if (state == Cancelled) return BatchPoll::Cancelled;
+    if ((state == Queued || state == Running) && now == 0) now = jwt_monotonic_ms();
+    if (state == Queued || state == Running) {
+        u64 elapsed = 0;
+        range_int<0, kMaxTimeoutMs> elapsed_ms;
+        if (sub_overflow(now, slot.started, &elapsed) || !elapsed_ms.try_set(elapsed) ||
+            elapsed_ms.value() >= slot.timeout_ms.value()) {
+            if (cancel_batch(reservation)) {
+                reply.status = -2;
+                return BatchPoll::TimedOut;
+            }
+        }
+    }
     if (state != Done) return state == Empty ? BatchPoll::Invalid : BatchPoll::Pending;
     reply = slot.reply;
     OPENSSL_cleanse(&slot.reply, sizeof(slot.reply));
@@ -524,10 +537,12 @@ void HttpCallWorker::run() {
             if (state == Queued && slot.race_epoch != 0) {
                 if (slot.arm != 0 || slot.batch_peer >= kCapacity) continue;
                 auto& peer = slots[slot.batch_peer];
+                const auto peer_state = __atomic_load_n(&peer.state, __ATOMIC_ACQUIRE);
+                if (peer_state != Queued) continue;
                 if (peer.batch_peer != i ||
                     peer.connection_id.value() != slot.connection_id.value() ||
                     peer.generation != slot.generation || peer.race_epoch != slot.race_epoch ||
-                    peer.arm != 1 || __atomic_load_n(&peer.state, __ATOMIC_ACQUIRE) != Queued)
+                    peer.arm != 1)
                     continue;
                 u32 expected = Queued;
                 if (!__atomic_compare_exchange_n(&slot.state,
