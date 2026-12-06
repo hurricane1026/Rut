@@ -19743,7 +19743,10 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     seen = true;
                 } else if (pattern->kind == HirExprKind::VariantCase) {
                     const u32 case_index = pattern->case_index;
-                    if (case_index >= HirVariant::kMaxCases || seen_variant[case_index])
+                    if (pattern->variant_index >= mod.variants.len ||
+                        pattern->variant_index != subject->variant_index ||
+                        case_index >= mod.variants[pattern->variant_index].cases.len ||
+                        case_index >= HirVariant::kMaxCases || seen_variant[case_index])
                         return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
                     seen_variant[case_index] = true;
                     ++seen_variant_count;
@@ -19764,9 +19767,30 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                         }
                         child_binding.name = child.bind_name;
                         child_binding.type = child.bind_type;
+                        child_binding.generic_index = decl.payload_generic_index;
+                        child_binding.generic_has_error_constraint =
+                            decl.payload_generic_has_error_constraint;
+                        child_binding.generic_has_eq_constraint =
+                            decl.payload_generic_has_eq_constraint;
+                        child_binding.generic_has_ord_constraint =
+                            decl.payload_generic_has_ord_constraint;
+                        child_binding.generic_protocol_index = decl.payload_generic_protocol_index;
+                        child_binding.generic_protocol_count = decl.payload_generic_protocol_count;
+                        for (u32 pi = 0; pi < decl.payload_generic_protocol_count; ++pi)
+                            child_binding.generic_protocol_indices[pi] =
+                                decl.payload_generic_protocol_indices[pi];
                         child_binding.variant_index = child.bind_variant_index;
                         child_binding.struct_index = child.bind_struct_index;
                         child_binding.case_index = case_index;
+                        child_binding.shape_index = decl.payload_shape_index;
+                        child_binding.tuple_len = decl.payload_tuple_len;
+                        for (u32 ti = 0; ti < decl.payload_tuple_len; ++ti) {
+                            child_binding.tuple_types[ti] = decl.payload_tuple_types[ti];
+                            child_binding.tuple_variant_indices[ti] =
+                                decl.payload_tuple_variant_indices[ti];
+                            child_binding.tuple_struct_indices[ti] =
+                                decl.payload_tuple_struct_indices[ti];
+                        }
                         child_binding.subject = &route->exprs[subject_index];
                         child_binding_ptr = &child_binding;
                     }
@@ -19824,6 +19848,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         if (subtree_arms > 16) return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         decision.nested_arm_count = static_cast<u8>(subtree_arms);
         decision.complete = true;
+        if (route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         if (!route->terminal_decisions.push(decision))
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         arm->body_kind = HirMatchArm::BodyKind::Decision;
