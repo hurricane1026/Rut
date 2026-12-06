@@ -14883,9 +14883,27 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             return analyze_method_call_expr(
                 method_stage, route, mod, locals, local_count, binding, &lhs.value(), &lhs.value());
         }
-        if (expr.rhs->kind == AstExprKind::Call)
-            return analyze_call_expr(
-                *expr.rhs, route, mod, locals, local_count, binding, &lhs.value());
+        if (expr.rhs->kind == AstExprKind::Call) {
+            LexicalCallArguments pipe_binding{route, {}};
+            HirExpr bound_lhs{};
+            const HirExpr* stage_lhs = &lhs.value();
+            const bool source_has_respond_guard = hir_contains_respond_guard_then(lhs.value());
+            if (lhs->type == HirTypeKind::Tuple || uses_lexical_values(route) ||
+                hir_requires_ordered_evaluation(lhs.value()) || source_has_respond_guard) {
+                bound_lhs = lhs.value();
+                auto bound = pipe_binding.bind(bound_lhs, source_has_respond_guard);
+                if (!bound) return core::make_unexpected(bound.error());
+                if (pipe_binding.initializers.len != 0) {
+                    if (!route->exprs.push(bound_lhs))
+                        return frontend_error(FrontendError::OutOfMemory, expr.span);
+                    stage_lhs = &route->exprs[route->exprs.len - 1];
+                }
+            }
+            auto stage =
+                analyze_call_expr(*expr.rhs, route, mod, locals, local_count, binding, stage_lhs);
+            if (!stage) return core::make_unexpected(stage.error());
+            return pipe_binding.finish(stage.value());
+        }
         // `mask | bitwise.and(_, 3)` — the bitwise namespace is the only
         // function-style spelling for bit operations, so its calls are valid
         // pipe stages with the usual explicit-placeholder contract.
@@ -16927,7 +16945,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         const bool pipe_has_respond_guard =
             pipe_lhs != nullptr && hir_contains_respond_guard_then(*pipe_lhs);
-        if (pipe_lhs != nullptr &&
+        if (pipe_lhs != nullptr && pipe_lhs->kind != HirExprKind::BoundValue &&
             (pipe_lhs->type == HirTypeKind::Tuple || uses_lexical_values(route) ||
              hir_requires_ordered_evaluation(*pipe_lhs) || pipe_has_respond_guard)) {
             pipe_value = *pipe_lhs;
@@ -16985,7 +17003,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kMinMaxDetail);
             const bool pipe_has_respond_guard =
                 pipe_lhs != nullptr && hir_contains_respond_guard_then(*pipe_lhs);
-            if (pipe_lhs != nullptr &&
+            if (pipe_lhs != nullptr && pipe_lhs->kind != HirExprKind::BoundValue &&
                 (pipe_lhs->type == HirTypeKind::Tuple || uses_lexical_values(route) ||
                  hir_requires_ordered_evaluation(*pipe_lhs) || pipe_has_respond_guard)) {
                 pipe_value = *pipe_lhs;
