@@ -1274,6 +1274,55 @@ TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
     worker.stop();
 }
 
+TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
+    TlsOrigin origin;
+    origin.responses[0] =
+        lit_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+    origin.count = 1;
+    REQUIRE(origin.init());
+    HttpCallWorker worker;
+    REQUIRE(worker.start().has_value());
+    using ConnectionId = HttpCallWorker::ConnectionId;
+    using TimeoutMs = HttpCallWorker::TimeoutMs;
+    const auto reservation = worker.reserve_batch(ConnectionId::constant<2>(), 21, 201);
+    REQUIRE(reservation.valid());
+    const auto endpoint = origin.endpoint();
+    const HttpsEndpoint endpoints[2] = {endpoint, endpoint};
+    const Str requests[2] = {lit_str(R"({"method":"GET"})"), lit_str(R"({"method":"GET"})")};
+    REQUIRE(worker.publish_batch(
+        reservation, endpoints, requests, jwt_monotonic_ms(), TimeoutMs::constant<3000>()));
+    bool ready[2]{};
+    for (u32 attempt = 0; attempt < 5000 && (!ready[0] || !ready[1]); ++attempt) {
+        for (u8 arm = 0; arm < 2; ++arm) {
+            if (ready[arm]) continue;
+            HttpCallReply reply;
+            const auto state = worker.poll_batch(reservation, arm, reply);
+            if (state == HttpCallWorker::BatchPoll::Ready) {
+                ready[arm] = true;
+                CHECK_EQ(reply.status, 0);
+            } else {
+                CHECK(state == HttpCallWorker::BatchPoll::Pending);
+            }
+        }
+        if (!ready[0] || !ready[1]) usleep(1000);
+    }
+    CHECK(ready[0] && ready[1]);
+    CHECK_EQ(__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE), 2u);
+    CHECK(worker.retire_batch(reservation));
+    const auto cancelled = worker.reserve_batch(ConnectionId::constant<2>(), 21, 202);
+    REQUIRE(cancelled.valid());
+    REQUIRE(worker.publish_batch(
+        cancelled, endpoints, requests, jwt_monotonic_ms(), TimeoutMs::constant<3000>()));
+    CHECK(worker.cancel_batch(cancelled));
+    bool retired = false;
+    for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+        retired = worker.retire_batch(cancelled);
+        if (!retired) usleep(1000);
+    }
+    CHECK(retired);
+    worker.stop();
+}
+
 TEST(net_client, fixed_endpoint_policy_rejects_unknown_duplicate_and_unsafe_tls_fields) {
     NetEndpoint endpoint;
     CHECK(net_endpoint(lit_str(R"({"address":"127.0.0.1","port":6379})"), false, endpoint));
