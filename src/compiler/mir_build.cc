@@ -2129,45 +2129,235 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             return {};
         };
         auto validate_race_arm_binds = [&](const HirMatchArm& arm) -> FrontendResult<void> {
-            if (arm.bind_expr_index == 0xffffffffu) return {};
-            if (arm.bind_expr_index >= source_route.exprs.len ||
-                arm.bind_ref_index == 0xffffffffu || arm.bind_ref_index >= HirRoute::kMaxLocals)
+            constexpr u32 kSentinel = 0xffffffffu;
+            const auto pair_empty = [](u32 expr_index, u32 ref_index) {
+                return expr_index == kSentinel && ref_index == kSentinel;
+            };
+            const auto pair_full = [](u32 expr_index, u32 ref_index) {
+                return expr_index != kSentinel && ref_index != kSentinel;
+            };
+            const auto ref_is_route_local = [&](u32 ref_index) {
+                for (u32 li = 0; li < source_route.locals.len; ++li)
+                    if (source_route.locals[li].ref_index == ref_index) return true;
+                return false;
+            };
+            const auto valid_ref = [&](u32 ref_index) {
+                return ref_index != kSentinel && ref_index < HirRoute::kMaxLocals &&
+                       !ref_is_route_local(ref_index);
+            };
+
+            bool has_metadata =
+                !pair_empty(arm.bind_expr_index, arm.bind_ref_index) || arm.scoped_binds.len != 0;
+            for (u32 gi = 0; gi < arm.guards.len; ++gi)
+                has_metadata |= !pair_empty(arm.guards[gi].success_bind_expr_index,
+                                            arm.guards[gi].success_bind_ref_index);
+            if (!has_metadata && arm.race_wait_index == kSentinel) return {};
+
+            // A race arm owns the complete winner match.  Derive its wait from
+            // the arm metadata so a forged sibling (or a half-sentinel) cannot
+            // silently turn into an ordinary match arm.
+            u32 wait_index = kSentinel;
+            for (u32 ai = 0; ai < source_route.control.match_arms.len; ++ai) {
+                const auto& candidate = source_route.control.match_arms[ai];
+                if (candidate.race_wait_index == kSentinel) continue;
+                if (wait_index != kSentinel && wait_index != candidate.race_wait_index)
+                    return frontend_error(FrontendError::UnsupportedSyntax, candidate.span);
+                wait_index = candidate.race_wait_index;
+            }
+            if (wait_index == kSentinel || source_route.control.kind != HirControlKind::Match ||
+                wait_index >= source_route.waits.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-            const auto& bind_expr = source_route.exprs[arm.bind_expr_index];
-            if (bind_expr.kind != HirExprKind::WaitField || bind_expr.type != HirTypeKind::Json ||
-                !bind_expr.may_nil || bind_expr.may_error ||
-                !bind_expr.str_value.eq(lit_str("reply")) ||
-                bind_expr.wait_index >= source_route.waits.len ||
-                source_route.waits[bind_expr.wait_index].kind != WaitKind::HttpRace)
+            const auto& wait = source_route.waits[wait_index];
+            if (wait.kind != WaitKind::HttpRace || wait.arm_count != 2)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+
             const auto& subject = source_route.control.match_expr;
-            if (subject.kind != HirExprKind::WaitField ||
+            if (source_route.control.match_arms.len != 2 ||
+                subject.kind != HirExprKind::WaitField ||
                 !subject.str_value.eq(lit_str("winner")) || subject.type != HirTypeKind::I32 ||
-                subject.may_nil || subject.may_error ||
-                subject.wait_index != bind_expr.wait_index || subject.lhs == nullptr ||
-                subject.lhs->kind != HirExprKind::WaitResult ||
-                subject.lhs->wait_index != bind_expr.wait_index || bind_expr.lhs == nullptr ||
-                bind_expr.lhs->kind != HirExprKind::WaitResult ||
-                bind_expr.lhs->wait_index != bind_expr.wait_index ||
-                arm.pattern.kind != HirExprKind::IntLit || arm.pattern.type != HirTypeKind::I32 ||
-                arm.pattern.int_value < 0 || arm.pattern.int_value > 1)
+                subject.may_nil || subject.may_error || subject.wait_index != wait_index ||
+                subject.lhs == nullptr || subject.lhs->kind != HirExprKind::WaitResult ||
+                subject.lhs->wait_index != wait_index)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-            bool matching_arm = false;
-            const auto& wait = source_route.waits[bind_expr.wait_index];
-            if (wait.arm_count != 2)
+
+            bool seen_pattern[2]{};
+            for (u32 ai = 0; ai < source_route.control.match_arms.len; ++ai) {
+                const auto& race_arm = source_route.control.match_arms[ai];
+                if (race_arm.race_wait_index != wait_index || race_arm.is_wildcard ||
+                    race_arm.pattern.kind != HirExprKind::IntLit ||
+                    race_arm.pattern.type != HirTypeKind::I32 || race_arm.pattern.int_value < 0 ||
+                    race_arm.pattern.int_value > 1)
+                    return frontend_error(FrontendError::UnsupportedSyntax, race_arm.span);
+                const u32 pattern = static_cast<u32>(race_arm.pattern.int_value);
+                if (seen_pattern[pattern])
+                    return frontend_error(FrontendError::UnsupportedSyntax, race_arm.span);
+                seen_pattern[pattern] = true;
+            }
+
+            if (arm.race_wait_index != wait_index)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            if (!pair_empty(arm.bind_expr_index, arm.bind_ref_index) &&
+                !pair_full(arm.bind_expr_index, arm.bind_ref_index))
+                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            if (pair_full(arm.bind_expr_index, arm.bind_ref_index) &&
+                (arm.bind_expr_index >= source_route.exprs.len || !valid_ref(arm.bind_ref_index)))
+                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+
             const u32 arm_index = static_cast<u32>(arm.pattern.int_value);
-            if (arm_index < wait.arm_count && wait.arms[arm_index].kind == WaitArmKind::HttpCall &&
-                wait.arms[arm_index].bind_ref_index == arm.bind_ref_index)
-                matching_arm = true;
-            if (!matching_arm) return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            const auto& source_arm = wait.arms[arm_index];
+            if (source_arm.kind == WaitArmKind::Timer) {
+                if (!pair_empty(arm.bind_expr_index, arm.bind_ref_index) ||
+                    source_arm.bind_ref_index != kSentinel)
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            } else if (source_arm.kind == WaitArmKind::HttpCall) {
+                if (pair_full(arm.bind_expr_index, arm.bind_ref_index)) {
+                    if (source_arm.bind_ref_index != arm.bind_ref_index)
+                        return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                } else if (source_arm.bind_ref_index != kSentinel) {
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                }
+            } else {
+                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            }
+
+            if (pair_full(arm.bind_expr_index, arm.bind_ref_index)) {
+                const auto& bind_expr = source_route.exprs[arm.bind_expr_index];
+                if (bind_expr.kind != HirExprKind::WaitField ||
+                    bind_expr.type != HirTypeKind::Json || !bind_expr.may_nil ||
+                    bind_expr.may_error || !bind_expr.str_value.eq(lit_str("reply")) ||
+                    bind_expr.wait_index != wait_index || bind_expr.lhs == nullptr ||
+                    bind_expr.lhs->kind != HirExprKind::WaitResult ||
+                    bind_expr.lhs->wait_index != wait_index || bind_expr.lhs != subject.lhs)
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                if (arm.scoped_binds.len == 0 ||
+                    arm.scoped_binds[0].expr_index != arm.bind_expr_index ||
+                    arm.scoped_binds[0].ref_index != arm.bind_ref_index ||
+                    arm.scoped_binds[0].phase != 0)
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            }
+
+            u32 refs[HirMatchArm::kMaxScopedBinds + HirMatchArm::kMaxPreludeGuards]{};
+            u32 ref_count = 0;
+            u32 previous_phase = 0;
+            bool first_bind = true;
+            for (u32 bi = 0; bi < arm.scoped_binds.len; ++bi) {
+                const auto& bind = arm.scoped_binds[bi];
+                if (!pair_full(bind.expr_index, bind.ref_index) ||
+                    bind.expr_index >= source_route.exprs.len || !valid_ref(bind.ref_index) ||
+                    bind.phase > arm.guards.len || (!first_bind && bind.phase < previous_phase))
+                    return frontend_error(FrontendError::UnsupportedSyntax, bind.span);
+                first_bind = false;
+                previous_phase = bind.phase;
+                for (u32 ri = 0; ri < ref_count; ++ri)
+                    if (refs[ri] == bind.ref_index)
+                        return frontend_error(FrontendError::UnsupportedSyntax, bind.span);
+                refs[ref_count++] = bind.ref_index;
+            }
+
+            u32 scoped_read_visits = 0;
+            const auto scoped_read_is_dominated = [&](const HirExpr& root,
+                                                      u32 phase,
+                                                      u32 bind_index,
+                                                      auto&& self,
+                                                      u32 depth = 0u) -> bool {
+                if (++scoped_read_visits > 4096 || depth > 64) return false;
+                if (root.kind == HirExprKind::LocalRef) {
+                    for (u32 li = 0; li < source_route.locals.len; ++li)
+                        if (source_route.locals[li].ref_index == root.local_index)
+                            return !source_route.locals[li].is_mutable;
+                    for (u32 prior = 0; prior < bind_index; ++prior)
+                        if (arm.scoped_binds[prior].ref_index == root.local_index &&
+                            arm.scoped_binds[prior].phase <= phase)
+                            return true;
+                    for (u32 prior = 0; prior < phase && prior < arm.guards.len; ++prior)
+                        if (arm.guards[prior].success_bind_ref_index == root.local_index)
+                            return true;
+                    return false;
+                }
+                if (root.lhs != nullptr && !self(*root.lhs, phase, bind_index, self, depth + 1))
+                    return false;
+                if (root.rhs != nullptr && !self(*root.rhs, phase, bind_index, self, depth + 1))
+                    return false;
+                for (u32 ai = 0; ai < root.args.len; ++ai)
+                    if (root.args[ai] != nullptr &&
+                        !self(*root.args[ai], phase, bind_index, self, depth + 1))
+                        return false;
+                for (u32 fi = 0; fi < root.field_inits.len; ++fi)
+                    if (root.field_inits[fi].value != nullptr &&
+                        !self(*root.field_inits[fi].value, phase, bind_index, self, depth + 1))
+                        return false;
+                return true;
+            };
+            for (u32 bi = 0; bi < arm.scoped_binds.len; ++bi)
+                if (!scoped_read_is_dominated(source_route.exprs[arm.scoped_binds[bi].expr_index],
+                                              arm.scoped_binds[bi].phase,
+                                              bi,
+                                              scoped_read_is_dominated))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          arm.scoped_binds[bi].span);
+
+            const auto has_scoped_definition = [&](u32 ref_index, u32 guard_index) {
+                for (u32 bi = 0; bi < arm.scoped_binds.len; ++bi)
+                    if (arm.scoped_binds[bi].ref_index == ref_index &&
+                        arm.scoped_binds[bi].phase <= guard_index)
+                        return true;
+                return false;
+            };
+            for (u32 gi = 0; gi < arm.guards.len; ++gi) {
+                const auto& guard = arm.guards[gi];
+                const bool empty =
+                    pair_empty(guard.success_bind_expr_index, guard.success_bind_ref_index);
+                const bool full =
+                    pair_full(guard.success_bind_expr_index, guard.success_bind_ref_index);
+                if (!empty && !full)
+                    return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
+                if (!full) continue;
+                if (guard.success_bind_expr_index >= source_route.exprs.len ||
+                    !valid_ref(guard.success_bind_ref_index))
+                    return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
+                for (u32 ri = 0; ri < ref_count; ++ri)
+                    if (refs[ri] == guard.success_bind_ref_index)
+                        return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
+                refs[ref_count++] = guard.success_bind_ref_index;
+
+                const auto& success = source_route.exprs[guard.success_bind_expr_index];
+                if (guard.cond.type != HirTypeKind::Bool || guard.cond.may_nil ||
+                    guard.cond.may_error || success.may_nil || success.may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
+                u32 carrier_ref = kSentinel;
+                if (guard.cond.kind == HirExprKind::HasValue && guard.cond.lhs != nullptr &&
+                    guard.cond.lhs->kind == HirExprKind::LocalRef &&
+                    success.kind == HirExprKind::ValueOf && success.lhs != nullptr &&
+                    success.lhs->kind == HirExprKind::LocalRef &&
+                    success.type == success.lhs->type &&
+                    guard.cond.lhs->local_index == success.lhs->local_index) {
+                    carrier_ref = guard.cond.lhs->local_index;
+                } else if (guard.cond.kind == HirExprKind::BoolLit && guard.cond.bool_value &&
+                           success.kind == HirExprKind::LocalRef) {
+                    carrier_ref = success.local_index;
+                } else {
+                    return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
+                }
+                if (carrier_ref >= HirRoute::kMaxLocals ||
+                    (!has_scoped_definition(carrier_ref, gi) && ![&] {
+                        for (u32 li = 0; li < source_route.locals.len; ++li)
+                            if (source_route.locals[li].ref_index == carrier_ref &&
+                                !source_route.locals[li].is_mutable)
+                                return true;
+                        for (u32 prior = 0; prior < gi; ++prior)
+                            if (arm.guards[prior].success_bind_ref_index == carrier_ref)
+                                return true;
+                        return false;
+                    }()))
+                    return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
+            }
             return {};
         };
         auto append_phase_binds =
             [&](MirBlock& block, const HirMatchArm& arm, u32 phase) -> FrontendResult<void> {
-            if (arm.race_wait_index == 0xffffffffu) return {};
             auto valid_race = validate_race_arm_binds(arm);
             if (!valid_race) return core::make_unexpected(valid_race.error());
+            if (arm.race_wait_index == 0xffffffffu) return {};
             if (phase > arm.guards.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             auto append_expr =

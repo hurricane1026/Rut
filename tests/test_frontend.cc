@@ -49850,6 +49850,69 @@ route POST "/" {
     CHECK_EQ(bind_count, 4u);
 }
 
+TEST(frontend, build_mir_rejects_malformed_http_race_bind_metadata) {
+    const char* source = R"rut(
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let saved = a
+      guard let reply = saved else { return 502 }
+      let echoed = reply
+      guard let text = json.stringify(echoed) else { return 503 }
+      return 204
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    const auto build_mutated = [&](u32 mutation) {
+        auto tokens = lex(lit(source));
+        if (!tokens) return true;
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) return true;
+        auto hir = analyze_file_heap(ast.value());
+        if (!hir) return true;
+        auto& route = hir->routes[0];
+        auto& arm = route.control.match_arms[0];
+        switch (mutation) {
+            case 0:  // dense scoped bind has a half-sentinel
+                arm.scoped_binds[1].expr_index = 0xffffffffu;
+                break;
+            case 1:  // outer bind pair has a half-sentinel
+                arm.bind_ref_index = 0xffffffffu;
+                break;
+            case 2:  // scoped targets are unique
+                arm.scoped_binds[1].ref_index = arm.scoped_binds[0].ref_index;
+                break;
+            case 3:  // scoped phases stay within the guard chain
+                arm.scoped_binds[1].phase = arm.guards.len + 1;
+                break;
+            case 4:  // race wait index must name this route's HTTP race
+                arm.race_wait_index = route.waits.len;
+                break;
+            case 5:  // winner patterns are exactly 0 and 1
+                arm.pattern.int_value = 2;
+                break;
+            case 6:  // outer binder must map to the selected HTTP source arm
+                route.waits[0].arms[0].bind_ref_index = arm.bind_ref_index + 1;
+                break;
+            case 7:  // guard carrier and ValueOf must name the same local ref
+            {
+                HirExpr detached = *route.control.match_arms[0].guards[1].cond.lhs;
+                detached.local_index = arm.scoped_binds[0].ref_index;
+                if (!route.exprs.push(detached)) return false;
+                route.control.match_arms[0].guards[1].cond.lhs = &route.exprs[route.exprs.len - 1];
+            } break;
+            default:
+                break;
+        }
+        return build_mir_heap(hir.value()).has_value();
+    };
+    REQUIRE(build_mutated(8));
+    for (u32 mutation = 0; mutation < 8; ++mutation) CHECK_FALSE(build_mutated(mutation));
+}
+
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {
     const std::string call =
         R"rut(httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100))rut";
