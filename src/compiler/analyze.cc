@@ -23021,7 +23021,6 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 local.type = HirTypeKind::Json;
                 local.may_nil = true;
                 local.wait_index = wait_index;
-                local.is_wait_result = true;
                 local.ref_index = next_local_ref_index(&route, scoped.data, scoped.len) + ai;
                 HirExpr reply{};
                 reply.kind = HirExprKind::WaitField;

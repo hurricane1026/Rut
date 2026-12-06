@@ -49763,6 +49763,34 @@ route POST "/" {
     rir.destroy();
 }
 
+TEST(frontend, analyze_two_http_race_arms_bind_in_selected_cases) {
+    const char* source = R"rut(
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 100) => { guard let reply = a else { return 502 } return 204 }
+    b = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/b\"}", request, 200) => { guard let reply = b else { return 503 } return 205 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].waits[0].kind, WaitKind::HttpRace);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    u32 bind_count = 0;
+    for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi)
+        for (u32 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai)
+            bind_count +=
+                mir->functions[0].blocks[bi].actions[ai].kind == MirBlock::Action::Kind::Bind &&
+                mir->functions[0].blocks[bi].actions[ai].local_slot == -1;
+    CHECK_EQ(bind_count, 2u);
+}
+
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {
     const std::string call =
         R"rut(httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100))rut";
