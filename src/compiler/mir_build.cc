@@ -1637,8 +1637,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
     for (u32 i = 0; i < module.routes.len; ++i)
         if (module.routes[i].terminal_decisions.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax);
-    if (standalone_route != nullptr && !standalone_route->exprs.ok())
+    if (standalone_route != nullptr &&
+        (!standalone_route->exprs.ok() || !standalone_route->terminal_decisions.ok()))
         return frontend_error(FrontendError::OutOfMemory, standalone_route->span);
+    if (standalone_route != nullptr && standalone_route->terminal_decisions.len != 0)
+        return frontend_error(FrontendError::UnsupportedSyntax, standalone_route->span);
     const bool strict_table_valid =
         internal_strict_local_response_propagation
             ? strict_local_response_source_table_valid_for_internal_propagation(
@@ -2751,7 +2754,6 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             return {};
         };
-
         if (fn.waits.len != 0 && source_route.assigns.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
         if (fn.waits.len != 0 && source_route.for_loops.len == 0) {

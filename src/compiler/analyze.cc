@@ -19581,7 +19581,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                                    const HirModule& mod,
                                                    const HirLocal* locals,
                                                    u32 local_count,
-                                                   const MatchPayloadBinding* binding) {
+                                                   const MatchPayloadBinding* binding,
+                                                   u8 decision_depth = 0) {
     if (stmt.kind == AstStmtKind::Match && stmt.is_const) {
         auto subject = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
         if (!subject) return core::make_unexpected(subject.error());
@@ -19646,11 +19647,189 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         if (selected_arm == nullptr) selected_arm = wildcard_arm;
         if (selected_arm == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-        return analyze_match_arm_body(
-            *selected_arm->stmt, arm, route, mod, locals, local_count, selected_binding_ptr);
+        return analyze_match_arm_body(*selected_arm->stmt,
+                                      arm,
+                                      route,
+                                      mod,
+                                      locals,
+                                      local_count,
+                                      selected_binding_ptr,
+                                      decision_depth);
     }
-    if (stmt.kind == AstStmtKind::Match)
-        return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+    if (stmt.kind == AstStmtKind::Match) {
+        if (arm->race_wait_index == 0xffffffffu || decision_depth >= 4 ||
+            route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+        auto subject = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+        if (!subject) return core::make_unexpected(subject.error());
+        if (!route->exprs.push(subject.value()))
+            return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
+        const u32 subject_index = route->exprs.len - 1;
+        const u32 subject_ref = next_local_ref_index(route, locals, local_count);
+        if (subject_ref >= HirRoute::kMaxLocals)
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        FixedVec<HirLocal, HirRoute::kMaxLocals> decision_locals;
+        for (u32 li = 0; li < local_count; ++li)
+            if (!decision_locals.push(locals[li]))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+        HirLocal subject_local{};
+        subject_local.span = stmt.expr.span;
+        subject_local.ref_index = subject_ref;
+        subject_local.type = subject->type;
+        subject_local.generic_index = subject->generic_index;
+        subject_local.generic_has_error_constraint = subject->generic_has_error_constraint;
+        subject_local.generic_has_eq_constraint = subject->generic_has_eq_constraint;
+        subject_local.generic_has_ord_constraint = subject->generic_has_ord_constraint;
+        subject_local.generic_protocol_index = subject->generic_protocol_index;
+        subject_local.generic_protocol_count = subject->generic_protocol_count;
+        for (u32 pi = 0; pi < subject->generic_protocol_count; ++pi)
+            subject_local.generic_protocol_indices[pi] = subject->generic_protocol_indices[pi];
+        subject_local.may_nil = subject->may_nil;
+        subject_local.may_error = subject->may_error;
+        subject_local.variant_index = subject->variant_index;
+        subject_local.struct_index = subject->struct_index;
+        subject_local.tuple_len = subject->tuple_len;
+        for (u32 ti = 0; ti < subject->tuple_len; ++ti) {
+            subject_local.tuple_types[ti] = subject->tuple_types[ti];
+            subject_local.tuple_variant_indices[ti] = subject->tuple_variant_indices[ti];
+            subject_local.tuple_struct_indices[ti] = subject->tuple_struct_indices[ti];
+        }
+        subject_local.shape_index = subject->shape_index;
+        subject_local.error_struct_index = subject->error_struct_index;
+        subject_local.error_variant_index = subject->error_variant_index;
+        subject_local.is_runtime_synthetic = true;
+        subject_local.init = route->exprs[subject_index];
+        if (!decision_locals.push(subject_local))
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        HirTerminalDecision decision{};
+        decision.span = stmt.span;
+        decision.kind = HirTerminalDecision::Kind::Match;
+        decision.subject = route->exprs[subject_index];
+        decision.subject_expr_index = subject_index;
+        decision.subject_ref_index = subject_ref;
+        decision.owner_wait_index = arm->race_wait_index;
+        decision.owner_arm = arm->race_logical_arm;
+        decision.depth = decision_depth;
+        bool seen_wildcard = false;
+        bool seen_true = false;
+        bool seen_false = false;
+        bool seen_variant[HirVariant::kMaxCases]{};
+        u32 seen_variant_count = 0;
+        for (u32 ai = 0; ai < stmt.match_arms.len; ++ai) {
+            const auto& ast_arm = stmt.match_arms[ai];
+            if (!ast_arm.stmt || (ast_arm.has_guard && ast_arm.guard == nullptr))
+                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+            if (seen_wildcard)
+                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+            HirMatchArm child{};
+            child.span = ast_arm.span;
+            child.race_wait_index = arm->race_wait_index;
+            child.race_logical_arm = arm->race_logical_arm;
+            child.is_wildcard = ast_arm.is_wildcard;
+            MatchPayloadBinding child_binding{};
+            const MatchPayloadBinding* child_binding_ptr = binding;
+            if (!ast_arm.is_wildcard) {
+                auto pattern = analyze_match_pattern(
+                    *ast_arm.pattern, subject.value(), route, mod, locals, local_count);
+                if (!pattern || !is_match_pattern(pattern.value()))
+                    return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+                child.pattern = pattern.value();
+                if (pattern->type != subject->type)
+                    return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+                if (is_binary_match_case(pattern.value())) {
+                    const bool value = binary_match_case_value(pattern.value());
+                    bool& seen = value ? seen_true : seen_false;
+                    if (seen) return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+                    seen = true;
+                } else if (pattern->kind == HirExprKind::VariantCase) {
+                    const u32 case_index = pattern->case_index;
+                    if (case_index >= HirVariant::kMaxCases || seen_variant[case_index])
+                        return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+                    seen_variant[case_index] = true;
+                    ++seen_variant_count;
+                    const auto& decl = mod.variants[pattern->variant_index].cases[case_index];
+                    if (decl.has_payload && ast_arm.pattern->lhs != nullptr) {
+                        child.bind_payload = true;
+                        child.bind_name = ast_arm.pattern->lhs->name;
+                        child.bind_type = decl.payload_type;
+                        child.bind_variant_index = decl.payload_variant_index;
+                        child.bind_struct_index = decl.payload_struct_index;
+                        child.bind_tuple_len = decl.payload_tuple_len;
+                        for (u32 ti = 0; ti < decl.payload_tuple_len; ++ti) {
+                            child.bind_tuple_types[ti] = decl.payload_tuple_types[ti];
+                            child.bind_tuple_variant_indices[ti] =
+                                decl.payload_tuple_variant_indices[ti];
+                            child.bind_tuple_struct_indices[ti] =
+                                decl.payload_tuple_struct_indices[ti];
+                        }
+                        child_binding.name = child.bind_name;
+                        child_binding.type = child.bind_type;
+                        child_binding.variant_index = child.bind_variant_index;
+                        child_binding.struct_index = child.bind_struct_index;
+                        child_binding.case_index = case_index;
+                        child_binding.subject = &route->exprs[subject_index];
+                        child_binding_ptr = &child_binding;
+                    }
+                }
+            } else {
+                seen_wildcard = true;
+            }
+            if (ast_arm.has_guard) {
+                auto guard = analyze_expr(*ast_arm.guard,
+                                          route,
+                                          mod,
+                                          decision_locals.data,
+                                          decision_locals.len,
+                                          child_binding_ptr);
+                if (!guard || guard->type != HirTypeKind::Bool || guard->may_nil ||
+                    guard->may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+                child.has_arm_guard = true;
+                child.arm_guard = guard.value();
+            }
+            auto body = analyze_match_arm_body(*ast_arm.stmt,
+                                               &child,
+                                               route,
+                                               mod,
+                                               decision_locals.data,
+                                               decision_locals.len,
+                                               child_binding_ptr,
+                                               decision_depth + 1);
+            if (!body) return core::make_unexpected(body.error());
+            if (!decision.arms.push(child))
+                return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+            if (decision.nested_arm_count == 0xff || ++decision.nested_arm_count > 16)
+                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+        }
+        if (!seen_wildcard) {
+            bool exhaustive = false;
+            if (subject->type == HirTypeKind::Bool)
+                exhaustive = seen_true && seen_false;
+            else if (subject->type == HirTypeKind::Variant &&
+                     subject->variant_index < mod.variants.len)
+                exhaustive = seen_variant_count == mod.variants[subject->variant_index].cases.len;
+            if (!exhaustive) return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+        }
+        u32 subtree_arms = decision.arms.len;
+        for (u32 ai = 0; ai < decision.arms.len; ++ai) {
+            const auto& child = decision.arms[ai];
+            if (child.body_kind != HirMatchArm::BodyKind::Decision) continue;
+            if (child.decision_index >= route->terminal_decisions.len)
+                return frontend_error(FrontendError::UnsupportedSyntax, child.span);
+            const auto& nested = route->terminal_decisions[child.decision_index];
+            if (nested.nested_arm_count > 16 - subtree_arms)
+                return frontend_error(FrontendError::UnsupportedSyntax, child.span);
+            subtree_arms += nested.nested_arm_count;
+        }
+        if (subtree_arms > 16) return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+        decision.nested_arm_count = static_cast<u8>(subtree_arms);
+        decision.complete = true;
+        if (!route->terminal_decisions.push(decision))
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        arm->body_kind = HirMatchArm::BodyKind::Decision;
+        arm->decision_index = route->terminal_decisions.len - 1;
+        return {};
+    }
     if (stmt.kind == AstStmtKind::Block) {
         FixedVec<HirLocal, HirRoute::kMaxLocals> scoped_locals;
         for (i64 i = 0; i < local_count; i++) {
@@ -19953,8 +20132,14 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 continue;
             }
             if (!is_last) return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
-            return analyze_match_arm_body(
-                inner, arm, route, mod, scoped_locals.data, scoped_locals.len, binding);
+            return analyze_match_arm_body(inner,
+                                          arm,
+                                          route,
+                                          mod,
+                                          scoped_locals.data,
+                                          scoped_locals.len,
+                                          binding,
+                                          decision_depth);
         }
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     }
@@ -23097,6 +23282,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             HirMatchArm arm{};
             arm.span = ast_arm.span;
             arm.race_wait_index = wait_index;
+            arm.race_logical_arm = static_cast<u8>(ai);
             arm.pattern.kind = HirExprKind::IntLit;
             arm.pattern.type = HirTypeKind::I32;
             arm.pattern.span = ast_arm.pattern->span;

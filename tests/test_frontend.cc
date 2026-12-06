@@ -50089,6 +50089,34 @@ route GET "/" { let value = req.path return 204 }
     CHECK_EQ(pseudo_moved.exprs.index_of(pseudo_moved.terminal_decisions[0].subject.lhs), 0u);
 }
 
+TEST(frontend, analyze_race_terminal_match_records_route_decision_failclosed) {
+    const char* source = R"rut(
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let saved = req.http11
+      guard saved else { return 503 }
+      match saved {
+        true => { return 204 }
+        false => { return 205 }
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 1u);
+    CHECK(hir->routes[0].terminal_decisions.ok());
+    CHECK_FALSE(build_mir_heap(hir.value()));
+}
+
 TEST(frontend, build_mir_rejects_malformed_http_race_bind_metadata) {
     const char* source = R"rut(
 route POST "/" {

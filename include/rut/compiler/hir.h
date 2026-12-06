@@ -1157,6 +1157,7 @@ struct HirMatchArm {
     static constexpr u32 kMaxScopedBinds = 16;
     FixedVec<ScopedBind, kMaxScopedBinds> scoped_binds;
     u32 race_wait_index = 0xffffffffu;
+    u8 race_logical_arm = 0;
     bool is_wildcard = false;
     HirExpr pattern{};
     bool bind_payload = false;
@@ -1195,6 +1196,8 @@ struct HirTerminalDecision {
     Span span{};
     Kind kind = Kind::Match;
     HirExpr subject{};
+    u32 subject_expr_index = 0xffffffffu;
+    u32 subject_ref_index = 0xffffffffu;
     FixedVec<HirMatchArm, kMaxArms> arms;
     u32 owner_wait_index = 0xffffffffu;
     u8 owner_arm = 0;
