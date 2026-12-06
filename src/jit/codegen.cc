@@ -3201,8 +3201,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                         c.i32_ty,
                                         c.ptr_ty,
                                         c.ptr_ty,
+                                        c.ptr_ty,
                                         c.ptr_ty};
-                auto type = LLVMFunctionType(c.i64_ty, params, 9, 0);
+                auto type = LLVMFunctionType(c.i64_ty, params, 10, 0);
                 auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_call");
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_call", type);
                 LLVMValueRef args[] = {
@@ -3212,10 +3213,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     LLVMBuildExtractValue(c.builder, request, 0, "call.request.ptr"),
                     LLVMBuildExtractValue(c.builder, request, 1, "call.request.len"),
                     timeout,
+                    c.call_frame,
                     has,
                     out,
                     length};
-                auto reply = LLVMBuildCall2(c.builder, type, helper, args, 9, "call.reply");
+                auto reply = LLVMBuildCall2(c.builder, type, helper, args, 10, "call.reply");
                 auto status = LLVMBuildTrunc(c.builder, reply, c.i32_ty, "call.status");
                 auto waiting = LLVMBuildICmp(c.builder,
                                              LLVMIntEQ,
@@ -4522,7 +4524,10 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         fields[0] = c.i32_ty;
         fields[1] = c.ptr_ty;
         fields[2] = c.i32_ty;
-        u32 field_count = 3;
+        fields[3] = c.i64_ty;
+        fields[4] = c.i64_ty;
+        using CallFrameFieldIndex = u32;  // RUT_32BIT: ABI generated frame-field index.
+        CallFrameFieldIndex field_count = 5;
         for (u32 vi = 0; vi < fn.value_count; ++vi) {
             if (c.call_frame_fields[vi] == 0) continue;
             if (field_count == 1027) return false;

@@ -134,6 +134,59 @@ route POST "/one" {
     guard let body = json(reply) else { return 503 }
     return response(200, body: body)
 }
+route POST "/budget" {
+    guard let request = json.parse(req.body) else { return 400 }
+    for i in 0..<17 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard result != nil else { return 503 }
+    }
+    return 204
+}
+route POST "/zero" {
+    guard let request = json.parse(req.body) else { return 400 }
+    for i in 0..<0 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard let reply = result else { return 503 }
+    }
+    return 204
+}
+route POST "/control" {
+    guard let request = json.parse(req.body) else { return 400 }
+    for i in 0..<3 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard result != nil else { return 503 }
+        guard i != 0 else { continue }
+    }
+    return 204
+}
+route POST "/break" {
+    guard let request = json.parse(req.body) else { return 400 }
+    for i in 0..<3 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard result != nil else { return 503 }
+        guard i != 0 else { break }
+    }
+    return 204
+}
+route POST "/failure" {
+    guard let request = json.parse(req.body) else { return 400 }
+    for i in 0..<3 {
+        let result = httpCall(env("CALLOUT_FIRST"), request, 300)
+        guard let reply = result else { return 503 }
+        guard accepted(reply) else { return 403 }
+    }
+    return 204
+}
+route POST "/two-sites" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let first = httpCall(env("CALLOUT_FIRST"), request, 300)
+    guard let firstReply = first else { return 503 }
+    for i in 0..<16 {
+        let result = httpCall(env("CALLOUT_SECOND"), request, 300)
+        guard let reply = result else { return 503 }
+    }
+    return 204
+}
 route POST "/untrusted" {
     guard let request = json.parse(req.body) else { return 400 }
     let result = httpCall(env("CALLOUT_UNTRUSTED"), request, 100)
@@ -234,6 +287,19 @@ route POST "/param/:id" {
                     finally:
                         conn.close()
 
+                def budget_keepalive():
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+                    try:
+                        statuses = []
+                        for _ in range(2):
+                            message = json.dumps(dict(method='POST', headers={}, body='input'))
+                            conn.request('POST', '/budget', message, {'Connection': 'keep-alive'})
+                            reply = conn.getresponse()
+                            statuses.append((reply.status, reply.read()))
+                        return statuses
+                    finally:
+                        conn.close()
+
                 def frame(kind, flags, stream, payload=b''):
                     return len(payload).to_bytes(3, 'big') + bytes((kind, flags)) + stream.to_bytes(4, 'big') + payload
 
@@ -307,6 +373,45 @@ route POST "/param/:id" {
                 assert received[-2][1]['Authorization'] == 'Bearer selected', received[-2]
                 assert received[-1][2] == b'alice:readers', received[-1]
                 assert 'Authorization' not in received[-1][1], received[-1]
+                before = len(received)
+                status, _, data = request('/bounded-audit')
+                assert (status, data) == (204, b''), (status, data)
+                assert len(received) == before + 2, received
+                assert received[-2][2] != received[-1][2], received[-2:]
+                assert received[-2][2] == b'input', received[-2]
+                assert received[-1][2] == b'accepted:input', received[-1]
+                before = len(received)
+                assert request('/budget')[0] == 204
+                assert len(received) == before + 16, received
+                before = len(received)
+                assert request('/budget')[0] == 204
+                assert len(received) == before + 16, received
+                before = len(received)
+                assert budget_keepalive() == [(204, b''), (204, b'')]
+                assert len(received) == before + 32, received
+                before = len(received)
+                with h2_open() as sock:
+                    h2_send(sock, 1, path='/budget', end_stream=False)
+                    assert h2_body(sock, 1) == b''
+                    h2_send(sock, 3, path='/budget', end_stream=False)
+                    assert h2_body(sock, 3) == b''
+                assert len(received) == before + 32, received
+                before = len(received)
+                assert request('/zero')[0] == 204
+                assert len(received) == before, received
+                before = len(received)
+                assert request('/control')[0] == 204
+                assert len(received) == before + 3, received
+                before = len(received)
+                assert request('/break')[0] == 204
+                assert len(received) == before + 1, received
+                before = len(received)
+                assert request('/failure', mode='deny')[0] == 403
+                assert len(received) == before + 1, received
+                before = len(received)
+                assert request('/two-sites')[0] == 204
+                assert len(received) == before + 16, received
+                assert [entry[0] for entry in received[before:]] == ['/first'] + ['/second'] * 15
                 for choice, path in [('first', '/first'), ('second', '/second')]:
                     before = len(received)
                     status, _, data = request('/choose', choice=choice)

@@ -69,5 +69,7 @@ struct HttpCallFrameHeader {
     u32 state;
     const u8* request;
     u32 length;
+    i64 http_calls_started = 0;
+    i64 http_call_active = 0;
 };
 }  // namespace rut

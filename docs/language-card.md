@@ -3992,7 +3992,13 @@ request snapshot and generated value frame are each limited to 8192 bytes,
 within the shared 256 KiB request budget; frame exhaustion returns 503 before a
 call. HTTP/2 retains its single suspended-stream restriction.
 
-This slice supports sequential calls and conditional selection, not parallel
+This slice supports sequential calls and bounded runtime range loops. Each
+request permits at most 16 semantic dynamic HTTP invocations, including
+immediate invalid, capacity and transport outcomes; a pending repoll does not
+consume another invocation, and the seventeenth invocation returns the existing
+capacity result without contacting the worker. Loop payloads are evaluated from
+the current iteration and completed responses may feed the next iteration. It
+still does not support parallel
 fan-out, streaming callout bodies, explicit `wait` mixed with calls, timer or
 WebSocket callbacks, or the specialized password/forward-auth prefix in the same
 handler. Direct `guard let x = httpCall(...)` and equivalent unbound calls in
