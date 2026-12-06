@@ -586,9 +586,11 @@ struct HirExpr {
     // the carrier type alone.
     bool is_json_encoded = false;
     // A checked arithmetic carrier stores the value and its failure bit as a
-    // two-slot tuple.  It is produced only by the explicit checked namespace;
-    // ordinary arithmetic retains the existing scalar response contract.
+    // two-slot tuple.  The value slot is only readable after the producer's
+    // failure bit has been proven false (unless this is a folded constant).
     bool checked_arithmetic = false;
+    bool checked_arithmetic_safe = false;
+    bool checked_arithmetic_folded = false;
     bool bool_value = false;
     i64 int_value = 0;
     WideIntegerBits wide_value{};
@@ -970,6 +972,10 @@ struct HirLocal {
     bool is_mutable = false;
     bool is_magic_request_proxy = false;
     bool is_runtime_synthetic = false;
+    // Set after a guard proves the failure bit of this local's arithmetic
+    // carrier is false.  This is deliberately tied to the local producer;
+    // checking another carrier must not authorize this one.
+    bool checked_arithmetic_success = false;
     bool run_at_route_return = false;
     WaitEventKind wait_event_kind = WaitEventKind::Timer;
     u32 wait_payload = 0;

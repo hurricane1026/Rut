@@ -53073,6 +53073,42 @@ route GET "/" {
     rir.destroy();
 }
 
+TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
+    for (
+        const char* source : {
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let first = n + 2 let second = n + 3 guard !first.overflow else { return 500 } let value = second.value return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let flag = result.overflow let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard result.overflow == true else { return 500 } let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let value = result.0 return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let (value, failed) = result return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard !result.overflow else { let bad = result.value return 500 } let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let result = i8(127) + i8(1) let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let result = i8(1) / i8(0) let value = result.value return 204 })rut",
+        }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK(!hir);
+    }
+    const auto safe = lit(
+        R"rut(route GET "/" { let result = i8(1) + i8(2) let value = result.value return 204 })rut");
+    auto safe_tokens = lex(safe);
+    REQUIRE(safe_tokens);
+    auto safe_ast = parse_file_heap(safe_tokens.value());
+    REQUIRE(safe_ast);
+    CHECK(analyze_file_heap(safe_ast.value()));
+    const auto guarded = lit(
+        R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard !result.overflow else { return 500 } let value = result.value return 204 })rut");
+    auto guarded_tokens = lex(guarded);
+    REQUIRE(guarded_tokens);
+    auto guarded_ast = parse_file_heap(guarded_tokens.value());
+    REQUIRE(guarded_ast);
+    CHECK(analyze_file_heap(guarded_ast.value()));
+}
+
 TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {
     // Keep the tuple in one carrier: both projections must observe the same
     // initializer, and the checked initializer must remain before the guards.

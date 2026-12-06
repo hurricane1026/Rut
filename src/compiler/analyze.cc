@@ -4200,6 +4200,9 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b) {
 }
 
 // Arithmetic operators on same-width operands.
+template <typename T>
+[[nodiscard]] static bool fold_arith(HirExprKind kind, T a, T b, T* out);
+
 static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                                                   HirRoute* route,
                                                   const HirModule& mod,
@@ -4270,6 +4273,51 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
     if (lhs->type != rhs->type)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
+    if (lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
+        __int128 result = 0;
+        const bool successful =
+            fold_arith(arith_kind, integer_value(*lhs), integer_value(*rhs), &result) &&
+            integer_fits(lhs->type, result);
+        HirExpr value{};
+        value.kind = HirExprKind::IntLit;
+        value.type = lhs->type;
+        value.span = expr.span;
+        store_integer(value, lhs->type, successful ? result : 0);
+        HirExpr failed{};
+        failed.kind = HirExprKind::BoolLit;
+        failed.type = HirTypeKind::Bool;
+        failed.span = expr.span;
+        failed.bool_value = !successful;
+        HirExpr out{};
+        out.kind = HirExprKind::Tuple;
+        out.type = HirTypeKind::Tuple;
+        out.tuple_len = 2;
+        out.tuple_types[0] = lhs->type;
+        out.tuple_types[1] = HirTypeKind::Bool;
+        out.checked_arithmetic = true;
+        out.checked_arithmetic_safe = successful;
+        out.checked_arithmetic_folded = true;
+        out.int_value = arith_kind == HirExprKind::Add   ? 0
+                        : arith_kind == HirExprKind::Sub ? 1
+                        : arith_kind == HirExprKind::Mul ? 2
+                        : arith_kind == HirExprKind::Div ? 3
+                                                         : 4;
+        out.span = expr.span;
+        if (!route->exprs.push(value) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
+            !route->exprs.push(failed) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        auto shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            HirTypeKind::Tuple,
+            0xffffffffu,
+            0xffffffffu,
+            0xffffffffu,
+            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+            expr.span);
+        if (!shape) return core::make_unexpected(shape.error());
+        out.shape_index = shape.value();
+        return out;
+    }
     HirExpr out{};
     out.kind = HirExprKind::Tuple;
     out.type = HirTypeKind::Tuple;
@@ -6835,6 +6883,7 @@ static bool uses_lexical_values(const HirRoute* route) {
 
 [[nodiscard]] static bool hir_has_checked_arithmetic(const HirExpr& value, i64 depth = 0) {
     if (depth > 128) return true;
+    if (value.checked_arithmetic && !value.checked_arithmetic_folded) return true;
     if (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
         value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
         value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast)
@@ -12734,6 +12783,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 expr.span,
                 lit_str("tuple element access requires a narrowed tuple value; guard the "
                         "optional or fallible tuple first"));
+        if (tuple->checked_arithmetic)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  expr.span,
+                                  lit_str("checked arithmetic requires .value or .overflow; "
+                                          "positional tuple access is not allowed"));
         // The tuple's shape carries the full element shape, which keeps nested
         // projections (`t.0.1`) and tuple-valued slots resolvable.
         const HirTypeShape* tuple_shape = tuple->shape_index < mod.type_shapes.len
@@ -12814,6 +12868,36 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!checked) return core::make_unexpected(checked.error());
             if (checked->type == HirTypeKind::Tuple && checked->checked_arithmetic) {
                 const i64 slot = expr.name.eq({"value", 5}) ? 0 : 1;
+                if (slot == 0 && !checked->checked_arithmetic_safe) {
+                    bool proven = false;
+                    if (checked->kind == HirExprKind::LocalRef) {
+                        for (u32 li = 0; li < local_count; ++li) {
+                            if (locals[li].ref_index == checked->local_index &&
+                                (locals[li].checked_arithmetic_success ||
+                                 locals[li].init.checked_arithmetic_safe)) {
+                                proven = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!proven && expr.lhs != nullptr && expr.lhs->kind == AstExprKind::Ident) {
+                        for (u32 li = local_count; li > 0; --li) {
+                            const auto& local = locals[li - 1];
+                            if (local.name.eq(expr.lhs->name) && local.init.checked_arithmetic &&
+                                (local.checked_arithmetic_success ||
+                                 local.init.checked_arithmetic_safe)) {
+                                proven = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!proven)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            expr.span,
+                            lit_str("checked arithmetic value requires a successful guard for "
+                                    "the same result"));
+                }
                 HirExpr out{};
                 out.kind = HirExprKind::TupleSlot;
                 out.type = checked->tuple_types[slot];
@@ -14415,7 +14499,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     for (u32 ri = local_count; ri > 0; ri--) {
         const u32 i = ri - 1;
         if (locals[i].name.eq(expr.name)) {
-            if (locals[i].type == HirTypeKind::Tuple && !locals[i].is_runtime_synthetic) {
+            if (locals[i].type == HirTypeKind::Tuple && !locals[i].is_runtime_synthetic &&
+                (!locals[i].init.checked_arithmetic || locals[i].init.checked_arithmetic_folded)) {
                 HirExpr tuple = locals[i].init;
                 tuple.span = expr.span;
                 return tuple;
@@ -14427,6 +14512,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     lit_str("array locals are only supported as static for-loop iterators"));
             out.kind = HirExprKind::LocalRef;
             out.type = locals[i].type;
+            out.checked_arithmetic = locals[i].init.checked_arithmetic;
+            out.checked_arithmetic_safe = locals[i].init.checked_arithmetic_safe;
+            out.checked_arithmetic_folded = locals[i].init.checked_arithmetic_folded;
             out.is_wait_result = locals[i].is_wait_result;
             out.wait_event_kind = locals[i].wait_event_kind;
             out.wait_payload = locals[i].wait_payload;
@@ -28852,6 +28940,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             FrontendError::UnsupportedSyntax,
                             stmt.expr.span,
                             lit_str("tuple destructuring requires a tuple value"));
+                    if (init->checked_arithmetic)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            stmt.expr.span,
+                            lit_str("checked arithmetic results require .value/.overflow and "
+                                    "cannot be destructured"));
                     if (init->may_nil || init->may_error)
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
@@ -29158,6 +29252,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           stmt.span,
                                           lit_str("cannot assign to immutable 'let' binding"));
+                if (target->init.checked_arithmetic)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          stmt.span,
+                                          lit_str("checked arithmetic carriers cannot be mutable"));
                 auto rhs = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
@@ -29236,6 +29334,33 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                                  route.locals.len,
                                                                  nullptr);
                         if (!fail_body) return core::make_unexpected(fail_body.error());
+                    }
+                }
+                // Install the proof only after the complete failure body has
+                // been analyzed.  A value read inside `else` is not protected
+                // by the guard's successful edge.
+                if (!stmt.bind_value && bound->kind == HirExprKind::Eq && bound->lhs &&
+                    bound->rhs) {
+                    const HirExpr* failure_slot = nullptr;
+                    if (bound->lhs->kind == HirExprKind::TupleSlot && bound->lhs->int_value == 1 &&
+                        bound->rhs->kind == HirExprKind::BoolLit && !bound->rhs->bool_value)
+                        failure_slot = bound->lhs;
+                    else if (bound->rhs->kind == HirExprKind::TupleSlot &&
+                             bound->rhs->int_value == 1 &&
+                             bound->lhs->kind == HirExprKind::BoolLit && !bound->lhs->bool_value)
+                        failure_slot = bound->rhs;
+                    if (failure_slot == nullptr || failure_slot->lhs == nullptr ||
+                        failure_slot->lhs->kind != HirExprKind::LocalRef)
+                        failure_slot = nullptr;
+                    if (failure_slot != nullptr) {
+                        const u32 producer = failure_slot->lhs->local_index;
+                        for (u32 li = 0; li < route.locals.len; ++li) {
+                            if (route.locals[li].ref_index == producer &&
+                                route.locals[li].init.checked_arithmetic) {
+                                route.locals[li].checked_arithmetic_success = true;
+                                break;
+                            }
+                        }
                     }
                 }
                 // A known-error OR known-nil init folds the guard condition to
