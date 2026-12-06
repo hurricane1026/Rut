@@ -1354,6 +1354,14 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     REQUIRE(worker.publish_batch(
         cancelled, endpoints, requests, jwt_monotonic_ms(), TimeoutMs::constant<3000>()));
     CHECK(worker.cancel_batch_arm(cancelled, 0));
+    HttpCallReply cancelled_observed;
+    HttpCallWorker::BatchPoll cancelled_state = HttpCallWorker::BatchPoll::Cancelled;
+    for (u32 attempt = 0; attempt < 5000 && cancelled_state != HttpCallWorker::BatchPoll::Invalid;
+         ++attempt) {
+        cancelled_state = worker.inspect_batch_arm(cancelled, 0, cancelled_observed);
+        if (cancelled_state != HttpCallWorker::BatchPoll::Invalid) usleep(1000);
+    }
+    CHECK(cancelled_state == HttpCallWorker::BatchPoll::Invalid);
     u8 cancelled_winner = 0xff;
     HttpCallReply cancelled_reply;
     CHECK(worker.poll_race(cancelled, jwt_monotonic_ms(), cancelled_winner, cancelled_reply) ==

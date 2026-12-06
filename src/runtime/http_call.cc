@@ -424,12 +424,12 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
     u32 states[2];
     bool expired[2]{};
     bool cancelled = false;
-    bool invalid = false;
+    bool retired_cancel = false;
     for (u8 arm = 0; arm < 2; ++arm) {
         auto& slot = slots[reservation.slots[arm]];
         states[arm] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (states[arm] == Cancelled) cancelled = true;
-        if (states[arm] == Empty) invalid = true;
+        if (states[arm] == Empty) retired_cancel = true;
         if (slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
             slot.race_epoch != reservation.race_epoch || slot.arm != arm)
@@ -442,13 +442,12 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
                            elapsed_ms.value() >= slot.timeout_ms.value();
         }
     }
-    if (cancelled) {
+    if (cancelled || retired_cancel) {
         for (u8 arm = 0; arm < 2; ++arm)
             if (states[arm] != Cancelled && states[arm] != Empty)
                 (void)cancel_batch_arm(reservation, arm);
         return BatchPoll::Cancelled;
     }
-    if (invalid) return BatchPoll::Invalid;
     for (u8 arm = 0; arm < 2; ++arm) {
         if (expired[arm] || states[arm] == Done) {
             winner = arm;
