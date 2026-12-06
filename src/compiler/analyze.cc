@@ -12990,14 +12990,17 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         return out;
     }
     if (expr.kind == AstExprKind::Subscript && expr.lhs && expr.rhs) {
+        const i64 guard_begin = route->guards.len;
         auto receiver = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
         if (!receiver) return core::make_unexpected(receiver.error());
+        const i64 receiver_guard_end = route->guards.len;
         if (receiver->type != HirTypeKind::Bytes || receiver->may_nil || receiver->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.lhs->span,
                                   lit_str("subscript requires an unwrapped Bytes value"));
         auto index = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
         if (!index) return core::make_unexpected(index.error());
+        const i64 index_guard_end = route->guards.len;
         if (index->type == HirTypeKind::Int || index->checked_arithmetic) {
             auto converted = convert_integer(index.value(), HirTypeKind::I32, *route);
             if (!converted) return core::make_unexpected(converted.error());
@@ -13006,6 +13009,17 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.rhs->span,
                                   lit_str("Bytes subscript requires an unwrapped i32 index"));
+        if (index_guard_end != guard_begin) {
+            auto wrapped_receiver = embed_operand_guards(
+                receiver.value(), *route, mod, guard_begin, receiver_guard_end);
+            if (!wrapped_receiver) return core::make_unexpected(wrapped_receiver.error());
+            auto wrapped_index = embed_operand_guards(
+                index.value(), *route, mod, receiver_guard_end, index_guard_end);
+            if (!wrapped_index) return core::make_unexpected(wrapped_index.error());
+            receiver.value() = wrapped_receiver.value();
+            index.value() = wrapped_index.value();
+            while (route->guards.len > guard_begin) route->guards.len--;
+        }
         return make_json_op(json::Op::BytesAt,
                             HirTypeKind::I32,
                             true,
