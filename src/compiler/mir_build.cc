@@ -3137,19 +3137,64 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (node.kind == HirTerminalDecision::Kind::If && node.arms.len != 2)
                             return false;
                         constexpr u32 kLocalSentinel = 0xffffffffu;
-                        u32 previous_phase = 0;
-                        bool first_bind = true;
-                        u32 owned_refs[HirMatchArm::kMaxScopedBinds +
-                                       HirMatchArm::kMaxPreludeGuards]{};
-                        u32 owned_ref_count = 0;
                         for (u32 ai = 0; ai < node.arms.len; ++ai) {
                             const auto& child = node.arms[ai];
+                            u32 previous_phase = 0;
+                            bool first_bind = true;
+                            u32 owned_refs[HirMatchArm::kMaxScopedBinds +
+                                           HirMatchArm::kMaxPreludeGuards + 1]{};
+                            u32 owned_ref_count = 1;
+                            owned_refs[0] = node.subject_ref_index;
                             if (child.race_wait_index != owner_wait ||
                                 child.race_logical_arm != owner_arm ||
                                 child.guards.len > HirMatchArm::kMaxPreludeGuards ||
                                 child.scoped_binds.len > HirMatchArm::kMaxScopedBinds ||
                                 child.effect_expr_indices.len > HirMatchArm::kMaxEffects)
                                 return false;
+                            u32 read_visits = 0;
+                            const auto read_is_dominated = [&](const HirExpr& root,
+                                                               u32 phase,
+                                                               u32 bind_limit,
+                                                               auto&& walk,
+                                                               u32 depth = 0u) -> bool {
+                                if (++read_visits > 4096 || depth > 64) return false;
+                                if (root.kind == HirExprKind::LocalRef) {
+                                    for (u32 li = 0; li < source_route.locals.len; ++li)
+                                        if (source_route.locals[li].ref_index == root.local_index)
+                                            return true;
+                                    if (root.local_index == node.subject_ref_index) return true;
+                                    for (u32 prior = 0; prior < bind_limit; ++prior)
+                                        if (child.scoped_binds[prior].ref_index ==
+                                                root.local_index &&
+                                            child.scoped_binds[prior].phase <= phase)
+                                            return true;
+                                    for (u32 prior = 0; prior < phase && prior < child.guards.len;
+                                         ++prior)
+                                        if (child.guards[prior].success_bind_ref_index ==
+                                            root.local_index)
+                                            return true;
+                                    return false;
+                                }
+                                if (root.lhs != nullptr &&
+                                    !walk(*root.lhs, phase, bind_limit, walk, depth + 1))
+                                    return false;
+                                if (root.rhs != nullptr &&
+                                    !walk(*root.rhs, phase, bind_limit, walk, depth + 1))
+                                    return false;
+                                for (u32 arg = 0; arg < root.args.len; ++arg)
+                                    if (root.args[arg] != nullptr &&
+                                        !walk(*root.args[arg], phase, bind_limit, walk, depth + 1))
+                                        return false;
+                                for (u32 field = 0; field < root.field_inits.len; ++field)
+                                    if (root.field_inits[field].value != nullptr &&
+                                        !walk(*root.field_inits[field].value,
+                                              phase,
+                                              bind_limit,
+                                              walk,
+                                              depth + 1))
+                                        return false;
+                                return true;
+                            };
                             for (u32 bi = 0; bi < child.scoped_binds.len; ++bi) {
                                 const auto& bind = child.scoped_binds[bi];
                                 if (bind.expr_index >= source_route.exprs.len ||
@@ -3163,6 +3208,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 for (u32 ri = 0; ri < owned_ref_count; ++ri)
                                     if (owned_refs[ri] == bind.ref_index) return false;
                                 owned_refs[owned_ref_count++] = bind.ref_index;
+                                if (!read_is_dominated(source_route.exprs[bind.expr_index],
+                                                       bind.phase,
+                                                       bi,
+                                                       read_is_dominated))
+                                    return false;
                             }
                             for (u32 gi = 0; gi < child.guards.len; ++gi) {
                                 const auto& guard = child.guards[gi];
@@ -3175,6 +3225,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                      (guard.success_bind_expr_index >= source_route.exprs.len ||
                                       guard.success_bind_ref_index >= HirRoute::kMaxLocals)))
                                     return false;
+                                if (!read_is_dominated(
+                                        guard.cond, gi, child.scoped_binds.len, read_is_dominated))
+                                    return false;
                                 if (!expr_empty) {
                                     for (u32 ri = 0; ri < owned_ref_count; ++ri)
                                         if (owned_refs[ri] == guard.success_bind_ref_index)
@@ -3183,8 +3236,19 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 }
                             }
                             for (u32 ei = 0; ei < child.effect_expr_indices.len; ++ei)
-                                if (child.effect_expr_indices[ei] >= source_route.exprs.len)
+                                if (child.effect_expr_indices[ei] >= source_route.exprs.len ||
+                                    !read_is_dominated(
+                                        source_route.exprs[child.effect_expr_indices[ei]],
+                                        child.guards.len,
+                                        child.scoped_binds.len,
+                                        read_is_dominated))
                                     return false;
+                            if (child.body_kind == HirMatchArm::BodyKind::If &&
+                                !read_is_dominated(child.cond,
+                                                   child.guards.len,
+                                                   child.scoped_binds.len,
+                                                   read_is_dominated))
+                                return false;
                             if (child.body_kind == HirMatchArm::BodyKind::Decision) {
                                 if (child.decision_index == kSentinel ||
                                     child.decision_index >= HirRoute::kMaxTerminalDecisions ||
