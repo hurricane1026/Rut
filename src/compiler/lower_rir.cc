@@ -4299,6 +4299,7 @@ static FrontendResult<rir::ValueId> materialize_local_init(
 
 [[nodiscard]]
 static FrontendResult<void> emit_term(const MirTerminator& term,
+                                      const MirFunction& function,
                                       const MirModule& mir,
                                       const VariantLoweringInfo* variant_infos,
                                       TupleLoweringInfo* tuple_infos,
@@ -4844,6 +4845,71 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                 term.yield_ms,
                                 term.yield_next_state,
                                 {term.span.line, term.span.col}))
+            return frontend_error(FrontendError::OutOfMemory, term.span);
+        return {};
+    }
+    if (term.kind == MirTerminatorKind::YieldHttpRace) {
+        if (term.yield_wait_index >= function.waits.len)
+            return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+        const auto& wait = function.waits[term.yield_wait_index];
+        if (wait.kind != WaitKind::HttpRace || wait.arm_count != 2)
+            return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+        auto outcome_type = b.make_type(rir::TypeKind::I32);
+        auto str_type = b.make_type(rir::TypeKind::Str);
+        if (!outcome_type || !str_type)
+            return frontend_error(FrontendError::OutOfMemory, term.span);
+        auto reply_type = b.make_type(rir::TypeKind::Optional, str_type.value());
+        if (!reply_type) return frontend_error(FrontendError::OutOfMemory, term.span);
+        const rir::FieldDef fields[3] = {{lit_str("outcome"), outcome_type.value()},
+                                         {lit_str("winner"), outcome_type.value()},
+                                         {lit_str("reply"), reply_type.value()}};
+        auto result_def = b.create_struct(lit_str("HttpRaceResult"), fields, 3);
+        if (!result_def) return frontend_error(FrontendError::OutOfMemory, term.span);
+        auto result_type = b.make_type(rir::TypeKind::Struct, nullptr, result_def.value());
+        if (!result_type) return frontend_error(FrontendError::OutOfMemory, term.span);
+        rir::ValueId operands[6]{};
+        u32 operand_count = 0;
+        for (u32 arm = 0; arm < 2; arm++) {
+            if (wait.arms[arm].kind == WaitArmKind::Timer) continue;
+            const u32 ids[3] = {wait.arms[arm].policy_value_index,
+                                wait.arms[arm].request_value_index,
+                                wait.arms[arm].timeout_value_index};
+            for (u32 value = 0; value < 3; value++) {
+                if (ids[value] >= function.values.len)
+                    return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+                auto materialized = materialize_value(function.values[ids[value]],
+                                                      mir,
+                                                      variant_infos,
+                                                      tuple_infos,
+                                                      tuple_info_count,
+                                                      error_scalar_infos,
+                                                      error_variant_infos,
+                                                      error_struct_infos,
+                                                      user_struct_defs,
+                                                      b,
+                                                      locals,
+                                                      local_count,
+                                                      term.span);
+                if (!materialized) return core::make_unexpected(materialized.error());
+                operands[operand_count++] = materialized.value();
+            }
+        }
+        if (operand_count != 6 && operand_count != 3)
+            return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+        u8 timer_arm = 0xff;
+        u32 timer_ms = 0;
+        for (u32 arm = 0; arm < 2; arm++)
+            if (wait.arms[arm].kind == WaitArmKind::Timer) {
+                timer_arm = static_cast<u8>(arm);
+                timer_ms = wait.arms[arm].payload;
+            }
+        if (!b.emit_yield_http_race(result_type.value(),
+                                    operands,
+                                    operand_count,
+                                    timer_arm,
+                                    timer_ms,
+                                    term.yield_next_state,
+                                    {term.span.line, term.span.col}))
             return frontend_error(FrontendError::OutOfMemory, term.span);
         return {};
     }
@@ -7910,6 +7976,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 }
             }
             auto emitted = emit_term(mir.functions[i].blocks[bi].term,
+                                     mir.functions[i],
                                      mir,
                                      variant_infos,
                                      tuple_infos,

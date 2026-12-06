@@ -23289,6 +23289,10 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     CHECK_EQ(
         mir->functions[0].values[mir->functions[0].waits[0].arms[0].timeout_value_index].int_value,
         100);
+    FrontendRirModule rir;
+    auto lowered = lower_to_rir(mir.value(), rir);
+    CHECK(lowered);
+    rir.destroy();
 
     auto expect_bad = [&](auto mutate) {
         auto bad = std::make_unique<HirModule>(*hir);
