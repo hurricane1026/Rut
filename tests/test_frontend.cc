@@ -51611,6 +51611,10 @@ TEST(frontend, analyze_rejects_invalid_loop_tuple_destructuring) {
          "tuple destructuring requires a tuple value"},
         // `nil` has no tuple type to destructure.
         {"route GET \"/x\" { for n in [1] { let (a, b) = nil } return 200 }\n", nullptr},
+        {"route GET \"/x\" { let n: i8 = 127 for item in [i8(1)] { "
+         "let (value, overflow) = n + item guard value == i8(-128) else { return 400 } } "
+         "return 204 }\n",
+         "checked arithmetic requires .value or .overflow before tuple destructuring"},
     };
     for (const auto& item : cases) {
         auto lexed = lex(lit(item.src));

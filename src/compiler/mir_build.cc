@@ -503,6 +503,11 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     v.shape_index = expr.shape_index;
     v.may_nil = expr.may_nil;
     v.may_error = expr.may_error;
+    v.checked_arithmetic = expr.checked_arithmetic;
+    v.wrapping_arithmetic = expr.wrapping_arithmetic;
+    v.checked_arithmetic_safe = expr.checked_arithmetic_safe;
+    v.checked_arithmetic_folded = expr.checked_arithmetic_folded;
+    v.checked_arithmetic_proven_safe = expr.checked_arithmetic_proven_safe;
     if (expr.kind == HirExprKind::CollectBytes || expr.kind == HirExprKind::CollectedCount ||
         expr.kind == HirExprKind::CollectedGet) {
         if (!expr.lhs) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -698,11 +703,6 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     if (expr.kind == HirExprKind::Tuple) {
         v.kind = MirValueKind::Tuple;
         v.type = MirTypeKind::Tuple;
-        v.checked_arithmetic = expr.checked_arithmetic;
-        v.wrapping_arithmetic = expr.wrapping_arithmetic;
-        v.checked_arithmetic_safe = expr.checked_arithmetic_safe;
-        v.checked_arithmetic_folded = expr.checked_arithmetic_folded;
-        v.checked_arithmetic_proven_safe = expr.checked_arithmetic_proven_safe;
         v.int_value = expr.int_value;
         v.tuple_len = expr.tuple_len;
         for (u32 i = 0; i < expr.tuple_len; i++) {

@@ -37917,6 +37917,105 @@ TEST(helpers, request_header_at_and_query_count_at_borrow_and_bounds_check) {
     CHECK_EQ(has, 0);
 }
 
+TEST(jit, checked_fallback_and_operand_order_preserve_runtime_status) {
+    const auto src = R"rut(
+func calc(_ n: i32) -> i32 {
+    let r = 10 / n
+    guard !r.overflow else { respond 422 }
+    r.value
+}
+func deny(_ n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+route GET "/all" {
+    let x = any(all(nil, calc(0)), i32(7))
+    return 204
+}
+route GET "/deny-first" {
+    let n = 2147483648
+    let x = deny(0) + i32(n)
+    return 204
+}
+route GET "/cast-first" {
+    let n = 2147483648
+    let x = i32(n) + deny(0)
+    return 204
+}
+route GET "/chain" {
+    let n = parseInt(req.header("X-N").or("7")).or(7)
+    guard n >= -128 && n <= 127 else { return 400 }
+    let r = i8(n) + 1
+    let alias = r
+    let s = alias - 1
+    guard !s.overflow else { return 422 }
+    if s.value == i8(7) { return 204 } else { return 409 }
+}
+route GET "/loop" {
+    let n = parseInt(req.header("X-N").or("7")).or(7)
+    guard n >= -128 && n <= 127 else { return 400 }
+    let base = i8(n)
+    for item in [i8(1)] {
+        let result = base + item
+        guard !result.overflow else { return 422 }
+        guard result.value == i8(8) else { return 409 }
+    }
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    struct Case {
+        i64 route;
+        const char* request;
+        u64 request_len;
+        u16 status;
+    };
+    static constexpr const char kAll[] = "GET /all HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kDenyFirst[] = "GET /deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kCastFirst[] = "GET /cast-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kChainSafe[] =
+        "GET /chain HTTP/1.1\r\nHost: local\r\nX-N: 7\r\n\r\n";
+    static constexpr const char kChainOverflow[] =
+        "GET /chain HTTP/1.1\r\nHost: local\r\nX-N: 127\r\n\r\n";
+    static constexpr const char kLoopSafe[] = "GET /loop HTTP/1.1\r\nHost: local\r\nX-N: 7\r\n\r\n";
+    static constexpr const char kLoopOverflow[] =
+        "GET /loop HTTP/1.1\r\nHost: local\r\nX-N: 127\r\n\r\n";
+    const Case cases[] = {{0, kAll, sizeof(kAll) - 1, 422},
+                          {1, kDenyFirst, sizeof(kDenyFirst) - 1, 403},
+                          {2, kCastFirst, sizeof(kCastFirst) - 1, 500},
+                          {3, kChainSafe, sizeof(kChainSafe) - 1, 204},
+                          {3, kChainOverflow, sizeof(kChainOverflow) - 1, 422},
+                          {4, kLoopSafe, sizeof(kLoopSafe) - 1, 204},
+                          {4, kLoopOverflow, sizeof(kLoopOverflow) - 1, 422}};
+    for (const auto& test : cases) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));
+        REQUIRE(handler);
+        const auto result = HandlerResult::unpack(handler(nullptr,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(test.request),
+                                                          test.request_len,
+                                                          nullptr));
+        CHECK_EQ(result.status_code, test.status);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
     static constexpr const char* kSource = R"(
         route GET "/check" {

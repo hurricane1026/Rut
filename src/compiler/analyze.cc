@@ -4572,6 +4572,53 @@ static void install_arithmetic_facts(
     }
 }
 
+// Lifted response guards must run before later operands are evaluated.
+[[nodiscard]] static FrontendResult<HirExpr> embed_operand_guards(
+    HirExpr value, HirRoute& route, const HirModule& mod, i64 guard_begin, i64 guard_end) {
+    for (i64 gi = guard_end; gi > guard_begin; --gi) {
+        const HirGuard& guard = route.guards[gi - 1];
+        if (guard.fail_kind != HirGuard::FailKind::Term)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  guard.span,
+                                  lit_str("operand guard has unsupported response term"));
+        HirExpr ordered = value;
+        if (!route.exprs.push(guard.cond) || !route.exprs.push(value))
+            return frontend_error(FrontendError::OutOfMemory, value.span);
+        ordered.kind = HirExprKind::RespondGuardThen;
+        ordered.span = guard.span;
+        ordered.lhs = &route.exprs[route.exprs.len - 2];
+        ordered.rhs = &route.exprs[route.exprs.len - 1];
+        ordered.args.len = 0;
+        ordered.field_inits.len = 0;
+        range_int<100, 600> status_code;
+        if (!status_code.try_set(guard.fail_term.status_code))
+            return frontend_error(FrontendError::InvalidStatusCode, guard.span);
+        ordered.respond_status_code = status_code.to<i16>();
+        ordered.respond_response_body = guard.fail_term.response_body;
+        ordered.respond_response_headers = nullptr;
+        ordered.respond_response_header_count = 0;
+        if (guard.fail_term.response_headers.len != 0) {
+            HirGeneratedNames** owner = g_analyze_owned_buffers != nullptr
+                                            ? g_analyze_owned_buffers
+                                            : &const_cast<HirModule&>(mod).generated_names;
+            auto ensured = ensure_generated_names(owner);
+            if (!ensured) return core::make_unexpected(ensured.error());
+            HirGeneratedNames* names = ensured.value();
+            auto* headers = names->arena.alloc_array<HirExpr::RespondHeader>(
+                guard.fail_term.response_headers.len);
+            if (headers == nullptr) return frontend_error(FrontendError::OutOfMemory, guard.span);
+            for (i64 hi = 0; hi < guard.fail_term.response_headers.len; ++hi) {
+                const auto& hdr = guard.fail_term.response_headers[hi];
+                headers[hi] = {hdr.key, hdr.value};
+            }
+            ordered.respond_response_headers = headers;
+            ordered.respond_response_header_count = guard.fail_term.response_headers.len;
+        }
+        value = ordered;
+    }
+    return value;
+}
+
 static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                                                   HirRoute* route,
                                                   const HirModule& mod,
@@ -4601,10 +4648,13 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         default:
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     }
+    const i64 guard_begin = route->guards.len;
     auto lhs = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
     if (!lhs) return core::make_unexpected(lhs.error());
+    const i64 lhs_guard_end = route->guards.len;
     auto rhs = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
     if (!rhs) return core::make_unexpected(rhs.error());
+    const i64 rhs_guard_end = route->guards.len;
     if (expr.kind == AstExprKind::Add && lhs->type == HirTypeKind::Str &&
         rhs->type == HirTypeKind::Str && !lhs->may_nil && !lhs->may_error && !rhs->may_nil &&
         !rhs->may_error) {
@@ -4668,6 +4718,15 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                               lit_str("wrapping arithmetic requires an explicit checked value"));
     if (wrapping && (arith_kind == HirExprKind::Div || arith_kind == HirExprKind::Mod))
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+    if (rhs_guard_end != guard_begin) {
+        auto left = embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
+        if (!left) return core::make_unexpected(left.error());
+        auto right = embed_operand_guards(rhs.value(), *route, mod, lhs_guard_end, rhs_guard_end);
+        if (!right) return core::make_unexpected(right.error());
+        lhs.value() = left.value();
+        rhs.value() = right.value();
+        while (route->guards.len > guard_begin) route->guards.len--;
+    }
     if (wrapping && lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
         const __int128 result =
             fold_wrapping_arith(arith_kind, lhs_type, integer_value(*lhs), integer_value(*rhs));
@@ -15784,52 +15843,6 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         out.lhs = source;
         return out;
     };
-    auto wrap_fallback_guards =
-        [&](HirExpr value, i64 guard_begin, i64 guard_end) -> FrontendResult<HirExpr> {
-        for (i64 gi = guard_end; gi > guard_begin; --gi) {
-            const HirGuard& guard = route->guards[gi - 1];
-            if (guard.fail_kind != HirGuard::FailKind::Term)
-                return frontend_error(FrontendError::UnsupportedSyntax,
-                                      guard.span,
-                                      lit_str("fallback guard has unsupported response term"));
-            HirExpr ordered = value;
-            if (!route->exprs.push(guard.cond) || !route->exprs.push(value))
-                return frontend_error(FrontendError::OutOfMemory, value.span);
-            ordered.kind = HirExprKind::RespondGuardThen;
-            ordered.span = guard.span;
-            ordered.lhs = &route->exprs[route->exprs.len - 2];
-            ordered.rhs = &route->exprs[route->exprs.len - 1];
-            ordered.args.len = 0;
-            ordered.field_inits.len = 0;
-            range_int<100, 600> status_code;
-            if (!status_code.try_set(guard.fail_term.status_code))
-                return frontend_error(FrontendError::InvalidStatusCode, guard.span);
-            ordered.respond_status_code = status_code.to<i16>();
-            ordered.respond_response_body = guard.fail_term.response_body;
-            ordered.respond_response_headers = nullptr;
-            ordered.respond_response_header_count = 0;
-            if (guard.fail_term.response_headers.len != 0) {
-                HirGeneratedNames** owner = g_analyze_owned_buffers != nullptr
-                                                ? g_analyze_owned_buffers
-                                                : &const_cast<HirModule&>(mod).generated_names;
-                auto ensured = ensure_generated_names(owner);
-                if (!ensured) return core::make_unexpected(ensured.error());
-                HirGeneratedNames* names = ensured.value();
-                auto* headers = names->arena.alloc_array<HirExpr::RespondHeader>(
-                    guard.fail_term.response_headers.len);
-                if (headers == nullptr)
-                    return frontend_error(FrontendError::OutOfMemory, guard.span);
-                for (i64 hi = 0; hi < guard.fail_term.response_headers.len; ++hi) {
-                    const auto& hdr = guard.fail_term.response_headers[hi];
-                    headers[hi] = {hdr.key, hdr.value};
-                }
-                ordered.respond_response_headers = headers;
-                ordered.respond_response_header_count = guard.fail_term.response_headers.len;
-            }
-            value = ordered;
-        }
-        return value;
-    };
     auto analyze_fallback_builtin_args = [&](HirExpr* out_lhs,
                                              HirExpr* out_rhs) -> FrontendResult<void> {
         const i64 guard_base = route->guards.len;
@@ -15866,10 +15879,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         auto rhs = analyze_builtin_arg(*expr.args[1]);
         if (!rhs) return core::make_unexpected(rhs.error());
         const i64 rhs_guard_end = route->guards.len;
-        if (hir_has_checked_arithmetic(lhs.value()) || hir_has_checked_arithmetic(rhs.value())) {
-            auto lhs_wrapped = wrap_fallback_guards(lhs.value(), guard_base, lhs_guard_end);
+        if (hir_has_checked_arithmetic(lhs.value()) || hir_has_checked_arithmetic(rhs.value()) ||
+            hir_contains_respond_guard_then(lhs.value()) ||
+            hir_contains_respond_guard_then(rhs.value())) {
+            auto lhs_wrapped =
+                embed_operand_guards(lhs.value(), *route, mod, guard_base, lhs_guard_end);
             if (!lhs_wrapped) return core::make_unexpected(lhs_wrapped.error());
-            auto rhs_wrapped = wrap_fallback_guards(rhs.value(), lhs_guard_end, rhs_guard_end);
+            auto rhs_wrapped =
+                embed_operand_guards(rhs.value(), *route, mod, lhs_guard_end, rhs_guard_end);
             if (!rhs_wrapped) return core::make_unexpected(rhs_wrapped.error());
             *out_lhs = lhs_wrapped.value();
             *out_rhs = rhs_wrapped.value();
@@ -16074,18 +16091,14 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         }
 
         const auto lhs_state = known_value_state(*lhs, locals, local_count, 0);
+        const bool lhs_requires_evaluation = hir_requires_ordered_evaluation(*lhs) ||
+                                             hir_has_checked_arithmetic(*lhs) ||
+                                             hir_contains_respond_guard_then(*lhs);
+        const bool rhs_requires_evaluation = hir_requires_ordered_evaluation(*rhs) ||
+                                             hir_has_checked_arithmetic(*rhs) ||
+                                             hir_contains_respond_guard_then(*rhs);
         if ((lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) &&
-            !hir_requires_ordered_evaluation(*lhs) && !hir_requires_ordered_evaluation(*rhs)) {
-            HirExpr folded = *lhs;
-            if (lhs_state == KnownValueState::Error) {
-                if (const HirExpr* err = known_error_expr(*lhs, locals, local_count, 0))
-                    folded = *err;
-            }
-            folded.span = expr.span;
-            return folded;
-        }
-        if ((lhs_state == KnownValueState::Nil || lhs_state == KnownValueState::Error) &&
-            !hir_requires_ordered_evaluation(*lhs) && hir_requires_ordered_evaluation(*rhs)) {
+            !lhs_requires_evaluation) {
             // `all` still returns the known missing/error lhs, but both
             // operands are eager. Preserve the rhs as a lexical initializer
             // before yielding the known result.
@@ -16093,7 +16106,12 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             if (lhs_state == KnownValueState::Error) {
                 if (const HirExpr* err = known_error_expr(*lhs, locals, local_count, 0))
                     folded = *err;
-            } else {
+            }
+            if (!rhs_requires_evaluation) {
+                folded.span = expr.span;
+                return folded;
+            }
+            if (lhs_state == KnownValueState::Nil) {
                 copy_hir_shape(&folded, *rhs);
                 folded.may_nil = true;
                 folded.may_error = false;
@@ -23019,6 +23037,11 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
                     }
                 }
+                if (init->checked_arithmetic)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          bstmt.span,
+                                          lit_str("checked arithmetic requires .value or .overflow "
+                                                  "before tuple destructuring"));
                 HirLocal carrier{};
                 carrier.span = bstmt.span;
                 carrier.ref_index =
@@ -23365,6 +23388,12 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                                          route->locals.len,
                                                          nullptr);
                 if (!fail_body) return core::make_unexpected(fail_body.error());
+            }
+            // The success edge only narrows bindings scoped to this iteration.
+            if (!bstmt.bind_value && route->locals.len > locals_saved) {
+                const i64 scoped_count = route->locals.len - locals_saved;
+                install_arithmetic_facts(
+                    bound.value(), true, &route->locals[locals_saved], scoped_count);
             }
             const u32 guard_index = loop.body.guards.len;
             if (!loop.body.guards.push(guard))
