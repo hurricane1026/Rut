@@ -14149,11 +14149,20 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.type = HirTypeKind::Tuple;
         out.tuple_len = expr.args.len;
         for (u32 i = 0; i < expr.args.len; i++) {
+            const i64 guard_begin = route->guards.len;
             auto elem = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!elem) return core::make_unexpected(elem.error());
+            const i64 guard_end = route->guards.len;
             if (elem->may_nil || elem->may_error || elem->type == HirTypeKind::Unknown ||
                 elem->type == HirTypeKind::Tuple)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
+            if (guard_end != guard_begin) {
+                auto wrapped =
+                    embed_operand_guards(elem.value(), *route, mod, guard_begin, guard_end);
+                if (!wrapped) return core::make_unexpected(wrapped.error());
+                elem.value() = wrapped.value();
+                while (route->guards.len > guard_begin) route->guards.len--;
+            }
             out.tuple_types[i] = elem->type;
             out.tuple_variant_indices[i] =
                 elem->type == HirTypeKind::Variant ? elem->variant_index : 0xffffffffu;

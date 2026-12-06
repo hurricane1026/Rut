@@ -38044,6 +38044,20 @@ route GET "/tuple-responder" {
     let pair = (deny(0), 1)
     return 204
 }
+route GET "/tuple-deny-first" {
+    let n = 2147483648
+    let pair = (deny(0), i32(n))
+    return 204
+}
+route GET "/tuple-cast-first" {
+    let n = 2147483648
+    let pair = (i32(n), deny(0))
+    return 204
+}
+route GET "/tuple-safe" {
+    let pair = (deny(7), i32(7))
+    if pair.0 == 7 { return 204 } else { return 409 }
+}
 )rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -38115,6 +38129,11 @@ route GET "/tuple-responder" {
         "GET /tuple-read-twice HTTP/1.1\r\nHost: local\r\nX-N: 7\r\n\r\n";
     static constexpr const char kTupleResponder[] =
         "GET /tuple-responder HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kTupleDenyFirst[] =
+        "GET /tuple-deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kTupleCastFirst[] =
+        "GET /tuple-cast-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kTupleSafe[] = "GET /tuple-safe HTTP/1.1\r\nHost: local\r\n\r\n";
     const Case cases[] = {{0, kAll, sizeof(kAll) - 1, 422},
                           {1, kDenyFirst, sizeof(kDenyFirst) - 1, 403},
                           {2, kCastFirst, sizeof(kCastFirst) - 1, 500},
@@ -38137,7 +38156,10 @@ route GET "/tuple-responder" {
                           {17, kTupleUnused, sizeof(kTupleUnused) - 1, 500},
                           {18, kTupleRead, sizeof(kTupleRead) - 1, 500},
                           {kRepeatedTupleRoute, kTupleReadTwice, sizeof(kTupleReadTwice) - 1, 204},
-                          {20, kTupleResponder, sizeof(kTupleResponder) - 1, 403}};
+                          {20, kTupleResponder, sizeof(kTupleResponder) - 1, 403},
+                          {21, kTupleDenyFirst, sizeof(kTupleDenyFirst) - 1, 403},
+                          {22, kTupleCastFirst, sizeof(kTupleCastFirst) - 1, 500},
+                          {23, kTupleSafe, sizeof(kTupleSafe) - 1, 204}};
     for (const auto& test : cases) {
         auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));
