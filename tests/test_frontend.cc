@@ -53646,7 +53646,7 @@ TEST(frontend, response_guard_order_is_preserved_in_calls_string_concat_and_json
         REQUIRE(fn.block_count >= 3u);
         const auto* entry_term = fn.blocks[0].terminator();
         REQUIRE(entry_term != nullptr);
-        CHECK_EQ(static_cast<u8>(entry_term->op), static_cast<u8>(rir::Opcode::Br));
+        CHECK(entry_term->op == rir::Opcode::Br);
         bool entry_has_cast = false;
         for (i64 ii = 0; ii < fn.blocks[0].inst_count; ++ii)
             if (fn.blocks[0].insts[ii].op == rir::Opcode::IntegerCast) entry_has_cast = true;
@@ -53887,7 +53887,7 @@ route GET "/wrapped-helper" {
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
         REQUIRE_EQ(hir.value().routes.len, 1u);
-        for (i64 li = 0; li < static_cast<i64>(hir.value().routes[0].locals.len); ++li) {
+        for (i64 li = 0; li < hir.value().routes[0].locals.len; ++li) {
             const auto& local = hir.value().routes[0].locals[li];
             CHECK_FALSE(local.is_runtime_synthetic && local.type == HirTypeKind::Struct);
         }

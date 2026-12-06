@@ -3872,16 +3872,17 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
                                                               bool is_match_guard,
                                                               Str bool_detail);
 static bool is_standard_error_field(Str field_name);
-static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
-                                                 HirRoute* route,
-                                                 const HirModule& mod,
-                                                 const HirLocal* locals,
-                                                 u32 local_count,
-                                                 const MatchPayloadBinding* binding,
-                                                 const HirExpr* pipe_lhs,
-                                                 const HirExpr* first_arg_override = nullptr,
-                                                 i64 first_arg_guard_begin = -1,
-                                                 i64 first_arg_guard_end = -1);
+[[nodiscard]] static FrontendResult<HirExpr> analyze_call_expr(
+    const AstExpr& expr,
+    HirRoute* route,
+    const HirModule& mod,
+    const HirLocal* locals,
+    i64 local_count,
+    const MatchPayloadBinding* binding,
+    const HirExpr* pipe_lhs,
+    const HirExpr* first_arg_override = nullptr,
+    i64 first_arg_guard_begin = -1,
+    i64 first_arg_guard_end = -1);
 static bool user_bound_req_name(const HirModule& mod,
                                 const HirLocal* locals,
                                 u32 local_count,
@@ -3944,7 +3945,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 [[nodiscard]] static FrontendResult<HirExpr> embed_operand_guards(
     HirExpr value, HirRoute& route, const HirModule& mod, i64 guard_begin, i64 guard_end);
 [[nodiscard]] static bool hir_needs_guard_ordering(const HirExpr& expr);
-static bool uses_lexical_values(const HirRoute* route);
+[[nodiscard]] static bool uses_lexical_values(const HirRoute* route);
 
 // Builtin `bitwise` namespace (DESIGN.md §3.2.1): the only bit-operation
 // surface — the symbol forms (& | ^ ~ << >>) are lexer fix-its. All ops are
@@ -5133,12 +5134,12 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
 // Convert an already analyzed value to JSON. Keeping the analyzed HIR value
 // here is significant for struct producers: rebuilding an AST field expression
 // would analyze (and therefore execute) the producer once per field.
-static FrontendResult<HirExpr> analyze_json_hir_value(const HirExpr& value,
-                                                      HirRoute* route,
-                                                      const HirModule& mod,
-                                                      i64 depth,
-                                                      bool keep_lexical = false) {
-    if (depth < 0 || depth > static_cast<i64>(json::kMaxDepth))
+[[nodiscard]] static FrontendResult<HirExpr> analyze_json_hir_value(const HirExpr& value,
+                                                                    HirRoute* route,
+                                                                    const HirModule& mod,
+                                                                    i64 depth,
+                                                                    bool keep_lexical = false) {
+    if (depth < 0 || depth > json::kMaxDepth)
         return frontend_error(FrontendError::TooManyItems, value.span);
     if (value.type == HirTypeKind::Json) return value;
     if (value.type == HirTypeKind::Struct) {
@@ -7179,16 +7180,16 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
 }
 
-static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
-                                                 HirRoute* route,
-                                                 const HirModule& mod,
-                                                 const HirLocal* locals,
-                                                 u32 local_count,
-                                                 const MatchPayloadBinding* binding,
-                                                 const HirExpr* pipe_lhs,
-                                                 const HirExpr* first_arg_override,
-                                                 i64 first_arg_guard_begin,
-                                                 i64 first_arg_guard_end);
+[[nodiscard]] static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
+                                                               HirRoute* route,
+                                                               const HirModule& mod,
+                                                               const HirLocal* locals,
+                                                               i64 local_count,
+                                                               const MatchPayloadBinding* binding,
+                                                               const HirExpr* pipe_lhs,
+                                                               const HirExpr* first_arg_override,
+                                                               i64 first_arg_guard_begin,
+                                                               i64 first_arg_guard_end);
 
 static FrontendResult<HirExpr> make_guard_bound_init(HirRoute* route,
                                                      const HirExpr& bound,
@@ -7613,7 +7614,7 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     return sequence;
 }
 
-static bool uses_lexical_values(const HirRoute* route) {
+[[nodiscard]] static bool uses_lexical_values(const HirRoute* route) {
     return route != nullptr && (route->is_ws_callback || route->is_lexical_helper);
 }
 
@@ -15635,16 +15636,16 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     return analyze_expr_impl(expr, route, mod, locals, local_count, nullptr, true);
 }
 
-static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
-                                                 HirRoute* route,
-                                                 const HirModule& mod,
-                                                 const HirLocal* locals,
-                                                 u32 local_count,
-                                                 const MatchPayloadBinding* binding,
-                                                 const HirExpr* pipe_lhs,
-                                                 const HirExpr* first_arg_override,
-                                                 i64 first_arg_guard_begin,
-                                                 i64 first_arg_guard_end) {
+[[nodiscard]] static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
+                                                               HirRoute* route,
+                                                               const HirModule& mod,
+                                                               const HirLocal* locals,
+                                                               i64 local_count,
+                                                               const MatchPayloadBinding* binding,
+                                                               const HirExpr* pipe_lhs,
+                                                               const HirExpr* first_arg_override,
+                                                               i64 first_arg_guard_begin,
+                                                               i64 first_arg_guard_end) {
     if (expr.name.eq(lit_str("regexCapture")) &&
         !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
         constexpr auto detail = lit_str(
@@ -17342,7 +17343,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         auto initial = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
         if (!initial) return core::make_unexpected(initial.error());
         const i64 initial_guard_end = route->guards.len;
-        for (u32 i = 0; i < local_count; ++i)
+        for (i64 i = 0; i < local_count; ++i)
             if (locals[i].name.eq(expr.args[3]->name))
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         const u32 function_index = find_function_index(mod, expr.args[3]->name);
@@ -17378,25 +17379,25 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             step.body.tuple_types[2] != HirTypeKind::Bool)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         const auto kPlain =
-            [&](auto&& self, HirTypeKind type, u32 struct_index, u32 depth) -> bool {
-            if (depth > 8) return false;
+            [&](auto&& self, HirTypeKind type, i64 struct_index, i64 depth) -> bool {
+            if (depth < 0 || depth > 8) return false;
             if (type == HirTypeKind::Bool || type == HirTypeKind::I32 || type == HirTypeKind::I64 ||
                 type == HirTypeKind::Int || type == HirTypeKind::Bytes || type == HirTypeKind::Str)
                 return true;
-            if (type != HirTypeKind::Struct || struct_index >= mod.structs.len ||
-                mod.structs[struct_index].conforms_error ||
+            if (type != HirTypeKind::Struct || struct_index < 0 ||
+                struct_index >= mod.structs.len || mod.structs[struct_index].conforms_error ||
                 mod.structs[struct_index].fields.len == 0)
                 return false;
             const auto& fields = mod.structs[struct_index].fields;
-            for (u32 i = 0; i < fields.len; ++i)
+            for (i64 i = 0; i < fields.len; ++i)
                 if (!self(self, fields[i].type, fields[i].struct_index, depth + 1)) return false;
             return true;
         };
         if (!kPlain(kPlain, initial->type, initial->struct_index, 0) ||
             !kPlain(kPlain, step.body.tuple_types[1], step.body.tuple_struct_indices[1], 0))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-        const auto kPure = [&](auto&& self, const HirExpr& value, u32 depth) -> bool {
-            if (depth > 128) return false;
+        const auto kPure = [&](auto&& self, const HirExpr& value, i64 depth) -> bool {
+            if (depth < 0 || depth > 128) return false;
             // This is an allowlist: newly added contextual/effectful builtins
             // must not silently become legal inside a repeated parser step.
             switch (value.kind) {
