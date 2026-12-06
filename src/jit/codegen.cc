@@ -68,6 +68,7 @@ struct Ctx {
 
     // Per-function maps (sized to function's value_cap / block_cap).
     LLVMValueRef* value_map;
+    LLVMValueRef* arithmetic_error_map;
     u32 value_map_cap;
     LLVMBasicBlockRef* block_map;
     u32 block_map_cap;
@@ -959,6 +960,15 @@ struct Ctx {
             return LLVMBuildLoad2(builder, map_type(cur_fn->values[id.id].type), ptr, "call.value");
         }
         if (id.id < value_map_cap) return value_map[id.id];
+        return nullptr;
+    }
+
+    void set_arithmetic_error(rir::ValueId id, LLVMValueRef error) {
+        if (id.id < value_map_cap) arithmetic_error_map[id.id] = error;
+    }
+
+    LLVMValueRef get_arithmetic_error(rir::ValueId id) {
+        if (id.id < value_map_cap) return arithmetic_error_map[id.id];
         return nullptr;
     }
 
@@ -2769,14 +2779,17 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::Add:
         case rir::Opcode::Sub:
         case rir::Opcode::Mul: {
-            if (can_compute_i64(*c.cur_fn, inst)) {
+            if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
                 emit_proven_i64(c, inst);
                 break;
             }
             if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int &&
                 inst.op == rir::Opcode::Mul) {
                 auto checked = emit_wide_helper(c, inst);
-                c.fail_on_arithmetic_error(checked.failed);
+                if (inst.checked_arithmetic_result)
+                    c.set_arithmetic_error(inst.result, checked.failed);
+                else
+                    c.fail_on_arithmetic_error(checked.failed);
                 c.set_value(inst.result, checked.value);
                 break;
             }
@@ -2796,19 +2809,25 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             CheckedArithmeticResult result{
                 LLVMBuildExtractValue(c.builder, checked, 0, "arith.value"),
                 LLVMBuildExtractValue(c.builder, checked, 1, "arith.overflow")};
-            c.fail_on_arithmetic_error(result.failed);
+            if (inst.checked_arithmetic_result)
+                c.set_arithmetic_error(inst.result, result.failed);
+            else
+                c.fail_on_arithmetic_error(result.failed);
             c.set_value(inst.result, result.value);
             break;
         }
         case rir::Opcode::Div:
         case rir::Opcode::Mod: {
-            if (can_compute_i64(*c.cur_fn, inst)) {
+            if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
                 emit_proven_i64(c, inst);
                 break;
             }
             if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int) {
                 auto checked = emit_wide_helper(c, inst);
-                c.fail_on_arithmetic_error(checked.failed);
+                if (inst.checked_arithmetic_result)
+                    c.set_arithmetic_error(inst.result, checked.failed);
+                else
+                    c.fail_on_arithmetic_error(checked.failed);
                 c.set_value(inst.result, checked.value);
                 break;
             }
@@ -2826,7 +2845,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     inst.op == rir::Opcode::Div ? LLVMBuildUDiv(c.builder, a, safe_b, "arith.div")
                                                 : LLVMBuildURem(c.builder, a, safe_b, "arith.mod"),
                     is_zero};
-                c.fail_on_arithmetic_error(result.failed);
+                if (inst.checked_arithmetic_result)
+                    c.set_arithmetic_error(inst.result, result.failed);
+                else
+                    c.fail_on_arithmetic_error(result.failed);
                 c.set_value(inst.result, result.value);
                 break;
             }
@@ -2834,14 +2856,26 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto is_neg_one =
                 LLVMBuildICmp(c.builder, LLVMIntEQ, b, LLVMConstAllOnes(ty), "arith.neg.one");
             auto overflow = LLVMBuildAnd(c.builder, is_min, is_neg_one, "arith.overflow");
-            auto invalid = LLVMBuildOr(c.builder, is_zero, overflow, "arith.invalid");
+            auto invalid = inst.op == rir::Opcode::Div
+                               ? LLVMBuildOr(c.builder, is_zero, overflow, "arith.invalid")
+                               : is_zero;
             auto divisor = LLVMBuildSelect(c.builder, invalid, one, b, "arith.divisor");
             CheckedArithmeticResult result{inst.op == rir::Opcode::Div
                                                ? LLVMBuildSDiv(c.builder, a, divisor, "arith.div")
                                                : LLVMBuildSRem(c.builder, a, divisor, "arith.mod"),
                                            invalid};
-            c.fail_on_arithmetic_error(result.failed);
+            if (inst.checked_arithmetic_result)
+                c.set_arithmetic_error(inst.result, result.failed);
+            else
+                c.fail_on_arithmetic_error(result.failed);
             c.set_value(inst.result, result.value);
+            break;
+        }
+
+        case rir::Opcode::ArithmeticOverflow: {
+            auto error = c.get_arithmetic_error(inst.operands[0]);
+            if (!error) error = LLVMConstInt(c.i1_ty, 1, 0);
+            c.set_value(inst.result, error);
             break;
         }
 
@@ -4726,6 +4760,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     // Small functions use stack scratch space; larger RIR functions allocate
     // maps from the existing compiler arena instead of hitting a Phase 1 cap.
     LLVMValueRef small_values[512]{};
+    LLVMValueRef small_arithmetic_errors[512]{};
     LLVMBasicBlockRef small_blocks[64]{};
     // LLVM's opaque mutable block handles are required by LLVMAddIncoming.
     LLVMBasicBlockRef small_exits[64]{};  // NOLINT(misc-const-correctness)
@@ -4739,11 +4774,15 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         return false;
     c.value_map =
         fn.value_cap <= 512 ? small_values : maps.arena.alloc_array<LLVMValueRef>(fn.value_cap);
+    c.arithmetic_error_map = fn.value_cap <= 512
+                                 ? small_arithmetic_errors
+                                 : maps.arena.alloc_array<LLVMValueRef>(fn.value_cap);
     c.block_map =
         fn.block_cap <= 64 ? small_blocks : maps.arena.alloc_array<LLVMBasicBlockRef>(fn.block_cap);
     LLVMBasicBlockRef* exits =
         fn.block_cap <= 64 ? small_exits : maps.arena.alloc_array<LLVMBasicBlockRef>(fn.block_cap);
-    if (!c.value_map || !c.block_map || !exits) return false;
+    if (!c.value_map || !c.arithmetic_error_map || !c.block_map || !exits) return false;
+    memset(c.arithmetic_error_map, 0, sizeof(LLVMValueRef) * fn.value_cap);
 
     // Create all basic blocks upfront (forward references from Br/Jmp).
     for (u32 i = 0; i < fn.block_count; i++) {

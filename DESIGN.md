@@ -277,8 +277,7 @@ completed value against its destination before publication.
 Constant overflow and zero divisors produce diagnostics. A dynamic arithmetic
 failure returns HTTP 500 or closes the current message callback. Earlier effects
 stand. Division rounds toward zero. At each signed type's minimum, division by
-−1 fails and remainder by −1 also fails (the invalid operation never publishes a
-value). The same rules apply at both ends of
+−1 fails and remainder by −1 yields zero. The same rules apply at both ends of
 the signed 128-bit range. Expressions such as `(x + 1) - 1` check the inner
 addition even when the final value would fit.
 

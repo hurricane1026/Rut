@@ -400,6 +400,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::Mod:
             buf.put_cstr("arith.mod");
             break;
+        case Opcode::ArithmeticOverflow:
+            buf.put_cstr("arithmetic.overflow");
+            break;
         case Opcode::MaxInt:
             buf.put_cstr("arith.max");
             break;
@@ -1057,6 +1060,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[1]);
+            break;
+        case Opcode::ArithmeticOverflow:
+            buf.put(' ');
+            print_value_ref(buf, inst.operands[0]);
             break;
         case Opcode::StrRegexReplace:
         case Opcode::StrRegexCapture:

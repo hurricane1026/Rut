@@ -305,6 +305,7 @@ struct MirValue {
     u32 shape_index = 0xffffffffu;
     bool may_nil = false;
     bool may_error = false;
+    bool checked_arithmetic = false;
     bool bool_value = false;
     i64 int_value = 0;
     WideIntegerBits wide_value{};

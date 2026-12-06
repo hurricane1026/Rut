@@ -698,6 +698,8 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     if (expr.kind == HirExprKind::Tuple) {
         v.kind = MirValueKind::Tuple;
         v.type = MirTypeKind::Tuple;
+        v.checked_arithmetic = expr.checked_arithmetic;
+        v.int_value = expr.int_value;
         v.tuple_len = expr.tuple_len;
         for (u32 i = 0; i < expr.tuple_len; i++) {
             v.tuple_types[i] = mir_type_kind(expr.tuple_types[i]);

@@ -1776,7 +1776,52 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                        span);
         if (!tuple_info) return core::make_unexpected(tuple_info.error());
         rir::ValueId field_vals[kMaxMirTupleSlots]{};
+        if (value.checked_arithmetic) {
+            if (value.args.len != 2 || value.tuple_len != 2)
+                return frontend_error(FrontendError::UnsupportedSyntax, span);
+            auto lhs = materialize_value(*value.args[0],
+                                         mir,
+                                         variant_infos,
+                                         tuple_infos,
+                                         tuple_info_count,
+                                         error_scalar_infos,
+                                         error_variant_infos,
+                                         error_struct_infos,
+                                         user_struct_defs,
+                                         b,
+                                         locals,
+                                         local_count,
+                                         span);
+            if (!lhs) return core::make_unexpected(lhs.error());
+            auto rhs = materialize_value(*value.args[1],
+                                         mir,
+                                         variant_infos,
+                                         tuple_infos,
+                                         tuple_info_count,
+                                         error_scalar_infos,
+                                         error_variant_infos,
+                                         error_struct_infos,
+                                         user_struct_defs,
+                                         b,
+                                         locals,
+                                         local_count,
+                                         span);
+            if (!rhs) return core::make_unexpected(rhs.error());
+            const rir::Opcode op = value.int_value == 0   ? rir::Opcode::Add
+                                   : value.int_value == 1 ? rir::Opcode::Sub
+                                   : value.int_value == 2 ? rir::Opcode::Mul
+                                   : value.int_value == 3 ? rir::Opcode::Div
+                                                          : rir::Opcode::Mod;
+            auto arithmetic =
+                b.emit_arith(op, lhs.value(), rhs.value(), {span.line, span.col}, true);
+            if (!arithmetic) return frontend_error(FrontendError::OutOfMemory, span);
+            auto failed = b.emit_arithmetic_overflow(arithmetic.value(), {span.line, span.col});
+            if (!failed) return frontend_error(FrontendError::OutOfMemory, span);
+            field_vals[0] = arithmetic.value();
+            field_vals[1] = failed.value();
+        }
         for (u32 i = 0; i < value.args.len; i++) {
+            if (value.checked_arithmetic) break;
             auto elem = materialize_value(*value.args[i],
                                           mir,
                                           variant_infos,

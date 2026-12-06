@@ -162,6 +162,17 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
 }
 
 [[nodiscard]] inline bool valid_integer_operation(const Function& fn, const Instruction& inst) {
+    if (inst.op == Opcode::ArithmeticOverflow) {
+        if (inst.extra_operands || inst.operand_count != 1 || inst.result == kNoValue ||
+            inst.result.id >= fn.value_count || !fn.values)
+            return false;
+        const auto* result = fn.values[inst.result.id].type;
+        const auto operand = inst.operands[0];
+        if (operand == kNoValue || operand.id >= fn.value_count) return false;
+        const auto* input = fn.values[operand.id].type;
+        return result && result->kind == TypeKind::Bool && !result->inner && !result->struct_def &&
+               input && integer_bits(input->kind) != 0 && !input->inner && !input->struct_def;
+    }
     const bool constant = inst.op == Opcode::ConstInteger;
     const bool cast = inst.op == Opcode::IntegerCast;
     if (!constant && !cast && !(inst.op >= Opcode::Add && inst.op <= Opcode::MinInt)) return true;

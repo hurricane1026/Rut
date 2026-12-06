@@ -1304,7 +1304,11 @@ struct Builder {
         }
     }
 
-    Result<ValueId> emit_arith(Opcode arith_op, ValueId lhs, ValueId rhs, SourceLoc loc = {}) {
+    Result<ValueId> emit_arith(Opcode arith_op,
+                               ValueId lhs,
+                               ValueId rhs,
+                               SourceLoc loc = {},
+                               bool checked_result = false) {
         if (!is_arith_opcode(arith_op) || !valid_val(lhs) || !valid_val(rhs))
             return err(RirError::InvalidState);
         auto* ty = cur_func->values[lhs.id].type;
@@ -1314,6 +1318,16 @@ struct Builder {
         inst->operands[0] = lhs;
         inst->operands[1] = rhs;
         inst->operand_count = 2;
+        inst->checked_arithmetic_result = checked_result;
+        return vid;
+    }
+
+    Result<ValueId> emit_arithmetic_overflow(ValueId arithmetic, SourceLoc loc = {}) {
+        if (!valid_val(arithmetic)) return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(TypeKind::Bool));
+        auto [inst, vid] = TRY(emit(Opcode::ArithmeticOverflow, ty, loc));
+        inst->operands[0] = arithmetic;
+        inst->operand_count = 1;
         return vid;
     }
 

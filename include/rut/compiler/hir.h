@@ -585,6 +585,10 @@ struct HirExpr {
     // so response lowering can select application/json without guessing from
     // the carrier type alone.
     bool is_json_encoded = false;
+    // A checked arithmetic carrier stores the value and its failure bit as a
+    // two-slot tuple.  It is produced only by the explicit checked namespace;
+    // ordinary arithmetic retains the existing scalar response contract.
+    bool checked_arithmetic = false;
     bool bool_value = false;
     i64 int_value = 0;
     WideIntegerBits wide_value{};

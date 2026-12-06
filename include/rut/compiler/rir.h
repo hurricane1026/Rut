@@ -321,8 +321,9 @@ enum class Opcode : u8 {
     Mul,
     Div,
     Mod,
-    MaxInt,  // %r = arith.max %a, %b → operand width (signed)
-    MinInt,  // %r = arith.min %a, %b → operand width (signed)
+    ArithmeticOverflow,  // %r = checked arithmetic failure bit for %a
+    MaxInt,              // %r = arith.max %a, %b → operand width (signed)
+    MinInt,              // %r = arith.min %a, %b → operand width (signed)
     IntegerCast,
     SextI64,  // %r = sext.i64 %a → i64 (sign-extend i32; the `i64(x)` builtin)
 
@@ -460,6 +461,9 @@ struct Instruction {
             const Type* type;
         } struct_ref;  // StructCreate, BodyParse, StructField
     } imm;
+    // Arithmetic instructions used to construct an explicit checked carrier
+    // retain their failure bit for the following ArithmeticOverflow opcode.
+    bool checked_arithmetic_result = false;
 
     // Access operand by index, handling inline vs overflow.
     ValueId operand(u32 i) const {

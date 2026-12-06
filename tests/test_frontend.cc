@@ -53050,6 +53050,29 @@ TEST(frontend, checked_integer_constant_failures) {
     }
 }
 
+TEST(frontend, checked_arithmetic_carrier_projects_value_and_overflow) {
+    const auto source = lit(R"rut(
+route GET "/" {
+    let result = checked.add(1, 2)
+    guard !result.overflow else { return 500 }
+    let value = result.value
+    return 204
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {
     // Keep the tuple in one carrier: both projections must observe the same
     // initializer, and the checked initializer must remain before the guards.

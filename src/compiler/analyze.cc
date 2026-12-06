@@ -3936,6 +3936,68 @@ static bool bitwise_namespace_receiver(const AstExpr& lhs) {
     return lhs.kind == AstExprKind::Ident && lhs.name.eq({"bitwise", 7});
 }
 
+static bool checked_namespace_receiver(const AstExpr& lhs) {
+    return lhs.kind == AstExprKind::Ident && lhs.name.eq({"checked", 7});
+}
+
+static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
+
+[[nodiscard]] static FrontendResult<HirExpr> analyze_checked_arithmetic_call(
+    const AstExpr& expr,
+    HirRoute* route,
+    const HirModule& mod,
+    const HirLocal* locals,
+    i64 local_count,
+    const MatchPayloadBinding* binding) {
+    i64 op = -1;
+    if (expr.name.eq({"add", 3}))
+        op = 0;
+    else if (expr.name.eq({"sub", 3}))
+        op = 1;
+    else if (expr.name.eq({"mul", 3}))
+        op = 2;
+    else if (expr.name.eq({"div", 3}))
+        op = 3;
+    else if (expr.name.eq({"mod", 3}))
+        op = 4;
+    else
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+    if (expr.args.len != 2 || !expr.args[0] || !expr.args[1])
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+    auto lhs = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+    if (!lhs) return core::make_unexpected(lhs.error());
+    auto rhs = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+    if (!rhs) return core::make_unexpected(rhs.error());
+    adopt_int_literal_type(&lhs.value(), &rhs.value());
+    if (!integer_bits(lhs->type) || lhs->type != rhs->type || lhs->may_nil || lhs->may_error ||
+        rhs->may_nil || rhs->may_error)
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
+    HirExpr out{};
+    out.kind = HirExprKind::Tuple;
+    out.type = HirTypeKind::Tuple;
+    out.tuple_len = 2;
+    out.tuple_types[0] = lhs->type;
+    out.tuple_types[1] = HirTypeKind::Bool;
+    out.checked_arithmetic = true;
+    out.int_value = op;
+    out.span = expr.span;
+    if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+        return frontend_error(FrontendError::OutOfMemory, expr.span);
+    if (!route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+        return frontend_error(FrontendError::OutOfMemory, expr.span);
+    auto shape = intern_hir_type_shape(
+        &const_cast<HirModule&>(mod),
+        HirTypeKind::Tuple,
+        0xffffffffu,
+        0xffffffffu,
+        0xffffffffu,
+        {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
+        expr.span);
+    if (!shape) return core::make_unexpected(shape.error());
+    out.shape_index = shape.value();
+    return out;
+}
+
 // Builtin `bitwise` namespace (DESIGN.md §3.2.1): the only bit-operation
 // surface — the symbol forms (& | ^ ~ << >>) are lexer fix-its. All ops are
 // i32; `flip(a)` desugars to `xor(a, -1)`. Shift amounts outside 0..31
@@ -5026,6 +5088,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     const HirExpr* receiver_override = nullptr,
     const HirExpr* pipe_placeholder_source = nullptr) {
     if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+    if (receiver_override == nullptr && checked_namespace_receiver(*expr.lhs) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, {"checked", 7}))
+        return analyze_checked_arithmetic_call(expr, route, mod, locals, local_count, binding);
     if (route && expr.lhs->kind == AstExprKind::Ident &&
         (expr.name.eq(lit_str("schedule")) || expr.name.eq(lit_str("cancel")) ||
          expr.name.eq(lit_str("reschedule")))) {
@@ -5221,7 +5286,6 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         return analyze_bitwise_namespace_call(
             expr, route, mod, locals, local_count, binding, nullptr);
     }
-
     if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
         expr.lhs->name.eq(lit_str("IP")) && expr.name.eq(lit_str("parse")) &&
         !user_bound_ident_name(mod, locals, local_count, binding, lit_str("IP"))) {
@@ -12810,6 +12874,31 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     }
     if (expr.kind == AstExprKind::Field) {
         if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        if (expr.name.eq({"value", 5}) || expr.name.eq({"overflow", 8})) {
+            auto checked = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
+            if (!checked) return core::make_unexpected(checked.error());
+            if (checked->type == HirTypeKind::Tuple && checked->checked_arithmetic) {
+                const i64 slot = expr.name.eq({"value", 5}) ? 0 : 1;
+                HirExpr out{};
+                out.kind = HirExprKind::TupleSlot;
+                out.type = checked->tuple_types[slot];
+                out.span = expr.span;
+                out.int_value = slot;
+                if (!route->exprs.push(checked.value()))
+                    return frontend_error(FrontendError::OutOfMemory, expr.span);
+                out.lhs = &route->exprs[route->exprs.len - 1];
+                auto shape = intern_hir_type_shape(&const_cast<HirModule&>(mod),
+                                                   out.type,
+                                                   0xffffffffu,
+                                                   0xffffffffu,
+                                                   0xffffffffu,
+                                                   {0, nullptr, nullptr, nullptr},
+                                                   expr.span);
+                if (!shape) return core::make_unexpected(shape.error());
+                out.shape_index = shape.value();
+                return out;
+            }
+        }
         if (expr.lhs->kind == AstExprKind::Ident &&
             (expr.name.eq(lit_str("scheduled")) || expr.name.eq(lit_str("error")))) {
             const HirLocal* local = nullptr;
