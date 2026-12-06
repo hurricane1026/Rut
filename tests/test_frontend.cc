@@ -53099,6 +53099,54 @@ route GET "/" {
     rir.destroy();
 }
 
+TEST(frontend, checked_arithmetic_if_branch_proves_same_result) {
+    for (const char* source : {
+             R"rut(route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let result = n + 2
+    if result.overflow { return 422 } else {
+        let value = result.value
+        if value == 3 { return 204 } else { return 409 }
+    }
+})rut",
+             R"rut(route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let result = n + 2
+    if !result.overflow {
+        let value = result.value
+        if value == 3 { return 204 } else { return 409 }
+    } else { return 422 }
+})rut",
+         }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    const auto rejected = lit(R"rut(route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let result = n + 2
+    if result.overflow {
+        let value = result.value
+        return value
+    } else { return 204 }
+})rut");
+    auto tokens = lex(rejected);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    CHECK_FALSE(analyze_file_heap(ast.value()));
+}
+
 TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
     for (
         const char* source : {

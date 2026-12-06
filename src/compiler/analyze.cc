@@ -4314,7 +4314,7 @@ struct IntegerRange {
         if (bits > 64) return false;
         const __uint128_t max_value = (__uint128_t{1} << bits) - 1;
         const __uint128_t values[] = {
-            __uint128_t{lhs.lo}, __uint128_t{lhs.hi}, __uint128_t{rhs.lo}, __uint128_t{rhs.hi}};
+            __uint128_t(lhs.lo), __uint128_t(lhs.hi), __uint128_t(rhs.lo), __uint128_t(rhs.hi)};
         if (kind == HirExprKind::Add) return values[1] <= max_value - values[3];
         if (kind == HirExprKind::Sub) return values[0] >= values[3];
         return values[1] == 0 || values[3] <= max_value / values[1];
@@ -19340,6 +19340,44 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             if (!then_locals.push(locals[i]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         }
+        FixedVec<HirLocal, HirRoute::kMaxLocals> else_locals;
+        for (u32 i = 0; i < local_count; i++) {
+            if (!else_locals.push(locals[i]))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+        }
+        const auto install_checked_branch_fact =
+            [&](FixedVec<HirLocal, HirRoute::kMaxLocals>& scope, bool branch_is_true) {
+                const HirExpr* slot = nullptr;
+                bool condition_success_when_true = false;
+                if (cond_expr.kind == HirExprKind::TupleSlot && cond_expr.int_value == 1) {
+                    // The overflow slot itself is true on failure, so success is
+                    // the false arm.
+                    slot = &cond_expr;
+                } else if (cond_expr.kind == HirExprKind::Eq && cond_expr.lhs && cond_expr.rhs) {
+                    const HirExpr* literal = nullptr;
+                    if (cond_expr.lhs->kind == HirExprKind::TupleSlot &&
+                        cond_expr.lhs->int_value == 1 &&
+                        cond_expr.rhs->kind == HirExprKind::BoolLit) {
+                        slot = cond_expr.lhs;
+                        literal = cond_expr.rhs;
+                    } else if (cond_expr.rhs->kind == HirExprKind::TupleSlot &&
+                               cond_expr.rhs->int_value == 1 &&
+                               cond_expr.lhs->kind == HirExprKind::BoolLit) {
+                        slot = cond_expr.rhs;
+                        literal = cond_expr.lhs;
+                    }
+                    if (literal != nullptr) condition_success_when_true = !literal->bool_value;
+                }
+                if (!slot || !slot->lhs || slot->lhs->kind != HirExprKind::LocalRef ||
+                    condition_success_when_true != branch_is_true)
+                    return;
+                for (u32 li = 0; li < scope.len; ++li)
+                    if (scope[li].ref_index == slot->lhs->local_index &&
+                        scope[li].init.checked_arithmetic)
+                        scope[li].checked_arithmetic_success = true;
+            };
+        install_checked_branch_fact(then_locals, true);
+        install_checked_branch_fact(else_locals, false);
         // Set when a folded-false if-let has a multi-statement Block else that the
         // two-arm Match builder below must emit — with the statically-dead then arm
         // NEUTERED (see the folds_false handling for the rationale).
@@ -19487,7 +19525,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             else_arm.direct_term.span = stmt.else_stmt->span;
         } else {
             auto else_body = analyze_match_arm_body(
-                *stmt.else_stmt, &else_arm, route, mod, locals, local_count, binding);
+                *stmt.else_stmt, &else_arm, route, mod, else_locals.data, else_locals.len, binding);
             if (!else_body) return core::make_unexpected(else_body.error());
         }
         if (!route->control.match_arms.push(else_arm))
