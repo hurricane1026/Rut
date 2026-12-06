@@ -3755,6 +3755,95 @@ route GET "/chain" {
     rir.destroy();
 }
 
+TEST(jit, inferred_integer_assignment_and_fallible_helper_preserve_payload) {
+    const auto src = R"rut(
+func maybe(_ ok: bool) -> i32 {
+    let n = 7
+    if ok { n } else { nil }
+}
+func maybeWide(_ ok: bool) -> int {
+    if ok { 2147483648 } else { nil }
+}
+func narrow(_ ok: bool) -> i32 {
+    let result = maybeWide(ok)
+    result
+}
+func maybeError(_ ok: bool) -> i32 {
+    let n = 7
+    guard ok else { error(.timeout) }
+    n
+}
+route GET "/assign" {
+    let input = parseInt(req.header("X-Count").or("7")).or(0)
+    var count = 0
+    count = input
+    for i in 0..<2 {
+        count = input
+        if i == 1 { count = input } else { count = 0 }
+    }
+    if count == 7 { return 204 } else { return 400 }
+}
+route GET "/optional" {
+    let value = maybe(req.header("X-Ok").or("") == "yes").or(9)
+    if value == 7 { return 204 } else { return 409 }
+}
+route GET "/narrow" {
+    let value = narrow(req.header("X-Ok").or("") == "yes").or(9)
+    if value == 9 { return 409 } else { return 400 }
+}
+route GET "/error" {
+    let value = maybeError(req.header("X-Ok").or("") == "yes")
+    guard match value else { .timeout => return 503 _ => return 500 }
+    if value.or(0) == 7 { return 204 } else { return 400 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    struct Case {
+        const char* handler;
+        const char* header;
+        u16 status;
+    };
+    const Case cases[] = {
+        {"handler_route_0", "X-Count: 7", 204},
+        {"handler_route_0", "X-Count: 8", 400},
+        {"handler_route_1", "X-Ok: yes", 204},
+        {"handler_route_1", "X-Ok: no", 409},
+        {"handler_route_2", "X-Ok: no", 409},
+        {"handler_route_3", "X-Ok: yes", 204},
+        {"handler_route_3", "X-Ok: no", 503},
+    };
+    for (const auto& test : cases) {
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup(test.handler));
+        REQUIRE(handler);
+        const auto request =
+            std::string("GET / HTTP/1.1\r\nHost: local\r\n") + test.header + "\r\n\r\n";
+        const auto result =
+            HandlerResult::unpack(handler(nullptr,
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(request.data()),
+                                          request.size(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, test.status);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, wrapping_arithmetic_returns_width_wrapped_values) {
     const auto src = R"rut(
 route GET "/i8" {

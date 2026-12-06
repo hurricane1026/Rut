@@ -7563,6 +7563,65 @@ struct LexicalCallArguments {
     }
 };
 
+// Convert the selected payload after evaluating the helper result once.
+[[nodiscard]] static FrontendResult<void> convert_fallible_integer_payload(HirExpr& expr,
+                                                                           HirTypeKind target,
+                                                                           HirRoute& route) {
+    if (!(expr.may_nil || expr.may_error)) return convert_integer(expr, target, route);
+    if (!integer_bits(target) || !integer_bits(expr.type) || expr.type == target) return {};
+    if (expr.may_error && target != HirTypeKind::I32 && target != HirTypeKind::Int)
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
+
+    LexicalCallArguments capture{&route, {}};
+    auto captured = capture.bind(expr, true);
+    if (!captured) return core::make_unexpected(captured.error());
+    if (!route.exprs.push(expr)) return frontend_error(FrontendError::OutOfMemory, expr.span);
+    auto* carrier = &route.exprs[route.exprs.len - 1];
+
+    HirExpr present{};
+    present.kind = HirExprKind::HasValue;
+    present.type = HirTypeKind::Bool;
+    present.span = expr.span;
+    present.lhs = carrier;
+    if (!route.exprs.push(present)) return frontend_error(FrontendError::OutOfMemory, expr.span);
+    auto* condition = &route.exprs[route.exprs.len - 1];
+
+    HirExpr payload{};
+    payload.kind = HirExprKind::ValueOf;
+    payload.type = expr.type;
+    payload.shape_index = expr.shape_index;
+    payload.error_struct_index = expr.error_struct_index;
+    payload.span = expr.span;
+    payload.lhs = carrier;
+    auto converted = convert_integer(payload, target, route);
+    if (!converted) return core::make_unexpected(converted.error());
+    if (!route.exprs.push(payload)) return frontend_error(FrontendError::OutOfMemory, expr.span);
+    auto* success = &route.exprs[route.exprs.len - 1];
+
+    HirExpr missing{};
+    missing.kind = HirExprKind::MissingOf;
+    missing.type = target;
+    missing.may_nil = expr.may_nil;
+    missing.may_error = expr.may_error;
+    missing.error_variant_index = expr.error_variant_index;
+    missing.error_struct_index = expr.error_struct_index;
+    missing.span = expr.span;
+    missing.lhs = carrier;
+    if (!route.exprs.push(missing)) return frontend_error(FrontendError::OutOfMemory, expr.span);
+
+    HirExpr result = missing;
+    result.kind = HirExprKind::IfElse;
+    result.lhs = condition;
+    result.rhs = success;
+    result.is_pipe_conditional = true;
+    if (!result.args.push(&route.exprs[route.exprs.len - 1]))
+        return frontend_error(FrontendError::OutOfMemory, expr.span);
+    auto converted_result = capture.finish(result);
+    if (!converted_result) return core::make_unexpected(converted_result.error());
+    expr = converted_result.value();
+    return {};
+}
+
 [[nodiscard]] static FrontendResult<HirExpr> inline_call(const HirFunction& fn,
                                                          HirRoute* route,
                                                          const HirModule& mod,
@@ -7599,7 +7658,7 @@ struct LexicalCallArguments {
                                             checked_generic_binding_count.value(),
                                             bindings);
     if (!result) return core::make_unexpected(result.error());
-    auto conversion = convert_integer(result.value(), fn.return_type, *route);
+    auto conversion = convert_fallible_integer_payload(result.value(), fn.return_type, *route);
     if (!conversion) return core::make_unexpected(conversion.error());
     return evaluated.finish(result.value());
 }
@@ -22872,10 +22931,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto rhs = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
             if (!rhs) return core::make_unexpected(rhs.error());
-            if (rhs->kind == HirExprKind::IntLit &&
-                (target->type == HirTypeKind::I64 || target->type == HirTypeKind::Int) &&
-                !rhs->may_nil && !rhs->may_error)
-                adopt_literal(rhs.value(), target->type);
+            auto conversion = convert_integer(rhs.value(), target->type, *route);
+            if (!conversion) return core::make_unexpected(conversion.error());
             if (rhs->may_error || rhs->type != target->type ||
                 !same_hir_type_shape(mod, target->init, rhs.value()) ||
                 (rhs->may_nil && !target->may_nil))
@@ -23542,9 +23599,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 auto rhs = analyze_expr(
                     branch.expr, route, mod, route->locals.data, route->locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
-                if (rhs->kind == HirExprKind::IntLit && integer_bits(target->type) &&
-                    !rhs->may_nil && !rhs->may_error)
-                    adopt_literal(rhs.value(), target->type);
+                auto conversion = convert_integer(rhs.value(), target->type, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
                 if (rhs->may_error || rhs->type != target->type ||
                     !same_hir_type_shape(mod, target->init, rhs.value()) ||
                     (rhs->may_nil && !target->may_nil))
@@ -27111,7 +27167,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     expected.generic_protocol_indices[cpi] =
                         fn.type_params[fn.return_generic_index].custom_protocol_indices[cpi];
             }
-            auto conversion = convert_integer(body.value(), expected.type, *scratch);
+            auto conversion =
+                convert_fallible_integer_payload(body.value(), expected.type, *scratch);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (!same_hir_type_shape(mod, body.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_func.body->span);
@@ -28730,7 +28787,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     expected.generic_protocol_indices[cpi] =
                         fn.type_params[fn.return_generic_index].custom_protocol_indices[cpi];
             }
-            auto conversion = convert_integer(body.value(), expected.type, scratch);
+            auto conversion =
+                convert_fallible_integer_payload(body.value(), expected.type, scratch);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (!same_hir_type_shape(mod, body.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax, item.func.body->span);
@@ -29943,9 +30001,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 auto rhs = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
-                if (rhs->kind == HirExprKind::IntLit && integer_bits(target->type) &&
-                    !rhs->may_nil && !rhs->may_error)
-                    adopt_literal(rhs.value(), target->type);
+                auto conversion = convert_integer(rhs.value(), target->type, route);
+                if (!conversion) return core::make_unexpected(conversion.error());
                 if (rhs->may_error || rhs->type != target->type ||
                     !same_hir_type_shape(mod, target->init, rhs.value()) ||
                     (rhs->may_nil && !target->may_nil))
