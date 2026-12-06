@@ -7335,6 +7335,20 @@ static bool uses_lexical_values(const HirRoute* route) {
     return false;
 }
 
+[[nodiscard]] static bool hir_contains_checked_carrier(const HirExpr& value, i64 depth = 0) {
+    if (depth > 128) return true;
+    if (value.checked_arithmetic) return true;
+    if (value.lhs && hir_contains_checked_carrier(*value.lhs, depth + 1)) return true;
+    if (value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1)) return true;
+    for (i64 i = 0; i < value.args.len; ++i)
+        if (value.args[i] && hir_contains_checked_carrier(*value.args[i], depth + 1)) return true;
+    for (i64 i = 0; i < value.field_inits.len; ++i)
+        if (value.field_inits[i].value &&
+            hir_contains_checked_carrier(*value.field_inits[i].value, depth + 1))
+            return true;
+    return false;
+}
+
 [[nodiscard]] static bool hir_contains_respond_guard_then(const HirExpr& value, i64 depth = 0) {
     if (depth > 128) return true;
     if (value.kind == HirExprKind::RespondGuardThen) return true;
@@ -8419,6 +8433,12 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                                                           const MatchPayloadBinding* binding,
                                                           bool allow_respond_guards) {
     auto merge_expr_shape = [&](const HirExpr& lhs, const HirExpr& rhs, HirExpr* out) -> bool {
+        // A checked arithmetic carrier cannot be erased by merging it into an
+        // ordinary tuple shape.  Preserve the existing explicit projection
+        // contract until tuple provenance is represented in HirTypeShape.
+        if ((lhs.type == HirTypeKind::Tuple && hir_contains_checked_carrier(lhs)) ||
+            (rhs.type == HirTypeKind::Tuple && hir_contains_checked_carrier(rhs)))
+            return false;
         HirTypeKind merged_type = lhs.type;
         u32 merged_generic_index = lhs.generic_index;
         u32 merged_shape_index = lhs.shape_index;

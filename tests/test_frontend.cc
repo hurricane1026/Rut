@@ -53336,6 +53336,28 @@ route GET "/" {
     rir.destroy();
 }
 
+TEST(frontend, checked_arithmetic_carriers_cannot_escape_ifelse_tuple_merge) {
+    const auto source = lit(R"rut(
+func choose(_ n: i32, _ flag: bool) -> (i32, bool) {
+    if flag { n + 1 } else { n + 2 }
+}
+route GET "/" {
+    let n = parseInt(req.header("X").or("2147483647")).or(0)
+    let result = choose(n, req.http11)
+    let value = result.0
+    return response(204, body: formatInt(value).or(""))
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    CHECK_FALSE(hir);
+    if (hir) return;
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+}
+
 TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {
     // Keep the tuple in one carrier: both projections must observe the same
     // initializer, and the checked initializer must remain before the guards.
