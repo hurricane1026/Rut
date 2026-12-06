@@ -967,7 +967,7 @@ struct Ctx {
         if (id.id < value_map_cap) arithmetic_error_map[id.id] = error;
     }
 
-    LLVMValueRef get_arithmetic_error(rir::ValueId id) {
+    [[nodiscard]] LLVMValueRef get_arithmetic_error(rir::ValueId id) {
         if (id.id < value_map_cap) return arithmetic_error_map[id.id];
         return nullptr;
     }
@@ -1251,7 +1251,8 @@ static void emit_proven_fixed(Ctx& c, const rir::Instruction& inst) {
 
 // Wide multiply/divide can lower to target-specific compiler runtime symbols.
 // Use the shared native helper registry so ORC and precompiled handlers agree.
-static CheckedArithmeticResult emit_wide_helper(Ctx& c, const rir::Instruction& inst) {
+[[nodiscard]] static CheckedArithmeticResult emit_wide_helper(Ctx& c,
+                                                              const rir::Instruction& inst) {
     LLVMTypeRef params[] = {c.i8_ty, c.ptr_ty, c.ptr_ty, c.ptr_ty};
     auto type = LLVMFunctionType(c.i8_ty, params, 4, 0);
     auto fn = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_checked_wide");
@@ -2819,12 +2820,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, result);
                 break;
             }
-            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
-                emit_proven_fixed(c, inst);
-                break;
-            }
             if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
                 emit_proven_i64(c, inst);
+                break;
+            }
+            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
+                emit_proven_fixed(c, inst);
                 break;
             }
             if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int &&
@@ -2862,12 +2863,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::Div:
         case rir::Opcode::Mod: {
-            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
-                emit_proven_fixed(c, inst);
-                break;
-            }
             if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
                 emit_proven_i64(c, inst);
+                break;
+            }
+            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
+                emit_proven_fixed(c, inst);
                 break;
             }
             if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int) {
