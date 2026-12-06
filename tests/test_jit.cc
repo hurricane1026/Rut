@@ -21236,15 +21236,19 @@ route GET "/users" {
     rir.destroy();
 }
 
-TEST(jit, frontend_constant_time_equal_pipe_evaluates_source_once) {
+TEST(jit, frontend_builtin_pipe_evaluates_tuple_source_once) {
     const auto src = R"rut(
 func text() -> str {
     let value: int = time.nowMicros()
     "a"
 }
-route GET "/" {
+route GET "/equal" {
     let equal = (text(), "a") | constantTimeEqual(_1, _2)
     if equal { return 204 } else { return 409 }
+}
+route GET "/" {
+    let hash = (time.nowMicros(), "a") | fnv32(_2)
+    return 204
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -21257,26 +21261,36 @@ route GET "/" {
     REQUIRE(mir);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
-    i64 now_reads = 0;
+    i64 equal_reads = 0;
+    i64 fnv_reads = 0;
     for (i64 fi = 0; fi < rir.module.func_count; ++fi)
         for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
             for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                now_reads +=
-                    rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros;
-    CHECK_EQ(now_reads, 1);
+                if (rir.module.functions[fi].route_pattern.eq({"/equal", 6}))
+                    equal_reads += rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                                   rir::Opcode::TimeNowMicros;
+                else if (rir.module.functions[fi].route_pattern.eq({"/", 1}))
+                    fnv_reads += rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                                 rir::Opcode::TimeNowMicros;
+    CHECK_EQ(equal_reads, 1);
+    CHECK_EQ(fnv_reads, 1);
     auto cg = codegen(rir.module);
     REQUIRE(cg.ok);
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
-    REQUIRE(handler);
-    const auto result = HandlerResult::unpack(handler(nullptr,
-                                                      nullptr,
-                                                      reinterpret_cast<const u8*>(kGetRootRequest),
-                                                      sizeof(kGetRootRequest) - 1,
-                                                      nullptr));
-    CHECK_EQ(result.status_code, 204u);
+    for (i64 route = 0; route < 2; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+        REQUIRE(handler);
+        const auto result =
+            HandlerResult::unpack(handler(nullptr,
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(kGetRootRequest),
+                                          sizeof(kGetRootRequest) - 1,
+                                          nullptr));
+        CHECK_EQ(result.status_code, 204u);
+    }
     engine.shutdown();
     rir.destroy();
 }

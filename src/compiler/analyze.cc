@@ -14887,10 +14887,23 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             LexicalCallArguments pipe_binding{route, {}};
             HirExpr bound_lhs{};
             const HirExpr* stage_lhs = &lhs.value();
-            if (lhs->type == HirTypeKind::Tuple && !lhs->may_nil && !lhs->may_error &&
-                (hir_requires_ordered_evaluation(lhs.value()) ||
-                 hir_has_resumable_call(lhs.value()) || hir_has_net_error_query(lhs.value()) ||
-                 hir_contains_respond_guard_then(lhs.value()))) {
+            bool tuple_source_needs_binding = false;
+            if (lhs->type == HirTypeKind::Tuple && !lhs->may_nil && !lhs->may_error) {
+                if (lhs->kind == HirExprKind::Tuple && lhs->args.len == lhs->tuple_len) {
+                    for (i64 slot = 0; slot < lhs->args.len; ++slot) {
+                        if (lhs->args[slot] != nullptr &&
+                            (call_argument_needs_evaluation(*lhs->args[slot]) ||
+                             hir_contains_respond_guard_then(*lhs->args[slot]))) {
+                            tuple_source_needs_binding = true;
+                            break;
+                        }
+                    }
+                } else {
+                    tuple_source_needs_binding = call_argument_needs_evaluation(lhs.value()) ||
+                                                 hir_contains_respond_guard_then(lhs.value());
+                }
+            }
+            if (tuple_source_needs_binding) {
                 bound_lhs = lhs.value();
                 auto bound = pipe_binding.bind(bound_lhs);
                 if (!bound) return core::make_unexpected(bound.error());
