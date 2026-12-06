@@ -49793,6 +49793,15 @@ route POST "/" {
     REQUIRE(mir);
     auto rir_module = std::make_unique<FrontendRirModule>();
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), *rir_module));
+    u32 stringify_count = 0;
+    for (u32 bi = 0; bi < rir_module->module.functions[0].block_count; ++bi)
+        for (u32 ii = 0; ii < rir_module->module.functions[0].blocks[bi].inst_count; ++ii) {
+            const auto& inst = rir_module->module.functions[0].blocks[bi].insts[ii];
+            if (inst.op == rir::Opcode::JsonOp &&
+                inst.imm.i32_val == static_cast<i32>(json::Op::Stringify))
+                stringify_count++;
+        }
+    CHECK_EQ(stringify_count, 1u);
     CHECK_FALSE(rir::verify_function(&rir_module->module.functions[0]).ok);
     rir::VerifyOptions internal{};
     internal.allow_unlowered_http_race = true;

@@ -19729,6 +19729,36 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 auto bound = analyze_expr(
                     inner.expr, route, mod, scoped_locals.data, scoped_locals.len, binding);
                 if (!bound) return core::make_unexpected(bound.error());
+                if (arm->race_wait_index != 0xffffffffu && bound->kind != HirExprKind::LocalRef) {
+                    const u32 hidden_ref =
+                        next_local_ref_index(route, scoped_locals.data, scoped_locals.len);
+                    if (hidden_ref >= HirRoute::kMaxLocals)
+                        return frontend_error(FrontendError::TooManyItems, inner.span);
+                    if (!route->exprs.push(bound.value()))
+                        return frontend_error(FrontendError::OutOfMemory, inner.span);
+                    const u32 hidden_expr = route->exprs.len - 1;
+                    HirLocal hidden{};
+                    hidden.span = inner.span;
+                    hidden.ref_index = hidden_ref;
+                    hidden.type = bound->type;
+                    hidden.may_nil = bound->may_nil;
+                    hidden.may_error = bound->may_error;
+                    hidden.init = route->exprs[hidden_expr];
+                    if (scoped_locals.len <= hidden_ref) scoped_locals.len = hidden_ref + 1;
+                    scoped_locals[hidden_ref] = hidden;
+                    if (!arm->scoped_binds.push(
+                            {hidden_expr, hidden_ref, arm->guards.len, inner.span}))
+                        return frontend_error(FrontendError::TooManyItems, inner.span);
+                    HirExpr local_ref = bound.value();
+                    local_ref.kind = HirExprKind::LocalRef;
+                    local_ref.span = bound->span;
+                    local_ref.local_index = hidden_ref;
+                    local_ref.lhs = nullptr;
+                    local_ref.rhs = nullptr;
+                    local_ref.args.len = 0;
+                    local_ref.field_inits.len = 0;
+                    bound = local_ref;
+                }
                 auto cond = build_guard_cond_from_analyzed(bound.value(),
                                                            inner.expr.span,
                                                            route,
