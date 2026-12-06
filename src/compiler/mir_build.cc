@@ -6,6 +6,7 @@
 #include "rut/common/ws_message.h"
 #include "rut/compiler/diagnostic.h"
 #include "rut/compiler/hir.h"
+#include "rut/runtime/http_call.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/route_method.h"
 #include <memory>
@@ -1903,7 +1904,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         for (u32 wi = 0; wi < source_route.waits.len; wi++) {
             MirFunction::Wait w{};
             w.span = source_route.waits[wi].span;
-            w.kind = source_route.waits[wi].kind;
+            switch (source_route.waits[wi].kind) {
+                case WaitKind::Event:
+                    w.kind = WaitKind::Event;
+                    break;
+                case WaitKind::HttpRace:
+                    w.kind = WaitKind::HttpRace;
+                    break;
+                default:
+                    return frontend_error(FrontendError::UnsupportedSyntax, w.span);
+            }
             w.event_kind = source_route.waits[wi].event_kind;
             w.ms = source_route.waits[wi].ms;
             w.arm_mask = source_route.waits[wi].arm_mask;
@@ -2524,9 +2534,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (wait.arm_count != 2)
                             return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
                         step_block.term.yield_wait_index = steps[si].index;
+                        u32 http_arms = 0;
+                        u32 timer_arms = 0;
                         for (u32 arm = 0; arm < 2; arm++) {
                             const auto& source_arm = source_route.waits[steps[si].index].arms[arm];
                             if (source_arm.kind == WaitArmKind::Timer) {
+                                timer_arms++;
                                 if (source_arm.payload == 0 || source_arm.payload > 60000)
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           wait.span);
@@ -2537,6 +2550,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 source_arm.request_expr_index >= source_route.exprs.len ||
                                 source_arm.timeout_expr_index >= source_route.exprs.len)
                                 return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
+                            http_arms++;
                             const u32 indices[3] = {source_arm.policy_expr_index,
                                                     source_arm.request_expr_index,
                                                     source_arm.timeout_expr_index};
@@ -2552,7 +2566,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                     return frontend_error(FrontendError::TooManyItems, wait.span);
                                 outputs[value] = &fn.values[fn.values.len - 1];
                             }
-                            if (outputs[2]->kind != MirValueKind::IntConst ||
+                            HttpsEndpoint policy_endpoint;
+                            if (outputs[0]->type != MirTypeKind::Str ||
+                                outputs[1]->type != MirTypeKind::Str ||
+                                outputs[0]->kind != MirValueKind::StrConst ||
+                                !http_call_policy(outputs[0]->str_value, policy_endpoint) ||
+                                outputs[2]->type != MirTypeKind::I32 ||
+                                outputs[2]->kind != MirValueKind::IntConst ||
                                 outputs[2]->int_value < 1 || outputs[2]->int_value > 60000)
                                 return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
                             auto& materialized_arm = fn.waits[steps[si].index].arms[arm];
@@ -2560,6 +2580,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             materialized_arm.request_value_index = output_indices[1];
                             materialized_arm.timeout_value_index = output_indices[2];
                         }
+                        if (http_arms != 2 && !(http_arms == 1 && timer_arms == 1))
+                            return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
                     }
                     fn.resume_blocks[wait_ordinal] = next_index;
                 }

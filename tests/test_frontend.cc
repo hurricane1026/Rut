@@ -23243,7 +23243,8 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     HirExpr policy;
     policy.kind = HirExprKind::StrLit;
     policy.type = HirTypeKind::Str;
-    policy.str_value = lit("https://example.com");
+    policy.str_value = lit(
+        R"({"address":"127.0.0.1","serverName":"localhost","caFile":"/ca.pem","path":"/auth"})");
     REQUIRE(route.exprs.push(policy));
     const u32 request0 = route.exprs.len;
     HirExpr request = policy;
