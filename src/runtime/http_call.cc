@@ -319,20 +319,17 @@ bool HttpCallWorker::release_batch(BatchReservation reservation) {
         (reservation.count == 2 &&
          (reservation.slots[1] >= kCapacity || reservation.slots[0] == reservation.slots[1])))
         return false;
-    if (reservation.slots[0] >= kCapacity ||
-        (reservation.count == 2 &&
-         (reservation.slots[1] >= kCapacity || reservation.slots[0] == reservation.slots[1])))
-        return false;
+    for (u8 n = 0; n < reservation.count; ++n) {
+        auto& slot = slots[reservation.slots[n]];
+        if (slot.connection_id.value() != reservation.connection_id.value() ||
+            slot.generation != reservation.generation ||
+            slot.race_epoch != reservation.race_epoch || slot.arm != n ||
+            __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Reserved)
+            return false;
+    }
     bool released = true;
     for (u8 n = 0; n < reservation.count; ++n) {
         auto& slot = slots[reservation.slots[n]];
-        if (reservation.slots[n] >= kCapacity ||
-            slot.connection_id.value() != reservation.connection_id.value() ||
-            slot.generation != reservation.generation ||
-            slot.race_epoch != reservation.race_epoch || slot.arm != n) {
-            released = false;
-            continue;
-        }
         u32 expected = Reserved;
         if (!__atomic_compare_exchange_n(
                 &slot.state, &expected, u32{Empty}, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
@@ -481,6 +478,9 @@ bool HttpCallWorker::retire_batch(BatchReservation reservation) {
             slot.endpoint = endpoint;
             slot.connection_id = connection_id;
             slot.generation = generation;
+            slot.race_epoch = 0;
+            slot.arm = 0;
+            slot.batch_peer = 0xff;
             slot.started = now;
             slot.timeout_ms = timeout_ms;
             slot.reply = {};
@@ -510,7 +510,8 @@ void HttpCallWorker::run() {
         for (u32 i = 0; i < kCapacity; ++i) {
             auto& slot = slots[i];
             auto& fetch = fetches[i];
-            const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+            auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+            bool batch_claimed = false;
             if (state == Empty || state == Reserved || state == Done) continue;
             if (state == Cancelled) {
                 fetch.~HttpsFetch();
@@ -520,13 +521,14 @@ void HttpCallWorker::run() {
                 __atomic_store_n(&slot.state, u32{Empty}, __ATOMIC_RELEASE);
                 continue;
             }
-            if (state == Queued && slot.race_epoch != 0 && slot.batch_peer >= kCapacity) continue;
             if (state == Queued && slot.race_epoch != 0) {
-                const auto peer_state =
-                    __atomic_load_n(&slots[slot.batch_peer].state, __ATOMIC_ACQUIRE);
-                if (peer_state != Queued && peer_state != Running && peer_state != Done) continue;
-            }
-            if (state == Queued) {
+                if (slot.arm != 0 || slot.batch_peer >= kCapacity) continue;
+                auto& peer = slots[slot.batch_peer];
+                if (peer.batch_peer != i ||
+                    peer.connection_id.value() != slot.connection_id.value() ||
+                    peer.generation != slot.generation || peer.race_epoch != slot.race_epoch ||
+                    peer.arm != 1 || __atomic_load_n(&peer.state, __ATOMIC_ACQUIRE) != Queued)
+                    continue;
                 u32 expected = Queued;
                 if (!__atomic_compare_exchange_n(&slot.state,
                                                  &expected,
@@ -535,8 +537,36 @@ void HttpCallWorker::run() {
                                                  __ATOMIC_ACQ_REL,
                                                  __ATOMIC_ACQUIRE))
                     continue;
+                expected = Queued;
+                if (!__atomic_compare_exchange_n(&peer.state,
+                                                 &expected,
+                                                 u32{Running},
+                                                 false,
+                                                 __ATOMIC_ACQ_REL,
+                                                 __ATOMIC_ACQUIRE)) {
+                    __atomic_store_n(&slot.state, u32{Cancelled}, __ATOMIC_RELEASE);
+                    continue;
+                }
+                state = Running;
+                batch_claimed = true;
+            }
+            if (state == Queued || batch_claimed) {
+                u32 expected = Queued;
+                if (!batch_claimed && !__atomic_compare_exchange_n(&slot.state,
+                                                                   &expected,
+                                                                   u32{Running},
+                                                                   false,
+                                                                   __ATOMIC_ACQ_REL,
+                                                                   __ATOMIC_ACQUIRE))
+                    continue;
                 fetch.~HttpsFetch();
                 ::new (&fetch) HttpsFetch();
+                if (!fetch.init_callout(slot.endpoint, {slot.request, slot.length}) ||
+                    !fetch.start(slot.started, slot.timeout_ms.value()))
+                    fetch.cancel();
+            }
+            if (state == Running && slot.race_epoch != 0 && slot.arm == 1 &&
+                fetch.state() == HttpsFetch::State::Idle) {
                 if (!fetch.init_callout(slot.endpoint, {slot.request, slot.length}) ||
                     !fetch.start(slot.started, slot.timeout_ms.value()))
                     fetch.cancel();
