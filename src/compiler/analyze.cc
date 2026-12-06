@@ -4240,7 +4240,8 @@ struct IntegerRange {
     const __int128 one{1};
     IntegerRange result{};
     if (bits == 128 && !unsigned_integer(type)) {
-        const __int128 max_value = (one << 126) * 2 + 1;
+        const __int128 half = one << 126;
+        const __int128 max_value = (half - 1) + half;
         result.lo = -max_value - 1;
         result.hi = max_value;
         result.known = true;
@@ -4261,7 +4262,8 @@ struct IntegerRange {
 [[nodiscard]] static IntegerRange integer_range(const HirExpr& expr,
                                                 const HirLocal* locals,
                                                 u32 local_count,
-                                                u32 depth = 0) {
+                                                u32 depth = 0,
+                                                const MatchPayloadBinding* binding = nullptr) {
     if (depth > 16 || (!integer_bits(expr.type) && !expr.checked_arithmetic) ||
         (integer_bits(expr.type) > 64 && expr.kind != HirExprKind::IntLit &&
          expr.kind != HirExprKind::LocalRef && expr.kind != HirExprKind::IntegerCast &&
@@ -4270,8 +4272,8 @@ struct IntegerRange {
     if (expr.checked_arithmetic && expr.tuple_len == 2 && expr.args.len >= 2 &&
         expr.args[0] != nullptr && expr.args[1] != nullptr) {
         const HirTypeKind value_type = expr.tuple_types[0];
-        const auto lhs = integer_range(*expr.args[0], locals, local_count, depth + 1);
-        const auto rhs = integer_range(*expr.args[1], locals, local_count, depth + 1);
+        const auto lhs = integer_range(*expr.args[0], locals, local_count, depth + 1, binding);
+        const auto rhs = integer_range(*expr.args[1], locals, local_count, depth + 1, binding);
         const HirExprKind kind = expr.int_value == 0   ? HirExprKind::Add
                                  : expr.int_value == 1 ? HirExprKind::Sub
                                  : expr.int_value == 2 ? HirExprKind::Mul
@@ -4314,7 +4316,7 @@ struct IntegerRange {
         case HirExprKind::IntegerCast:
         case HirExprKind::WidenI64: {
             if (!expr.lhs) return {};
-            auto source = integer_range(*expr.lhs, locals, local_count, depth + 1);
+            auto source = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
             if (!integer_bits(expr.lhs->type)) return {};
             if (!source.known && expr.kind == HirExprKind::IntegerCast)
                 return integer_type_range(expr.type);
@@ -4339,7 +4341,7 @@ struct IntegerRange {
                     if (local.init.kind == HirExprKind::LocalRef &&
                         local.init.local_index == local.ref_index)
                         return {};
-                    return integer_range(local.init, locals, local_count, depth + 1);
+                    return integer_range(local.init, locals, local_count, depth + 1, binding);
                 }
             }
             return {};
@@ -4357,6 +4359,23 @@ struct IntegerRange {
             result.hi = (__int128{1} << 31) - 1;
             result.known = true;
             return result;
+        case HirExprKind::MatchPayload: {
+            if (!binding || !binding->subject) return {};
+            const HirExpr* subject = binding->subject;
+            if (subject->kind == HirExprKind::LocalRef) {
+                for (u32 i = local_count; i != 0; --i) {
+                    const HirLocal& local = locals[i - 1];
+                    if (local.ref_index == subject->local_index && !local.is_mutable) {
+                        subject = &local.init;
+                        break;
+                    }
+                }
+            }
+            if (subject->kind != HirExprKind::VariantCase ||
+                subject->case_index != binding->case_index || subject->lhs == nullptr)
+                return {};
+            return integer_range(*subject->lhs, locals, local_count, depth + 1);
+        }
         default:
             return {};
     }
@@ -4626,8 +4645,8 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                     : arith_kind == HirExprKind::Div ? 3
                                                      : 4;
     out.span = expr.span;
-    IntegerRange lhs_range = integer_range(*lhs, locals, local_count);
-    IntegerRange rhs_range = integer_range(*rhs, locals, local_count);
+    IntegerRange lhs_range = integer_range(*lhs, locals, local_count, 0, binding);
+    IntegerRange rhs_range = integer_range(*rhs, locals, local_count, 0, binding);
     if (!lhs_range.known && lhs_checked && lhs->checked_arithmetic_safe)
         lhs_range = integer_type_range(lhs_type);
     if (!rhs_range.known && rhs_checked && rhs->checked_arithmetic_safe)

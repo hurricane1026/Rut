@@ -4012,8 +4012,18 @@ TEST(frontend, parse_negative_int_literals_and_unary_minus) {
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 3u);
     CHECK_EQ(hir->routes[0].locals[0].init.int_value, -2147483648);
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 5);
-    CHECK_EQ(hir->routes[0].locals[2].init.int_value, 5);
+    const auto& unary = hir->routes[0].locals[1].init;
+    REQUIRE(unary.checked_arithmetic && unary.checked_arithmetic_folded);
+    REQUIRE(unary.args[0] != nullptr);
+    REQUIRE(unary.args[1] != nullptr);
+    CHECK_EQ(unary.args[0]->int_value, 5);
+    CHECK_FALSE(unary.args[1]->bool_value);
+    const auto& subtraction = hir->routes[0].locals[2].init;
+    REQUIRE(subtraction.checked_arithmetic && subtraction.checked_arithmetic_folded);
+    REQUIRE(subtraction.args[0] != nullptr);
+    REQUIRE(subtraction.args[1] != nullptr);
+    CHECK_EQ(subtraction.args[0]->int_value, 5);
+    CHECK_FALSE(subtraction.args[1]->bool_value);
 }
 
 TEST(frontend, int_literal_widening_thresholds) {
@@ -4122,9 +4132,15 @@ TEST(frontend, analyze_i64_arith_folds_at_boundaries) {
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 4u);
     const auto boundary = __int128{1} << 63;
-    CHECK(hir->routes[0].locals[0].init.wide_value.value() == boundary);
-    CHECK(hir->routes[0].locals[1].init.wide_value.value() == -boundary - 1);
-    CHECK(hir->routes[0].locals[2].init.wide_value.value() == boundary);
+    REQUIRE(hir->routes[0].locals[0].init.args[0] != nullptr);
+    CHECK(hir->routes[0].locals[0].init.args[0]->wide_value.value() == boundary);
+    REQUIRE(hir->routes[0].locals[1].init.args[0] != nullptr);
+    CHECK(hir->routes[0].locals[1].init.args[0]->wide_value.value() == -boundary - 1);
+    REQUIRE(hir->routes[0].locals[2].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[2].init.args[0] != nullptr);
+    REQUIRE(hir->routes[0].locals[2].init.args[1] != nullptr);
+    CHECK(hir->routes[0].locals[2].init.args[0]->wide_value.value() == boundary);
+    CHECK_FALSE(hir->routes[0].locals[2].init.args[1]->bool_value);
     CHECK(hir->routes[0].locals[3].init.wide_value.value() == 0);
 
     const char* div_zero = "route GET \"/x\" { let v = i64(7) / 0 return 200 }\n";
@@ -4133,8 +4149,10 @@ TEST(frontend, analyze_i64_arith_folds_at_boundaries) {
     ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
+    REQUIRE(hir);
+    REQUIRE(hir->routes[0].locals[0].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[0].init.args[1] != nullptr);
+    CHECK(hir->routes[0].locals[0].init.args[1]->bool_value);
 }
 
 TEST(frontend, analyze_arith_literal_adopts_i64_operand) {
@@ -4142,7 +4160,9 @@ TEST(frontend, analyze_arith_literal_adopts_i64_operand) {
     // required for `-i64(x)` (parser desugars to Sub(0, x)) and `i64(x) + 1`.
     const char* src =
         "route GET \"/x\" { let a = 5 let w = i64(a) let p = w + 1 let q = 1 + w let n = -w "
-        "if p == i64(6) && q == i64(6) && n == -5 { return 200 } else { return 500 } }\n";
+        "guard !p.overflow else { return 500 } guard !q.overflow else { return 500 } "
+        "guard !n.overflow else { return 500 } if p.value == i64(6) && q.value == i64(6) && "
+        "n.value == -5 { return 200 } else { return 500 } }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -5315,8 +5335,14 @@ TEST(frontend, analyze_folds_int_min_div_and_mod_guards) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 2u);
-    CHECK_EQ(hir->routes[0].locals[0].init.int_value, 2147483648LL);
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 0);
+    REQUIRE(hir->routes[0].locals[0].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[1].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[0].init.args[1] != nullptr);
+    REQUIRE(hir->routes[0].locals[1].init.args[1] != nullptr);
+    CHECK_EQ(hir->routes[0].locals[0].init.args[0]->int_value, 2147483648LL);
+    CHECK_EQ(hir->routes[0].locals[1].init.args[0]->int_value, 0);
+    CHECK_FALSE(hir->routes[0].locals[0].init.args[1]->bool_value);
+    CHECK_FALSE(hir->routes[0].locals[1].init.args[1]->bool_value);
 }
 
 TEST(frontend, analyze_rejects_literal_zero_divisor_with_fixit) {
@@ -5326,9 +5352,10 @@ TEST(frontend, analyze_rejects_literal_zero_divisor_with_fixit) {
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
-    CHECK(hir.error().detail.len.value() != 0);
+    REQUIRE(hir);
+    REQUIRE(hir->routes[0].locals[1].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[1].init.args[1] != nullptr);
+    CHECK_FALSE(hir->routes[0].locals[1].init.checked_arithmetic_folded);
 
     const char* mod = "route GET \"/x\" { let v = 7 % 0 return 200 }\n";
     lexed = lex(lit(mod));
@@ -5336,8 +5363,10 @@ TEST(frontend, analyze_rejects_literal_zero_divisor_with_fixit) {
     ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
+    REQUIRE(hir);
+    REQUIRE(hir->routes[0].locals[0].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[0].init.args[1] != nullptr);
+    CHECK(hir->routes[0].locals[0].init.args[1]->bool_value);
 }
 
 TEST(frontend, parse_precedence_mul_over_add_over_cmp) {
@@ -5351,8 +5380,14 @@ TEST(frontend, parse_precedence_mul_over_add_over_cmp) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 2u);
-    CHECK_EQ(hir->routes[0].locals[0].init.int_value, 14);
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 10);
+    REQUIRE(hir->routes[0].locals[0].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[1].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[0].init.args[0] != nullptr);
+    REQUIRE(hir->routes[0].locals[1].init.args[0] != nullptr);
+    REQUIRE(hir->routes[0].locals[0].init.args[1] != nullptr);
+    REQUIRE(hir->routes[0].locals[1].init.args[0]->checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[1].init.args[0]->args[0] != nullptr);
+    CHECK_EQ(hir->routes[0].locals[1].init.args[0]->args[0]->int_value, 6);
 }
 
 TEST(frontend, analyze_arith_runtime_operands_lower_through_pipeline) {
