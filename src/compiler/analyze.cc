@@ -3978,11 +3978,6 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
-        if (pipe_lhs->checked_arithmetic)
-            return frontend_error(FrontendError::UnsupportedSyntax,
-                                  arg.span,
-                                  lit_str("checked arithmetic requires .value or .overflow before "
-                                          "a placeholder"));
         if (pipe_lhs->type != HirTypeKind::Tuple) {
             if (arg.int_value != 1)
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -15683,11 +15678,6 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder value in conditional pipe must be 1"));
-        if (source->checked_arithmetic)
-            return frontend_error(FrontendError::UnsupportedSyntax,
-                                  arg.span,
-                                  lit_str("checked arithmetic requires .value or .overflow before "
-                                          "a placeholder"));
         if (source->type != HirTypeKind::Tuple) {
             if (arg.int_value != 1)
                 return frontend_error(FrontendError::UnsupportedSyntax,
