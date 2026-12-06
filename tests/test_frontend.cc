@@ -53627,3 +53627,275 @@ route GET "/" use chain headers { return 204 }
     CHECK(chain_hir.error().detail.eq(
         lit("chain after helpers with checked lexical initializers are not supported")));
 }
+
+TEST(frontend, response_guard_order_is_preserved_in_calls_string_concat_and_json) {
+    const auto assert_guard_precedes_cast = [&](const char* source) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1u);
+        const auto& fn = rir.module.functions[0];
+        REQUIRE(fn.block_count >= 3u);
+        const auto* entry_term = fn.blocks[0].terminator();
+        REQUIRE(entry_term != nullptr);
+        CHECK_EQ(static_cast<u8>(entry_term->op), static_cast<u8>(rir::Opcode::Br));
+        bool entry_has_cast = false;
+        for (i64 ii = 0; ii < fn.blocks[0].inst_count; ++ii)
+            if (fn.blocks[0].insts[ii].op == rir::Opcode::IntegerCast) entry_has_cast = true;
+        CHECK_FALSE(entry_has_cast);
+        i64 cast_count = 0;
+        for (i64 bi = 1; bi < fn.block_count; ++bi)
+            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii)
+                if (fn.blocks[bi].insts[ii].op == rir::Opcode::IntegerCast) ++cast_count;
+        CHECK_EQ(cast_count, 1);
+        rir.destroy();
+    };
+
+    assert_guard_precedes_cast(R"rut(
+func deny(_ n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+func pick(_ a: i32, _ b: i32) -> i32 { a }
+route GET "/" {
+    let n = 2147483648
+    let x = pick(deny(0), n)
+    return 204
+}
+)rut");
+
+    assert_guard_precedes_cast(R"rut(
+func denyText(_ n: i32) -> str {
+    guard n != 0 else { respond 403 }
+    "ok"
+}
+func text(_ n: i32) -> str {
+    formatInt(n).or("x")
+}
+route GET "/" {
+    let n = 2147483648
+    let x = denyText(0) + text(i32(n))
+    return 204
+}
+)rut");
+
+    assert_guard_precedes_cast(R"rut(
+func deny(_ n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+route GET "/" {
+    let n = 2147483648
+    let x = json({ a: deny(0), b: i32(n) })
+    return 204
+}
+)rut");
+
+    assert_guard_precedes_cast(R"rut(
+func deny(_ n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+route GET "/" {
+    let n = 2147483648
+    let x = json([deny(0), i32(n)])
+    return 204
+}
+)rut");
+
+    for (const char* literal_concat_source : {
+             R"rut(
+func denyText(_ n: i32) -> str {
+    guard n != 0 else { respond 403 }
+    "ok"
+}
+route GET "/" {
+    let x = denyText(0) + "tail"
+    return 204
+}
+)rut",
+             R"rut(
+func denyText(_ n: i32) -> str {
+    guard n != 0 else { respond 403 }
+    "ok"
+}
+route GET "/" {
+    let x = "head" + denyText(0)
+    return 204
+}
+)rut",
+         }) {
+        auto tokens = lex(lit(literal_concat_source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        bool has_403 = false;
+        for (i64 bi = 0; bi < rir.module.functions[0].block_count; ++bi) {
+            const auto* term = rir.module.functions[0].blocks[bi].terminator();
+            if (term != nullptr && term->op == rir::Opcode::RetStatus &&
+                (term->imm.i64_val & 0xffff) == 403)
+                has_403 = true;
+        }
+        CHECK(has_403);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, folded_checked_arithmetic_ranges_support_chained_constants_and_reject_overflow) {
+    for (const char* valid_source : {
+             R"rut(
+route GET "/" {
+    let value: i32 = 1 + 2 + 3
+    return 204
+}
+)rut",
+             R"rut(
+route GET "/" {
+    let value = (1 + 2 + 3).value
+    if value == 6 { return 204 } else { return 500 }
+}
+)rut",
+             R"rut(
+route GET "/" {
+    let value: i8 = i8(1) + i8(2) + i8(3)
+    return 204
+}
+)rut",
+             R"rut(
+route GET "/" {
+    let first = 1 + 2
+    let value = (first + 3).value
+    if value == 6 { return 204 } else { return 500 }
+}
+)rut",
+             R"rut(
+route GET "/" {
+    if const (1 + 2 + 3).value == 6 { return 204 } else { return 500 }
+}
+)rut",
+         }) {
+        auto tokens = lex(lit(valid_source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    for (const char* invalid_source : {
+             R"rut(
+route GET "/" {
+    let bad = (i8(127) + i8(1) + i8(0)).value
+    return 204
+}
+)rut",
+             R"rut(
+route GET "/" {
+    let bad = (i8(100) + i8(20) + i8(10)).value
+    return 204
+}
+)rut",
+             R"rut(
+route GET "/" {
+    let bad = (i64(9223372036854775807) + i64(1) + i64(0)).value
+    return 204
+}
+)rut",
+         }) {
+        auto tokens = lex(lit(invalid_source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir);
+    }
+}
+
+TEST(frontend, json_nested_struct_with_ordered_field_keeps_lexical_binding) {
+    for (const char* source : {
+             R"rut(
+struct Inner { x: i32 }
+struct Outer { s: str, inner: Inner }
+route GET "/direct" {
+    guard let encoded = json(Outer(s: "p" + req.query("q").or(""), inner: Inner(x: 1))) else { return 500 }
+    return response(200, body: encoded)
+}
+)rut",
+             R"rut(
+struct Inner { x: i32 }
+struct Outer { s: str, inner: Inner }
+func text(_ n: i32) -> str { formatInt(n).or("x") }
+route GET "/helper" {
+    guard let encoded = json(Outer(s: text(1), inner: Inner(x: 1))) else { return 500 }
+    return response(200, body: encoded)
+}
+)rut",
+             R"rut(
+struct Inner { x: i32 }
+struct Outer { s: str, inner: Inner }
+struct Deep { outer: Outer }
+func deny(_ n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+route GET "/wrapped" {
+    let encoded = json({ a: deny(0), b: Deep(outer: Outer(s: "p" + req.query("q").or(""), inner: Inner(x: 1))) })
+    guard let out = encoded else { return 500 }
+    return response(200, body: out)
+}
+)rut",
+             R"rut(
+struct Inner { x: i32 }
+struct Outer { s: str, inner: Inner }
+func deny(_ n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+func text(_ n: i32) -> str { formatInt(n).or("x") }
+route GET "/wrapped-helper" {
+    let encoded = json({ a: deny(0), b: Outer(s: text(1), inner: Inner(x: 1)) })
+    guard let out = encoded else { return 500 }
+    return response(200, body: out)
+}
+)rut",
+         }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir.value().routes.len, 1u);
+        for (i64 li = 0; li < static_cast<i64>(hir.value().routes[0].locals.len); ++li) {
+            const auto& local = hir.value().routes[0].locals[li];
+            CHECK_FALSE(local.is_runtime_synthetic && local.type == HirTypeKind::Struct);
+        }
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}

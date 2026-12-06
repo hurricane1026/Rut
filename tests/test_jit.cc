@@ -38548,3 +38548,378 @@ TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
         rir.destroy();
     }
 }
+
+TEST(jit, checked_conversions_preserve_guard_order_in_calls_concat_and_json) {
+    const char* source = R"rut(
+protocol Picker {
+    func pick(b: i32) -> i32
+}
+struct Box { value: i32 }
+Box impl Picker {
+    func pick(self: Box, b: i32) -> i32 => self.value
+}
+struct Pair { p: i32, q: i32 }
+
+func deny(_ n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+func denyText(_ n: i32) -> str {
+    guard n != 0 else { respond 403 }
+    "ok"
+}
+func makeBox(_ n: i32) -> Box {
+    guard n != 0 else { respond 403 }
+    Box(value: n)
+}
+func pick(_ a: i32, _ b: i32) -> i32 { a }
+func outer(_ a: i32, _ b: i32) -> i32 {
+    guard a != 1 else { respond 404 }
+    a
+}
+func text(_ n: i32) -> str {
+    formatInt(n).or("x")
+}
+
+route GET "/call-deny" {
+    let n = 2147483648
+    let x = pick(deny(0), n)
+    return 204
+}
+route GET "/call-overflow" {
+    let n = 2147483648
+    let x = pick(deny(1), n)
+    return 204
+}
+route GET "/call-safe" {
+    let n = 7
+    let x = pick(deny(1), n)
+    if x == i32(1) { return 204 } else { return 500 }
+}
+route GET "/pipe-deny" {
+    let n = 2147483648
+    let x = deny(0) | pick(_, n)
+    return 204
+}
+route GET "/method-deny" {
+    let n = 2147483648
+    let x = makeBox(0).pick(n)
+    return 204
+}
+route GET "/method-overflow" {
+    let n = 2147483648
+    let x = makeBox(1).pick(n)
+    return 204
+}
+route GET "/outer-deny" {
+    let n = 2147483648
+    let x = outer(deny(0), n)
+    return 204
+}
+route GET "/outer-overflow" {
+    let n = 2147483648
+    let x = outer(deny(1), n)
+    return 204
+}
+route GET "/outer-body-guard" {
+    let n = 7
+    let x = outer(deny(1), n)
+    return 204
+}
+route GET "/concat-deny" {
+    let n = 2147483648
+    let x = denyText(0) + text(i32(n))
+    return 204
+}
+route GET "/concat-overflow" {
+    let n = 2147483648
+    let x = denyText(1) + text(i32(n))
+    return 204
+}
+route GET "/concat-safe" {
+    let n = 7
+    let x = denyText(1) + text(i32(n))
+    if x == "ok7" { return 204 } else { return 500 }
+}
+route GET "/concat-lit-left" {
+    let x = denyText(0) + "tail"
+    return 204
+}
+route GET "/concat-lit-right" {
+    let x = "head" + denyText(0)
+    return 204
+}
+route GET "/json-obj-deny" {
+    let n = 2147483648
+    let x = json({ a: deny(0), b: i32(n) })
+    return 204
+}
+route GET "/json-obj-overflow" {
+    let n = 2147483648
+    let x = json({ a: deny(1), b: i32(n) })
+    return 204
+}
+route GET "/json-obj-safe" {
+    let n = 7
+    let x = json({ a: deny(1), b: i32(n) })
+    if x.or("") == "{\"a\":1,\"b\":7}" { return 204 } else { return 500 }
+}
+route GET "/json-arr-deny" {
+    let n = 2147483648
+    let x = json([deny(0), i32(n)])
+    return 204
+}
+route GET "/json-arr-overflow" {
+    let n = 2147483648
+    let x = json([deny(1), i32(n)])
+    return 204
+}
+route GET "/json-nested-struct-deny" {
+    let n = 2147483648
+    let x = json({ a: deny(0), b: Pair(p: 1, q: i32(n)) })
+    return 204
+}
+route GET "/json-nested-struct-overflow" {
+    let n = 2147483648
+    let x = json({ a: deny(1), b: Pair(p: 1, q: i32(n)) })
+    return 204
+}
+route GET "/json-struct-deny" {
+    let n = 2147483648
+    let x = json(Pair(p: deny(0), q: i32(n)))
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    const char* paths[] = {
+        "/call-deny",
+        "/call-overflow",
+        "/call-safe",
+        "/pipe-deny",
+        "/method-deny",
+        "/method-overflow",
+        "/outer-deny",
+        "/outer-overflow",
+        "/outer-body-guard",
+        "/concat-deny",
+        "/concat-overflow",
+        "/concat-safe",
+        "/concat-lit-left",
+        "/concat-lit-right",
+        "/json-obj-deny",
+        "/json-obj-overflow",
+        "/json-obj-safe",
+        "/json-arr-deny",
+        "/json-arr-overflow",
+        "/json-nested-struct-deny",
+        "/json-nested-struct-overflow",
+        "/json-struct-deny",
+    };
+    const u16 statuses[] = {
+        403, 500, 204, 403, 403, 500, 403, 500, 404, 403, 500,
+        204, 403, 403, 403, 500, 204, 403, 500, 403, 500, 403,
+    };
+    constexpr i64 kRouteCount = sizeof(statuses) / sizeof(statuses[0]);
+    auto connection = std::make_unique<ConnectionBase>();
+    SlicePool pool;
+    REQUIRE(pool.init(64));
+    for (i64 i = 0; i < kRouteCount; ++i) {
+        connection->reset();
+        connection->json_arena.backend.pool = &pool;
+        const auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(i)).c_str()));
+        REQUIRE(handler);
+        const std::string request =
+            std::string("GET ") + paths[i] + " HTTP/1.1\r\nHost: local\r\n\r\n";
+        const auto result =
+            HandlerResult::unpack(handler(connection.get(),
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(request.data()),
+                                          request.size(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, statuses[i]);
+    }
+    connection->reset();
+    pool.destroy();
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, folded_checked_arithmetic_executes_chained_constants_and_overflow_flags) {
+    const char* source = R"rut(
+route GET "/narrow" {
+    let value: i32 = 1 + 2 + 3
+    if value == i32(6) { return 204 } else { return 500 }
+}
+route GET "/value" {
+    let value = (1 + 2 + 3).value
+    if value == 6 { return 204 } else { return 500 }
+}
+route GET "/local" {
+    let first = 1 + 2
+    let value = (first + 3).value
+    if value == 6 { return 204 } else { return 500 }
+}
+route GET "/overflow" {
+    let result = i8(127) + i8(1) + i8(0)
+    if result.overflow { return 204 } else { return 500 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    const char* paths[] = {"/narrow", "/value", "/local", "/overflow"};
+    for (i64 i = 0; i < 4; ++i) {
+        const auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(i)).c_str()));
+        REQUIRE(handler);
+        const std::string request =
+            std::string("GET ") + paths[i] + " HTTP/1.1\r\nHost: local\r\n\r\n";
+        const auto result =
+            HandlerResult::unpack(handler(nullptr,
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(request.data()),
+                                          request.size(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, 204);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, json_nested_struct_with_ordered_field_preserves_guard_order_and_output) {
+    const char* source = R"rut(
+struct Inner { x: i32 }
+struct Outer { s: str, inner: Inner }
+struct Deep { outer: Outer }
+func deny(_ n: i32) -> i32 {
+    guard n != 0 else { respond 403 }
+    n
+}
+func text(_ n: i32) -> str { formatInt(n).or("x") }
+route GET "/direct" {
+    guard let encoded = json(Outer(s: "p" + req.query("q").or(""), inner: Inner(x: 1))) else { return 500 }
+    return response(200, body: encoded)
+}
+route GET "/helper" {
+    guard let encoded = json(Outer(s: text(1), inner: Inner(x: 1))) else { return 500 }
+    return response(200, body: encoded)
+}
+route GET "/deny-concat" {
+    let encoded = json({ a: deny(0), b: Outer(s: "p" + req.query("q").or(""), inner: Inner(x: 1)) })
+    return 204
+}
+route GET "/pass-concat" {
+    let encoded = json({ a: deny(1), b: Outer(s: "p" + req.query("q").or(""), inner: Inner(x: 1)) })
+    guard let out = encoded else { return 500 }
+    return response(200, body: out)
+}
+route GET "/deny-helper" {
+    let encoded = json({ a: deny(0), b: Outer(s: text(1), inner: Inner(x: 1)) })
+    return 204
+}
+route GET "/pass-helper" {
+    let encoded = json({ a: deny(1), b: Outer(s: text(1), inner: Inner(x: 1)) })
+    guard let out = encoded else { return 500 }
+    return response(200, body: out)
+}
+route GET "/deny-deep" {
+    let n = 2147483648
+    let encoded = json({ a: deny(0), b: Deep(outer: Outer(s: text(i32(n)), inner: Inner(x: 1))) })
+    return 204
+}
+route GET "/pass-deep" {
+    let encoded = json({ a: deny(1), b: Deep(outer: Outer(s: "p" + req.query("q").or(""), inner: Inner(x: 1))) })
+    guard let out = encoded else { return 500 }
+    return response(200, body: out)
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    struct Case {
+        const char* target;
+        u16 status;
+        const char* body;
+    };
+    const Case cases[] = {
+        {"/direct?q=hi", 200, "{\"s\":\"phi\",\"inner\":{\"x\":1}}"},
+        {"/helper", 200, "{\"s\":\"1\",\"inner\":{\"x\":1}}"},
+        {"/deny-concat?q=hi", 403, nullptr},
+        {"/pass-concat?q=ok", 200, "{\"a\":1,\"b\":{\"s\":\"pok\",\"inner\":{\"x\":1}}}"},
+        {"/deny-helper", 403, nullptr},
+        {"/pass-helper", 200, "{\"a\":1,\"b\":{\"s\":\"1\",\"inner\":{\"x\":1}}}"},
+        {"/deny-deep", 403, nullptr},
+        {"/pass-deep?q=z", 200, "{\"a\":1,\"b\":{\"outer\":{\"s\":\"pz\",\"inner\":{\"x\":1}}}}"},
+    };
+    constexpr i64 kCaseCount = sizeof(cases) / sizeof(cases[0]);
+    auto connection = std::make_unique<Connection>();
+    SlicePool pool;
+    REQUIRE(pool.init(64));
+    for (i64 i = 0; i < kCaseCount; ++i) {
+        connection->reset();
+        connection->json_arena.backend.pool = &pool;
+        const auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(i)).c_str()));
+        REQUIRE(handler);
+        const std::string request =
+            std::string("GET ") + cases[i].target + " HTTP/1.1\r\nHost: local\r\n\r\n";
+        const auto result =
+            HandlerResult::unpack(handler(connection.get(),
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(request.data()),
+                                          request.size(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, cases[i].status);
+        if (cases[i].body != nullptr) {
+            CHECK(connection->jit_response_body_valid);
+            CHECK(connection->jit_response_body.eq(lit(cases[i].body)));
+        }
+    }
+    connection->reset();
+    pool.destroy();
+    engine.shutdown();
+    rir.destroy();
+}
