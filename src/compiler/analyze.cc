@@ -170,7 +170,6 @@ constexpr Str kBitwiseOperandDetail = lit_str(
 constexpr Str kArithOperandDetail = lit_str(
     "arithmetic operands must be plain integers; bind optional or fallible "
     "values first with guard let / if let / .or(default)");
-constexpr Str kArithDivZeroDetail = lit_str("divisor is the literal 0");
 constexpr Str kArithOverflowDetail = lit_str("integer arithmetic result exceeds the operand range");
 constexpr Str kArithMixedWidthDetail = lit_str(
     "arithmetic and comparison operands must have the same integer type; convert both to int or "
@@ -4486,6 +4485,87 @@ struct IntegerRange {
                                                         __int128* adjusted) {
     if (upper) return !sub_overflow(endpoint, __int128{1}, adjusted);
     return !add_overflow(endpoint, __int128{1}, adjusted);
+}
+
+// Only install facts on an edge where its condition is known to hold.
+static void install_arithmetic_facts(
+    const HirExpr& condition, bool truth, HirLocal* locals, u32 local_count, i64 depth = 0) {
+    if (depth >= 64 || condition.type != HirTypeKind::Bool || condition.may_nil ||
+        condition.may_error)
+        return;
+    if (condition.kind == HirExprKind::IfElse && condition.lhs && condition.rhs &&
+        condition.args.len == 1 && condition.args[0]) {
+        const auto& fallback = *condition.args[0];
+        if (truth && fallback.kind == HirExprKind::BoolLit && !fallback.bool_value) {
+            install_arithmetic_facts(*condition.lhs, true, locals, local_count, depth + 1);
+            install_arithmetic_facts(*condition.rhs, true, locals, local_count, depth + 1);
+        } else if (!truth && condition.rhs->kind == HirExprKind::BoolLit &&
+                   condition.rhs->bool_value) {
+            install_arithmetic_facts(*condition.lhs, false, locals, local_count, depth + 1);
+            install_arithmetic_facts(fallback, false, locals, local_count, depth + 1);
+        }
+        return;
+    }
+    if (!truth && condition.kind == HirExprKind::TupleSlot && condition.int_value == 1 &&
+        condition.lhs && condition.lhs->kind == HirExprKind::LocalRef) {
+        for (u32 i = 0; i < local_count; ++i) {
+            auto& local = locals[i];
+            if (local.ref_index == condition.lhs->local_index && !local.is_mutable &&
+                local.init.checked_arithmetic) {
+                local.checked_arithmetic_success = true;
+                return;
+            }
+        }
+        return;
+    }
+    const auto kind = condition.kind;
+    if ((kind != HirExprKind::Eq && kind != HirExprKind::Lt && kind != HirExprKind::Gt) ||
+        !condition.lhs || !condition.rhs)
+        return;
+    if (kind == HirExprKind::Eq && condition.rhs->kind == HirExprKind::BoolLit) {
+        install_arithmetic_facts(
+            *condition.lhs, truth == condition.rhs->bool_value, locals, local_count, depth + 1);
+        return;
+    }
+    if (kind == HirExprKind::Eq && condition.lhs->kind == HirExprKind::BoolLit) {
+        install_arithmetic_facts(
+            *condition.rhs, truth == condition.lhs->bool_value, locals, local_count, depth + 1);
+        return;
+    }
+
+    auto* reference = condition.lhs;
+    auto* literal = condition.rhs;
+    bool upper = kind == HirExprKind::Lt;
+    if (reference->kind != HirExprKind::LocalRef) {
+        reference = condition.rhs;
+        literal = condition.lhs;
+        upper = !upper;
+    }
+    if (reference->kind != HirExprKind::LocalRef || reference->may_nil || reference->may_error ||
+        literal->kind != HirExprKind::IntLit)
+        return;
+    if (kind == HirExprKind::Eq && !truth) return;
+    const auto endpoint = integer_value(*literal);
+    auto adjusted = endpoint;
+    if (kind != HirExprKind::Eq && truth &&
+        !adjust_integer_guard_endpoint(endpoint, upper, &adjusted))
+        return;
+    if (!truth) upper = !upper;
+    for (u32 i = 0; i < local_count; ++i) {
+        auto& local = locals[i];
+        if (local.ref_index != reference->local_index || local.is_mutable) continue;
+        auto current = local.integer_range_known
+                           ? IntegerRange{local.integer_range_lo, local.integer_range_hi, true}
+                           : integer_type_range(local.type);
+        if (!current.known) return;
+        if ((upper || kind == HirExprKind::Eq) && adjusted < current.hi) current.hi = adjusted;
+        if ((!upper || kind == HirExprKind::Eq) && adjusted > current.lo) current.lo = adjusted;
+        if (current.lo > current.hi) return;
+        local.integer_range_known = true;
+        local.integer_range_lo = current.lo;
+        local.integer_range_hi = current.hi;
+        return;
+    }
 }
 
 static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
@@ -8839,11 +8919,14 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
             cond_expr = cond.value();
         }
+        install_arithmetic_facts(cond_expr, true, then_scoped, then_count);
         auto then_expr = analyze_function_body_stmt(
             *stmt.then_stmt, scratch, mod, then_scoped, then_count, binding, false);
         if (!then_expr) return core::make_unexpected(then_expr.error());
+        for (u32 i = 0; i < local_count; ++i) then_scoped[i] = locals[i];
+        install_arithmetic_facts(cond_expr, false, then_scoped, local_count);
         auto else_expr = analyze_function_body_stmt(
-            *stmt.else_stmt, scratch, mod, locals, local_count, binding, false);
+            *stmt.else_stmt, scratch, mod, then_scoped, local_count, binding, false);
         if (!else_expr) return core::make_unexpected(else_expr.error());
         HirExpr merged_shape{};
         if (!merge_expr_shape(then_expr.value(), else_expr.value(), &merged_shape))
@@ -9586,29 +9669,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         return frontend_error(FrontendError::TooManyItems, inner.span);
                 }
 
-                // Preserve the checked-arithmetic success fact on the helper
-                // body's successful continuation. The failure continuation is
-                // analyzed separately below and must never inherit it.
-                if (!inner.bind_value && cond->kind == HirExprKind::Eq && cond->lhs && cond->rhs) {
-                    const HirExpr* slot = nullptr;
-                    if (cond->lhs->kind == HirExprKind::TupleSlot && cond->lhs->int_value == 1 &&
-                        cond->rhs->kind == HirExprKind::BoolLit && !cond->rhs->bool_value)
-                        slot = cond->lhs;
-                    else if (cond->rhs->kind == HirExprKind::TupleSlot &&
-                             cond->rhs->int_value == 1 && cond->lhs->kind == HirExprKind::BoolLit &&
-                             !cond->lhs->bool_value)
-                        slot = cond->rhs;
-                    if (slot != nullptr && slot->lhs != nullptr &&
-                        slot->lhs->kind == HirExprKind::LocalRef) {
-                        for (u32 li = 0; li < succ_count; ++li) {
-                            if (succ_locals[li].ref_index == slot->lhs->local_index &&
-                                succ_locals[li].init.checked_arithmetic) {
-                                succ_locals[li].checked_arithmetic_success = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+                if (!inner.bind_value)
+                    install_arithmetic_facts(cond.value(), true, succ_locals, succ_count);
 
                 if (inner.match_arms.len == 0 && inner.else_stmt != nullptr &&
                     inner.else_stmt->kind == AstStmtKind::RespondStatus) {
@@ -19078,30 +19140,10 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                         if (!fail_body) return core::make_unexpected(fail_body.error());
                     }
                 }
-                // A helper-body guard has the same success-edge proof
-                // semantics as a route guard. Install it only after the
-                // failure body is analyzed, so `.value` in that body cannot
-                // borrow the guard's success fact.
-                if (!inner.bind_value && cond->kind == HirExprKind::Eq && cond->lhs && cond->rhs) {
-                    const HirExpr* slot = nullptr;
-                    if (cond->lhs->kind == HirExprKind::TupleSlot && cond->lhs->int_value == 1 &&
-                        cond->rhs->kind == HirExprKind::BoolLit && !cond->rhs->bool_value)
-                        slot = cond->lhs;
-                    else if (cond->rhs->kind == HirExprKind::TupleSlot &&
-                             cond->rhs->int_value == 1 && cond->lhs->kind == HirExprKind::BoolLit &&
-                             !cond->lhs->bool_value)
-                        slot = cond->rhs;
-                    if (slot != nullptr && slot->lhs != nullptr &&
-                        slot->lhs->kind == HirExprKind::LocalRef) {
-                        for (u32 li = 0; li < scoped_locals.len; ++li) {
-                            if (scoped_locals[li].ref_index == slot->lhs->local_index &&
-                                scoped_locals[li].init.checked_arithmetic) {
-                                scoped_locals[li].checked_arithmetic_success = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+                // Analyze the failure body before narrowing the success scope.
+                if (!inner.bind_value)
+                    install_arithmetic_facts(
+                        cond.value(), true, scoped_locals.data, scoped_locals.len);
                 if (!arm->guards.push(guard))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 // A known-error OR known-nil init folds the guard condition to
@@ -19691,39 +19733,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             if (!else_locals.push(locals[i]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         }
-        const auto install_checked_branch_fact =
-            [&](FixedVec<HirLocal, HirRoute::kMaxLocals>& scope, bool branch_is_true) {
-                const HirExpr* slot = nullptr;
-                bool condition_success_when_true = false;
-                if (cond_expr.kind == HirExprKind::TupleSlot && cond_expr.int_value == 1) {
-                    // The overflow slot itself is true on failure, so success is
-                    // the false arm.
-                    slot = &cond_expr;
-                } else if (cond_expr.kind == HirExprKind::Eq && cond_expr.lhs && cond_expr.rhs) {
-                    const HirExpr* literal = nullptr;
-                    if (cond_expr.lhs->kind == HirExprKind::TupleSlot &&
-                        cond_expr.lhs->int_value == 1 &&
-                        cond_expr.rhs->kind == HirExprKind::BoolLit) {
-                        slot = cond_expr.lhs;
-                        literal = cond_expr.rhs;
-                    } else if (cond_expr.rhs->kind == HirExprKind::TupleSlot &&
-                               cond_expr.rhs->int_value == 1 &&
-                               cond_expr.lhs->kind == HirExprKind::BoolLit) {
-                        slot = cond_expr.rhs;
-                        literal = cond_expr.lhs;
-                    }
-                    if (literal != nullptr) condition_success_when_true = !literal->bool_value;
-                }
-                if (!slot || !slot->lhs || slot->lhs->kind != HirExprKind::LocalRef ||
-                    condition_success_when_true != branch_is_true)
-                    return;
-                for (u32 li = 0; li < scope.len; ++li)
-                    if (scope[li].ref_index == slot->lhs->local_index &&
-                        scope[li].init.checked_arithmetic)
-                        scope[li].checked_arithmetic_success = true;
-            };
-        install_checked_branch_fact(then_locals, true);
-        install_checked_branch_fact(else_locals, false);
+        install_arithmetic_facts(cond_expr, true, then_locals.data, then_locals.len);
+        install_arithmetic_facts(cond_expr, false, else_locals.data, else_locals.len);
         // Set when a folded-false if-let has a multi-statement Block else that the
         // two-arm Match builder below must emit — with the statically-dead then arm
         // NEUTERED (see the folds_false handling for the rationale).
@@ -29960,74 +29971,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         if (!fail_body) return core::make_unexpected(fail_body.error());
                     }
                 }
-                // Install the proof only after the complete failure body has
-                // been analyzed.  A value read inside `else` is not protected
-                // by the guard's successful edge.
-                if (!stmt.bind_value && bound->kind == HirExprKind::Eq && bound->lhs &&
-                    bound->rhs) {
-                    const HirExpr* failure_slot = nullptr;
-                    if (bound->lhs->kind == HirExprKind::TupleSlot && bound->lhs->int_value == 1 &&
-                        bound->rhs->kind == HirExprKind::BoolLit && !bound->rhs->bool_value)
-                        failure_slot = bound->lhs;
-                    else if (bound->rhs->kind == HirExprKind::TupleSlot &&
-                             bound->rhs->int_value == 1 &&
-                             bound->lhs->kind == HirExprKind::BoolLit && !bound->lhs->bool_value)
-                        failure_slot = bound->rhs;
-                    if (failure_slot == nullptr || failure_slot->lhs == nullptr ||
-                        failure_slot->lhs->kind != HirExprKind::LocalRef)
-                        failure_slot = nullptr;
-                    if (failure_slot != nullptr) {
-                        const u32 producer = failure_slot->lhs->local_index;
-                        for (u32 li = 0; li < route.locals.len; ++li) {
-                            if (route.locals[li].ref_index == producer &&
-                                route.locals[li].init.checked_arithmetic) {
-                                route.locals[li].checked_arithmetic_success = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (!stmt.bind_value &&
-                    (bound->kind == HirExprKind::Lt || bound->kind == HirExprKind::Gt) &&
-                    bound->lhs && bound->rhs) {
-                    const HirExpr* local_expr = nullptr;
-                    const HirExpr* limit_expr = nullptr;
-                    bool upper = bound->kind == HirExprKind::Lt;
-                    if (bound->lhs->kind == HirExprKind::LocalRef &&
-                        bound->rhs->kind == HirExprKind::IntLit) {
-                        local_expr = bound->lhs;
-                        limit_expr = bound->rhs;
-                    } else if (bound->rhs->kind == HirExprKind::LocalRef &&
-                               bound->lhs->kind == HirExprKind::IntLit) {
-                        local_expr = bound->rhs;
-                        limit_expr = bound->lhs;
-                        upper = !upper;
-                    }
-                    if (local_expr && limit_expr) {
-                        __int128 endpoint = integer_value(*limit_expr);
-                        __int128 adjusted = endpoint;
-                        const bool valid =
-                            adjust_integer_guard_endpoint(endpoint, upper, &adjusted);
-                        if (valid) {
-                            for (u32 li = 0; li < route.locals.len; ++li) {
-                                auto& local = route.locals[li];
-                                if (local.ref_index != local_expr->local_index ||
-                                    local.is_mutable || !integer_bits(local.type))
-                                    continue;
-                                auto current = integer_type_range(local.type);
-                                if (!current.known) continue;
-                                local.integer_range_known = true;
-                                local.integer_range_lo = upper                   ? current.lo
-                                                         : adjusted > current.lo ? adjusted
-                                                                                 : current.lo;
-                                local.integer_range_hi =
-                                    upper ? adjusted < current.hi ? adjusted : current.hi
-                                          : current.hi;
-                                break;
-                            }
-                        }
-                    }
-                }
+                // Analyze the failure body before narrowing the success scope.
+                if (!stmt.bind_value)
+                    install_arithmetic_facts(
+                        bound.value(), true, route.locals.data, route.locals.len);
                 // A known-error OR known-nil init folds the guard condition to
                 // false, so the success path (and with it the binding) is
                 // unreachable — skip it. analyze_guard_cond folds both to a false
