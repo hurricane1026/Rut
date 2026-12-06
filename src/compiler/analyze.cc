@@ -14887,11 +14887,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             LexicalCallArguments pipe_binding{route, {}};
             HirExpr bound_lhs{};
             const HirExpr* stage_lhs = &lhs.value();
-            const bool source_has_respond_guard = hir_contains_respond_guard_then(lhs.value());
-            if (lhs->type == HirTypeKind::Tuple || uses_lexical_values(route) ||
-                hir_requires_ordered_evaluation(lhs.value()) || source_has_respond_guard) {
+            if (lhs->type == HirTypeKind::Tuple && !lhs->may_nil && !lhs->may_error) {
                 bound_lhs = lhs.value();
-                auto bound = pipe_binding.bind(bound_lhs, source_has_respond_guard);
+                auto bound = pipe_binding.bind(bound_lhs);
                 if (!bound) return core::make_unexpected(bound.error());
                 if (pipe_binding.initializers.len != 0) {
                     if (!route->exprs.push(bound_lhs))
@@ -16943,19 +16941,6 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         constexpr Str kDetail = lit_str("constantTimeEqual expects two unwrapped str values");
         if (expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-        const bool pipe_has_respond_guard =
-            pipe_lhs != nullptr && hir_contains_respond_guard_then(*pipe_lhs);
-        if (pipe_lhs != nullptr && pipe_lhs->kind != HirExprKind::BoundValue &&
-            (pipe_lhs->type == HirTypeKind::Tuple || uses_lexical_values(route) ||
-             hir_requires_ordered_evaluation(*pipe_lhs) || pipe_has_respond_guard)) {
-            pipe_value = *pipe_lhs;
-            auto bound = pipe_input.bind(pipe_value, pipe_has_respond_guard);
-            if (!bound) return core::make_unexpected(bound.error());
-            pipe_lhs = &pipe_value;
-            if (!route->exprs.push(pipe_value))
-                return frontend_error(FrontendError::OutOfMemory, expr.span);
-            cached_pipe_source = &route->exprs[route->exprs.len - 1];
-        }
         auto lhs = analyze_builtin_arg(*expr.args[0]);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto rhs = analyze_builtin_arg(*expr.args[1]);
