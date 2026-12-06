@@ -4368,6 +4368,13 @@ struct IntegerRange {
     return lo >= min_value && hi <= max_value;
 }
 
+[[nodiscard]] static bool adjust_integer_guard_endpoint(__int128 endpoint,
+                                                        bool upper,
+                                                        __int128* adjusted) {
+    if (upper) return !sub_overflow(endpoint, __int128{1}, adjusted);
+    return !add_overflow(endpoint, __int128{1}, adjusted);
+}
+
 static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                                                   HirRoute* route,
                                                   const HirModule& mod,
@@ -29725,8 +29732,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     if (local_expr && limit_expr) {
                         __int128 endpoint = integer_value(*limit_expr);
                         __int128 adjusted = endpoint;
-                        const bool valid = upper ? !sub_overflow(endpoint, __int128{1}, &adjusted)
-                                                 : !add_overflow(endpoint, __int128{1}, &adjusted);
+                        const bool valid =
+                            adjust_integer_guard_endpoint(endpoint, upper, &adjusted);
                         if (valid) {
                             for (u32 li = 0; li < route.locals.len; ++li) {
                                 auto& local = route.locals[li];
