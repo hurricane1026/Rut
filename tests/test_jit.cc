@@ -2637,11 +2637,15 @@ TEST(jit, frontend_tuple_slot_projection_executes) {
     };
     const Case cases[] = {
         // Runtime tuple values project by slot index.
-        {"route GET \"/users\" { let pair = (100 + 100, 1 + 1) "
+        {"route GET \"/users\" { let first = 100 + 100 guard !first.overflow else { return 500 } "
+         "let second = 1 + 1 guard !second.overflow else { return 500 } let pair = (first.value, "
+         "second.value) "
          "guard pair.0 == 200 else { return 500 } guard pair.1 == 2 else { return 501 } "
          "return 200 }\n",
          200},
-        {"route GET \"/users\" { let pair = (100 + 100, 1 + 1) "
+        {"route GET \"/users\" { let first = 100 + 100 guard !first.overflow else { return 500 } "
+         "let second = 1 + 1 guard !second.overflow else { return 500 } let pair = (first.value, "
+         "second.value) "
          "guard pair.0 == 201 else { return 502 } return 200 }\n",
          502},
         // String slots keep their type.
@@ -2698,10 +2702,14 @@ TEST(jit, frontend_tuple_destructuring_executes) {
         u16 status;
     };
     const Case cases[] = {
-        {"route GET \"/users\" { let (a, b) = (100 + 100, 1 + 1) "
+        {"route GET \"/users\" { let first = 100 + 100 guard !first.overflow else { return 500 } "
+         "let second = 1 + 1 guard !second.overflow else { return 500 } let (a, b) = (first.value, "
+         "second.value) "
          "guard a == 200 else { return 500 } guard b == 2 else { return 501 } return 200 }\n",
          200},
-        {"route GET \"/users\" { let (a, b) = (100 + 100, 1 + 1) "
+        {"route GET \"/users\" { let first = 100 + 100 guard !first.overflow else { return 500 } "
+         "let second = 1 + 1 guard !second.overflow else { return 500 } let (a, b) = (first.value, "
+         "second.value) "
          "guard a == 201 else { return 502 } return 200 }\n",
          502},
         {"route GET \"/users\" { let pair = (200, 1) let (a, b) = pair "
@@ -2882,7 +2890,8 @@ TEST(jit, frontend_arith_zero_divisor_fails) {
 
 TEST(jit, frontend_match_negative_pattern_executes) {
     const char* src =
-        "route GET \"/users\" { let a = 0 - 1 match a { -1 => return 204 _ => return 500 } "
+        "route GET \"/users\" { let negative = 0 - 1 guard !negative.overflow else { return 500 } "
+        "let a = negative.value match a { -1 => return 204 _ => return 500 } "
         "}\n";
 
     auto lexed = lex(lit(src));
@@ -4307,8 +4316,11 @@ let buckets = Cache<IP, i64>(capacity: 1024)
 
 route GET "/users" {
     let prev = buckets.get(req.remoteAddr).or(0)
-    buckets.set(req.remoteAddr, prev + 1)
-    if prev + 1 > 2 { return 429 } else { return 200 }
+    let next = prev + 1
+    if next.overflow { return 500 } else {
+        buckets.set(req.remoteAddr, next.value)
+        if next.value > 2 { return 429 } else { return 200 }
+    }
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -4381,7 +4393,9 @@ route GET "/users" {
     let prev = buckets.get(req.remoteAddr).or(0)
     if prev < 2 {
         guard req.http11 else { return 505 }
-        buckets.set(req.remoteAddr, prev + 1)
+        let next = prev + 1
+        guard !next.overflow else { return 500 }
+        buckets.set(req.remoteAddr, next.value)
         return 200
     } else {
         return 429
