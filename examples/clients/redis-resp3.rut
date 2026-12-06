@@ -71,12 +71,13 @@ func redisHello3Step(_ bytes: Bytes, _ state: RedisHelloState) -> (RedisHelloSta
     let checking = top && state.value && state.proto
     guard !checking || (!state.found && token.kind == 3 && token.data == b"3") else { nil }
     let pending = resp3Choose(state.pending == 0, resp3Choose(token.kind == 15, 0, 1), state.pending) - resp3Choose(token.kind == 15, 0, 1) + token.children
-    redisHello3Yield(RedisHelloState(offset: token.next, pending: pending, value: (top && !state.value) || (!top && state.value), proto: proto, found: state.found || checking), token.next == bytes.count)
+    guard !pending.overflow else { nil }
+    redisHello3Yield(RedisHelloState(offset: token.next, pending: pending.value, value: (top && !state.value) || (!top && state.value), proto: proto, found: state.found || checking), token.next == bytes.count)
 }
 func redisHello3Valid(_ event: RedisResp3Event) -> bool {
     guard event.kind == 14 && event.rest.count == 0 else { false }
     guard let entries = collectBytes(event.frame, RedisHelloState(offset: event.content, pending: 0, value: false, proto: false, found: false), 64, redisHello3Step) else { false }
-    entries.get(entries.count - 1).or(false)
+    entries.get((entries.count - 1).value).or(false)
 }
 func redisHello3Reply(_ event: RedisResp3Event) -> RedisResp3Result {
     guard redisHello3Valid(event) else { RedisResp3Result.replyFailure }

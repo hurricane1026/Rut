@@ -27,8 +27,11 @@ route POST "/peer" {
 route POST "/cache" {
     let address = IP.parse(req.body).or(req.remoteAddr)
     let prior = seenAddresses.get(address).or(0)
-    seenAddresses.set(address, prior + 1)
-    if prior == 0 { return 201 } else { return 202 }
+    let next = prior + 1
+    if next.overflow { return 500 } else {
+        seenAddresses.set(address, next.value)
+        if prior == 0 { return 201 } else { return 202 }
+    }
 }
 )rut";
 #if RUT_ENABLE_WEBSOCKET

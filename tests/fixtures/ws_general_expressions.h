@@ -5,15 +5,21 @@ inline constexpr const char* kSource = R"rut(upstream backend at "127.0.0.1:9999
 func allowed(_ size: i64, _ client: bool) -> bool =>
     !client || bitwise.and(size, 3) == 2
 func maybeCount(_ msg: WebSocketMessage) -> i64 {
-    if msg.fromClient { msg.len + 1 } else { nil }
+    if msg.fromClient {
+        let next = msg.len + 1
+        guard !next.overflow else { nil }
+        next.value
+    } else { nil }
 }
 route POST "/http" {
     let size = i64(req.bodyBytes.count) + 1
-    guard allowed(size, true) else { return 403 }
+    guard allowed(size.value, true) else { return 403 }
     return 200
 }
 route GET "/ws" { return websocket(backend) { msg in
-    let size = msg.len + 1
+    let next = msg.len + 1
+    guard !next.overflow else { msg.close() }
+    let size = next.value
     guard size >= 1 else { msg.close() }
     guard size <= 12 else { msg.close() }
     guard allowed(size, msg.fromClient) else { msg.drop() }

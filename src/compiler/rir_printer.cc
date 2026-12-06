@@ -127,6 +127,12 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::ConstI64:
             buf.put_cstr("const.i64");
             break;
+        case Opcode::ConstInteger:
+            buf.put_cstr("const.integer");
+            break;
+        case Opcode::IntegerCast:
+            buf.put_cstr("integer.cast");
+            break;
         case Opcode::ConstBool:
             buf.put_cstr("const.bool");
             break;
@@ -394,6 +400,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::Mod:
             buf.put_cstr("arith.mod");
             break;
+        case Opcode::ArithmeticOverflow:
+            buf.put_cstr("arithmetic.overflow");
+            break;
         case Opcode::MaxInt:
             buf.put_cstr("arith.max");
             break;
@@ -584,6 +593,21 @@ void print_type(PrintBuf& buf, const Type* type) {
             break;
         case TypeKind::Bool:
             buf.put_cstr("bool");
+            break;
+        case TypeKind::Int:
+            buf.put_cstr("int");
+            break;
+        case TypeKind::U8:
+            buf.put_cstr("u8");
+            break;
+        case TypeKind::I8:
+            buf.put_cstr("i8");
+            break;
+        case TypeKind::U16:
+            buf.put_cstr("u16");
+            break;
+        case TypeKind::I16:
+            buf.put_cstr("i16");
             break;
         case TypeKind::I32:
             buf.put_cstr("i32");
@@ -824,6 +848,21 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             buf.put(' ');
             buf.put_i32(inst.imm.i32_val);
             break;
+        case Opcode::ConstInteger: {
+            buf.put(' ');
+            auto value = inst.imm.wide_val.value();
+            if (value < 0) buf.put('-');
+            __uint128_t magnitude = value;
+            if (value < 0) magnitude = __uint128_t{0} - magnitude;
+            char digits[39];
+            i64 count = 0;
+            do {
+                digits[count++] = "0123456789"[magnitude % 10];
+                magnitude /= 10;
+            } while (magnitude);
+            while (count) buf.put(digits[--count]);
+            break;
+        }
         case Opcode::ConstI64:
         case Opcode::ConstDuration:
         case Opcode::ConstByteSize:
@@ -937,6 +976,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         case Opcode::ReqSetPath:
         case Opcode::ReqSetBody:
+        case Opcode::IntegerCast:
         case Opcode::SextI64:
             buf.put(' ');
             print_value_ref(buf, inst.operands[0]);
@@ -1020,6 +1060,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[1]);
+            break;
+        case Opcode::ArithmeticOverflow:
+            buf.put(' ');
+            print_value_ref(buf, inst.operands[0]);
             break;
         case Opcode::StrRegexReplace:
         case Opcode::StrRegexCapture:

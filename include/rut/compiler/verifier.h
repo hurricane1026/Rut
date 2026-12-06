@@ -67,6 +67,7 @@ enum class VerifyIssueCode : u8 {
     InvalidPhi,
     InvalidBytesSubscript,
     InvalidIntegerParse,
+    InvalidIntegerOperation,
     InvalidCacheNotification,
 };
 
@@ -153,10 +154,50 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
     if (!input || input->inner || input->struct_def || !result || result->struct_def) return false;
     if (kOp == json::Op::BytesFromString)
         return input->kind == TypeKind::Str && result->kind == TypeKind::Str && !result->inner;
-    return (input->kind == TypeKind::I32 || input->kind == TypeKind::I64) &&
+    return (input->kind == TypeKind::I32 || input->kind == TypeKind::I64 ||
+            input->kind == TypeKind::Int) &&
            result->kind == TypeKind::Optional && result->inner &&
            result->inner->kind == TypeKind::Str && !result->inner->inner &&
            !result->inner->struct_def;
+}
+
+[[nodiscard]] inline bool valid_integer_operation(const Function& fn, const Instruction& inst) {
+    if (inst.op == Opcode::ArithmeticOverflow) {
+        if (inst.extra_operands || inst.operand_count != 1 || inst.result == kNoValue ||
+            inst.result.id >= fn.value_count || !fn.values)
+            return false;
+        const auto* result = fn.values[inst.result.id].type;
+        const auto operand = inst.operands[0];
+        if (operand == kNoValue || operand.id >= fn.value_count) return false;
+        const auto* input = fn.values[operand.id].type;
+        return result && result->kind == TypeKind::Bool && !result->inner && !result->struct_def &&
+               input && integer_bits(input->kind) != 0 && !input->inner && !input->struct_def;
+    }
+    const bool arithmetic = inst.op >= Opcode::Add && inst.op <= Opcode::MinInt;
+    const bool flagged =
+        inst.checked_arithmetic_result || inst.wrapping_arithmetic || inst.proven_safe_arithmetic;
+    if (flagged && !arithmetic) return false;
+    if (inst.wrapping_arithmetic &&
+        (inst.checked_arithmetic_result || inst.proven_safe_arithmetic ||
+         (inst.op != Opcode::Add && inst.op != Opcode::Sub && inst.op != Opcode::Mul)))
+        return false;
+    if ((inst.checked_arithmetic_result || inst.proven_safe_arithmetic) && inst.op != Opcode::Add &&
+        inst.op != Opcode::Sub && inst.op != Opcode::Mul && inst.op != Opcode::Div &&
+        inst.op != Opcode::Mod)
+        return false;
+    const bool constant = inst.op == Opcode::ConstInteger;
+    const bool cast = inst.op == Opcode::IntegerCast;
+    if (!constant && !cast && !(inst.op >= Opcode::Add && inst.op <= Opcode::MinInt)) return true;
+    if (inst.extra_operands || inst.operand_count != (constant ? 0u : cast ? 1u : 2u)) return false;
+    const auto kind = [&](ValueId id) {
+        const auto* type = fn.values && id.id < fn.value_count ? fn.values[id.id].type : nullptr;
+        return type && !type->inner && !type->struct_def ? type->kind : TypeKind::Void;
+    };
+    const auto target = kind(inst.result);
+    if (!integer_bits(target)) return false;
+    if (constant) return integer_fits(target, inst.imm.wide_val.value());
+    if (cast) return integer_bits(kind(inst.operands[0])) != 0;
+    return kind(inst.operands[0]) == target && kind(inst.operands[1]) == target;
 }
 
 inline bool valid_integer_parse(const Function& fn, const Instruction& inst) {
@@ -779,6 +820,9 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
         bound_num = bound_inst.imm.i32_val;
     } else if (bound_inst.op == Opcode::ConstI64) {
         bound_num = bound_inst.imm.i64_val;
+    } else if (bound_inst.op == Opcode::ConstInteger) {
+        const __int128 wide = bound_inst.imm.wide_val.value();
+        if (!try_narrow_integer(wide, &bound_num)) return false;
     } else {
         return false;
     }
@@ -799,7 +843,8 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
             return false;
         const Instruction& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
         return (inst.op == Opcode::ConstI32 && inst.imm.i32_val == 0) ||
-               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 0);
+               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 0) ||
+               (inst.op == Opcode::ConstInteger && inst.imm.wide_val.value() == 0);
     };
     auto is_unit_const = [&](ValueId vid) -> bool {
         if (vid == kNoValue || vid.id >= fn.value_count) return false;
@@ -809,7 +854,8 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
             return false;
         const Instruction& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
         return (inst.op == Opcode::ConstI32 && inst.imm.i32_val == 1) ||
-               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 1);
+               (inst.op == Opcode::ConstI64 && inst.imm.i64_val == 1) ||
+               (inst.op == Opcode::ConstInteger && inst.imm.wide_val.value() == 1);
     };
     auto is_step_add = [&](ValueId vid, i64* add_block) -> bool {
         if (vid == kNoValue || vid.id >= fn.value_count) return false;
@@ -1162,10 +1208,7 @@ inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst)
     const auto* type = fn.values[value.id].type;
     if (!type || type->inner || type->struct_def) return false;
     if (count) return type->kind == TypeKind::I32;
-    return inst.imm.i32_val >= static_cast<i32>(kPersistentLocalSlotBase) &&
-           inst.imm.i32_val < static_cast<i32>(kMaxJitHandlerSlots) &&
-           (type->kind == TypeKind::Bool || type->kind == TypeKind::I32 ||
-            type->kind == TypeKind::I64);
+    return persistent_scalar_fits(inst.imm.i32_val, type->kind);
 }
 
 inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {

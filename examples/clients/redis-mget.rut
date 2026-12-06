@@ -11,15 +11,21 @@ func redisMgetStep(_ bytes: Bytes, _ state: RedisMgetScan) -> (RedisMgetScan, Re
     guard state.count > 0 else { nil }
     guard let token = resp2Token(bytes, state.offset) else { nil }
     guard token.kind == 4 || (!state.keys && token.kind == 6) else { nil }
-    guard !state.keys || (bytes[state.offset + 1].or(0) > 47 && bytes[state.offset + 1].or(0) < 58) else { nil }
-    (RedisMgetScan(offset: token.next, count: state.count - 1, keys: state.keys), token, state.count == 1)
+    let offset = state.offset + 1
+    let count = state.count - 1
+    guard !offset.overflow else { nil }
+    guard !count.overflow else { nil }
+    guard !state.keys || (bytes[offset.value].or(0) > 47 && bytes[offset.value].or(0) < 58) else { nil }
+    (RedisMgetScan(offset: token.next, count: count.value, keys: state.keys), token, state.count == 1)
 }
 func redisMgetScanValues(_ frame: Bytes, _ count: i32, _ keys: bool) {
     guard count > 0 && count < 9 && !(frame.count > 8192) else { nil }
     guard let root = resp2Token(frame, 0) else { nil }
     guard root.kind == 5 && root.children == count else { nil }
     guard let values = collectBytes(frame, RedisMgetScan(offset: root.next, count: count, keys: keys), 8, redisMgetStep) else { nil }
-    guard let last = values.get(count - 1) else { nil }
+    let index = count - 1
+    guard !index.overflow else { nil }
+    guard let last = values.get(index.value) else { nil }
     guard values.count == count && last.next == frame.count else { nil }
     values
 }
@@ -34,7 +40,9 @@ func redisMgetKeysValid(_ keys: RedisKeys) -> bool {
 }
 func redisMgetRequest(_ keys: RedisKeys) {
     guard redisMgetKeysValid(keys) else { nil }
-    guard let count = resp2DecimalLine(b"*", keys.count + 1, 8192) else { nil }
+    let size = keys.count + 1
+    guard !size.overflow else { nil }
+    guard let count = resp2DecimalLine(b"*", size.value, 8192) else { nil }
     guard let named = concatBytes(count, b"$4\r\nMGET\r\n", 8192) else { nil }
     concatBytes(named, keys.arguments, 8192)
 }
@@ -49,12 +57,12 @@ func redisMgetFeed(_ stream: Resp2Stream, _ chunk: Bytes) {
     guard stream.cursor.status == 0 else { nil }
     guard let bytes = concatBytes(stream.bytes, chunk, stream.cursor.limit) else { nil }
     guard let steps = collectBytes(bytes, stream.cursor, 9, resp2StreamStep) else { nil }
-    guard let cursor = steps.get(steps.count - 1) else { nil }
+    guard let cursor = steps.get((steps.count - 1).value) else { nil }
     resp2StreamFinish(bytes, cursor)
 }
 func redisMgetReceive(_ connection: TcpConnection, _ stream: Resp2Stream) {
     if stream.cursor.status == 0 {
-        let pending = connection.receive(stream.cursor.limit - stream.bytes.count, 1000)
+        let pending = resp2ReadChunk(connection, stream)
         guard let chunk = pending else { nil }
         guard chunk.count > 0 else { nil }
         redisMgetFeed(stream, chunk)

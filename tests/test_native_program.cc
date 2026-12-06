@@ -870,7 +870,8 @@ TEST(native_program, timer_cache_activation_and_fail_closed) {
         source.append("let buckets = Cache<IP, i64>(capacity: 128)\n"
                       "timer cleanup, every: 5s, shard: 0 { }\n"
                       "route GET \"/\" { let n = buckets.get(req.remoteAddr).or(0) "
-                      "buckets.set(req.remoteAddr, n + 1) return 200 }\n"));
+                      "let next = n + 1 if next.overflow { return 200 } else { "
+                      "buckets.set(req.remoteAddr, next.value) return 200 } }\n"));
     Program owner;
     REQUIRE(owner.p);
     REQUIRE(load(source, *owner.p, 1));
@@ -2567,7 +2568,7 @@ func identity<T>(_ value: T) -> T => value
 func same<T: Eq>(_ left: T, _ right: T) -> bool => left == right
 func payloadSize(_ bytes: Bytes) -> i32 => bytes.count
 route GET "/bytes" {
-    let required = 2
+    let required: i32 = 2
     return websocket(backend) { msg in
         let alias: WebSocketMessage = identity(msg)
         let bytes: Bytes = alias.payload
