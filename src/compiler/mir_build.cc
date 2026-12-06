@@ -2442,13 +2442,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (arm.race_wait_index == 0xffffffffu) return {};
             if (phase > arm.guards.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            ForLoopCtx scoped_ctx = ctx ? *ctx : ForLoopCtx{};
             auto append_expr =
                 [&](u32 expr_index, u32 ref_index, Span span) -> FrontendResult<void> {
                 if (expr_index == 0xffffffffu && ref_index == 0xffffffffu) return {};
                 if (expr_index == 0xffffffffu || ref_index == 0xffffffffu ||
                     expr_index >= source_route.exprs.len || ref_index >= HirRoute::kMaxLocals)
                     return frontend_error(FrontendError::UnsupportedSyntax, span);
-                auto value = mir_value(source_route.exprs[expr_index], module, &fn, ctx);
+                auto value = mir_value(source_route.exprs[expr_index], module, &fn, &scoped_ctx);
                 if (!value) return core::make_unexpected(value.error());
                 const i64 value_index = fn.values.len;
                 if (!fn.values.push(value.value()))
@@ -2458,6 +2459,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                          static_cast<i64>(ref_index),
                                          value_index,
                                          span}))
+                    return frontend_error(FrontendError::TooManyItems, span);
+                if (!scoped_ctx.locals.push({ref_index, &fn.values[value_index]}))
                     return frontend_error(FrontendError::TooManyItems, span);
                 return {};
             };
@@ -2885,7 +2888,18 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (decision_is_if) {
                 fn.blocks[entry_index].term.kind = MirTerminatorKind::Branch;
                 fn.blocks[entry_index].term.span = decision.span;
-                fn.blocks[entry_index].term.cond = *subject_value;
+                if (decision.subject.may_nil || decision.subject.may_error) {
+                    MirValue has_value{};
+                    has_value.kind = MirValueKind::HasValue;
+                    has_value.type = MirTypeKind::Bool;
+                    has_value.lhs = subject_value;
+                    const u32 cond_index = fn.values.len;
+                    if (!fn.values.push(has_value))
+                        return frontend_error(FrontendError::OutOfMemory, decision.span);
+                    fn.blocks[entry_index].term.cond = fn.values[cond_index];
+                } else {
+                    fn.blocks[entry_index].term.cond = *subject_value;
+                }
                 fn.blocks[entry_index].term.then_block = case_index[0];
                 fn.blocks[entry_index].term.else_block = case_index[1];
             } else if (nonwild_count == 0) {

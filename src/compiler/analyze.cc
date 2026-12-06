@@ -20177,9 +20177,19 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
             HirExpr cond_expr{};
+            HirExpr bound_expr{};
             if (stmt.bind_value) {
-                auto cond = analyze_guard_cond(
-                    stmt.expr, route, mod, locals, local_count, binding, true, false);
+                auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+                if (!bound) return core::make_unexpected(bound.error());
+                bound_expr = bound.value();
+                auto cond = build_guard_cond_from_analyzed(bound_expr,
+                                                           stmt.expr.span,
+                                                           route,
+                                                           locals,
+                                                           local_count,
+                                                           true,
+                                                           false,
+                                                           kGuardBoolDetail);
                 if (!cond) return core::make_unexpected(cond.error());
                 cond_expr = cond.value();
             } else {
@@ -20188,7 +20198,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
                 cond_expr = cond.value();
             }
-            if (!route->exprs.push(cond_expr))
+            if (!route->exprs.push(stmt.bind_value ? bound_expr : cond_expr))
                 return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
             const u32 subject_index = route->exprs.len - 1;
             const u32 subject_ref = next_local_ref_index(route, locals, local_count);
@@ -20205,6 +20215,24 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             decision->owner_wait_index = arm->race_wait_index;
             decision->owner_arm = arm->race_logical_arm;
             decision->depth = decision_depth;
+            FixedVec<HirLocal, HirRoute::kMaxLocals> then_locals;
+            u32 if_let_expr_index = 0xffffffffu;
+            u32 if_let_ref_index = 0xffffffffu;
+            if (stmt.bind_value) {
+                for (u32 li = 0; li < local_count; ++li)
+                    if (!then_locals.push(locals[li]))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                if_let_ref_index = subject_ref + 1;
+                auto narrowed =
+                    make_if_let_local(route, bound_expr, stmt.name, if_let_ref_index, stmt.span);
+                if (!narrowed) return core::make_unexpected(narrowed.error());
+                if (!route->exprs.push(narrowed->init))
+                    return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                if_let_expr_index = route->exprs.len - 1;
+                narrowed->init = route->exprs[if_let_expr_index];
+                if (!then_locals.push(narrowed.value()))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+            }
             for (u32 branch = 0; branch < 2; ++branch) {
                 if (decision->arms.len >= HirTerminalDecision::kMaxArms)
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -20216,12 +20244,19 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 const auto* branch_stmt = branch == 0 ? stmt.then_stmt : stmt.else_stmt;
                 if (branch_stmt == nullptr)
                     return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+                const HirLocal* branch_locals =
+                    branch == 0 && stmt.bind_value ? then_locals.data : locals;
+                const u32 branch_local_count =
+                    branch == 0 && stmt.bind_value ? then_locals.len : local_count;
+                if (branch == 0 && stmt.bind_value &&
+                    !child->scoped_binds.push({if_let_expr_index, if_let_ref_index, 0, stmt.span}))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
                 auto body = analyze_match_arm_body(*branch_stmt,
                                                    child,
                                                    route,
                                                    mod,
-                                                   locals,
-                                                   local_count,
+                                                   branch_locals,
+                                                   branch_local_count,
                                                    binding,
                                                    static_cast<u8>(decision_depth + 1));
                 if (!body) return core::make_unexpected(body.error());
