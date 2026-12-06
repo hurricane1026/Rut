@@ -49730,7 +49730,7 @@ TEST(frontend, analyze_http_race_wait_lowers_to_internal_rir) {
 route POST "/" {
   guard let request = json.parse(req.body) else { return 400 }
   wait any {
-    httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => { return 204 }
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => { guard let reply = a else { return 502 } return 204 }
     timer(50) => { return 504 }
   }
 }
@@ -49746,6 +49746,17 @@ route POST "/" {
     CHECK_EQ(hir->routes[0].control.kind, HirControlKind::Match);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
+    bool saw_http_bind = false;
+    for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+        for (u32 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
+            const auto& action = mir->functions[0].blocks[bi].actions[ai];
+            if (action.kind == MirBlock::Action::Kind::Bind && action.local_slot == -1) {
+                saw_http_bind = true;
+                CHECK(action.value_index >= 0);
+            }
+        }
+    }
+    CHECK(saw_http_bind);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
     REQUIRE(rir.module.func_count > 0);

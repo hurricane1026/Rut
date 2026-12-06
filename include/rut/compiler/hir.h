@@ -1156,6 +1156,8 @@ struct HirMatchArm {
     HirTypeKind bind_tuple_types[kMaxTupleSlots]{};
     u32 bind_tuple_variant_indices[kMaxTupleSlots]{};
     u32 bind_tuple_struct_indices[kMaxTupleSlots]{};
+    u32 bind_expr_index = 0xffffffffu;
+    u32 bind_ref_index = 0xffffffffu;
     bool has_arm_guard = false;
     HirExpr arm_guard{};
     BodyKind body_kind = BodyKind::Direct;

@@ -23022,7 +23022,19 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 local.may_nil = true;
                 local.wait_index = wait_index;
                 local.is_wait_result = true;
-                local.ref_index = next_local_ref_index(&route, scoped.data, scoped.len);
+                local.ref_index = next_local_ref_index(&route, scoped.data, scoped.len) + ai;
+                HirExpr reply{};
+                reply.kind = HirExprKind::WaitField;
+                reply.type = HirTypeKind::Json;
+                reply.may_nil = true;
+                reply.str_value = lit_str("reply");
+                reply.wait_index = wait_index;
+                reply.lhs = &route.exprs[base_index];
+                if (!route.exprs.push(reply))
+                    return frontend_error(FrontendError::OutOfMemory, ast_arm.span);
+                const u32 reply_index = route.exprs.len - 1;
+                arm.bind_expr_index = reply_index;
+                arm.bind_ref_index = local.ref_index;
                 local.init.kind = HirExprKind::WaitField;
                 local.init.type = HirTypeKind::Json;
                 local.init.may_nil = true;
