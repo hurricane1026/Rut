@@ -1098,6 +1098,56 @@ route GET "/r6-checked-argument" {
     rir.destroy();
 }
 
+TEST(jit, nested_respond_guards_preserve_outer_failure_order) {
+    const char* source = R"rut(
+func hasGroup(_ n: i32) -> bool {
+    let checked = n + 1
+    guard !checked.overflow else { return false }
+    checked.value == 8
+}
+func requireGroup(_ n: i32) -> i32 {
+    guard hasGroup(n) else { respond 403 }
+    7
+}
+func authorize(_ owner: i32, _ group: i32) -> i32 {
+    guard owner > 0 else { respond 401 }
+    requireGroup(group)
+}
+route GET "/owner" { let value = authorize(-1, 7) return 204 }
+route GET "/group" { let value = authorize(1, 1) return 204 }
+route GET "/ok" { let value = authorize(1, 7) return 204 }
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    const u16 expected[] = {401, 403, 204};
+    for (i64 route = 0; route < 3; ++route) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
+        REQUIRE(handler);
+        auto result = HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(kGetRootRequest),
+                                                    sizeof(kGetRootRequest) - 1,
+                                                    nullptr));
+        CHECK_EQ(result.status_code, expected[route]);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, codegen_rejects_yielding_cycle_and_returns_counterexample) {
     auto lexed = lex(lit("route GET \"/sleep\" { wait(1000) return 200 }"));
     REQUIRE(lexed);

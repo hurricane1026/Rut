@@ -17633,12 +17633,16 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         has_checked_argument |= hir_has_checked_arithmetic(analyzed_args[ai]);
     bool has_embedded_respond_guard = false;
     if (fn.respond_guards.len != 0) {
-        auto call_body = function_call_body(fn, route, expr.span, has_checked_argument);
+        // Preserve nested responses in a lexical helper's reachable expression.
+        const bool lexical_helper = route != nullptr && route->is_lexical_helper;
+        auto call_body =
+            function_call_body(fn, route, expr.span, has_checked_argument || lexical_helper);
         if (!call_body) return core::make_unexpected(call_body.error());
         has_embedded_respond_guard =
             hir_contains_respond_guard_then(call_body.value()) &&
             (hir_has_checked_arithmetic(call_body.value()) ||
-             hir_requires_ordered_evaluation(call_body.value()) || has_checked_argument);
+             hir_requires_ordered_evaluation(call_body.value()) || has_checked_argument ||
+             lexical_helper);
         if (has_embedded_respond_guard && (route == nullptr || !route->allow_respond_effects))
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
