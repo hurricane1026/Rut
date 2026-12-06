@@ -2143,7 +2143,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             const auto& subject = source_route.control.match_expr;
             if (subject.kind != HirExprKind::WaitField ||
-                !subject.str_value.eq(lit_str("winner")) ||
+                !subject.str_value.eq(lit_str("winner")) || subject.type != HirTypeKind::I32 ||
+                subject.may_nil || subject.may_error ||
                 subject.wait_index != bind_expr.wait_index || subject.lhs == nullptr ||
                 subject.lhs->kind != HirExprKind::WaitResult ||
                 subject.lhs->wait_index != bind_expr.wait_index || bind_expr.lhs == nullptr ||
@@ -2154,6 +2155,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             bool matching_arm = false;
             const auto& wait = source_route.waits[bind_expr.wait_index];
+            if (wait.arm_count != 2)
+                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             const u32 arm_index = static_cast<u32>(arm.pattern.int_value);
             if (arm_index < wait.arm_count && wait.arms[arm_index].kind == WaitArmKind::HttpCall &&
                 wait.arms[arm_index].bind_ref_index == arm.bind_ref_index)
