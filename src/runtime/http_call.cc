@@ -321,10 +321,10 @@ bool HttpCallWorker::release_batch(BatchReservation reservation) {
         return false;
     for (u8 n = 0; n < reservation.count; ++n) {
         auto& slot = slots[reservation.slots[n]];
-        if (slot.connection_id.value() != reservation.connection_id.value() ||
+        const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+        if (state != Reserved || slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
-            slot.race_epoch != reservation.race_epoch || slot.arm != n ||
-            __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Reserved)
+            slot.race_epoch != reservation.race_epoch || slot.arm != n)
             return false;
     }
     bool released = true;
@@ -382,10 +382,10 @@ bool HttpCallWorker::publish_batch(BatchReservation reservation,
     const TimeoutMs timeouts[2] = {timeout, timeout};
     return publish_batch(reservation, endpoints, requests, now, timeouts);
 }
-HttpCallWorker::BatchPoll HttpCallWorker::poll_batch(BatchReservation reservation,
-                                                     u8 arm,
-                                                     HttpCallReply& reply,
-                                                     u64 now) {
+HttpCallWorker::BatchPoll HttpCallWorker::inspect_batch_arm(BatchReservation reservation,
+                                                            u8 arm,
+                                                            HttpCallReply& reply,
+                                                            u64 now) {
     reply = {};
     if (!batch_shape(reservation, this) || arm >= reservation.count) return BatchPoll::Invalid;
     auto& slot = slots[reservation.slots[arm]];
@@ -396,12 +396,9 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_batch(BatchReservation reservatio
         return BatchPoll::Invalid;
     if (state == Cancelled) return BatchPoll::Cancelled;
     if (state == Empty) return BatchPoll::Invalid;
-    if (state == Done) {
-        reply = slot.reply;
-        return BatchPoll::Ready;
-    }
-    if ((state == Queued || state == Running) && now == 0) now = jwt_monotonic_ms();
-    if (state == Queued || state == Running) {
+    if ((state == Queued || state == Running || state == Done) && now == 0)
+        now = jwt_monotonic_ms();
+    if (state == Queued || state == Running || state == Done) {
         u64 elapsed = 0;
         range_int<0, kMaxTimeoutMs> elapsed_ms;
         if (sub_overflow(now, slot.started, &elapsed) || !elapsed_ms.try_set(elapsed) ||
@@ -409,6 +406,10 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_batch(BatchReservation reservatio
             reply.status = -2;
             return BatchPoll::TimedOut;
         }
+    }
+    if (state == Done) {
+        reply = slot.reply;
+        return BatchPoll::Ready;
     }
     if (state != Done) return state == Empty ? BatchPoll::Invalid : BatchPoll::Pending;
     return BatchPoll::Pending;
@@ -422,11 +423,13 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
     if (!batch_shape(reservation, this) || !now) return BatchPoll::Invalid;
     u32 states[2];
     bool expired[2]{};
+    bool cancelled = false;
+    bool invalid = false;
     for (u8 arm = 0; arm < 2; ++arm) {
         auto& slot = slots[reservation.slots[arm]];
         states[arm] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (states[arm] == Cancelled) return BatchPoll::Cancelled;
-        if (states[arm] == Empty) return BatchPoll::Invalid;
+        if (states[arm] == Cancelled) cancelled = true;
+        if (states[arm] == Empty) invalid = true;
         if (slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
             slot.race_epoch != reservation.race_epoch || slot.arm != arm)
@@ -439,6 +442,13 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
                            elapsed_ms.value() >= slot.timeout_ms.value();
         }
     }
+    if (cancelled) {
+        for (u8 arm = 0; arm < 2; ++arm)
+            if (states[arm] != Cancelled && states[arm] != Empty)
+                (void)cancel_batch_arm(reservation, arm);
+        return BatchPoll::Cancelled;
+    }
+    if (invalid) return BatchPoll::Invalid;
     for (u8 arm = 0; arm < 2; ++arm) {
         if (expired[arm] || states[arm] == Done) {
             winner = arm;
@@ -473,11 +483,11 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
 bool HttpCallWorker::cancel_batch_arm(BatchReservation reservation, u8 arm) {
     if (!batch_shape(reservation, this) || arm >= reservation.count) return false;
     auto& slot = slots[reservation.slots[arm]];
+    u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
     if (slot.connection_id.value() != reservation.connection_id.value() ||
         slot.generation != reservation.generation || slot.race_epoch != reservation.race_epoch ||
         slot.arm != arm)
         return false;
-    u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
     for (;;) {
         if (state == Reserved || state == Empty || state == Consuming) return false;
         if (state == Done) {
@@ -509,10 +519,10 @@ bool HttpCallWorker::retire_batch(BatchReservation reservation) {
     if (!batch_shape(reservation, this)) return false;
     for (u8 arm = 0; arm < reservation.count; ++arm) {
         auto& slot = slots[reservation.slots[arm]];
-        if (slot.connection_id.value() != reservation.connection_id.value() ||
+        const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+        if (state != Empty || slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
-            slot.race_epoch != reservation.race_epoch || slot.arm != arm ||
-            __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty)
+            slot.race_epoch != reservation.race_epoch || slot.arm != arm)
             return false;
     }
     return true;

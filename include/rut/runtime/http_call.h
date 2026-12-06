@@ -69,10 +69,10 @@ public:
                                      const Str* requests,
                                      u64 now_ms,
                                      const TimeoutMs* timeout_ms);
-    [[nodiscard]] BatchPoll poll_batch(BatchReservation reservation,
-                                       u8 arm,
-                                       HttpCallReply& reply,
-                                       u64 now_ms = 0);
+    [[nodiscard]] BatchPoll inspect_batch_arm(BatchReservation reservation,
+                                              u8 arm,
+                                              HttpCallReply& reply,
+                                              u64 now_ms = 0);
     [[nodiscard]] BatchPoll poll_race(BatchReservation reservation,
                                       u64 now_ms,
                                       u8& winner,

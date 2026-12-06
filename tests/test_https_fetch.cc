@@ -1249,7 +1249,7 @@ TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
     forged.slots[0] = 255;
     CHECK(!worker.release_batch(forged));
     HttpCallReply forged_reply;
-    CHECK(worker.poll_batch(forged, 0, forged_reply) == HttpCallWorker::BatchPoll::Invalid);
+    CHECK(worker.inspect_batch_arm(forged, 0, forged_reply) == HttpCallWorker::BatchPoll::Invalid);
     CHECK(!worker.cancel_batch_arm(forged, 0));
     CHECK(!worker.retire_batch(forged));
     forged = first;
@@ -1353,7 +1353,11 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     REQUIRE(cancelled.valid());
     REQUIRE(worker.publish_batch(
         cancelled, endpoints, requests, jwt_monotonic_ms(), TimeoutMs::constant<3000>()));
-    CHECK(worker.cancel_batch(cancelled));
+    CHECK(worker.cancel_batch_arm(cancelled, 0));
+    u8 cancelled_winner = 0xff;
+    HttpCallReply cancelled_reply;
+    CHECK(worker.poll_race(cancelled, jwt_monotonic_ms(), cancelled_winner, cancelled_reply) ==
+          HttpCallWorker::BatchPoll::Cancelled);
     bool retired = false;
     for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(cancelled);
@@ -1448,18 +1452,28 @@ TEST(https_fetch, callout_worker_batch_reaches_two_origins_before_reply) {
     REQUIRE(reservation.valid());
     const HttpsEndpoint endpoints[2] = {first.endpoint(), second.endpoint()};
     const Str requests[2] = {lit_str(R"({"method":"GET"})"), lit_str(R"({"method":"GET"})")};
+    const u64 started = jwt_monotonic_ms();
     REQUIRE(worker.publish_batch(
-        reservation, endpoints, requests, jwt_monotonic_ms(), TimeoutMs::constant<3000>()));
+        reservation, endpoints, requests, started, TimeoutMs::constant<3000>()));
+    for (u8 arm = 0; arm < 2; ++arm) {
+        HttpCallReply observed;
+        HttpCallWorker::BatchPoll observed_state = HttpCallWorker::BatchPoll::Pending;
+        for (u32 attempt = 0;
+             attempt < 5000 && observed_state == HttpCallWorker::BatchPoll::Pending;
+             ++attempt) {
+            observed_state = worker.inspect_batch_arm(reservation, arm, observed);
+            if (observed_state == HttpCallWorker::BatchPoll::Pending) usleep(1000);
+        }
+        CHECK(observed_state == HttpCallWorker::BatchPoll::Ready);
+        CHECK_EQ(observed.status, 0);
+    }
     u8 winner = 0xff;
     HttpCallReply reply;
-    HttpCallWorker::BatchPoll state = HttpCallWorker::BatchPoll::Pending;
-    for (u32 attempt = 0; attempt < 5000 && state == HttpCallWorker::BatchPoll::Pending;
-         ++attempt) {
-        state = worker.poll_race(reservation, jwt_monotonic_ms(), winner, reply);
-        if (state == HttpCallWorker::BatchPoll::Pending) usleep(1000);
-    }
+    const auto state = worker.poll_race(reservation, started, winner, reply);
     CHECK_EQ(__atomic_load_n(&arrivals, __ATOMIC_ACQUIRE), 2u);
     CHECK(state == HttpCallWorker::BatchPoll::Ready);
+    CHECK_EQ(winner, 0);
+    CHECK(worker.inspect_batch_arm(reservation, 0, reply) == HttpCallWorker::BatchPoll::Invalid);
     bool retired = false;
     for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);
