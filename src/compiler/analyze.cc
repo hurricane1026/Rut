@@ -7012,20 +7012,6 @@ static bool uses_lexical_values(const HirRoute* route) {
     return false;
 }
 
-[[nodiscard]] static bool hir_has_checked_carrier(const HirExpr& value, i64 depth = 0) {
-    if (depth > 128) return true;
-    if (value.checked_arithmetic) return true;
-    if (value.lhs && hir_has_checked_carrier(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_has_checked_carrier(*value.rhs, depth + 1)) return true;
-    for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && hir_has_checked_carrier(*value.args[i], depth + 1)) return true;
-    for (u32 i = 0; i < value.field_inits.len; ++i)
-        if (value.field_inits[i].value &&
-            hir_has_checked_carrier(*value.field_inits[i].value, depth + 1))
-            return true;
-    return false;
-}
-
 [[nodiscard]] static bool hir_contains_respond_guard_then(const HirExpr& value, i64 depth = 0) {
     if (depth > 128) return true;
     if (value.kind == HirExprKind::RespondGuardThen) return true;
@@ -12641,7 +12627,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     route->exprs.len = saved_expr_count;
                     route->guards.len = saved_guard_count;
                     if (!field_value) return core::make_unexpected(field_value.error());
-                    if (hir_has_checked_carrier(field_value.value()))
+                    if (field_value->checked_arithmetic)
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
                             expr.field_inits[fi].value->span,
@@ -12730,7 +12716,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             auto field_value =
                 analyze_expr(*expr.field_inits[fi].value, route, mod, locals, local_count, binding);
             if (!field_value) return core::make_unexpected(field_value.error());
-            if (hir_has_checked_carrier(field_value.value()))
+            if (field_value->checked_arithmetic)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     expr.field_inits[fi].value->span,
@@ -17257,7 +17243,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return fail_call(expr.args[i]->span, "arg has nil or error", nullptr);
             analyzed_args[param_index] = arg.value();
         }
-        if (hir_has_checked_carrier(analyzed_args[param_index]))
+        if (analyzed_args[param_index].checked_arithmetic)
             return fail_call(expr.args[i]->span,
                              "checked arithmetic results cannot escape through a function call",
                              nullptr);

@@ -53119,6 +53119,17 @@ TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
         REQUIRE(escape_ast);
         CHECK_FALSE(analyze_file_heap(escape_ast.value()));
     }
+    const char* ordinary[] = {
+        R"rut(func expose(_ pair: (i8, bool)) -> i8 { pair.0 } route GET "/" { let pair = (i8(7), false) let value = expose(pair) return 204 })rut",
+        R"rut(struct Wrapper { pair: (i8, bool) } route GET "/" { let pair = (i8(7), false) let wrapped = Wrapper(pair: pair) let value = wrapped.pair.0 return 204 })rut",
+    };
+    for (const char* source : ordinary) {
+        auto ordinary_tokens = lex(lit(source));
+        REQUIRE(ordinary_tokens);
+        auto ordinary_ast = parse_file_heap(ordinary_tokens.value());
+        REQUIRE(ordinary_ast);
+        CHECK(analyze_file_heap(ordinary_ast.value()));
+    }
 }
 
 TEST(frontend, checked_arithmetic_elides_provably_safe_widened_range) {
