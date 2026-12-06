@@ -116,7 +116,12 @@ enum class WaitEventKind : u8 {
     UpstreamConnect,
     UpstreamRecv,
     UpstreamSend,
+    // A bounded two-arm concurrent HTTP race. This is deliberately distinct
+    // from Any: its payload carries arm descriptors, not timer/recv semantics.
+    HttpRace,
 };
+
+enum class WaitArmKind : u8 { Event, Timer, HttpCall };
 
 enum WaitEventArmMask : u8 {
     kWaitEventArmNone = 0,
@@ -145,6 +150,8 @@ inline u8 wait_event_kind_default_arm_mask(WaitEventKind kind, u32 payload = 0) 
             return kWaitEventArmUpstreamRecv;
         case WaitEventKind::UpstreamSend:
             return kWaitEventArmUpstreamSend;
+        case WaitEventKind::HttpRace:
+            return kWaitEventArmNone;
     }
     return kWaitEventArmNone;
 }

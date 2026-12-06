@@ -568,6 +568,12 @@ struct Function {
     u32* yield_payload;
     u8* yield_kinds;
     u8* yield_arm_masks;
+    u8* yield_arm_counts;
+    u8* yield_arm_kinds;  // two entries per yield, WaitArmKind bytes
+    u32* yield_arm_policy_values;
+    u32* yield_arm_request_values;
+    u32* yield_arm_timeout_values;
+    u32* yield_arm_bind_refs;  // two entries per yield
 
     // Compiler-verified preflight timing for the bounded response-read-timeout
     // slice. A nonzero value is the exact 1-based ForwardPolicyBundle id

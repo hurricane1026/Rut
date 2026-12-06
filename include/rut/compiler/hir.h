@@ -1549,12 +1549,22 @@ struct HirRoute {
         u32 function_index = 0xffffffffu;  // resolved in analyze; 0xffffffffu = unresolved
     };
     struct Wait {
+        struct Arm {
+            WaitArmKind kind = WaitArmKind::Timer;
+            u32 payload = 0;
+            u32 policy_expr_index = 0xffffffffu;
+            u32 request_expr_index = 0xffffffffu;
+            u32 timeout_expr_index = 0xffffffffu;
+            u32 bind_ref_index = 0xffffffffu;
+        };
         Span span{};
         WaitEventKind event_kind = WaitEventKind::Timer;
         u32 ms = 0;  // duration in milliseconds; packed into the u32 yield
                      // payload (status_code + upstream_id) at codegen time.
                      // Parser caps at UINT32_MAX (~49 days).
         u8 arm_mask = kWaitEventArmTimer;
+        u8 arm_count = 0;
+        Arm arms[2]{};
     };
 
     Span span{};

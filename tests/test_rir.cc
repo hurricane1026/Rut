@@ -3659,3 +3659,31 @@ TEST(RirBuilder, RequestIndexedReadValidatesNamesAndIndexTypes) {
     CHECK(verify_function(fn).ok);
     tc.destroy();
 }
+
+TEST(RirBuilder, HttpRaceYieldCarriesOrderedArmDescriptors) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto* fn = V(b.create_function(lit("race"), lit("/"), 'G'));
+    u32 payloads[1] = {0};
+    u8 kinds[1] = {static_cast<u8>(jit::YieldKind::HttpRace)};
+    u8 masks[1] = {0};
+    u8 counts[1] = {2};
+    u8 arm_kinds[2] = {static_cast<u8>(WaitArmKind::HttpCall), static_cast<u8>(WaitArmKind::Timer)};
+    u32 policies[2] = {11, 0xffffffffu};
+    u32 requests[2] = {12, 0xffffffffu};
+    u32 timeouts[2] = {13, 0xffffffffu};
+    u32 binds[2] = {21, 0xffffffffu};
+    VOK(b.set_yield_payload(
+        fn, payloads, 1, kinds, masks, counts, arm_kinds, policies, requests, timeouts, binds));
+    REQUIRE(fn->yield_arm_counts != nullptr);
+    CHECK_EQ(fn->yield_arm_counts[0], 2u);
+    CHECK_EQ(fn->yield_arm_kinds[0], static_cast<u8>(WaitArmKind::HttpCall));
+    CHECK_EQ(fn->yield_arm_kinds[1], static_cast<u8>(WaitArmKind::Timer));
+    CHECK_EQ(fn->yield_arm_policy_values[0], 11u);
+    CHECK_EQ(fn->yield_arm_request_values[0], 12u);
+    CHECK_EQ(fn->yield_arm_timeout_values[0], 13u);
+    CHECK_EQ(fn->yield_arm_bind_refs[0], 21u);
+    tc.destroy();
+}

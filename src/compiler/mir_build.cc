@@ -1906,6 +1906,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             w.event_kind = source_route.waits[wi].event_kind;
             w.ms = source_route.waits[wi].ms;
             w.arm_mask = source_route.waits[wi].arm_mask;
+            w.arm_count = source_route.waits[wi].arm_count;
+            for (u32 arm = 0; arm < 2; arm++) {
+                w.arms[arm].kind = source_route.waits[wi].arms[arm].kind;
+                w.arms[arm].policy_value_index = 0xffffffffu;
+                w.arms[arm].request_value_index = 0xffffffffu;
+                w.arms[arm].timeout_value_index = 0xffffffffu;
+                w.arms[arm].bind_ref_index = source_route.waits[wi].arms[arm].bind_ref_index;
+            }
             if (!fn.waits.push(w)) return frontend_error(FrontendError::TooManyItems, w.span);
         }
 
