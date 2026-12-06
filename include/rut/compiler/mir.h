@@ -482,10 +482,19 @@ struct MirBlock {
 struct MirFunction {
     Str host{};
     struct Wait {
+        struct Arm {
+            WaitArmKind kind = WaitArmKind::Timer;
+            u32 policy_value_index = 0xffffffffu;
+            u32 request_value_index = 0xffffffffu;
+            u32 timeout_value_index = 0xffffffffu;
+            u32 bind_ref_index = 0xffffffffu;
+        };
         Span span{};
         WaitEventKind event_kind = WaitEventKind::Timer;
         u32 ms = 0;
         u8 arm_mask = kWaitEventArmTimer;
+        u8 arm_count = 0;
+        Arm arms[2]{};
     };
 
     Span span{};
