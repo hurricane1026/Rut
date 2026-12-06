@@ -2128,6 +2128,29 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             return {};
         };
+        auto append_arm_bind = [&](MirBlock& block,
+                                   const HirMatchArm& arm) -> FrontendResult<void> {
+            if (arm.bind_expr_index == 0xffffffffu) return {};
+            if (arm.bind_expr_index >= source_route.exprs.len ||
+                arm.bind_ref_index >= HirRoute::kMaxLocals)
+                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            if (arm.bind_expr_index >= source_route.exprs.len ||
+                source_route.exprs[arm.bind_expr_index].kind != HirExprKind::WaitField ||
+                !source_route.exprs[arm.bind_expr_index].str_value.eq(lit_str("reply")))
+                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            auto value = mir_value(source_route.exprs[arm.bind_expr_index], module, &fn);
+            if (!value) return core::make_unexpected(value.error());
+            const i64 value_index = fn.values.len;
+            if (!fn.values.push(value.value()))
+                return frontend_error(FrontendError::TooManyItems, arm.span);
+            if (!block.actions.push({MirBlock::Action::Kind::Bind,
+                                     -1,
+                                     static_cast<i64>(arm.bind_ref_index),
+                                     value_index,
+                                     arm.span}))
+                return frontend_error(FrontendError::TooManyItems, arm.span);
+            return {};
+        };
         auto set_route_return_effects = [&](MirBlock& block) -> FrontendResult<void> {
             for (u32 li = 0; li < source_route.locals.len; li++) {
                 const auto& local = source_route.locals[li];
@@ -2631,25 +2654,6 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             } else if (source_route.control.kind == HirControlKind::Match) {
                 auto subject = mir_value(source_route.control.match_expr, module, &fn);
                 if (!subject) return core::make_unexpected(subject.error());
-                auto append_arm_bind = [&](MirBlock& block,
-                                           const HirMatchArm& arm) -> FrontendResult<void> {
-                    if (arm.bind_expr_index == 0xffffffffu) return {};
-                    if (arm.bind_expr_index >= source_route.exprs.len ||
-                        arm.bind_ref_index == 0xffffffffu)
-                        return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-                    auto value = mir_value(source_route.exprs[arm.bind_expr_index], module, &fn);
-                    if (!value) return core::make_unexpected(value.error());
-                    const i64 value_index = fn.values.len;
-                    if (!fn.values.push(value.value()))
-                        return frontend_error(FrontendError::TooManyItems, arm.span);
-                    if (!block.actions.push({MirBlock::Action::Kind::Bind,
-                                             -1,
-                                             static_cast<i64>(arm.bind_ref_index),
-                                             value_index,
-                                             arm.span}))
-                        return frontend_error(FrontendError::TooManyItems, arm.span);
-                    return {};
-                };
                 auto arm_fallthrough_target = [&](u32 ai) -> FrontendResult<u32> {
                     if (ai + 1 < match_test_count) return terminal_index + ai + 1;
                     if (ai + 1 < match_arm_count) return match_arm_block_index[ai + 1];
@@ -5034,6 +5038,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     } else {
                         set_term_from_hir(&case_block.term, arm.direct_term);
                     }
+                    auto binding = append_arm_bind(case_block, arm);
+                    if (!binding) return core::make_unexpected(binding.error());
                     if (!arm.has_arm_guard && arm.guards.len == 0) {
                         auto effects = set_arm_effects(&case_block, arm);
                         if (!effects) return core::make_unexpected(effects.error());
@@ -5187,6 +5193,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 } else {
                     set_term_from_hir(&case_block.term, arm.direct_term);
                 }
+                auto binding = append_arm_bind(case_block, arm);
+                if (!binding) return core::make_unexpected(binding.error());
                 if (!arm.has_arm_guard && arm.guards.len == 0) {
                     auto effects = set_arm_effects(&case_block, arm);
                     if (!effects) return core::make_unexpected(effects.error());
@@ -5280,6 +5288,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     } else {
                         set_term_from_hir(&case_block.term, arm.direct_term);
                     }
+                    auto binding = append_arm_bind(case_block, arm);
+                    if (!binding) return core::make_unexpected(binding.error());
                     if (!arm.has_arm_guard && arm.guards.len == 0) {
                         auto effects = set_arm_effects(&case_block, arm);
                         if (!effects) return core::make_unexpected(effects.error());
