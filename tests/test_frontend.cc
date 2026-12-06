@@ -53345,7 +53345,7 @@ route GET "/" {
     let n = parseInt(req.header("X").or("2147483647")).or(0)
     let result = choose(n, req.http11)
     let value = result.0
-    return response(204, body: formatInt(value).or(""))
+    return 204
 }
 )rut");
     auto tokens = lex(source);
@@ -53362,13 +53362,13 @@ TEST(frontend, checked_arithmetic_value_can_enter_proven_plain_tuple_branch) {
     const auto source = lit(R"rut(
 func choose(_ n: i32, _ flag: bool) -> (i32, bool) {
     let result = n + 1
-    guard !result.overflow else { return (0, true) }
+    guard !result.overflow else { (i32(0), true) }
     if flag { (result.value, false) } else { (result.value, false) }
 }
 route GET "/" {
     let n = parseInt(req.header("X").or("1")).or(1)
     let result = choose(n, req.http11)
-    return response(204, body: formatInt(result.0).or(""))
+    if result.0 == i32(8) { return 204 } else { return 409 }
 }
 )rut");
     auto tokens = lex(source);
