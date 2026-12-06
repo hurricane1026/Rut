@@ -3451,9 +3451,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                     const HirExpr& success =
                                         source_route.exprs[guard.success_bind_expr_index];
                                     if (guard.cond.type != HirTypeKind::Bool ||
-                                        guard.cond.may_nil || guard.cond.may_error ||
-                                        success.lhs == nullptr)
+                                        guard.cond.may_nil || guard.cond.may_error)
                                         return false;
+                                    const HirExpr* success_carrier = nullptr;
                                     if (guard.cond.kind == HirExprKind::HasValue) {
                                         if (guard.cond.lhs == nullptr ||
                                             guard.cond.lhs->kind != HirExprKind::LocalRef ||
@@ -3461,15 +3461,25 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                             success.lhs->kind != HirExprKind::LocalRef ||
                                             guard.cond.lhs->local_index != success.lhs->local_index)
                                             return false;
+                                        success_carrier = success.lhs;
                                     } else if (!(guard.cond.kind == HirExprKind::BoolLit &&
                                                  guard.cond.bool_value &&
                                                  success.kind == HirExprKind::LocalRef)) {
                                         return false;
+                                    } else {
+                                        success_carrier = &success;
                                     }
-                                    if (success.lhs->local_index >= HirRoute::kMaxLocals ||
-                                        !arm_defs.present[success.lhs->local_index] ||
+                                    if (success_carrier == nullptr ||
+                                        success_carrier->local_index >= HirRoute::kMaxLocals ||
+                                        !arm_defs.present[success_carrier->local_index] ||
                                         !same_def_metadata(
-                                            *success.lhs, *arm_defs.defs[success.lhs->local_index]))
+                                            *success_carrier,
+                                            *arm_defs.defs[success_carrier->local_index]))
+                                        return false;
+                                    if (guard.cond.kind == HirExprKind::HasValue &&
+                                        !same_def_metadata(
+                                            *guard.cond.lhs,
+                                            *arm_defs.defs[success_carrier->local_index]))
                                         return false;
                                     if (success.kind == HirExprKind::ValueOf &&
                                         success.error_variant_index != kSentinel)
@@ -3486,11 +3496,54 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                         child.scoped_binds.len,
                                         read_is_dominated))
                                     return false;
+                            const auto term_refs_valid = [&](const HirTerminator& term) {
+                                if (term.source_kind == HirTerminatorSourceKind::LocalRef &&
+                                    (term.local_ref_index >= HirRoute::kMaxLocals ||
+                                     !arm_defs.present[term.local_ref_index]))
+                                    return false;
+                                if (term.response_body_local_index != kSentinel &&
+                                    (term.response_body_local_index >= HirRoute::kMaxLocals ||
+                                     !arm_defs.present[term.response_body_local_index]))
+                                    return false;
+                                if (term.forward_path_expr_index != kSentinel &&
+                                    (term.forward_path_expr_index >= source_route.exprs.len ||
+                                     !read_is_dominated(
+                                         source_route.exprs[term.forward_path_expr_index],
+                                         child.guards.len,
+                                         child.scoped_binds.len,
+                                         read_is_dominated)))
+                                    return false;
+                                if (term.forward_body_expr_index != kSentinel &&
+                                    (term.forward_body_expr_index >= source_route.exprs.len ||
+                                     !read_is_dominated(
+                                         source_route.exprs[term.forward_body_expr_index],
+                                         child.guards.len,
+                                         child.scoped_binds.len,
+                                         read_is_dominated)))
+                                    return false;
+                                if (term.forward_hash_expr_index != kSentinel &&
+                                    (term.forward_hash_expr_index >= source_route.exprs.len ||
+                                     !read_is_dominated(
+                                         source_route.exprs[term.forward_hash_expr_index],
+                                         child.guards.len,
+                                         child.scoped_binds.len,
+                                         read_is_dominated)))
+                                    return false;
+                                return term.response_headers.len <= HirTerminator::kMaxHeaders &&
+                                       term.forward_set_headers.len <= HirTerminator::kMaxHeaders;
+                            };
+                            if (child.body_kind == HirMatchArm::BodyKind::Direct &&
+                                !term_refs_valid(child.direct_term))
+                                return false;
                             if (child.body_kind == HirMatchArm::BodyKind::If &&
                                 !read_is_dominated(child.cond,
                                                    child.guards.len,
                                                    child.scoped_binds.len,
                                                    read_is_dominated))
+                                return false;
+                            if (child.body_kind == HirMatchArm::BodyKind::If &&
+                                (!term_refs_valid(child.then_term) ||
+                                 !term_refs_valid(child.else_term)))
                                 return false;
                             if (child.body_kind == HirMatchArm::BodyKind::Decision) {
                                 if (child.decision_index == kSentinel ||
