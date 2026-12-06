@@ -23302,8 +23302,16 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     rir::VerifyOptions internal_verify{};
     internal_verify.allow_unlowered_http_race = true;
     const auto checked = rir::verify_function(&rir.module.functions[0], 0, internal_verify);
-    REQUIRE_FALSE(checked.ok);
-    CHECK_EQ(checked.issue.code, rir::VerifyIssueCode::YieldMetadataMismatch);
+    REQUIRE(checked.ok);
+    const auto& race_fn = rir.module.functions[0];
+    const u32 gate_id = race_fn.resume_blocks[1];
+    REQUIRE(gate_id < race_fn.block_count);
+    const auto& gate = race_fn.blocks[gate_id];
+    REQUIRE(gate.inst_count >= 4);
+    CHECK(gate.insts[0].op == rir::Opcode::StructField);
+    CHECK(gate.insts[1].op == rir::Opcode::StructField);
+    CHECK(gate.insts[2].op == rir::Opcode::StructField);
+    CHECK(gate.insts[gate.inst_count - 1].op == rir::Opcode::Jmp);
     rir.destroy();
 
     auto expect_bad = [&](auto mutate) {

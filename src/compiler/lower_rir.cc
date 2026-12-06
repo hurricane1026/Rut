@@ -4303,6 +4303,11 @@ static FrontendResult<rir::ValueId> materialize_local_init(
 
 struct RaceLowered {
     rir::ValueId aggregate = rir::kNoValue;
+    rir::ValueId outcome = rir::kNoValue;
+    rir::ValueId winner = rir::kNoValue;
+    rir::ValueId reply = rir::kNoValue;
+    rir::BlockId resume_gate = rir::kNoBlock;
+    rir::BlockId continuation = rir::kNoBlock;
 };
 
 [[nodiscard]]
@@ -6854,6 +6859,17 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             }
             block_ids[bi] = block.value();
         }
+        for (u32 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
+            if (mir.functions[i].waits[wi].kind != WaitKind::HttpRace) continue;
+            if (mir.functions[i].resume_blocks[wi + 1] >= mir.functions[i].blocks.len)
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+            auto gate = b.create_block(fn.value(), lit("http.race.resume"));
+            if (!gate) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+            race_lowered[wi].resume_gate = gate.value();
+            race_lowered[wi].continuation =
+                persistent_frame_locals ? frame_gate[wi + 1]
+                                        : block_ids[mir.functions[i].resume_blocks[wi + 1]];
+        }
         if (mir.functions[i].blocks.len == 0) {
             out.destroy();
             return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
@@ -6869,9 +6885,13 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
                 }
-                resume_blocks[ri] = persistent_frame_locals
-                                        ? frame_gate[ri]
-                                        : block_ids[mir.functions[i].resume_blocks[ri]];
+                resume_blocks[ri] =
+                    (ri > 0 && ri - 1 < mir.functions[i].waits.len &&
+                     mir.functions[i].waits[ri - 1].kind == WaitKind::HttpRace)
+                        ? race_lowered[ri - 1].resume_gate
+                        : (persistent_frame_locals
+                               ? frame_gate[ri]
+                               : block_ids[mir.functions[i].resume_blocks[ri]]);
             }
             if (has_error_prelude) resume_blocks[0] = prelude_block;
             if (!b.set_explicit_resume_blocks(
@@ -8014,6 +8034,34 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             if (mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Branch ||
                 mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Jump)
                 record_rir_exit_block(bi);
+        }
+        for (u32 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
+            auto& race = race_lowered[wi];
+            if (race.resume_gate == rir::kNoBlock) continue;
+            if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+            }
+            b.set_insert_point(fn.value(), race.resume_gate);
+            auto outcome = b.emit_struct_field(
+                race.aggregate,
+                lit_str("outcome"),
+                fn.value()->values[race.aggregate.id].type->struct_def->fields()[0].type);
+            auto winner = b.emit_struct_field(
+                race.aggregate,
+                lit_str("winner"),
+                fn.value()->values[race.aggregate.id].type->struct_def->fields()[1].type);
+            auto reply = b.emit_struct_field(
+                race.aggregate,
+                lit_str("reply"),
+                fn.value()->values[race.aggregate.id].type->struct_def->fields()[2].type);
+            if (!outcome || !winner || !reply || !b.emit_jmp(race.continuation)) {
+                out.destroy();
+                return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+            }
+            race.outcome = outcome.value();
+            race.winner = winner.value();
+            race.reply = reply.value();
         }
         b.value_bindings = nullptr;
     }
