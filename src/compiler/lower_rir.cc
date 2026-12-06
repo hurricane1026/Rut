@@ -106,6 +106,11 @@ struct VariantLoweringInfo {
     rir::StructDef* struct_def = nullptr;
 };
 
+struct CheckedOperandValues {
+    rir::ValueId value = rir::kNoValue;
+    rir::ValueId failed = rir::kNoValue;
+};
+
 struct ErrorLoweringInfo {
     const rir::Type* struct_type = nullptr;
     const rir::Type* error_type = nullptr;
@@ -1779,46 +1784,96 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (value.checked_arithmetic && !value.checked_arithmetic_folded) {
             if (value.args.len != 2 || value.tuple_len != 2)
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
-            auto lhs = materialize_value(*value.args[0],
-                                         mir,
-                                         variant_infos,
-                                         tuple_infos,
-                                         tuple_info_count,
-                                         error_scalar_infos,
-                                         error_variant_infos,
-                                         error_struct_infos,
-                                         user_struct_defs,
-                                         b,
-                                         locals,
-                                         local_count,
-                                         span);
-            if (!lhs) return core::make_unexpected(lhs.error());
-            auto rhs = materialize_value(*value.args[1],
-                                         mir,
-                                         variant_infos,
-                                         tuple_infos,
-                                         tuple_info_count,
-                                         error_scalar_infos,
-                                         error_variant_infos,
-                                         error_struct_infos,
-                                         user_struct_defs,
-                                         b,
-                                         locals,
-                                         local_count,
-                                         span);
-            if (!rhs) return core::make_unexpected(rhs.error());
+            auto materialize_operand =
+                [&](const MirValue& operand) -> FrontendResult<CheckedOperandValues> {
+                if (operand.type != MirTypeKind::Tuple || !operand.checked_arithmetic) {
+                    auto scalar = materialize_value(operand,
+                                                    mir,
+                                                    variant_infos,
+                                                    tuple_infos,
+                                                    tuple_info_count,
+                                                    error_scalar_infos,
+                                                    error_variant_infos,
+                                                    error_struct_infos,
+                                                    user_struct_defs,
+                                                    b,
+                                                    locals,
+                                                    local_count,
+                                                    span);
+                    if (!scalar) return core::make_unexpected(scalar.error());
+                    auto no_failure = b.emit_const_bool(false, {span.line, span.col});
+                    if (!no_failure) return frontend_error(FrontendError::OutOfMemory, span);
+                    return CheckedOperandValues{scalar.value(), no_failure.value()};
+                }
+                auto tuple = materialize_value(operand,
+                                               mir,
+                                               variant_infos,
+                                               tuple_infos,
+                                               tuple_info_count,
+                                               error_scalar_infos,
+                                               error_variant_infos,
+                                               error_struct_infos,
+                                               user_struct_defs,
+                                               b,
+                                               locals,
+                                               local_count,
+                                               span);
+                if (!tuple) return core::make_unexpected(tuple.error());
+                const auto emit_slot = [&](u32 slot) -> FrontendResult<rir::ValueId> {
+                    Str field_name{};
+                    if (!build_tuple_field_name(*b.mod->arena, slot, &field_name))
+                        return frontend_error(FrontendError::OutOfMemory, span);
+                    const auto tuple_shape = resolved_shape(mir, operand);
+                    if (slot >= tuple_shape.tuple_len)
+                        return frontend_error(FrontendError::UnsupportedSyntax, span);
+                    FlatMirShape field_shape{};
+                    field_shape.type = tuple_shape.tuple_types[slot];
+                    field_shape.variant_index = tuple_shape.tuple_variant_indices[slot].value();
+                    field_shape.struct_index = tuple_shape.tuple_struct_indices[slot].value();
+                    auto field_type = rir_type_for_flat_shape(field_shape,
+                                                              variant_infos,
+                                                              tuple_infos,
+                                                              tuple_info_count,
+                                                              user_struct_defs,
+                                                              b,
+                                                              span);
+                    if (!field_type) return core::make_unexpected(field_type.error());
+                    auto field = b.emit_struct_field(
+                        tuple.value(), field_name, field_type.value(), {span.line, span.col});
+                    if (!field) return frontend_error(FrontendError::OutOfMemory, span);
+                    return field.value();
+                };
+                auto payload = emit_slot(0);
+                auto failed = emit_slot(1);
+                if (!payload || !failed) return frontend_error(FrontendError::OutOfMemory, span);
+                return CheckedOperandValues{payload.value(), failed.value()};
+            };
+            auto lhs = materialize_operand(*value.args[0]);
+            auto rhs = materialize_operand(*value.args[1]);
+            if (!lhs || !rhs) return frontend_error(FrontendError::OutOfMemory, span);
             const rir::Opcode op = value.int_value == 0   ? rir::Opcode::Add
                                    : value.int_value == 1 ? rir::Opcode::Sub
                                    : value.int_value == 2 ? rir::Opcode::Mul
                                    : value.int_value == 3 ? rir::Opcode::Div
                                                           : rir::Opcode::Mod;
-            auto arithmetic =
-                b.emit_arith(op, lhs.value(), rhs.value(), {span.line, span.col}, true);
+            auto arithmetic = b.emit_arith(op, lhs->value, rhs->value, {span.line, span.col}, true);
             if (!arithmetic) return frontend_error(FrontendError::OutOfMemory, span);
             auto failed = b.emit_arithmetic_overflow(arithmetic.value(), {span.line, span.col});
             if (!failed) return frontend_error(FrontendError::OutOfMemory, span);
             field_vals[0] = arithmetic.value();
             field_vals[1] = failed.value();
+            if (value.args[0]->type == MirTypeKind::Tuple ||
+                value.args[1]->type == MirTypeKind::Tuple) {
+                auto yes = b.emit_const_bool(true, {span.line, span.col});
+                if (!yes) return frontend_error(FrontendError::OutOfMemory, span);
+                auto with_lhs =
+                    b.emit_select(lhs->failed, yes.value(), field_vals[1], {span.line, span.col});
+                if (!with_lhs) return frontend_error(FrontendError::OutOfMemory, span);
+                auto with_rhs = b.emit_select(
+                    rhs->failed, yes.value(), with_lhs.value(), {span.line, span.col});
+                if (!with_rhs) return frontend_error(FrontendError::OutOfMemory, span);
+                field_vals[1] = with_rhs.value();
+            }
         }
         for (u32 i = 0; i < value.args.len; i++) {
             if (value.checked_arithmetic && !value.checked_arithmetic_folded) break;

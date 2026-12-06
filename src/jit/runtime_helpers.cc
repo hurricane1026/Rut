@@ -80,6 +80,7 @@ extern "C" [[nodiscard]] u8 rut_helper_checked_wide(u8 op,
                                                     const __int128* b,
                                                     __int128* out) {
     if (!a || !b || !out) return 0;
+    *out = 0;
     if (op == 0) {
         if (mul_overflow(*a, *b, out)) return 0;
         return 1;

@@ -53107,6 +53107,18 @@ TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
     auto guarded_ast = parse_file_heap(guarded_tokens.value());
     REQUIRE(guarded_ast);
     CHECK(analyze_file_heap(guarded_ast.value()));
+
+    const char* escapes[] = {
+        R"rut(func expose(_ pair: (i8, bool)) -> i8 { pair.0 } route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let escaped = expose(result) return 204 })rut",
+        R"rut(struct Wrapper { pair: (i8, bool) } route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let wrapped = Wrapper(pair: result) let value = wrapped.pair.0 return 204 })rut",
+    };
+    for (const char* source : escapes) {
+        auto escape_tokens = lex(lit(source));
+        REQUIRE(escape_tokens);
+        auto escape_ast = parse_file_heap(escape_tokens.value());
+        REQUIRE(escape_ast);
+        CHECK_FALSE(analyze_file_heap(escape_ast.value()));
+    }
 }
 
 TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {

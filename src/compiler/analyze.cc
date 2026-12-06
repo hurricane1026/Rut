@@ -4267,22 +4267,32 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         out.rhs = &route->exprs[route->exprs.len - 1];
         return out;
     }
-    adopt_int_literal_type(&lhs.value(), &rhs.value());
-    const bool int_typed = integer_bits(lhs->type) && integer_bits(rhs->type);
+    const bool lhs_checked = lhs->type == HirTypeKind::Tuple && lhs->checked_arithmetic;
+    const bool rhs_checked = rhs->type == HirTypeKind::Tuple && rhs->checked_arithmetic;
+    if ((lhs_checked && (lhs->tuple_len != 2 || lhs->tuple_types[1] != HirTypeKind::Bool)) ||
+        (rhs_checked && (rhs->tuple_len != 2 || rhs->tuple_types[1] != HirTypeKind::Bool)))
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
+    if (!lhs_checked && !rhs_checked) {
+        adopt_int_literal_type(&lhs.value(), &rhs.value());
+    }
+    const HirTypeKind lhs_type = lhs_checked ? lhs->tuple_types[0] : lhs->type;
+    const HirTypeKind rhs_type = rhs_checked ? rhs->tuple_types[0] : rhs->type;
+    const bool int_typed = integer_bits(lhs_type) && integer_bits(rhs_type);
     if (!int_typed || lhs->may_nil || lhs->may_error || rhs->may_nil || rhs->may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
-    if (lhs->type != rhs->type)
+    if (lhs_type != rhs_type)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
-    if (lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
+    if (!lhs_checked && !rhs_checked && lhs->kind == HirExprKind::IntLit &&
+        rhs->kind == HirExprKind::IntLit) {
         __int128 result = 0;
         const bool successful =
             fold_arith(arith_kind, integer_value(*lhs), integer_value(*rhs), &result) &&
             integer_fits(lhs->type, result);
         HirExpr value{};
         value.kind = HirExprKind::IntLit;
-        value.type = lhs->type;
+        value.type = lhs_type;
         value.span = expr.span;
-        store_integer(value, lhs->type, successful ? result : 0);
+        store_integer(value, lhs_type, successful ? result : 0);
         HirExpr failed{};
         failed.kind = HirExprKind::BoolLit;
         failed.type = HirTypeKind::Bool;
@@ -4292,7 +4302,7 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         out.kind = HirExprKind::Tuple;
         out.type = HirTypeKind::Tuple;
         out.tuple_len = 2;
-        out.tuple_types[0] = lhs->type;
+        out.tuple_types[0] = lhs_type;
         out.tuple_types[1] = HirTypeKind::Bool;
         out.checked_arithmetic = true;
         out.checked_arithmetic_safe = successful;
@@ -4322,7 +4332,7 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
     out.kind = HirExprKind::Tuple;
     out.type = HirTypeKind::Tuple;
     out.tuple_len = 2;
-    out.tuple_types[0] = lhs->type;
+    out.tuple_types[0] = lhs_type;
     out.tuple_types[1] = HirTypeKind::Bool;
     out.checked_arithmetic = true;
     out.int_value = arith_kind == HirExprKind::Add   ? 0
@@ -4331,9 +4341,10 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                     : arith_kind == HirExprKind::Div ? 3
                                                      : 4;
     out.span = expr.span;
-    if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
-        return frontend_error(FrontendError::OutOfMemory, expr.span);
-    if (!route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+    if (lhs_checked && rhs->kind == HirExprKind::IntLit) adopt_literal(rhs.value(), lhs_type);
+    if (rhs_checked && lhs->kind == HirExprKind::IntLit) adopt_literal(lhs.value(), rhs_type);
+    if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
+        !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
         return frontend_error(FrontendError::OutOfMemory, expr.span);
     auto shape = intern_hir_type_shape(
         const_cast<HirModule*>(&mod),
@@ -12514,6 +12525,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     route->exprs.len = saved_expr_count;
                     route->guards.len = saved_guard_count;
                     if (!field_value) return core::make_unexpected(field_value.error());
+                    if (hir_has_checked_arithmetic(field_value.value()))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            expr.field_inits[fi].value->span,
+                            lit_str("checked arithmetic results cannot escape through a struct"));
                     if (field_value->may_nil || field_value->may_error)
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               expr.field_inits[fi].value->span);
@@ -12598,6 +12614,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             auto field_value =
                 analyze_expr(*expr.field_inits[fi].value, route, mod, locals, local_count, binding);
             if (!field_value) return core::make_unexpected(field_value.error());
+            if (hir_has_checked_arithmetic(field_value.value()))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.field_inits[fi].value->span,
+                    lit_str("checked arithmetic results cannot escape through a struct"));
             auto conversion = convert_integer(*field_value, field_decl.type, *route);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (field_value->may_nil || field_value->may_error)
@@ -17119,6 +17140,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return fail_call(expr.args[i]->span, "arg has nil or error", nullptr);
             analyzed_args[param_index] = arg.value();
         }
+        if (hir_has_checked_arithmetic(analyzed_args[param_index]))
+            return fail_call(expr.args[i]->span,
+                             "checked arithmetic results cannot escape through a function call",
+                             nullptr);
         auto checked = check_call_arg(param_index, analyzed_args[param_index], expr.args[i]->span);
         if (!checked) return core::make_unexpected(checked.error());
     }

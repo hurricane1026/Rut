@@ -3633,6 +3633,11 @@ route GET "/overflow" {
     guard result.overflow else { return 500 }
     return 204
 }
+route GET "/chain" {
+    let result = (i8(127) + i8(1)) - i8(1)
+    guard result.overflow else { return 500 }
+    return 204
+}
 )rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -3649,7 +3654,7 @@ route GET "/overflow" {
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    for (i64 route = 0; route < 2; ++route) {
+    for (i64 route = 0; route < 3; ++route) {
         auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
         REQUIRE(handler);
