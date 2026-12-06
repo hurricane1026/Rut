@@ -2856,14 +2856,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto is_neg_one =
                 LLVMBuildICmp(c.builder, LLVMIntEQ, b, LLVMConstAllOnes(ty), "arith.neg.one");
             auto overflow = LLVMBuildAnd(c.builder, is_min, is_neg_one, "arith.overflow");
-            auto invalid = inst.op == rir::Opcode::Div
-                               ? LLVMBuildOr(c.builder, is_zero, overflow, "arith.invalid")
-                               : is_zero;
+            auto invalid = LLVMBuildOr(c.builder, is_zero, overflow, "arith.invalid");
             auto divisor = LLVMBuildSelect(c.builder, invalid, one, b, "arith.divisor");
+            auto failed = inst.op == rir::Opcode::Div ? invalid : is_zero;
             CheckedArithmeticResult result{inst.op == rir::Opcode::Div
                                                ? LLVMBuildSDiv(c.builder, a, divisor, "arith.div")
                                                : LLVMBuildSRem(c.builder, a, divisor, "arith.mod"),
-                                           invalid};
+                                           failed};
             if (inst.checked_arithmetic_result)
                 c.set_arithmetic_error(inst.result, result.failed);
             else
