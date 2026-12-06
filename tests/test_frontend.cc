@@ -50150,25 +50150,35 @@ route POST "/" {
     const auto& nested_parent_arm = hir->routes[0].terminal_decisions[1].arms[0];
     REQUIRE(nested_parent_arm.scoped_binds.len != 0);
     const u32 child_subject_ref = hir->routes[0].terminal_decisions[2].subject_ref_index;
+    const auto& child_subject =
+        hir->routes[0].exprs[hir->routes[0].terminal_decisions[2].subject_expr_index];
+    REQUIRE_EQ(child_subject.kind, HirExprKind::LocalRef);
+    const u32 parent_bind_ref = child_subject.local_index;
     bool saw_parent_before_child = false;
-    for (u32 si = 0; si < nested_parent_arm.scoped_binds.len; ++si) {
-        const u32 parent_bind_ref = nested_parent_arm.scoped_binds[si].ref_index;
-        for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
-            u32 parent_action = 0xffffffffu;
-            u32 child_action = 0xffffffffu;
-            for (u32 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
-                const auto& action = mir->functions[0].blocks[bi].actions[ai];
-                if (action.kind != MirBlock::Action::Kind::Bind) continue;
-                if (action.local_ref_index == static_cast<i64>(parent_bind_ref)) parent_action = ai;
-                if (action.local_ref_index == static_cast<i64>(child_subject_ref))
-                    child_action = ai;
+    u32 parent_bind_count = 0;
+    u32 child_bind_count = 0;
+    for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+        u32 parent_action = 0xffffffffu;
+        u32 child_action = 0xffffffffu;
+        for (u32 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
+            const auto& action = mir->functions[0].blocks[bi].actions[ai];
+            if (action.kind != MirBlock::Action::Kind::Bind) continue;
+            if (action.local_ref_index == static_cast<i64>(parent_bind_ref)) {
+                parent_action = ai;
+                ++parent_bind_count;
             }
-            if (parent_action != 0xffffffffu && child_action != 0xffffffffu) {
-                CHECK_LT(parent_action, child_action);
-                saw_parent_before_child = true;
+            if (action.local_ref_index == static_cast<i64>(child_subject_ref)) {
+                child_action = ai;
+                ++child_bind_count;
             }
         }
+        if (parent_action != 0xffffffffu && child_action != 0xffffffffu) {
+            CHECK_LT(parent_action, child_action);
+            saw_parent_before_child = true;
+        }
     }
+    CHECK_EQ(parent_bind_count, 1u);
+    CHECK_EQ(child_bind_count, 1u);
     CHECK(saw_parent_before_child);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
@@ -50282,6 +50292,14 @@ route POST "/" {
     for (u32 vi = 0; vi < mir->functions[0].values.len; ++vi)
         saw_variant_tag |= mir->functions[0].values[vi].kind == MirValueKind::VariantTag;
     CHECK(saw_variant_tag);
+    u32 subject_bind_count = 0;
+    for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi)
+        for (u32 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai)
+            if (mir->functions[0].blocks[bi].actions[ai].kind == MirBlock::Action::Kind::Bind &&
+                mir->functions[0].blocks[bi].actions[ai].local_ref_index ==
+                    static_cast<i64>(decision.subject_ref_index))
+                ++subject_bind_count;
+    CHECK_EQ(subject_bind_count, 1u);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
     rir::VerifyOptions internal{};
@@ -50440,7 +50458,10 @@ route POST "/" {
         return build_mir_heap(hir.value()).has_value();
     };
     REQUIRE(build_mutated(17));
-    for (u32 mutation = 0; mutation < 17; ++mutation) CHECK_FALSE(build_mutated(mutation));
+    for (u32 mutation = 0; mutation < 17; ++mutation) {
+        REQUIRE(build_mutated(17));
+        CHECK_FALSE(build_mutated(mutation));
+    }
 }
 
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {
