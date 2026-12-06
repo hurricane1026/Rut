@@ -49685,7 +49685,9 @@ TEST(frontend, bounded_collections_keep_element_shapes_in_helpers_and_native_ir)
     const char* source = R"rut(
 func step(_ bytes: Bytes, _ position: i32) -> (i32, i32, bool) {
     guard let value = bytes[position] else { nil }
-    (position + 1, value, position + 1 == bytes.count)
+    let next = position + 1
+    guard !next.overflow else { nil }
+    (next.value, value, next.value == bytes.count)
 }
 func decode(_ bytes: Bytes) -> Collected<i32> { collectBytes(bytes, 0, 64, step) }
 func first(_ values: Collected<i32>) -> i32 { values.get(0).or(-1) }
@@ -49717,9 +49719,11 @@ route POST "/" {
 TEST(frontend, bounded_collections_accept_inferred_default_int_items) {
     const char* source = R"rut(
 func step(_ bytes: Bytes, _ position: i32) {
+    let next = position + 1
+    guard !next.overflow else { nil }
     let item = 7
     guard let value = bytes[position] else { nil }
-    (position + 1, item, position + 1 == bytes.count)
+    (next.value, item, next.value == bytes.count)
 }
 route POST "/" {
     guard let values = collectBytes(req.bodyBytes, 0, 8, step) else { return 400 }

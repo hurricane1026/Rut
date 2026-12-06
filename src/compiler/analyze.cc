@@ -4291,6 +4291,20 @@ struct IntegerRange {
                 }
             }
             return {};
+        case HirExprKind::CollectedCount:
+            // Collected values are bounded by the fixed array capacity used
+            // by the collection lowering, so count - 1 is always safe.
+            result.lo = 0;
+            result.hi = 64;
+            result.known = true;
+            return result;
+        case HirExprKind::BytesCount:
+            // Bytes/string lengths are nonnegative i32 quantities at this
+            // layer; retain the full representable upper bound.
+            result.lo = 0;
+            result.hi = (__int128{1} << 31) - 1;
+            result.known = true;
+            return result;
         default:
             return {};
     }
@@ -5182,7 +5196,8 @@ static FrontendResult<HirExpr> analyze_json_call(const AstExpr& expr,
         for (u32 i = 0; i < entry.arity; ++i) {
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
-            if (entry.op == json::Op::At && i == 1 && value->type == HirTypeKind::Int) {
+            if (entry.op == json::Op::At && i == 1 &&
+                (value->type == HirTypeKind::Int || value->checked_arithmetic)) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I64, *route);
                 if (!converted) return core::make_unexpected(converted.error());
             }
@@ -5417,7 +5432,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                     lit_str("Collected.get expects an unwrapped collection and i32 index"));
             auto index = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!index) return core::make_unexpected(index.error());
-            if (index->type == HirTypeKind::Int) {
+            if (index->type == HirTypeKind::Int || index->checked_arithmetic) {
                 auto converted = convert_integer(index.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
             }
@@ -12633,7 +12648,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                   lit_str("subscript requires an unwrapped Bytes value"));
         auto index = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
         if (!index) return core::make_unexpected(index.error());
-        if (index->type == HirTypeKind::Int) {
+        if (index->type == HirTypeKind::Int || index->checked_arithmetic) {
             auto converted = convert_integer(index.value(), HirTypeKind::I32, *route);
             if (!converted) return core::make_unexpected(converted.error());
         }

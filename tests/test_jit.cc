@@ -710,12 +710,16 @@ TEST(jit, bytes_find_and_collect_bytes_default_integer_regressions) {
     const char* source = R"rut(
 func step(_ bytes: Bytes, _ position: i32) {
     guard let value = bytes[position] else { nil }
-    (position + 1, i64(value), position + 1 == bytes.count)
+    let next = position + 1
+    guard !next.overflow else { nil }
+    (next.value, i64(value), next.value == bytes.count)
 }
 func inferred_step(_ bytes: Bytes, _ position: i32) {
     let item = 7
     guard let value = bytes[position] else { nil }
-    (position + 1, item, position + 1 == bytes.count)
+    let next = position + 1
+    guard !next.overflow else { nil }
+    (next.value, item, next.value == bytes.count)
 }
 route GET "/find" {
     let start = 2
