@@ -50097,7 +50097,7 @@ route GET "/" { let value = req.path return 204 }
              0u);
 }
 
-TEST(frontend, analyze_race_terminal_match_records_route_decision_failclosed) {
+TEST(frontend, analyze_race_terminal_match_lowers_recursive_route_decision) {
     const char* source = R"rut(
 route POST "/" {
   guard let request = json.parse(req.body) else { return 400 }
@@ -50107,12 +50107,16 @@ route POST "/" {
       guard saved else { return 503 }
       match saved {
         true => {
-          match saved {
-            true => { return 204 }
-            false => { return 205 }
+          if saved {
+            match saved {
+              true => { return 204 }
+              false => { return 205 }
+            }
+          } else {
+            return 206
           }
         }
-        false => { return 206 }
+        false => { return 207 }
       }
     }
     timer(50) => { return 504 }
@@ -50125,7 +50129,7 @@ route POST "/" {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
-    REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 2u);
+    REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 3u);
     CHECK(hir->routes[0].terminal_decisions.ok());
     const auto& root_arm = hir->routes[0].control.match_arms[0];
     REQUIRE_EQ(root_arm.body_kind, HirMatchArm::BodyKind::Decision);
@@ -50136,7 +50140,18 @@ route POST "/" {
     REQUIRE_EQ(root_decision.arms[0].body_kind, HirMatchArm::BodyKind::Decision);
     REQUIRE_EQ(root_decision.arms[0].decision_index, 1u);
     CHECK_EQ(hir->routes[0].terminal_decisions[1].depth, 1u);
-    CHECK_FALSE(build_mir_heap(hir.value()));
+    REQUIRE_EQ(hir->routes[0].terminal_decisions[1].kind, HirTerminalDecision::Kind::If);
+    REQUIRE_EQ(hir->routes[0].terminal_decisions[1].arms[0].decision_index, 2u);
+    CHECK_EQ(hir->routes[0].terminal_decisions[2].depth, 2u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    rir.destroy();
 }
 
 TEST(frontend, build_mir_rejects_malformed_http_race_bind_metadata) {

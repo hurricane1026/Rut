@@ -20168,6 +20168,80 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     }
     if (stmt.kind == AstStmtKind::If) {
+        const bool compound_race_if =
+            arm->race_wait_index != 0xffffffffu && stmt.then_stmt != nullptr &&
+            stmt.else_stmt != nullptr &&
+            !(is_ast_hir_terminator(*stmt.then_stmt) && is_ast_hir_terminator(*stmt.else_stmt));
+        if (compound_race_if) {
+            if (decision_depth >= 4 ||
+                route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
+                return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+            HirExpr cond_expr{};
+            if (stmt.bind_value) {
+                auto cond = analyze_guard_cond(
+                    stmt.expr, route, mod, locals, local_count, binding, true, false);
+                if (!cond) return core::make_unexpected(cond.error());
+                cond_expr = cond.value();
+            } else {
+                auto cond = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+                if (!cond || cond->type != HirTypeKind::Bool || cond->may_nil || cond->may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
+                cond_expr = cond.value();
+            }
+            if (!route->exprs.push(cond_expr))
+                return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
+            const u32 subject_index = route->exprs.len - 1;
+            const u32 subject_ref = next_local_ref_index(route, locals, local_count);
+            if (subject_ref >= HirRoute::kMaxLocals)
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+            const u32 decision_index = route->terminal_decisions.len;
+            auto* decision = route->terminal_decisions.emplace();
+            if (decision == nullptr) return frontend_error(FrontendError::TooManyItems, stmt.span);
+            decision->span = stmt.span;
+            decision->kind = HirTerminalDecision::Kind::If;
+            decision->subject = route->exprs[subject_index];
+            decision->subject_expr_index = subject_index;
+            decision->subject_ref_index = subject_ref;
+            decision->owner_wait_index = arm->race_wait_index;
+            decision->owner_arm = arm->race_logical_arm;
+            decision->depth = decision_depth;
+            for (u32 branch = 0; branch < 2; ++branch) {
+                if (decision->arms.len >= HirTerminalDecision::kMaxArms)
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+                auto* child = &decision->arms.data[decision->arms.len++];
+                child->span = branch == 0 ? stmt.then_stmt->span : stmt.else_stmt->span;
+                child->race_wait_index = arm->race_wait_index;
+                child->race_logical_arm = arm->race_logical_arm;
+                child->is_wildcard = true;
+                const auto* branch_stmt = branch == 0 ? stmt.then_stmt : stmt.else_stmt;
+                if (branch_stmt == nullptr)
+                    return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+                auto body = analyze_match_arm_body(*branch_stmt,
+                                                   child,
+                                                   route,
+                                                   mod,
+                                                   locals,
+                                                   local_count,
+                                                   binding,
+                                                   static_cast<u8>(decision_depth + 1));
+                if (!body) return core::make_unexpected(body.error());
+                if (child->body_kind == HirMatchArm::BodyKind::Decision) {
+                    if (child->decision_index >= route->terminal_decisions.len)
+                        return frontend_error(FrontendError::UnsupportedSyntax, child->span);
+                    decision->nested_arm_count = static_cast<u8>(
+                        decision->nested_arm_count +
+                        route->terminal_decisions[child->decision_index].nested_arm_count);
+                }
+            }
+            decision->nested_arm_count =
+                static_cast<u8>(decision->nested_arm_count + decision->arms.len);
+            if (decision->nested_arm_count > 16)
+                return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+            decision->complete = true;
+            arm->body_kind = HirMatchArm::BodyKind::Decision;
+            arm->decision_index = decision_index;
+            return {};
+        }
         arm->body_kind = HirMatchArm::BodyKind::If;
         // `if let` inside a match arm: the cond folds to `HasValue(expr)` (with
         // known-value folding + pure-optional rejection via analyze_guard_cond).
