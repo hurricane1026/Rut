@@ -30235,6 +30235,10 @@ route GET "/orders" {
 TEST(jit, fixed_profile_hs256_issue_round_trips_through_decoder) {
     const char* source = R"rut(
 import Crypto
+func guardedSubject(_ n: i32) -> str {
+    guard n != 0 else { respond 403 }
+    "alice"
+}
 route GET "/" {
     let direct = jwtIssueHs256("alice", "issuer", "orders", "01234567890123456789012345678901", 60)
     guard let token = direct else { return 500 }
@@ -30244,6 +30248,11 @@ route GET "/" {
     guard let second = qualified else { return 502 }
     guard let secondClaims = jwtDecode(second, "01234567890123456789012345678901", "HS256") else { return 505 }
     guard jwtClaimsValid(secondClaims, "issuer", "orders") else { return 503 }
+    return 204
+}
+route GET "/guarded" {
+    let token = jwtIssueHs256(
+        guardedSubject(0), "issuer", "orders", "01234567890123456789012345678901", 2147483648)
     return 204
 }
 )rut";
@@ -30272,6 +30281,16 @@ route GET "/" {
     const auto result = HandlerResult::unpack(handler(
         nullptr, nullptr, reinterpret_cast<const u8*>(request), sizeof(request) - 1, &arena));
     CHECK_EQ(result.status_code, 204u);
+    auto guarded_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(guarded_handler);
+    const char guarded_request[] = "GET /guarded HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    const auto guarded_result =
+        HandlerResult::unpack(guarded_handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(guarded_request),
+                                              sizeof(guarded_request) - 1,
+                                              &arena));
+    CHECK_EQ(guarded_result.status_code, 403u);
     arena.destroy();
     pool.destroy();
     engine.shutdown();
