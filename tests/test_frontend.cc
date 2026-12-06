@@ -49791,6 +49791,19 @@ route POST "/" {
     REQUIRE(hir);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
+    u32 bind_blocks = 0;
+    for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& block = mir->functions[0].blocks[bi];
+        for (u32 ai = 0; ai < block.actions.len; ++ai) {
+            const auto& action = block.actions[ai];
+            if (action.kind != MirBlock::Action::Kind::Bind || action.local_slot != -1) continue;
+            CHECK(block.term.kind == MirTerminatorKind::Branch);
+            REQUIRE(action.value_index >= 0);
+            REQUIRE(action.value_index < mir->functions[0].values.len);
+            bind_blocks++;
+        }
+    }
+    CHECK(bind_blocks >= 2);
     auto rir_module = std::make_unique<FrontendRirModule>();
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), *rir_module));
     u32 stringify_count = 0;
