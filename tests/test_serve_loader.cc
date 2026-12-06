@@ -8217,8 +8217,8 @@ TEST(serve_loader, cache_registry_changes_only_at_activation) {
                    "app.rut",
                    "let buckets = Cache<IP, i64>(capacity: 128)\n"
                    "route GET \"/\" { let n = buckets.get(req.remoteAddr).or(0) "
-                   "let next = n + 1 guard !next.overflow else { return 500 } "
-                   "buckets.set(req.remoteAddr, next.value) return 200 }\n");
+                   "let next = n + 1 if next.overflow { return 500 } else { "
+                   "buckets.set(req.remoteAddr, next.value) return 200 } }\n");
     LoadedProgram program;
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
