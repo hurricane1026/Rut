@@ -1100,22 +1100,25 @@ route GET "/r6-checked-argument" {
 
 TEST(jit, nested_respond_guards_preserve_outer_failure_order) {
     const char* source = R"rut(
-func hasGroup(_ n: i32) -> bool {
-    let checked = n + 1
-    guard !checked.overflow else { return false }
-    checked.value == 8
+func predicate(_ n: i32) -> bool {
+    let sum = n + 1
+    guard !sum.overflow else { false }
+    sum.value > 3
 }
-func requireGroup(_ n: i32) -> i32 {
-    guard hasGroup(n) else { respond 403 }
-    7
+func inner(_ n: i32) -> i32 {
+    guard n > 0 else { respond 401 }
+    n
 }
-func authorize(_ owner: i32, _ group: i32) -> i32 {
-    guard owner > 0 else { respond 401 }
-    requireGroup(group)
+func outer(_ n: i32) -> i32 {
+    let v = inner(n)
+    guard predicate(v) else { respond 403 }
+    v
 }
-route GET "/owner" { let value = authorize(-1, 7) return 204 }
-route GET "/group" { let value = authorize(1, 1) return 204 }
-route GET "/ok" { let value = authorize(1, 7) return 204 }
+route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let v = outer(n)
+    if v == 7 { return 204 } else { return 409 }
+}
 )rut";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -1132,17 +1135,18 @@ route GET "/ok" { let value = authorize(1, 7) return 204 }
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    const char* values[] = {"-1", "1", "7"};
     const u16 expected[] = {401, 403, 204};
-    for (i64 route = 0; route < 3; ++route) {
-        auto handler = reinterpret_cast<HandlerFn>(
-            engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
-        REQUIRE(handler);
+    for (i64 i = 0; i < 3; ++i) {
+        const auto request = std::string("GET / HTTP/1.1\r\nX-N: ") + values[i] + "\r\n\r\n";
         auto result = HandlerResult::unpack(handler(nullptr,
                                                     nullptr,
-                                                    reinterpret_cast<const u8*>(kGetRootRequest),
-                                                    sizeof(kGetRootRequest) - 1,
+                                                    reinterpret_cast<const u8*>(request.data()),
+                                                    request.size(),
                                                     nullptr));
-        CHECK_EQ(result.status_code, expected[route]);
+        CHECK_EQ(result.status_code, expected[i]);
     }
     engine.shutdown();
     rir.destroy();

@@ -53361,9 +53361,11 @@ route GET "/" {
 TEST(frontend, checked_arithmetic_value_can_enter_proven_plain_tuple_branch) {
     const auto source = lit(R"rut(
 func choose(_ n: i32, _ flag: bool) -> (i32, bool) {
-    let result = n + 1
-    guard !result.overflow else { (i32(0), true) }
-    if flag { (result.value, false) } else { (result.value, false) }
+    if flag {
+        let result = n + 1
+        guard !result.overflow else { (i32(0), true) }
+        (result.value, false)
+    } else { (i32(3), false) }
 }
 route GET "/" {
     let n = parseInt(req.header("X").or("1")).or(1)

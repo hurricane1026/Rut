@@ -7339,6 +7339,12 @@ static bool uses_lexical_values(const HirRoute* route) {
     if (depth > 128) return true;
     if (value.type != HirTypeKind::Tuple) return false;
     if (value.checked_arithmetic) return true;
+    if (value.kind == HirExprKind::LetIn || value.kind == HirExprKind::RespondGuardThen)
+        return value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1);
+    if (value.kind == HirExprKind::IfElse)
+        return (value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1)) ||
+               (value.args.len && value.args[0] &&
+                hir_contains_checked_carrier(*value.args[0], depth + 1));
     if (value.lhs && hir_contains_checked_carrier(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1)) return true;
     for (i64 i = 0; i < value.args.len; ++i)
@@ -17638,11 +17644,10 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         auto call_body =
             function_call_body(fn, route, expr.span, has_checked_argument || lexical_helper);
         if (!call_body) return core::make_unexpected(call_body.error());
-        has_embedded_respond_guard =
-            hir_contains_respond_guard_then(call_body.value()) &&
-            (hir_has_checked_arithmetic(call_body.value()) ||
-             hir_requires_ordered_evaluation(call_body.value()) || has_checked_argument ||
-             lexical_helper);
+        has_embedded_respond_guard = hir_contains_respond_guard_then(call_body.value()) &&
+                                     (hir_has_checked_arithmetic(call_body.value()) ||
+                                      hir_requires_ordered_evaluation(call_body.value()) ||
+                                      has_checked_argument || lexical_helper);
         if (has_embedded_respond_guard && (route == nullptr || !route->allow_respond_effects))
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
