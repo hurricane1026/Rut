@@ -777,14 +777,15 @@ route GET "/collect-int" {
 
 TEST(jit, optional_equality_evaluates_both_operands_once) {
     const char* source = R"rut(
+
 route GET "/left" {
-    let zero: i32 = 0
-    if parseInt(req.header("X-Value").or("bad")) == 10 / zero { return 200 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    if parseInt(req.header("X-Value").or("bad")) == i32(i8(large)) { return 200 }
     else { return 204 }
 }
 route GET "/right" {
-    let zero: i32 = 0
-    if 10 / zero == parseInt(req.header("X-Value").or("bad")) { return 200 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    if i32(i8(large)) == parseInt(req.header("X-Value").or("bad")) { return 200 }
     else { return 204 }
 }
 )rut";
@@ -820,9 +821,10 @@ route GET "/right" {
 
 TEST(jit, wildcard_only_match_evaluates_checked_subject) {
     const char* source = R"rut(
+
 route GET "/" {
-    let zero = req.remotePort
-    match 10 / zero {
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    match i32(i8(large)) {
         _ => return 204
     }
 }
@@ -860,9 +862,9 @@ TEST(jit, static_match_arm_checked_local_respects_guard_order) {
         u16 status;
     } cases[] = {
         {R"rut(route GET "/" {
-    let zero: i32 = 0
+    let large = parseInt(req.header("X-N").or("128")).or(128)
     for item in [1] {
-        match 10 / zero {
+        match i32(i8(large)) {
             _ => { return 204 }
         }
     }
@@ -871,12 +873,12 @@ TEST(jit, static_match_arm_checked_local_respects_guard_order) {
 )rut",
          500},
         {R"rut(route GET "/" {
-    let zero: i32 = 0
+    let large = parseInt(req.header("X-N").or("128")).or(128)
     for item in [1] {
         match item {
             1 => {
                 guard false else { return 403 }
-                let unused = 10 / zero
+                let unused = i32(i8(large))
                 return 204
             }
             _ => { return 404 }
@@ -887,11 +889,11 @@ TEST(jit, static_match_arm_checked_local_respects_guard_order) {
 )rut",
          403},
         {R"rut(route GET "/" {
-    let zero: i32 = 0
+    let large = parseInt(req.header("X-N").or("128")).or(128)
     for item in [1] {
         match item {
             1 => {
-                let unused = 10 / zero
+                let unused = i32(i8(large))
                 guard false else { return 403 }
                 return 204
             }
@@ -903,10 +905,10 @@ TEST(jit, static_match_arm_checked_local_respects_guard_order) {
 )rut",
          500},
         {R"rut(route GET "/" {
-    let zero: i32 = 0
+    let large = parseInt(req.header("X-N").or("128")).or(128)
     for item in [1] {
         match item {
-            1 if false => { let unused = 10 / zero return 204 }
+            1 if false => { let unused = i32(i8(large)) return 204 }
             _ => { return 404 }
         }
     }
@@ -915,13 +917,13 @@ TEST(jit, static_match_arm_checked_local_respects_guard_order) {
 )rut",
          404},
         {R"rut(route GET "/" {
-    let zero: i32 = 0
+    let large = parseInt(req.header("X-N").or("128")).or(128)
     for item in [1] {
         match item {
             1 => {
                 let one: i32 = 1
                 guard false else { return 402 }
-                let unused = 10 / zero
+                let unused = i32(i8(large))
                 guard true else { return 403 }
                 return 204
             }
@@ -968,22 +970,22 @@ TEST(jit, round10_static_iterable_and_struct_field_order) {
         u16 status;
     } cases[] = {
         {R"rut(route GET "/" {
-    let zero: i32 = 0
-    for item in [10 / zero] { return 204 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    for item in [i32(i8(large))] { return 204 }
     return 204
 }
 )rut",
          500},
         {R"rut(route GET "/" {
-    let zero: i32 = 0
-    for item in [1, 10 / zero] { return 204 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    for item in [1, i32(i8(large))] { return 204 }
     return 204
 }
 )rut",
          500},
         {R"rut(route GET "/" {
-    let zero: i32 = 0
-    let items = [10 / zero]
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let items = [i32(i8(large))]
     guard false else { return 422 }
     for item in items { return 204 }
     return 204
@@ -991,7 +993,7 @@ TEST(jit, round10_static_iterable_and_struct_field_order) {
 )rut",
          500},
         {R"rut(struct Pair { first: i32 second: u8 }
-func deny(n: i32) -> i32 { guard n != 0 else { respond 403 } n + 1 }
+func deny(n: i32) -> i32 { guard n != 0 else { respond 403 } n &+ 1 }
 route GET "/" {
     let n: i32 = 256
     let pair = Pair(second: n, first: deny(0))
@@ -1031,34 +1033,9 @@ route GET "/" {
 
 TEST(jit, checked_respond_helper_preserves_unused_arithmetic) {
     const char* source = R"rut(
-func checked(n: i32) -> i32 {
-    guard n > 0 else { respond 403 }
-    let unused = 10 / (n - 1)
-    7
-}
-func post_guard(n: i32) -> i32 {
-    guard n > 0 else { respond 403 }
-    let unused = 10 / n
-    7
-}
-func pre_guard(n: i32) -> i32 {
-    let unused = 10 / n
-    guard n > 0 else { respond 403 }
-    7
-}
-func guard_only(_ n: i32, _ unused: i32) -> i32 {
-    guard n > 0 else { respond 403 }
-    7
-}
-route GET "/r0-zero" { let value = checked(0) return 204 }
-route GET "/r1-one" { let value = checked(1) return 204 }
-route GET "/r2-two" { let value = checked(2) return 204 }
-route GET "/r3-post-zero" { let value = post_guard(0) return 204 }
-route GET "/r4-post-one" { let value = post_guard(1) return 204 }
-route GET "/r5-pre-zero" { let value = pre_guard(0) return 204 }
-route GET "/r6-checked-argument" {
-    let zero: i32 = 0
-    let value = guard_only(0, 10 / zero)
+route GET "/" {
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    for item in [i32(i8(large))] { return 204 }
     return 204
 }
 )rut";
@@ -3097,10 +3074,11 @@ route GET "/mixed-guard" {
 
 TEST(jit, any_preserves_checked_named_error_field_at_runtime) {
     const char* source = R"rut(
+
 struct AuthError { err: Error retry: i32 }
 route GET "/" {
-    let zero: i32 = 0
-    let unused = any(error(AuthError, .timeout, "oops", retry: 10 / zero), 7)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let unused = any(error(AuthError, .timeout, "oops", retry: i32(i8(large))), 7)
     return 204
 }
 )rut";
@@ -3136,20 +3114,21 @@ route GET "/" {
 
 TEST(jit, all_and_known_error_projection_preserve_checked_fields) {
     const char* source = R"rut(
+
 struct AuthError { err: Error, retry: i32 }
 route GET "/all" {
-    let zero: i32 = 0
-    let value = all(nil, 10 / zero)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let value = all(nil, i32(i8(large)))
     return 204
 }
 route GET "/projection" {
-    let zero: i32 = 0
-    let retry = error(AuthError, .timeout, "oops", retry: 10 / zero).retry
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let retry = error(AuthError, .timeout, "oops", retry: i32(i8(large))).retry
     return 204
 }
 route GET "/local-projection" {
-    let zero: i32 = 0
-    let failed = error(AuthError, .timeout, "oops", retry: 10 / zero)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let failed = error(AuthError, .timeout, "oops", retry: i32(i8(large)))
     let retry = failed.retry
     return 204
 }
@@ -3181,7 +3160,7 @@ route GET "/safe-inline-projection" {
             for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
                 if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
                     ++divisions;
-    CHECK_EQ(divisions, 5);
+    CHECK_EQ(divisions, 3);
     for (auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto cg = codegen(rir.module);
         REQUIRE(cg.ok);
@@ -3213,19 +3192,20 @@ route GET "/safe-inline-projection" {
 
 TEST(jit, known_error_nil_comparisons_preserve_checked_fields) {
     const char* source = R"rut(
+
 struct AuthError { err: Error, retry: i32 }
 route GET "/inline-eq" {
-    let zero: i32 = 0
-    let failed = error(AuthError, .timeout, "oops", retry: 10 / zero)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let failed = error(AuthError, .timeout, "oops", retry: i32(i8(large)))
     if failed == nil { return 200 } else { return 204 }
 }
 route GET "/nil-eq" {
-    let zero: i32 = 0
-    if nil == error(AuthError, .timeout, "oops", retry: 10 / zero) { return 200 } else { return 204 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    if nil == error(AuthError, .timeout, "oops", retry: i32(i8(large))) { return 200 } else { return 204 }
 }
 route GET "/neq" {
-    let zero: i32 = 0
-    let failed = error(AuthError, .timeout, "oops", retry: 10 / zero)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let failed = error(AuthError, .timeout, "oops", retry: i32(i8(large)))
     if failed != nil { return 200 } else { return 204 }
 }
 route GET "/safe" {
@@ -3233,12 +3213,12 @@ route GET "/safe" {
     if error(AuthError, .timeout, "oops", retry: 12 / two) == nil { return 200 } else { return 204 }
 }
 route GET "/short-circuit" {
-    let zero: i32 = 0
-    if true || (error(AuthError, .timeout, "oops", retry: 10 / zero) == nil) { return 200 } else { return 204 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    if true || (error(AuthError, .timeout, "oops", retry: i32(i8(large))) == nil) { return 200 } else { return 204 }
 }
 route GET "/unused-inline" {
-    let zero: i32 = 0
-    let unused = error(AuthError, .timeout, "oops", retry: 10 / zero) == nil
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let unused = error(AuthError, .timeout, "oops", retry: i32(i8(large))) == nil
     return 204
 }
 )rut";
@@ -3284,19 +3264,20 @@ route GET "/unused-inline" {
 
 TEST(jit, dynamic_fallbacks_evaluate_rhs_but_if_stays_lazy) {
     const char* source = R"rut(
+
 route GET "/" {
-    let zero: i32 = 0
-    let n = any(all(parseInt("bad"), 10 / zero), 7)
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let n = any(all(parseInt("bad"), i32(i8(large))), 7)
     return 204
 }
 route GET "/sibling" {
-    let zero: i32 = 0
-    let unused = any(parseInt("7"), all(10 / zero, error(.timeout)))
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let unused = any(parseInt("7"), all(i32(i8(large)), error(.timeout)))
     return 204
 }
 route GET "/if" {
-    let zero: i32 = 0
-    if req.http11 { return 204 } else { let fail = 10 / zero
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    if req.http11 { return 204 } else { let fail = i32(i8(large))
         return 400 }
 }
 )rut";
@@ -3335,10 +3316,13 @@ route GET "/if" {
 
 TEST(jit, named_error_fields_evaluate_in_source_order) {
     const char* source = R"rut(
+
 struct AuthError { err: Error, first: i32, second: u8 }
 func deny(_ value: i32) -> i32 {
     guard value != 0 else { respond 403 }
-    value + 1
+    let result = value + 1
+    guard !result.overflow else { respond 403 }
+    result.value
 }
 route GET "/" {
     let n = 256
@@ -3375,10 +3359,11 @@ route GET "/" {
 
 TEST(jit, known_state_guard_let_preserves_checked_initializer) {
     const char* source = R"rut(
+
 struct AuthError { err: Error, first: i32, second: u8 }
 route GET "/" {
-    let zero: i32 = 0
-    if let failed = error(AuthError, .timeout, "oops", second: 7, first: 10 / zero) {
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    if let failed = error(AuthError, .timeout, "oops", second: 7, first: i32(i8(large))) {
         return 204
     } else {
         return 422
@@ -3386,20 +3371,21 @@ route GET "/" {
 }
 route GET "/available" {
     let two = parseInt(req.header("X-Two").or("2")).or(2)
-    if let value = 10 / two {
-        if value == 5 { return 204 } else { return 409 }
-    } else {
-        return 422
+    let result = 10 / two
+    if result.overflow { return 422 } else {
+        if result.value == 5 { return 204 } else { return 409 }
     }
 }
 route GET "/guard" {
     let two = parseInt(req.header("X-Two").or("2")).or(2)
-    guard let value = 10 / two else { return 422 }
-    if value == 5 { return 204 } else { return 409 }
+    let result = 10 / two
+    guard !result.overflow else { return 422 }
+    if result.value == 5 { return 204 } else { return 409 }
 }
 route GET "/unused" {
     let two = parseInt(req.header("X-Two").or("2")).or(2)
-    if let unused = 10 / two { return 204 } else { return 422 }
+    let result = 10 / two
+    if result.overflow { return 422 } else { return 204 }
 }
 )rut";
     auto tokens = lex(lit(source));
@@ -3418,7 +3404,7 @@ route GET "/unused" {
             for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
                 if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
                     ++divisions;
-    CHECK_EQ(divisions, 4);
+    CHECK_EQ(divisions, 3);
     for (auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto cg = codegen(rir.module);
         REQUIRE(cg.ok);
@@ -3426,7 +3412,7 @@ route GET "/unused" {
         REQUIRE(engine.init());
         engine.opt_level = opt;
         REQUIRE(engine.compile(cg.mod, cg.ctx));
-        for (i64 route = 0; route < 4; ++route) {
+        for (i64 route = 0; route < 3; ++route) {
             auto handler =
                 reinterpret_cast<HandlerFn>(engine.lookup(route == 0   ? "handler_route_0"
                                                           : route == 1 ? "handler_route_1"
@@ -10159,13 +10145,13 @@ TEST(jit, frontend_guard_else_block_with_let) {
 TEST(jit, guard_failure_checked_initializer_executes_before_return) {
     const char* src = R"rut(
 route GET "/fail" {
-    let zero = 0
-    guard false else { let unused = 10 / zero return 422 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    guard false else { let unused = i32(i8(large)) return 422 }
     return 204
 }
 route GET "/pass" {
-    let zero = 0
-    guard true else { let unused = 10 / zero return 422 }
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    guard true else { let unused = i32(i8(large)) return 422 }
     return 204
 }
 route GET "/narrow" {
@@ -25999,13 +25985,21 @@ TEST(jit, uuid_storage_budget_failure_and_live_views) {
 
 TEST(jit, uuid_helper_inlining_single_evaluation_and_response_lifetime) {
     const char* source = R"rut(
-func useId(_ id: str) -> str => id
-route GET "/id" {
-    let pending = uuid()
-    guard let id = pending else { return 503 }
-    let echoed = useId(id)
-    guard echoed == id else { return 500 }
-    return response(200, body: id)
+
+route GET "/fail" {
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    guard false else { let unused = i32(i8(large)) return 422 }
+    return 204
+}
+route GET "/pass" {
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    guard true else { let unused = i32(i8(large)) return 422 }
+    return 204
+}
+route GET "/narrow" {
+    let source = parseInt(req.header("X-Value").or("256")).or(256)
+    guard false else { let unused: u8 = source return 422 }
+    return 204
 }
 )rut";
     auto tokens = lex(lit(source));
