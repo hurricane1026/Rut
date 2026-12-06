@@ -484,6 +484,7 @@ struct MirFunction {
     struct Wait {
         struct Arm {
             WaitArmKind kind = WaitArmKind::Timer;
+            u32 payload = 0;
             u32 policy_value_index = 0xffffffffu;
             u32 request_value_index = 0xffffffffu;
             u32 timeout_value_index = 0xffffffffu;
