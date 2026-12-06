@@ -53135,10 +53135,10 @@ TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
 TEST(frontend, checked_arithmetic_elides_provably_safe_widened_range) {
     const auto source = lit(R"rut(
 route GET "/" {
-    let narrow: i8 = 7
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let narrow = i8(n)
     let result = i64(narrow) + 1
-    let value = result.value
-    return 204
+    if result.value == i64(8) { return 204 } else { return 409 }
 }
 )rut");
     auto tokens = lex(source);

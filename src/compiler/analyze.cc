@@ -4209,22 +4209,28 @@ struct IntegerRange {
     bool known = false;
 };
 
+[[nodiscard]] static IntegerRange integer_type_range(HirTypeKind type) {
+    const u32 bits = integer_bits(type);
+    if (!bits || bits > 64) return {};
+    const __int128 one{1};
+    IntegerRange result{};
+    if (unsigned_integer(type)) {
+        result.lo = 0;
+        result.hi = (one << bits) - 1;
+    } else {
+        result.lo = -(one << (bits - 1));
+        result.hi = (one << (bits - 1)) - 1;
+    }
+    result.known = true;
+    return result;
+}
+
 [[nodiscard]] static IntegerRange integer_range(const HirExpr& expr,
                                                 const HirLocal* locals,
                                                 u32 local_count,
                                                 u32 depth = 0) {
     if (depth > 16 || !integer_bits(expr.type) || integer_bits(expr.type) > 64) return {};
-    const u32 bits = integer_bits(expr.type);
-    const __int128 one = 1;
-    const __int128 max_unsigned = (one << bits) - 1;
-    IntegerRange result{};
-    if (unsigned_integer(expr.type)) {
-        result.lo = 0;
-        result.hi = max_unsigned;
-    } else {
-        result.lo = -(one << (bits - 1));
-        result.hi = (one << (bits - 1)) - 1;
-    }
+    IntegerRange result = integer_type_range(expr.type);
     switch (expr.kind) {
         case HirExprKind::IntLit:
             result.lo = result.hi = integer_value(expr);
@@ -4234,7 +4240,13 @@ struct IntegerRange {
         case HirExprKind::WidenI64: {
             if (!expr.lhs) return {};
             auto source = integer_range(*expr.lhs, locals, local_count, depth + 1);
-            if (!source.known || !integer_bits(expr.lhs->type)) return {};
+            if (!integer_bits(expr.lhs->type)) return {};
+            if (!source.known && expr.kind == HirExprKind::IntegerCast)
+                return integer_type_range(expr.type);
+            if (!source.known && integer_bits(expr.lhs->type) < integer_bits(expr.type) &&
+                unsigned_integer(expr.lhs->type) == unsigned_integer(expr.type))
+                source = integer_type_range(expr.lhs->type);
+            if (!source.known) return {};
             if (integer_bits(expr.type) >= integer_bits(expr.lhs->type) &&
                 unsigned_integer(expr.type) == unsigned_integer(expr.lhs->type)) {
                 result.lo = source.lo;
