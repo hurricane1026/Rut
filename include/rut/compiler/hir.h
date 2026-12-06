@@ -1130,6 +1130,8 @@ struct HirGuard {
     static constexpr u32 kMaxFailMatchArms = 8;
     Span span{};
     HirExpr cond{};
+    u32 success_bind_expr_index = 0xffffffffu;
+    u32 success_bind_ref_index = 0xffffffffu;
     FailKind fail_kind = FailKind::Term;
     HirTerminator fail_term{};
     HirExpr fail_match_expr{};
@@ -1145,6 +1147,15 @@ struct HirMatchArm {
     };
 
     Span span{};
+    struct ScopedBind {
+        u32 expr_index = 0xffffffffu;
+        u32 ref_index = 0xffffffffu;
+        u32 phase = 0;
+        Span span{};
+    };
+    static constexpr u32 kMaxScopedBinds = 16;
+    FixedVec<ScopedBind, kMaxScopedBinds> scoped_binds;
+    u32 race_wait_index = 0xffffffffu;
     bool is_wildcard = false;
     HirExpr pattern{};
     bool bind_payload = false;

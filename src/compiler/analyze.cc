@@ -23015,6 +23015,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
             HirMatchArm arm{};
             arm.span = ast_arm.span;
+            arm.race_wait_index = wait_index;
             arm.pattern.kind = HirExprKind::IntLit;
             arm.pattern.type = HirTypeKind::I32;
             arm.pattern.span = ast_arm.pattern->span;
@@ -23050,6 +23051,8 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 const u32 reply_index = route.exprs.len - 1;
                 arm.bind_expr_index = reply_index;
                 arm.bind_ref_index = local.ref_index;
+                if (!arm.scoped_binds.push({reply_index, local.ref_index, 0, ast_arm.span}))
+                    return frontend_error(FrontendError::TooManyItems, ast_arm.span);
                 local.init.kind = HirExprKind::WaitField;
                 local.init.type = HirTypeKind::Json;
                 local.init.may_nil = true;
