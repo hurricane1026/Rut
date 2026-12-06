@@ -20235,16 +20235,52 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             decision->owner_wait_index = arm->race_wait_index;
             decision->owner_arm = arm->race_logical_arm;
             decision->depth = decision_depth;
+            FixedVec<HirLocal, HirRoute::kMaxLocals> decision_locals;
+            for (u32 li = 0; li < local_count; ++li)
+                if (!decision_locals.push(locals[li]))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+            HirLocal subject_local{};
+            subject_local.span = stmt.expr.span;
+            subject_local.ref_index = subject_ref;
+            subject_local.type = decision->subject.type;
+            subject_local.generic_index = decision->subject.generic_index;
+            subject_local.generic_has_error_constraint =
+                decision->subject.generic_has_error_constraint;
+            subject_local.generic_has_eq_constraint = decision->subject.generic_has_eq_constraint;
+            subject_local.generic_has_ord_constraint = decision->subject.generic_has_ord_constraint;
+            subject_local.generic_protocol_index = decision->subject.generic_protocol_index;
+            subject_local.generic_protocol_count = decision->subject.generic_protocol_count;
+            for (u32 pi = 0; pi < subject_local.generic_protocol_count; ++pi)
+                subject_local.generic_protocol_indices[pi] =
+                    decision->subject.generic_protocol_indices[pi];
+            subject_local.may_nil = decision->subject.may_nil;
+            subject_local.may_error = decision->subject.may_error;
+            subject_local.variant_index = decision->subject.variant_index;
+            subject_local.struct_index = decision->subject.struct_index;
+            subject_local.error_struct_index = decision->subject.error_struct_index;
+            subject_local.error_variant_index = decision->subject.error_variant_index;
+            subject_local.shape_index = decision->subject.shape_index;
+            subject_local.tuple_len = decision->subject.tuple_len;
+            for (u32 ti = 0; ti < subject_local.tuple_len; ++ti) {
+                subject_local.tuple_types[ti] = decision->subject.tuple_types[ti];
+                subject_local.tuple_variant_indices[ti] =
+                    decision->subject.tuple_variant_indices[ti];
+                subject_local.tuple_struct_indices[ti] = decision->subject.tuple_struct_indices[ti];
+            }
+            subject_local.is_runtime_synthetic = true;
+            subject_local.init = decision->subject;
+            if (!decision_locals.push(subject_local))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
             FixedVec<HirLocal, HirRoute::kMaxLocals> then_locals;
             u32 if_let_expr_index = 0xffffffffu;
             u32 if_let_ref_index = 0xffffffffu;
             if (stmt.bind_value) {
-                for (u32 li = 0; li < local_count; ++li)
-                    if (!then_locals.push(locals[li]))
+                for (u32 li = 0; li < decision_locals.len; ++li)
+                    if (!then_locals.push(decision_locals[li]))
                         return frontend_error(FrontendError::TooManyItems, stmt.span);
                 FixedVec<HirLocal, HirRoute::kMaxLocals> reserved_locals;
-                for (u32 li = 0; li < local_count; ++li)
-                    if (!reserved_locals.push(locals[li]))
+                for (u32 li = 0; li < decision_locals.len; ++li)
+                    if (!reserved_locals.push(decision_locals[li]))
                         return frontend_error(FrontendError::TooManyItems, stmt.span);
                 HirLocal reserved_subject{};
                 reserved_subject.ref_index = subject_ref;
@@ -20286,9 +20322,9 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 if (branch_stmt == nullptr)
                     return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
                 const HirLocal* branch_locals =
-                    branch == 0 && stmt.bind_value ? then_locals.data : locals;
+                    branch == 0 && stmt.bind_value ? then_locals.data : decision_locals.data;
                 const u32 branch_local_count =
-                    branch == 0 && stmt.bind_value ? then_locals.len : local_count;
+                    branch == 0 && stmt.bind_value ? then_locals.len : decision_locals.len;
                 if (branch == 0 && stmt.bind_value &&
                     !child->scoped_binds.push({if_let_expr_index, if_let_ref_index, 0, stmt.span}))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);

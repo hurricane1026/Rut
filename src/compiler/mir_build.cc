@@ -3212,6 +3212,46 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     constexpr u32 kSentinel = 0xffffffffu;
                     if (source_route.terminal_decisions.len > HirRoute::kMaxTerminalDecisions)
                         return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+                    struct DecisionDefs {
+                        const HirExpr* defs[HirRoute::kMaxLocals]{};
+                        bool present[HirRoute::kMaxLocals]{};
+                    };
+                    const auto same_def_metadata = [](const HirExpr& lhs, const HirExpr& rhs) {
+                        if (lhs.generic_protocol_count > HirExpr::kMaxGenericProtocols ||
+                            rhs.generic_protocol_count > HirExpr::kMaxGenericProtocols ||
+                            lhs.tuple_len > kMaxTupleSlots || rhs.tuple_len > kMaxTupleSlots)
+                            return false;
+                        if (lhs.type != rhs.type || lhs.generic_index != rhs.generic_index ||
+                            !lhs.associated_name.eq(rhs.associated_name) ||
+                            lhs.is_json_encoded != rhs.is_json_encoded ||
+                            lhs.generic_has_error_constraint != rhs.generic_has_error_constraint ||
+                            lhs.generic_has_eq_constraint != rhs.generic_has_eq_constraint ||
+                            lhs.generic_has_ord_constraint != rhs.generic_has_ord_constraint ||
+                            lhs.generic_protocol_index != rhs.generic_protocol_index ||
+                            lhs.generic_protocol_count != rhs.generic_protocol_count ||
+                            lhs.variant_index != rhs.variant_index ||
+                            lhs.struct_index != rhs.struct_index ||
+                            lhs.shape_index != rhs.shape_index || lhs.tuple_len != rhs.tuple_len ||
+                            lhs.error_struct_index != rhs.error_struct_index ||
+                            lhs.error_variant_index != rhs.error_variant_index ||
+                            lhs.is_wait_result != rhs.is_wait_result ||
+                            lhs.wait_event_kind != rhs.wait_event_kind ||
+                            lhs.wait_payload != rhs.wait_payload ||
+                            lhs.wait_arm_mask != rhs.wait_arm_mask ||
+                            lhs.wait_index != rhs.wait_index || lhs.may_nil != rhs.may_nil ||
+                            lhs.may_error != rhs.may_error)
+                            return false;
+                        for (u32 pi = 0; pi < lhs.generic_protocol_count; ++pi)
+                            if (lhs.generic_protocol_indices[pi] !=
+                                rhs.generic_protocol_indices[pi])
+                                return false;
+                        for (u32 ti = 0; ti < lhs.tuple_len; ++ti)
+                            if (lhs.tuple_types[ti] != rhs.tuple_types[ti] ||
+                                lhs.tuple_variant_indices[ti] != rhs.tuple_variant_indices[ti] ||
+                                lhs.tuple_struct_indices[ti] != rhs.tuple_struct_indices[ti])
+                                return false;
+                        return true;
+                    };
                     u8 colors[HirRoute::kMaxTerminalDecisions]{};
                     u32 visited = 0;
                     u32 total_arms = 0;
@@ -3219,8 +3259,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                              u32 owner_wait,
                                              u8 owner_arm,
                                              u8 depth,
-                                             const u32* inherited_refs,
-                                             u32 inherited_count,
+                                             const DecisionDefs& inherited_defs,
                                              auto&& self) -> bool {
                         if (index >= source_route.terminal_decisions.len ||
                             index >= HirRoute::kMaxTerminalDecisions || depth >= 4)
@@ -3237,21 +3276,67 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             node.subject_ref_index >= HirRoute::kMaxLocals || node.arms.len == 0 ||
                             node.arms.len > HirTerminalDecision::kMaxArms ||
                             (node.kind != HirTerminalDecision::Kind::Match &&
-                             node.kind != HirTerminalDecision::Kind::If))
+                             node.kind != HirTerminalDecision::Kind::If)) {
+                            return false;
+                        }
+                        if (!same_def_metadata(node.subject,
+                                               source_route.exprs[node.subject_expr_index]))
                             return false;
                         total_arms += node.arms.len;
                         if (total_arms > 16) return false;
                         if (node.kind == HirTerminalDecision::Kind::If && node.arms.len != 2)
+                            return false;
+                        if (node.kind == HirTerminalDecision::Kind::Match) {
+                            const auto& pooled_subject =
+                                source_route.exprs[node.subject_local_expr_index];
+                            if (pooled_subject.kind != HirExprKind::LocalRef ||
+                                pooled_subject.local_index != node.subject_ref_index ||
+                                !same_def_metadata(pooled_subject, node.subject))
+                                return false;
+                        }
+                        u32 subject_visits = 0;
+                        const auto subject_reads_are_dominated =
+                            [&](const HirExpr& root, auto&& walk, u32 walk_depth = 0u) -> bool {
+                            if (++subject_visits > 4096 || walk_depth > 64) return false;
+                            if (root.kind == HirExprKind::LocalRef) {
+                                if (root.local_index >= HirRoute::kMaxLocals) return false;
+                                if (inherited_defs.present[root.local_index])
+                                    return inherited_defs.defs[root.local_index] != nullptr &&
+                                           same_def_metadata(
+                                               root, *inherited_defs.defs[root.local_index]);
+                                for (u32 li = 0; li < source_route.locals.len; ++li)
+                                    if (source_route.locals[li].ref_index == root.local_index)
+                                        return same_def_metadata(root,
+                                                                 source_route.locals[li].init);
+                                return false;
+                            }
+                            if (root.lhs != nullptr && !walk(*root.lhs, walk, walk_depth + 1))
+                                return false;
+                            if (root.rhs != nullptr && !walk(*root.rhs, walk, walk_depth + 1))
+                                return false;
+                            for (u32 arg = 0; arg < root.args.len; ++arg)
+                                if (root.args[arg] != nullptr &&
+                                    !walk(*root.args[arg], walk, walk_depth + 1))
+                                    return false;
+                            for (u32 field = 0; field < root.field_inits.len; ++field)
+                                if (root.field_inits[field].value != nullptr &&
+                                    !walk(*root.field_inits[field].value, walk, walk_depth + 1))
+                                    return false;
+                            return true;
+                        };
+                        if (!subject_reads_are_dominated(node.subject, subject_reads_are_dominated))
                             return false;
                         constexpr u32 kLocalSentinel = 0xffffffffu;
                         for (u32 ai = 0; ai < node.arms.len; ++ai) {
                             const auto& child = node.arms[ai];
                             u32 previous_phase = 0;
                             bool first_bind = true;
-                            u32 owned_refs[HirMatchArm::kMaxScopedBinds +
-                                           HirMatchArm::kMaxPreludeGuards + 1]{};
-                            u32 owned_ref_count = 1;
-                            owned_refs[0] = node.subject_ref_index;
+                            DecisionDefs arm_defs = inherited_defs;
+                            if (arm_defs.present[node.subject_ref_index]) {
+                                return false;
+                            }
+                            arm_defs.present[node.subject_ref_index] = true;
+                            arm_defs.defs[node.subject_ref_index] = &node.subject;
                             if (child.race_wait_index != owner_wait ||
                                 child.race_logical_arm != owner_arm ||
                                 child.guards.len > HirMatchArm::kMaxPreludeGuards ||
@@ -3266,24 +3351,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                                u32 depth = 0u) -> bool {
                                 if (++read_visits > 4096 || depth > 64) return false;
                                 if (root.kind == HirExprKind::LocalRef) {
+                                    if (root.local_index >= HirRoute::kMaxLocals) return false;
+                                    if (arm_defs.present[root.local_index]) {
+                                        return arm_defs.defs[root.local_index] != nullptr &&
+                                               same_def_metadata(root,
+                                                                 *arm_defs.defs[root.local_index]);
+                                    }
                                     for (u32 li = 0; li < source_route.locals.len; ++li)
                                         if (source_route.locals[li].ref_index == root.local_index)
-                                            return true;
-                                    for (u32 inherited = 0; inherited < inherited_count;
-                                         ++inherited)
-                                        if (inherited_refs[inherited] == root.local_index)
-                                            return true;
-                                    if (root.local_index == node.subject_ref_index) return true;
-                                    for (u32 prior = 0; prior < bind_limit; ++prior)
-                                        if (child.scoped_binds[prior].ref_index ==
-                                                root.local_index &&
-                                            child.scoped_binds[prior].phase <= phase)
-                                            return true;
-                                    for (u32 prior = 0; prior < phase && prior < child.guards.len;
-                                         ++prior)
-                                        if (child.guards[prior].success_bind_ref_index ==
-                                            root.local_index)
-                                            return true;
+                                            return same_def_metadata(root,
+                                                                     source_route.locals[li].init);
                                     return false;
                                 }
                                 if (root.lhs != nullptr &&
@@ -3306,26 +3383,33 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                         return false;
                                 return true;
                             };
-                            for (u32 bi = 0; bi < child.scoped_binds.len; ++bi) {
-                                const auto& bind = child.scoped_binds[bi];
-                                if (bind.expr_index >= source_route.exprs.len ||
-                                    bind.ref_index == kLocalSentinel ||
-                                    bind.ref_index >= HirRoute::kMaxLocals ||
-                                    bind.phase > child.guards.len ||
-                                    (!first_bind && bind.phase < previous_phase))
-                                    return false;
-                                first_bind = false;
-                                previous_phase = bind.phase;
-                                for (u32 ri = 0; ri < owned_ref_count; ++ri)
-                                    if (owned_refs[ri] == bind.ref_index) return false;
-                                owned_refs[owned_ref_count++] = bind.ref_index;
-                                if (!read_is_dominated(source_route.exprs[bind.expr_index],
-                                                       bind.phase,
-                                                       bi,
-                                                       read_is_dominated))
-                                    return false;
-                            }
-                            for (u32 gi = 0; gi < child.guards.len; ++gi) {
+                            for (u32 phase = 0; phase <= child.guards.len; ++phase) {
+                                for (u32 bi = 0; bi < child.scoped_binds.len; ++bi) {
+                                    const auto& bind = child.scoped_binds[bi];
+                                    if (bind.expr_index >= source_route.exprs.len ||
+                                        bind.ref_index == kLocalSentinel ||
+                                        bind.ref_index >= HirRoute::kMaxLocals ||
+                                        bind.phase > child.guards.len)
+                                        return false;
+                                    if (bind.phase != phase) continue;
+                                    if ((!first_bind && bind.phase < previous_phase)) return false;
+                                    first_bind = false;
+                                    previous_phase = bind.phase;
+                                    if (!read_is_dominated(source_route.exprs[bind.expr_index],
+                                                           bind.phase,
+                                                           bi,
+                                                           read_is_dominated)) {
+                                        return false;
+                                    }
+                                    if (arm_defs.present[bind.ref_index]) {
+                                        return false;
+                                    }
+                                    arm_defs.present[bind.ref_index] = true;
+                                    arm_defs.defs[bind.ref_index] =
+                                        &source_route.exprs[bind.expr_index];
+                                }
+                                if (phase == child.guards.len) break;
+                                const u32 gi = phase;
                                 const auto& guard = child.guards[gi];
                                 const bool expr_empty =
                                     guard.success_bind_expr_index == kLocalSentinel;
@@ -3340,10 +3424,18 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                         guard.cond, gi, child.scoped_binds.len, read_is_dominated))
                                     return false;
                                 if (!expr_empty) {
-                                    for (u32 ri = 0; ri < owned_ref_count; ++ri)
-                                        if (owned_refs[ri] == guard.success_bind_ref_index)
-                                            return false;
-                                    owned_refs[owned_ref_count++] = guard.success_bind_ref_index;
+                                    if (arm_defs.present[guard.success_bind_ref_index])
+                                        return false;
+                                    const HirExpr& success =
+                                        source_route.exprs[guard.success_bind_expr_index];
+                                    if (success.kind != HirExprKind::ValueOf ||
+                                        success.lhs == nullptr ||
+                                        success.lhs->local_index >= HirRoute::kMaxLocals ||
+                                        !arm_defs.present[success.lhs->local_index]) {
+                                        return false;
+                                    }
+                                    arm_defs.present[guard.success_bind_ref_index] = true;
+                                    arm_defs.defs[guard.success_bind_ref_index] = &success;
                                 }
                             }
                             for (u32 ei = 0; ei < child.effect_expr_indices.len; ++ei)
@@ -3364,29 +3456,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 if (child.decision_index == kSentinel ||
                                     child.decision_index >= HirRoute::kMaxTerminalDecisions)
                                     return false;
-                                u32 child_defs[32]{};
-                                u32 child_def_count = inherited_count;
-                                for (u32 inherited = 0; inherited < inherited_count; ++inherited)
-                                    child_defs[inherited] = inherited_refs[inherited];
-                                if (child_def_count >= 32) return false;
-                                child_defs[child_def_count++] = node.subject_ref_index;
-                                for (u32 bind = 0; bind < child.scoped_binds.len; ++bind) {
-                                    if (child_def_count >= 32) return false;
-                                    child_defs[child_def_count++] =
-                                        child.scoped_binds[bind].ref_index;
-                                }
-                                for (u32 guard = 0; guard < child.guards.len; ++guard)
-                                    if (child.guards[guard].success_bind_ref_index != kSentinel) {
-                                        if (child_def_count >= 32) return false;
-                                        child_defs[child_def_count++] =
-                                            child.guards[guard].success_bind_ref_index;
-                                    }
+                                const DecisionDefs child_defs = arm_defs;
                                 if (!self(child.decision_index,
                                           owner_wait,
                                           owner_arm,
                                           static_cast<u8>(depth + 1),
                                           child_defs,
-                                          child_def_count,
                                           self))
                                     return false;
                             } else if (child.body_kind != HirMatchArm::BodyKind::Direct &&
@@ -3401,26 +3476,41 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     for (u32 ai = 0; ai < match_arm_count; ++ai) {
                         const auto& root = source_route.control.match_arms[ai];
                         if (root.body_kind != HirMatchArm::BodyKind::Decision) continue;
-                        u32 root_defs[32]{};
-                        u32 root_def_count = 0;
-                        for (u32 local = 0; local < source_route.locals.len; ++local)
-                            if (root_def_count < 32)
-                                root_defs[root_def_count++] = source_route.locals[local].ref_index;
-                        for (u32 bind = 0; bind < root.scoped_binds.len; ++bind)
-                            if (root_def_count < 32)
-                                root_defs[root_def_count++] = root.scoped_binds[bind].ref_index;
-                        for (u32 guard = 0; guard < root.guards.len; ++guard)
-                            if (root.guards[guard].success_bind_ref_index != kSentinel &&
-                                root_def_count < 32)
-                                root_defs[root_def_count++] =
-                                    root.guards[guard].success_bind_ref_index;
+                        DecisionDefs root_defs{};
+                        for (u32 local = 0; local < source_route.locals.len; ++local) {
+                            const u32 ref = source_route.locals[local].ref_index;
+                            if (ref >= HirRoute::kMaxLocals || root_defs.present[ref])
+                                return frontend_error(FrontendError::UnsupportedSyntax, root.span);
+                            root_defs.present[ref] = true;
+                            root_defs.defs[ref] = &source_route.locals[local].init;
+                        }
+                        for (u32 bind = 0; bind < root.scoped_binds.len; ++bind) {
+                            const auto& scoped = root.scoped_binds[bind];
+                            if (scoped.expr_index >= source_route.exprs.len ||
+                                scoped.ref_index >= HirRoute::kMaxLocals ||
+                                root_defs.present[scoped.ref_index])
+                                return frontend_error(FrontendError::UnsupportedSyntax, root.span);
+                            root_defs.present[scoped.ref_index] = true;
+                            root_defs.defs[scoped.ref_index] =
+                                &source_route.exprs[scoped.expr_index];
+                        }
+                        for (u32 guard = 0; guard < root.guards.len; ++guard) {
+                            const auto& success = root.guards[guard];
+                            if (success.success_bind_ref_index == kSentinel) continue;
+                            if (success.success_bind_expr_index >= source_route.exprs.len ||
+                                success.success_bind_ref_index >= HirRoute::kMaxLocals ||
+                                root_defs.present[success.success_bind_ref_index])
+                                return frontend_error(FrontendError::UnsupportedSyntax, root.span);
+                            root_defs.present[success.success_bind_ref_index] = true;
+                            root_defs.defs[success.success_bind_ref_index] =
+                                &source_route.exprs[success.success_bind_expr_index];
+                        }
                         if (root.decision_index >= source_route.terminal_decisions.len ||
                             !validate_node(root.decision_index,
                                            root.race_wait_index,
                                            root.race_logical_arm,
                                            0,
                                            root_defs,
-                                           root_def_count,
                                            validate_node)) {
                             return frontend_error(FrontendError::UnsupportedSyntax, root.span);
                         }
