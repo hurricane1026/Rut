@@ -384,6 +384,9 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, token_span(tok), kBitwiseDetail);
             TokenType two = TokenType::Error;
+            if (c == '&' && next == '+') two = TokenType::WrappingPlus;
+            if (c == '&' && next == '-') two = TokenType::WrappingMinus;
+            if (c == '&' && next == '*') two = TokenType::WrappingStar;
             if (c == '&' && next == '&') two = TokenType::AmpAmp;
             if (c == '|' && next == '|') two = TokenType::PipePipe;
             if (c == '!' && next == '=') two = TokenType::BangEq;

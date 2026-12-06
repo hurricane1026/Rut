@@ -19,7 +19,9 @@ func resp3Kind(_ prefix: i32) -> i32 {
 }
 func resp3DigitsPart(_ bytes: Bytes, _ start: i32) -> bool {
     if start < bytes.count {
-        guard let part = bytes.slice(start, min(start + 16, bytes.count)) else { false }
+        let end = start + 16
+        guard !end.overflow else { false }
+        guard let part = bytes.slice(start, min(end.value, bytes.count)) else { false }
         guard let first = part[0] else { false }
         guard first > 47 && first < 58 else { false }
         parseInt64(part) != nil
@@ -35,7 +37,9 @@ func resp3Unsigned(_ text: Bytes) -> Bytes {
 func resp3Decimal(_ text: Bytes) -> bool {
     if let dot = text.find(b".") {
         guard let whole = text.slice(0, dot) else { false }
-        guard let fraction = text.slice(dot + 1, text.count) else { false }
+        let first = dot + 1
+        guard !first.overflow else { false }
+        guard let fraction = text.slice(first.value, text.count) else { false }
         resp3Digits(whole) && resp3Digits(fraction)
     } else { resp3Digits(text) }
 }
@@ -45,11 +49,27 @@ func resp3Double(_ text: Bytes) -> bool {
         let exponent = unsigned.find(b"e").or(unsigned.find(b"E").or(unsigned.count))
         guard let mantissa = unsigned.slice(0, exponent) else { false }
         if exponent < unsigned.count {
-            guard let tail = unsigned.slice(exponent + 1, unsigned.count) else { false }
+            let first = exponent + 1
+            guard !first.overflow else { false }
+            guard let tail = unsigned.slice(first.value, unsigned.count) else { false }
             guard let digits = resp3Unsigned(tail) else { false }
             resp3Decimal(mantissa) && resp3Digits(digits)
         } else { resp3Decimal(mantissa) }
     }
+}
+func resp3BlobResult(_ prefix: i32, _ data: Bytes, _ length: i32, _ next: i32) -> Resp3Token {
+    guard prefix != 61 || (length > 3 && data[3] == 58) else { nil }
+    Resp3Token(kind: resp3Kind(prefix), data: data, next: next, children: 0)
+}
+func resp3BlobContent(_ bytes: Bytes, _ prefix: i32, _ next: i32, _ length: i32) -> Resp3Token {
+    guard next >= 0 && length >= 0 else { nil }
+    let end = next + length
+    let afterBlob = end + 2
+    guard !end.overflow else { nil }
+    guard !afterBlob.overflow else { nil }
+    guard bytes.slice(end.value, afterBlob.value) == b"\r\n" else { nil }
+    guard let data = bytes.slice(next, end.value) else { nil }
+    resp3BlobResult(prefix, data, length, afterBlob.value)
 }
 func resp3Blob(_ bytes: Bytes, _ prefix: i32, _ text: Bytes, _ next: i32) -> Resp3Token {
     if prefix == 36 && text == b"-1" {
@@ -57,13 +77,7 @@ func resp3Blob(_ bytes: Bytes, _ prefix: i32, _ text: Bytes, _ next: i32) -> Res
     } else {
         guard text[0].or(0) > 47 && text[0].or(0) < 58 else { nil }
         guard let length = parseInt(text) else { nil }
-        guard length > -1 && !(length > bytes.count - next - 2) else { nil }
-        let end = next + length
-        guard bytes.slice(end, end + 2) == b"\r\n" else { nil }
-        guard let data = bytes.slice(next, end) else { nil }
-        guard prefix != 61 || (length > 3 && data[3] == 58) else { nil }
-        Resp3Token(kind: resp3Kind(prefix),
-            data: data, next: end + 2, children: 0)
+        resp3BlobContent(bytes, prefix, next, length)
     }
 }
 func resp3Aggregate(_ prefix: i32, _ text: Bytes, _ next: i32) -> Resp3Token {
@@ -74,8 +88,9 @@ func resp3Aggregate(_ prefix: i32, _ text: Bytes, _ next: i32) -> Resp3Token {
         guard let length = parseInt(text) else { nil }
         let pair = prefix == 37 || prefix == 124
         guard length > -1 && !(length > resp3Choose(pair, 31, 63)) else { nil }
-        let kind = resp3Kind(prefix)
-        Resp3Token(kind: kind, data: b"", next: next, children: length * resp3Choose(pair, 2, 1))
+        let children = length * resp3Choose(pair, 2, 1)
+        guard !children.overflow else { nil }
+        Resp3Token(kind: resp3Kind(prefix), data: b"", next: next, children: children.value)
     }
 }
 func resp3Scalar(_ prefix: i32, _ text: Bytes, _ next: i32) -> Resp3Token {
@@ -91,20 +106,33 @@ func resp3Scalar(_ prefix: i32, _ text: Bytes, _ next: i32) -> Resp3Token {
             data: text, next: next, children: 0)
     }
 }
+struct Resp3Line { prefix: i32 text: Bytes next: i32 }
+func resp3Line(_ bytes: Bytes, _ offset: i32) -> Resp3Line {
+    guard let prefix = bytes[offset] else { nil }
+    let start = offset + 1
+    guard !start.overflow else { nil }
+    guard let end = bytes.find(b"\r\n", start.value) else { nil }
+    guard let text = bytes.slice(start.value, end) else { nil }
+    let next = end + 2
+    guard !next.overflow else { nil }
+    Resp3Line(prefix: prefix, text: text, next: next.value)
+}
 func resp3Token(_ bytes: Bytes, _ offset: i32) -> Resp3Token {
     guard offset > -1 else { nil }
-    guard let prefix = bytes[offset] else { nil }
-    guard let end = bytes.find(b"\r\n", offset + 1) else { nil }
-    guard let text = bytes.slice(offset + 1, end) else { nil }
-    if prefix == 36 || prefix == 33 || prefix == 61 { resp3Blob(bytes, prefix, text, end + 2) } else {
+    guard let line = resp3Line(bytes, offset) else { nil }
+    let prefix = line.prefix
+    let text = line.text
+    if prefix == 36 || prefix == 33 || prefix == 61 { resp3Blob(bytes, prefix, text, line.next) } else {
         if prefix == 42 || prefix == 37 || prefix == 124 || prefix == 126 || prefix == 62 {
-            resp3Aggregate(prefix, text, end + 2)
-        } else { resp3Scalar(prefix, text, end + 2) }
+            resp3Aggregate(prefix, text, line.next)
+        } else { resp3Scalar(prefix, text, line.next) }
     }
 }
 func resp3Advance(_ state: Resp3State, _ token: Resp3Token) -> (Resp3State, Resp3Value, bool) {
     // Attributes annotate the following value; they do not consume its slot.
-    let pending = state.pending - resp3Choose(token.kind == 15, 0, 1) + token.children
+    let remaining = state.pending - resp3Choose(token.kind == 15, 0, 1) + token.children
+    guard !remaining.overflow else { nil }
+    let pending = remaining.value
     let root = resp3Choose(state.root < 0 && state.pending == 1 && token.kind != 15, state.offset, state.root)
     guard pending > -1 && !(pending > 64) else { nil }
     (Resp3State(offset: token.next, pending: pending, root: root),
@@ -130,13 +158,13 @@ func resp3FramingScalar(_ prefix: i32, _ text: Bytes, _ next: i32) -> Resp3Token
     }
 }
 func resp3FramingToken(_ bytes: Bytes, _ offset: i32) -> Resp3Token {
-    guard let prefix = bytes[offset] else { nil }
-    guard let end = bytes.find(b"\r\n", offset + 1) else { nil }
-    guard let text = bytes.slice(offset + 1, end) else { nil }
-    if prefix == 36 || prefix == 33 || prefix == 61 { resp3Blob(bytes, prefix, text, end + 2) } else {
+    guard let line = resp3Line(bytes, offset) else { nil }
+    let prefix = line.prefix
+    let text = line.text
+    if prefix == 36 || prefix == 33 || prefix == 61 { resp3Blob(bytes, prefix, text, line.next) } else {
         if prefix == 42 || prefix == 37 || prefix == 124 || prefix == 126 || prefix == 62 {
-            resp3Aggregate(prefix, text, end + 2)
-        } else { resp3FramingScalar(prefix, text, end + 2) }
+            resp3Aggregate(prefix, text, line.next)
+        } else { resp3FramingScalar(prefix, text, line.next) }
     }
 }
 func resp3FramingStep(_ bytes: Bytes, _ state: Resp3State) -> (Resp3State, Resp3Value, bool) {
@@ -154,13 +182,13 @@ func resp3Prefix(_ bytes: Bytes) {
 }
 func decodeResp3(_ bytes: Bytes) {
     guard let values = resp3Prefix(bytes) else { nil }
-    guard let last = values.get(values.count - 1) else { nil }
+    guard let last = values.get((values.count - 1).value) else { nil }
     guard last.next == bytes.count else { nil }
     values
 }
 func resp3Frame(_ bytes: Bytes) -> Resp3Frame {
     guard let values = resp3Prefix(bytes) else { nil }
-    guard let last = values.get(values.count - 1) else { nil }
+    guard let last = values.get((values.count - 1).value) else { nil }
     guard let frame = bytes.slice(0, last.next) else { nil }
     guard let rest = bytes.slice(last.next, bytes.count) else { nil }
     // Prefix validation already checked every numeric spelling. Recover only
@@ -173,7 +201,7 @@ func resp3Frame(_ bytes: Bytes) -> Resp3Frame {
 func resp3Receive(_ connection: TcpConnection, _ stream: Resp3Stream) {
     if !resp3Framed(stream.bytes) {
         guard stream.bytes.count < 8192 else { nil }
-        let reading = connection.receive(8192 - stream.bytes.count, 1000)
+        let reading = connection.receive((8192 - stream.bytes.count).value, 1000)
         guard let chunk = reading else { nil }
         guard chunk.count > 0 else { nil }
         guard let bytes = concatBytes(stream.bytes, chunk, 8192) else { nil }

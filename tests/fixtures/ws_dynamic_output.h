@@ -32,12 +32,17 @@ route GET "/uuid" { return websocket(ws) { msg in
 } }
 route GET "/close" { return websocket(ws) { msg in
     let code = 1000 + msg.len
+    guard !code.overflow else { msg.close() }
     let reason = msg.text
-    msg.close(code, reason)
+    msg.close(code.value, reason)
 } }
 route GET "/select" { return websocket(ws) { msg in
     if msg.fromClient { msg.forward(msg.text) }
-    else { msg.close(1000 + msg.len, text(msg, msg.fromClient)) }
+    else {
+        let code = 1000 + msg.len
+        guard !code.overflow else { msg.close() }
+        msg.close(code.value, text(msg, msg.fromClient))
+    }
 } })rut";
 #if RUT_ENABLE_WEBSOCKET
 template <typename Config>

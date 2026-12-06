@@ -7250,7 +7250,7 @@ func identity<T>(_ value: T) -> T => value
 func same<T: Eq>(_ left: T, _ right: T) -> bool => left == right
 func payloadSize(_ bytes: Bytes) -> i32 => bytes.count
 route GET "/bytes" {
-    let required = 2
+    let required: i32 = 2
     return websocket(backend) { msg in
         let alias: WebSocketMessage = identity(msg)
         let bytes: Bytes = alias.payload
@@ -8217,7 +8217,8 @@ TEST(serve_loader, cache_registry_changes_only_at_activation) {
                    "app.rut",
                    "let buckets = Cache<IP, i64>(capacity: 128)\n"
                    "route GET \"/\" { let n = buckets.get(req.remoteAddr).or(0) "
-                   "buckets.set(req.remoteAddr, n + 1) return 200 }\n");
+                   "let next = n + 1 if next.overflow { return 500 } else { "
+                   "buckets.set(req.remoteAddr, next.value) return 200 } }\n");
     LoadedProgram program;
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));

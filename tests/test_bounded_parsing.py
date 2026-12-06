@@ -14,13 +14,17 @@ import time
 PROGRAM = r'''import "resp2.rut"
 func octetStep(_ data: Bytes, _ offset: i32) -> (i32, i32, bool) {
     guard let byte = data[offset] else { nil }
-    (offset + 1, byte, offset + 1 == data.count)
+    let next = offset + 1
+    guard !next.overflow else { nil }
+    (next.value, byte, next.value == data.count)
 }
 func stalledStep(_ data: Bytes, _ state: i32) -> (i32, Bytes, bool) {
     (state, data, false)
 }
 func repeatStep(_ data: Bytes, _ state: i32) -> (i32, Bytes, bool) {
-    (state + 1, data, state == 63)
+    let next = state + 1
+    guard !next.overflow else { nil }
+    (next.value, data, state == 63)
 }
 func wideStep(_ data: Bytes, _ state: i32) {
     guard let value = parseInt64(data) else { nil }
@@ -28,11 +32,15 @@ func wideStep(_ data: Bytes, _ state: i32) {
 }
 func textStep(_ data: Bytes, _ state: i32) -> (i32, str, bool) {
     guard let byte = data[state] else { nil }
-    (state + 1, "word", state + 1 == data.count)
+    let next = state + 1
+    guard !next.overflow else { nil }
+    (next.value, "word", next.value == data.count)
 }
 func boolStep(_ data: Bytes, _ state: i32) -> (i32, bool, bool) {
     guard let byte = data[state] else { nil }
-    (state + 1, byte > 127, state + 1 == data.count)
+    let next = state + 1
+    guard !next.overflow else { nil }
+    (next.value, byte > 127, next.value == data.count)
 }
 func firstValue(_ values: Collected<i32>) -> i32 {
     values.get(0).or(-1)

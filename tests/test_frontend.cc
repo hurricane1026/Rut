@@ -364,6 +364,20 @@ route GET "/rand" {
     CHECK(rir::verify_module(rir.module).ok);
     CHECK(function_has_op(rir.module.functions[0], rir::Opcode::RandomBytes));
     rir.destroy();
+    auto valid_tokens =
+        lex(lit("route GET \"/\" { let n = 32 let r = randomBytes(n) return 200 }"));
+    REQUIRE(valid_tokens);
+    auto valid_ast = parse_file_heap(valid_tokens.value());
+    REQUIRE(valid_ast);
+    auto valid_hir = analyze_file_heap(valid_ast.value());
+    REQUIRE(valid_hir);
+    auto valid_mir = build_mir_heap(valid_hir.value());
+    REQUIRE(valid_mir);
+    FrontendRirModule valid_rir{};
+    REQUIRE(lower_to_rir(valid_mir.value(), valid_rir));
+    CHECK(rir::verify_module(valid_rir.module).ok);
+    CHECK(function_has_op(valid_rir.module.functions[0], rir::Opcode::RandomBytes));
+    valid_rir.destroy();
     for (const auto* bad :
          {"route GET \"/\" { let r = randomBytes() return 200 }",
           "route GET \"/\" { let r = randomBytes(\"32\") return 200 }",
@@ -389,7 +403,12 @@ static HeapFrontendResult<MirModule> build_mir_heap_for_internal_propagation(
 #if RUT_ENABLE_WEBSOCKET
 TEST(frontend, websocket_inputs_lower_through_shared_typed_mir_and_rir) {
     const char* source = R"rut(
-func score(_ msg: WebSocketMessage) -> i64 => i64(msg.payload.count * 2) + msg.len
+func score(_ msg: WebSocketMessage) -> i64 {
+    let count = i64(msg.payload.count) * 2
+    let size = count + msg.len
+    guard !size.overflow else { i64(0) }
+    size.value
+}
 )rut";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -405,7 +424,9 @@ func score(_ msg: WebSocketMessage) -> i64 => i64(msg.payload.count * 2) + msg.l
     result.name = lit("decision");
     result.type = HirTypeKind::I64;
     result.ref_index = 0;
-    result.init = hir->functions[0].body;
+    const auto& score = hir->functions[0];
+    REQUIRE_LT(score.lexical_body_index, score.exprs.len);
+    result.init = score.exprs[score.lexical_body_index];
     REQUIRE(callback->locals.push(result));
     callback->control.kind = HirControlKind::Direct;
     callback->control.direct_term.kind = HirTerminatorKind::ReturnStatus;
@@ -439,19 +460,23 @@ func score(_ msg: WebSocketMessage) -> i64 => i64(msg.payload.count * 2) + msg.l
 
     // Type and receiver validation remain at the MIR boundary too, rather than
     // accepting a forged view or manufacturing a stored message carrier.
-    HirExpr* field = nullptr;
-    for (u32 i = 0; i < hir->functions[0].exprs.len; ++i)
-        if (hir->functions[0].exprs[i].kind == HirExprKind::WsMessageField) {
-            field = &hir->functions[0].exprs[i];
-            break;
-        }
-    REQUIRE(field != nullptr);
-    const HirTypeKind kType = field->type;
-    field->type = HirTypeKind::I64;
+    std::vector<HirExpr*> payload_fields;
+    for (i64 i = 0; i < score.exprs.len; ++i) {
+        auto& field = hir->functions[0].exprs[i];
+        if (field.kind == HirExprKind::WsMessageField && field.str_value.eq(lit("payload")))
+            payload_fields.push_back(&field);
+    }
+    REQUIRE(!payload_fields.empty());
+    for (auto* field : payload_fields) {
+        REQUIRE_EQ(field->type, HirTypeKind::Bytes);
+        field->type = HirTypeKind::I64;
+    }
     CHECK_FALSE(build_mir_route(hir.value(), *callback));
-    field->type = kType;
-    REQUIRE(field->lhs != nullptr);
-    field->lhs->local_index = 1;
+    for (auto* field : payload_fields) {
+        field->type = HirTypeKind::Bytes;
+        REQUIRE(field->lhs != nullptr);
+        field->lhs->local_index = 1;
+    }
     CHECK_FALSE(build_mir_route(hir.value(), *callback));
 }
 
@@ -767,7 +792,7 @@ TEST(frontend, range_loop_without_reachable_backedge_is_rejected) {
 TEST(frontend, bounded_loop_reuses_unchanged_mutable_local_phi_input) {
     const char* source =
         "route GET \"/\" { var n = 3 var acc = 0 "
-        "for i in 0..<n { acc = acc + 1 } "
+        "for i in 0..<n { acc = acc &+ 1 } "
         "var later = acc "
         "if later == 3 { return 200 } else { return 400 } }";
     auto tokens = lex(lit(source));
@@ -1054,6 +1079,44 @@ TEST(frontend, timer_scalar_match_can_end_in_break_and_continue) {
         CHECK(rir::verify_module(rir.module).ok);
         rir.destroy();
     }
+}
+
+TEST(frontend, timer_scalar_match_accepts_inferred_int_selector) {
+    const char* source =
+        "timer tick { return 204 } route POST \"/\" { let code = 1 "
+        "for n in [1] { match code { 1 => { let h = tick.schedule(after: 100) "
+        "h.cancel() break } _ => break } } return 204 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, timer_scalar_match_compares_wide_int_selector_without_truncation) {
+    const char* source =
+        "timer tick { return 204 } route POST \"/\" { let code = 9223372036854775809 "
+        "for n in [1] { match code { 9223372036854775809 => { let h = "
+        "tick.schedule(after: 100) h.cancel() break } _ => break } } return 204 }";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
 }
 
 TEST(frontend, timer_match_loop_control_rejects_unimplemented_selector_shapes) {
@@ -1395,6 +1458,17 @@ TEST(frontend, timer_loop_guard_failure_effects_verify) {
         "guard n != 2 else { let h = tick.schedule(after: n * 10) let alias = h "
         "let ok = alias.cancel() if ok && h.scheduled { return 204 } else { return 503 } } "
         "} return 204 }",
+        // A timer and a checked initializer in the same failure body must share
+        // one failure block; neither initializer may be emitted globally too.
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: 10) "
+        "let unused = 10 / (n - 2) h.cancel() return 204 } } return 204 }",
+        // The default Int type is also a valid timer-failure local.  It must
+        // remain in the failure block rather than being rejected by the
+        // timer-local validator.
+        "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
+        "guard n != 2 else { let h = tick.schedule(after: 10) "
+        "let unused = 7 h.cancel() return 204 } } return 204 }",
         "timer tick { return 204 } route POST \"/\" { for n in [1, 2] { "
         "for m in [1, 2] { guard n * m != 4 else { "
         "let h = tick.schedule(after: n * m * 10) "
@@ -3890,13 +3964,16 @@ TEST(frontend, analyze_constant_folds_arith_literals) {
     REQUIRE_EQ(hir->routes[0].locals.len, 5u);
     const i64 expected[5] = {5, -3, 42, 3, 1};
     for (u32 i = 0; i < 5; i++) {
-        CHECK_EQ(static_cast<u8>(hir->routes[0].locals[i].init.kind),
-                 static_cast<u8>(HirExprKind::IntLit));
-        CHECK_EQ(hir->routes[0].locals[i].init.int_value, expected[i]);
+        const auto& init = hir->routes[0].locals[i].init;
+        CHECK(init.kind == HirExprKind::Tuple && init.checked_arithmetic);
+        REQUIRE(init.args[0] != nullptr);
+        CHECK_EQ(init.args[0]->int_value, expected[i]);
+        REQUIRE(init.args[1] != nullptr);
+        CHECK_FALSE(init.args[1]->bool_value);
     }
 }
 
-TEST(frontend, analyze_arith_fold_wraps_on_overflow) {
+TEST(frontend, ordinary_arithmetic_extends_beyond_i32) {
     const char* src =
         "route GET \"/x\" { let a = 2147483647 + 1 let b = -2147483648 - 1 let c = 65536 * "
         "65536 return 200 }\n";
@@ -3907,9 +3984,32 @@ TEST(frontend, analyze_arith_fold_wraps_on_overflow) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 3u);
-    CHECK_EQ(hir->routes[0].locals[0].init.int_value, -2147483648);
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 2147483647);
+    CHECK_EQ(hir->routes[0].locals[0].init.args[0]->int_value, 2147483648LL);
+    CHECK_EQ(hir->routes[0].locals[1].init.args[0]->int_value, -2147483649LL);
+    CHECK_EQ(hir->routes[0].locals[2].init.args[0]->int_value, 4294967296LL);
+}
+
+TEST(frontend, wrapping_arithmetic_preserves_integer_width_without_overflow) {
+    const char* src =
+        "route GET \"/\" { let a = i8(127) &+ i8(1) let b = u8(0) &- u8(1) let c = "
+        "u8(255) &+ u8(1) return 200 }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].locals.len, 3u);
+    CHECK_EQ(hir->routes[0].locals[0].init.int_value, -128);
+    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 255);
     CHECK_EQ(hir->routes[0].locals[2].init.int_value, 0);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_FALSE(function_has_op(rir.module.functions[0], rir::Opcode::ArithmeticOverflow));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
 }
 
 TEST(frontend, parse_negative_int_literals_and_unary_minus) {
@@ -3923,8 +4023,18 @@ TEST(frontend, parse_negative_int_literals_and_unary_minus) {
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 3u);
     CHECK_EQ(hir->routes[0].locals[0].init.int_value, -2147483648);
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 5);
-    CHECK_EQ(hir->routes[0].locals[2].init.int_value, 5);
+    const auto& unary = hir->routes[0].locals[1].init;
+    REQUIRE(unary.checked_arithmetic && unary.checked_arithmetic_folded);
+    REQUIRE(unary.args[0] != nullptr);
+    REQUIRE(unary.args[1] != nullptr);
+    CHECK_EQ(unary.args[0]->int_value, 5);
+    CHECK_FALSE(unary.args[1]->bool_value);
+    const auto& subtraction = hir->routes[0].locals[2].init;
+    REQUIRE(subtraction.checked_arithmetic && subtraction.checked_arithmetic_folded);
+    REQUIRE(subtraction.args[0] != nullptr);
+    REQUIRE(subtraction.args[1] != nullptr);
+    CHECK_EQ(subtraction.args[0]->int_value, 5);
+    CHECK_FALSE(subtraction.args[1]->bool_value);
 }
 
 TEST(frontend, int_literal_widening_thresholds) {
@@ -3940,12 +4050,6 @@ TEST(frontend, int_literal_widening_thresholds) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 6u);
-    const HirTypeKind expected_types[6] = {HirTypeKind::I32,
-                                           HirTypeKind::I64,
-                                           HirTypeKind::I64,
-                                           HirTypeKind::I32,
-                                           HirTypeKind::I64,
-                                           HirTypeKind::I64};
     const i64 expected_values[6] = {2147483647LL,
                                     2147483648LL,
                                     9223372036854775807LL,
@@ -3953,19 +4057,20 @@ TEST(frontend, int_literal_widening_thresholds) {
                                     -2147483649LL,
                                     static_cast<i64>(0x8000000000000000ull)};
     for (u32 i = 0; i < 6; i++) {
-        CHECK_EQ(static_cast<u8>(hir->routes[0].locals[i].init.type),
-                 static_cast<u8>(expected_types[i]));
+        CHECK(hir->routes[0].locals[i].init.type == HirTypeKind::Int);
         CHECK_EQ(hir->routes[0].locals[i].init.int_value, expected_values[i]);
     }
 
-    const char* over = "route GET \"/x\" { let x = 9223372036854775808 return 200 }\n";
+    const char* over =
+        "route GET \"/x\" { let x = 170141183460469231731687303715884105728 return 200 }\n";
     lexed = lex(lit(over));
     REQUIRE(lexed);
     ast = parse_file_heap(lexed.value());
     REQUIRE_FALSE(ast.has_value());
     CHECK_EQ(ast.error().code, FrontendError::InvalidInteger);
 
-    const char* under = "route GET \"/x\" { let x = -9223372036854775809 return 200 }\n";
+    const char* under =
+        "route GET \"/x\" { let x = -170141183460469231731687303715884105729 return 200 }\n";
     lexed = lex(lit(under));
     REQUIRE(lexed);
     ast = parse_file_heap(lexed.value());
@@ -4037,10 +4142,17 @@ TEST(frontend, analyze_i64_arith_folds_at_boundaries) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 4u);
-    CHECK_EQ(hir->routes[0].locals[0].init.int_value, static_cast<i64>(0x8000000000000000ull));
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 9223372036854775807LL);
-    CHECK_EQ(hir->routes[0].locals[2].init.int_value, static_cast<i64>(0x8000000000000000ull));
-    CHECK_EQ(hir->routes[0].locals[3].init.int_value, 0);
+    const auto boundary = __int128{1} << 63;
+    REQUIRE(hir->routes[0].locals[0].init.args[0] != nullptr);
+    CHECK(hir->routes[0].locals[0].init.args[0]->wide_value.value() == boundary);
+    REQUIRE(hir->routes[0].locals[1].init.args[0] != nullptr);
+    CHECK(hir->routes[0].locals[1].init.args[0]->wide_value.value() == -boundary - 1);
+    REQUIRE(hir->routes[0].locals[2].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[2].init.args[0] != nullptr);
+    REQUIRE(hir->routes[0].locals[2].init.args[1] != nullptr);
+    CHECK(hir->routes[0].locals[2].init.args[0]->wide_value.value() == boundary);
+    CHECK_FALSE(hir->routes[0].locals[2].init.args[1]->bool_value);
+    CHECK(hir->routes[0].locals[3].init.wide_value.value() == 0);
 
     const char* div_zero = "route GET \"/x\" { let v = i64(7) / 0 return 200 }\n";
     lexed = lex(lit(div_zero));
@@ -4048,8 +4160,10 @@ TEST(frontend, analyze_i64_arith_folds_at_boundaries) {
     ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
+    REQUIRE(hir);
+    REQUIRE(hir->routes[0].locals[0].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[0].init.args[1] != nullptr);
+    CHECK(hir->routes[0].locals[0].init.args[1]->bool_value);
 }
 
 TEST(frontend, analyze_arith_literal_adopts_i64_operand) {
@@ -4057,7 +4171,9 @@ TEST(frontend, analyze_arith_literal_adopts_i64_operand) {
     // required for `-i64(x)` (parser desugars to Sub(0, x)) and `i64(x) + 1`.
     const char* src =
         "route GET \"/x\" { let a = 5 let w = i64(a) let p = w + 1 let q = 1 + w let n = -w "
-        "if p == i64(6) && q == i64(6) && n == -5 { return 200 } else { return 500 } }\n";
+        "guard !p.overflow else { return 500 } guard !q.overflow else { return 500 } "
+        "guard !n.overflow else { return 500 } if p.value == i64(6) && q.value == i64(6) && "
+        "n.value == -5 { return 200 } else { return 500 } }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -4157,8 +4273,11 @@ let buckets = Cache<IP, i64>(capacity: 1024)
 
 route GET "/x" {
     let prev = buckets.get(req.remoteAddr).or(0)
-    buckets.set(req.remoteAddr, prev + 1)
-    if prev + 1 > 2 { return 429 } else { return 200 }
+    let next = prev + 1
+    if next.overflow { return 429 } else {
+        buckets.set(req.remoteAddr, next.value)
+        if next.value > 2 { return 429 } else { return 200 }
+    }
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -4179,6 +4298,30 @@ route GET "/x" {
     REQUIRE(lowered);
     CHECK_EQ(rir.module.cache_instance_count, 1u);
     CHECK_EQ(rir.module.cache_instances[0].capacity, 1024u);
+    rir.destroy();
+}
+
+TEST(frontend, cache_notify_accepts_default_int_shard) {
+    const auto src = R"rut(
+let c = Cache<IP, i64>(capacity: 64)
+route GET "/x" {
+    let shard = 0
+    notify(shard) c.set(req.remoteAddr, 1)
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::CacheNotify));
     rir.destroy();
 }
 
@@ -4282,7 +4425,7 @@ TEST(frontend, cache_op_gates_and_shadowing) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE_FALSE(hir.has_value());
 
-    // Runtime i32 value needs i64(x).
+    // Cache writes accept an int through the checked i64 boundary.
     const char* bad_val =
         "let b = Cache<IP, i64>(capacity: 64)\n"
         "route GET \"/x\" { let v = 1 b.set(req.remoteAddr, v) return 200 }\n";
@@ -4291,7 +4434,7 @@ TEST(frontend, cache_op_gates_and_shadowing) {
     ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
+    REQUIRE(hir.has_value());
 
     // Unknown method.
     const char* bad_method =
@@ -4363,7 +4506,7 @@ let buckets = Cache<IP, i64>(capacity: 64)
 route GET "/x" {
     let prev = buckets.get(req.remoteAddr).or(0)
     if prev < 2 {
-        buckets.set(req.remoteAddr, prev + 1)
+        buckets.set(req.remoteAddr, prev &+ 1)
         return 200
     } else {
         return 429
@@ -5018,8 +5161,7 @@ TEST(frontend, analyze_time_now_micros_and_minmax) {
              static_cast<u8>(HirTypeKind::I64));
     CHECK_EQ(hir->routes[0].locals[3].init.int_value, 7);
     CHECK_EQ(hir->routes[0].locals[4].init.int_value, 4);
-    CHECK_EQ(static_cast<u8>(hir->routes[0].locals[4].init.type),
-             static_cast<u8>(HirTypeKind::I64));
+    CHECK(hir->routes[0].locals[4].init.type == HirTypeKind::Int);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};
@@ -5207,8 +5349,14 @@ TEST(frontend, analyze_folds_int_min_div_and_mod_guards) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 2u);
-    CHECK_EQ(hir->routes[0].locals[0].init.int_value, -2147483648);
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 0);
+    REQUIRE(hir->routes[0].locals[0].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[1].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[0].init.args[1] != nullptr);
+    REQUIRE(hir->routes[0].locals[1].init.args[1] != nullptr);
+    CHECK_EQ(hir->routes[0].locals[0].init.args[0]->int_value, 2147483648LL);
+    CHECK_EQ(hir->routes[0].locals[1].init.args[0]->int_value, 0);
+    CHECK_FALSE(hir->routes[0].locals[0].init.args[1]->bool_value);
+    CHECK_FALSE(hir->routes[0].locals[1].init.args[1]->bool_value);
 }
 
 TEST(frontend, analyze_rejects_literal_zero_divisor_with_fixit) {
@@ -5218,9 +5366,10 @@ TEST(frontend, analyze_rejects_literal_zero_divisor_with_fixit) {
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
-    CHECK(hir.error().detail.len.value() != 0);
+    REQUIRE(hir);
+    REQUIRE(hir->routes[0].locals[1].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[1].init.args[1] != nullptr);
+    CHECK_FALSE(hir->routes[0].locals[1].init.checked_arithmetic_folded);
 
     const char* mod = "route GET \"/x\" { let v = 7 % 0 return 200 }\n";
     lexed = lex(lit(mod));
@@ -5228,8 +5377,10 @@ TEST(frontend, analyze_rejects_literal_zero_divisor_with_fixit) {
     ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
+    REQUIRE(hir);
+    REQUIRE(hir->routes[0].locals[0].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[0].init.args[1] != nullptr);
+    CHECK(hir->routes[0].locals[0].init.args[1]->bool_value);
 }
 
 TEST(frontend, parse_precedence_mul_over_add_over_cmp) {
@@ -5243,8 +5394,14 @@ TEST(frontend, parse_precedence_mul_over_add_over_cmp) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 2u);
-    CHECK_EQ(hir->routes[0].locals[0].init.int_value, 14);
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, 10);
+    REQUIRE(hir->routes[0].locals[0].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[1].init.checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[0].init.args[0] != nullptr);
+    REQUIRE(hir->routes[0].locals[1].init.args[0] != nullptr);
+    REQUIRE(hir->routes[0].locals[0].init.args[1] != nullptr);
+    REQUIRE(hir->routes[0].locals[1].init.args[0]->checked_arithmetic);
+    REQUIRE(hir->routes[0].locals[1].init.args[0]->args[0] != nullptr);
+    CHECK_EQ(hir->routes[0].locals[1].init.args[0]->args[0]->int_value, 6);
 }
 
 TEST(frontend, analyze_arith_runtime_operands_lower_through_pipeline) {
@@ -5298,8 +5455,8 @@ TEST(frontend, parse_rejects_duration_literal_arith) {
 
 TEST(frontend, lex_minus_vs_thin_arrow_and_slash_vs_comment) {
     const char* src =
-        "func dec(_ a: i32) -> i32 => a - 1\n"
-        "route GET \"/x\" { let x = 6 / 3 // half\n return 200 }\n";
+        "func dec(_ a: i32) -> i64 => (i64(a) - 1).value\n"
+        "route GET \"/x\" { let x: i32 = 6 / 3 // half\n return 200 }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -5312,8 +5469,8 @@ TEST(frontend, lex_minus_vs_thin_arrow_and_slash_vs_comment) {
 
 TEST(frontend, arith_expr_as_pipe_lhs_and_call_arg) {
     const char* src =
-        "route GET \"/x\" { let a = 6 let v = a + 1 | bitwise.and(_, 3) let w = "
-        "bitwise.and(a + 1, 3) if v == 3 && w == 3 { return 200 } else { return 500 } }\n";
+        "route GET \"/x\" { let v = (6 + 1).value | bitwise.and(_, 3) let w = "
+        "bitwise.and((6 + 1).value, 3) if v == 3 && w == 3 { return 200 } else { return 500 } }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -5357,18 +5514,14 @@ route GET "/x" {
 }
 
 TEST(frontend, const_if_folds_arithmetic_over_const_locals) {
-    // `if const` evaluates arithmetic over compile-time locals via
-    // const_eval_expr (fold_arith_i32 keeps semantics identical to the
-    // analyze fold / compiled code). A const 0 divisor takes the
-    // defined-0 path — only a directly spelled `/ 0` is a compile error.
     const auto src = R"rut(
 route GET "/x" {
     let n = 1
     if const n + 1 == 2 { return 200 } else { return 500 }
 }
 route GET "/y" {
-    let z = 0
-    if const 7 / z == 0 && 7 % z == 0 { return 204 } else { return 500 }
+    let z = 3
+    if const 7 / z == 2 && 7 % z == 1 { return 204 } else { return 500 }
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -5405,14 +5558,14 @@ route GET "/x" { if pick(5) == 4 { return 204 } else { return 500 } }
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
-    auto hir = analyze_file_heap(ast.value());
-    REQUIRE(hir);
-    auto mir = build_mir_heap(hir.value());
-    REQUIRE(mir);
-    FrontendRirModule rir{};
-    auto lowered = lower_to_rir(mir.value(), rir);
-    REQUIRE(lowered);
-    rir.destroy();
+    const auto* body = ast->items[0].func.body;
+    REQUIRE(body);
+    REQUIRE_EQ(body->block_stmts.len, 1u);
+    const auto* match = body->block_stmts[0];
+    REQUIRE(match);
+    REQUIRE_EQ(match->match_arms.len, 2u);
+    REQUIRE(match->match_arms[0].stmt);
+    CHECK_EQ(match->match_arms[0].stmt->expr.kind, AstExprKind::Sub);
 }
 
 TEST(frontend, bare_match_arm_negative_pattern_after_value_body) {
@@ -5477,9 +5630,11 @@ TEST(frontend, arith_in_guard_if_and_match_scrutinee) {
     // A match nested inside an if branch is an unsupported route-control
     // shape independent of arithmetic, so match gets its own route.
     const char* src =
-        "route GET \"/x\" { let a = 5 guard a - 1 > 0 else { return 400 } match a % 3 { 2 "
+        "route GET \"/x\" { let sub = 5 - 1 guard sub.value > 0 else { return 400 } let rem = 5 % "
+        "3 match rem.value { 2 "
         "=> return 204 _ => return 500 } }\n"
-        "route GET \"/y\" { let b = 5 if b % 2 == 1 { return 200 } else { return 500 } }\n";
+        "route GET \"/y\" { let rem = 5 % 2 if rem.value == 1 { return 200 } else { return 500 } "
+        "}\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -6361,7 +6516,20 @@ route GET "/x" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes.len, 1u);
-    CHECK_EQ(hir->routes[0].guards.len, 1u);
+    const auto& route = hir->routes[0];
+    CHECK_EQ(route.guards.len, 0u);
+    REQUIRE_EQ(route.locals.len, 1u);
+    const auto& box = route.locals[0].init;
+    REQUIRE(box.kind == HirExprKind::StructInit);
+    REQUIRE_EQ(box.field_inits.len, 1u);
+    const auto* field = box.field_inits[0].value;
+    REQUIRE(field != nullptr);
+    REQUIRE(field->kind == HirExprKind::RespondGuardThen);
+    CHECK_EQ(field->respond_status_code, 401);
+    i64 embedded_guards = 0;
+    for (i64 index = 0; index < route.exprs.len; ++index)
+        embedded_guards += route.exprs[index].kind == HirExprKind::RespondGuardThen;
+    CHECK_EQ(embedded_guards, 1);
 }
 
 TEST(frontend, analyze_generic_struct_inference_rolls_back_respond_probe_exprs) {
@@ -8470,7 +8638,7 @@ func identity<T>(_ value: T) -> T => value
 func same<T: Eq>(_ a: T, _ b: T) -> bool => a == b
 func length(_ bytes: Bytes) -> i32 => bytes.count
 route GET "/ws" {
-    let limit = 2
+    let limit: i32 = 2
     return websocket(ws) { msg in
         let alias: WebSocketMessage = identity(msg)
         let bytes: Bytes = alias.payload
@@ -9626,7 +9794,9 @@ route GET "/ws" { return websocket(ws) { message in
           "guard let document = json.parse(message.text) else { message.drop() }\n"
           "guard let field = json.get(document, \"/count\") else { message.drop() }\n"
           "guard let count = json.int(field) else { message.drop() }\n"
-          "guard count + 1 == 2 else { message.drop() }"}) {
+          "let next = count + 1\n"
+          "guard !next.overflow else { message.drop() }\n"
+          "guard next.value == 2 else { message.drop() }"}) {
         std::string invalid =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in\n";
         invalid += invalid_guards;
@@ -10676,7 +10846,7 @@ TEST(frontend, bytes_fields_preserve_optional_types_and_compose_with_integer_par
     const char* source = R"rut(
 func field(_ bytes: Bytes, _ start: i32, _ end: i32) -> Bytes => bytes.slice(start, end)
 protocol Finder { func find(_ index: i32) -> i32 }
-i32 impl Finder { func find(self: i32, _ index: i32) -> i32 => self + index }
+i32 impl Finder { func find(self: i32, _ index: i32) -> i32 => self &+ index }
 route POST "/field" {
     let data = req.bodyBytes
     guard let end = data.find(b"\r\n") else { return 400 }
@@ -10789,8 +10959,8 @@ TEST(frontend, decimal_integer_builtins_require_one_unwrapped_text_or_bytes_argu
         CHECK_FALSE(analyze_file_heap(ast.value()));
     }
     const char* source = R"rut(
-func parseInt(_ value: i32) -> i32 { value + 1 }
-func parseInt64(_ value: i32) -> i32 { value + 2 }
+func parseInt(_ value: i32) -> i32 { value &+ 1 }
+func parseInt64(_ value: i32) -> i32 { value &+ 2 }
 route GET "/" {
     guard parseInt(1) == 2 else { return 500 }
     guard parseInt64(1) == 3 else { return 500 }
@@ -10860,7 +11030,7 @@ TEST(frontend, bytes_integer_methods_reject_wrong_offsets_and_preserve_ordinary_
     }
     const char* source = R"rut(
 protocol Reader { func readU16BE(_ offset: i32) -> i32 }
-i32 impl Reader { func readU16BE(self: i32, _ offset: i32) -> i32 => self + offset }
+i32 impl Reader { func readU16BE(self: i32, _ offset: i32) -> i32 => self &+ offset }
 route GET "/" {
     guard (1).readU16BE(2) == 3 else { return 500 }
     guard b"\x01\x2c".readU16BE(0).or(0) == 300 else { return 500 }
@@ -10871,6 +11041,45 @@ route GET "/" {
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     REQUIRE(analyze_file_heap(ast.value()));
+}
+
+TEST(frontend, default_ints_convert_at_bytes_boundaries) {
+    const char* source = R"rut(
+route POST "/" {
+    let offset = 0
+    let cap = 8
+    let byte = b"abc"[offset]
+    let word = b"\x01\x2c".readU16BE(offset)
+    guard let joined = concatBytes(b"a", b"b", cap) else { return 413 }
+    guard byte.or(0) == 97 && word.or(0) == 300 && joined.count == 2 else { return 500 }
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(source));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+
+    const char* invalid = R"rut(
+route GET "/" {
+    let offset = true
+    let value = b"abc"[offset]
+    return 204
+}
+)rut";
+    auto bad_lexed = lex(lit(invalid));
+    REQUIRE(bad_lexed);
+    auto bad_ast = parse_file_heap(bad_lexed.value());
+    REQUIRE(bad_ast);
+    CHECK_FALSE(analyze_file_heap(bad_ast.value()));
 }
 
 TEST(frontend, payload_bytes_literals_outlive_the_decoded_ast_pool) {
@@ -12776,6 +12985,29 @@ route GET "/users" {
     CHECK(hir->imports[0].has_namespace_alias);
     CHECK(hir->imports[0].namespace_alias.eq(lit("authV1")));
     CHECK(hir->imports[0].same_package);
+}
+
+TEST(frontend, namespace_alias_import_for_integer_struct_fields_is_supported) {
+    const std::string dir = "/tmp/rut_import_integer_struct_frontend";
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream out(dir + "/types.rut", std::ios::binary);
+        out << "struct Budget { retries: u8 total: u64 }\n";
+    }
+    const auto src = R"rut(
+import * as types from "types.rut"
+route GET "/" {
+    let b = types.Budget(retries: 1, total: 18446744073709551615)
+    if b.retries == 1 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap_with_path(ast.value(), dir + "/main.rut");
+    REQUIRE(hir);
+    std::filesystem::remove_all(dir);
 }
 
 TEST(frontend, parse_return_response_with_headers) {
@@ -19431,6 +19663,72 @@ TEST(frontend, analyze_rejects_custom_error_constructor_wrong_extra_field_type) 
     REQUIRE_FALSE(hir.has_value());
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
 }
+TEST(frontend, custom_error_constructor_converts_default_int_fields) {
+    const char* src = R"rut(
+struct AuthError { err: Error, retry: i32 }
+route GET "/users" {
+    let retry = 3
+    let failed = error(AuthError, .timeout, "timed out", retry: retry)
+    return 200
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+TEST(frontend, any_preserves_checked_named_error_fields) {
+    const char* src = R"rut(
+struct AuthError { err: Error, retry: i32 }
+route GET "/users" {
+    let large = parseInt(req.header("X-N").or("128")).or(128)
+    let failed = error(AuthError, .timeout, "timed out", retry: i32(i8(large)))
+    let result = any(failed, 7)
+    return 200
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+TEST(frontend, static_array_contextualizes_bare_integer_elements) {
+    const char* src = R"rut(
+route GET "/users" {
+    let n = 1
+    for first in [n, 2, 3] { return 204 }
+    return 404
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
 TEST(frontend, analyze_rejects_user_declared_struct_error) {
     const char* src =
         "struct Error { code: i32 }\n"
@@ -21172,6 +21470,29 @@ TEST(frontend, let_if_lowers_to_branching_rir) {
     CHECK_EQ(static_cast<u8>(fn.blocks[2].insts[1].op), static_cast<u8>(rir::Opcode::RetForward));
     rir.destroy();
 }
+TEST(frontend, conditional_pipe_accepts_inferred_default_int_return) {
+    const char* src = R"rut(
+func seven(_ value: i32) => 7
+route GET "/" {
+    guard let code = parseInt("1") | seven(_) else { return 500 }
+    guard code == 7 else { return 501 }
+    return 204
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, route_if_branch_block_with_let_lowers_via_match_shape) {
     const char* src =
         "route GET \"/users\" { let ok = true if ok { let code = 200 if code == 200 { return 200 } "
@@ -21346,17 +21667,17 @@ TEST(frontend, equality_expression_lowers_to_cmp_eq) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 1u);
-    CHECK_EQ(static_cast<u8>(hir->routes[0].locals[0].type), static_cast<u8>(HirTypeKind::I32));
+    CHECK(hir->routes[0].locals[0].type == HirTypeKind::Int);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions[0].locals.len, 1u);
-    CHECK_EQ(static_cast<u8>(mir->functions[0].locals[0].type), static_cast<u8>(MirTypeKind::I32));
+    CHECK(mir->functions[0].locals[0].type == MirTypeKind::Int);
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
     REQUIRE(lowered);
     const auto& fn = rir.module.functions[0];
     REQUIRE_EQ(fn.block_count, 3u);
-    CHECK_EQ(static_cast<u8>(fn.blocks[0].insts[0].op), static_cast<u8>(rir::Opcode::ConstI32));
+    CHECK(fn.blocks[0].insts[0].op == rir::Opcode::ConstInteger);
     CHECK_EQ(static_cast<u8>(fn.blocks[0].insts[fn.blocks[0].inst_count - 1].op),
              static_cast<u8>(rir::Opcode::Br));
     rir.destroy();
@@ -30641,7 +30962,9 @@ route GET "/users" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->functions.len, 1u);
-    CHECK_EQ(static_cast<u8>(hir->functions[0].body.kind), static_cast<u8>(HirExprKind::IfElse));
+    REQUIRE(hir->functions[0].body.kind == HirExprKind::IntegerCast);
+    REQUIRE(hir->functions[0].body.lhs);
+    CHECK(hir->functions[0].body.lhs->kind == HirExprKind::IfElse);
     REQUIRE_EQ(hir->routes[0].locals.len, 1u);
     CHECK(hir->routes[0].locals[0].type == HirTypeKind::I32);
 }
@@ -31382,7 +31705,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(frontend, analyze_rejects_pipe_method_stage_known_nil_tuple_return) {
     const auto src = R"(
@@ -31406,7 +31729,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(frontend, analyze_rejects_pipe_method_stage_known_error_tuple_return) {
     const auto src = R"(
@@ -31430,7 +31753,7 @@ route GET "/users" {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(
         hir.error().detail.eq(lit("pipe method stage with nil/error propagation must return bool, "
-                                  "i32, str, variant, or struct")));
+                                  "i32, int, str, variant, or struct")));
 }
 TEST(frontend, analyze_rejects_pipe_method_stage_known_nil_typed_cmp_mismatch) {
     const auto src = R"(
@@ -32486,6 +32809,29 @@ TEST(frontend, analyze_for_static_array_uses_compiler_unroll_path) {
     REQUIRE_EQ(hir->routes.len, 1u);
     REQUIRE_EQ(hir->routes[0].for_loops.len, 1u);
     CHECK(hir->routes[0].for_loops[0].loop_var_name.eq(lit("item")));
+}
+
+TEST(frontend, static_for_accepts_lossless_integer_cast_initializer) {
+    const char* src = R"rut(
+route GET "/x" {
+    for item in [1] {
+        let wide = i64(item)
+        guard wide == 1 else { return 400 }
+    }
+    return 200
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    rir.destroy();
 }
 
 TEST(frontend, mir_unrolls_plain_for_from_static_array_alias) {
@@ -47007,7 +47353,7 @@ TEST(frontend, user_declared_i64_type_supports_wide_ws_helpers) {
     REQUIRE(struct_tokens);
     auto struct_ast = parse_file_heap(struct_tokens.value());
     REQUIRE(struct_ast);
-    CHECK(!analyze_file_heap(struct_ast.value()));
+    CHECK(analyze_file_heap(struct_ast.value()));
 
     auto variant_tokens = lex(lit("variant User { value(i64) } route GET \"/x\" { return 200 }"));
     REQUIRE(variant_tokens);
@@ -47106,7 +47452,7 @@ TEST(frontend, jwt_decode_requires_two_unwrapped_strings) {
 TEST(frontend, jwt_decode_algorithm_policy_is_an_unwrapped_string) {
     const char* valid[] = {
         "route GET \"/\" { let c = jwtDecode(\"t\", \"s\", \"HS256\") return 200 }",
-        "func jwtDecode(_ a: i32, _ b: i32, _ c: i32) -> i32 => a + b + c\n"
+        "func jwtDecode(_ a: i32, _ b: i32, _ c: i32) -> i32 => a &+ b &+ c\n"
         "route GET \"/\" { let n = jwtDecode(1, 2, 3) return 200 }",
     };
     for (const char* source : valid) {
@@ -47171,7 +47517,9 @@ route GET "/admin" {
     }
     guard let claims = json.decode(Claims, document) else { return 401 }
     guard let expires = json.int(claims.exp) else { return 401 }
-    guard expires * i64(1000000) > time.nowMicros() else { return 401 }
+    let expiryMicros = expires * i64(1000000)
+    guard !expiryMicros.overflow else { return 401 }
+    guard expiryMicros.value > time.nowMicros() else { return 401 }
     guard claims.role == "admin" else { return 403 }
     return forward(api, load_balance: .roundRobin)
 }
@@ -49403,7 +49751,9 @@ TEST(frontend, bounded_collections_keep_element_shapes_in_helpers_and_native_ir)
     const char* source = R"rut(
 func step(_ bytes: Bytes, _ position: i32) -> (i32, i32, bool) {
     guard let value = bytes[position] else { nil }
-    (position + 1, value, position + 1 == bytes.count)
+    let next = position + 1
+    guard !next.overflow else { nil }
+    (next.value, value, next.value == bytes.count)
 }
 func decode(_ bytes: Bytes) -> Collected<i32> { collectBytes(bytes, 0, 64, step) }
 func first(_ values: Collected<i32>) -> i32 { values.get(0).or(-1) }
@@ -49429,6 +49779,35 @@ route POST "/" {
     CHECK(function_has_op(rir.module.functions[0], rir::Opcode::ArrayNew));
     CHECK(function_has_op(rir.module.functions[0], rir::Opcode::ArrayPush));
     CHECK(function_has_op(rir.module.functions[0], rir::Opcode::ArrayGet));
+    rir.destroy();
+}
+
+TEST(frontend, bounded_collections_accept_inferred_default_int_items) {
+    const char* source = R"rut(
+func step(_ bytes: Bytes, _ position: i32) {
+    let next = position + 1
+    guard !next.overflow else { nil }
+    let item = 7
+    guard let value = bytes[position] else { nil }
+    (next.value, item, next.value == bytes.count)
+}
+route POST "/" {
+    guard let values = collectBytes(req.bodyBytes, 0, 8, step) else { return 400 }
+    guard values.count == 1 && values.get(0).or(-1) == 7 else { return 422 }
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
 }
 
@@ -50338,7 +50717,7 @@ TEST(frontend, string_trim_rejects_wrong_arity_types_and_wrapped_values) {
 TEST(frontend, string_trim_is_pure_in_bounded_parser_steps) {
     const char* source = R"rut(
 func step(_ data: Bytes, _ state: i32) -> (i32, str, bool) {
-    (state + 1, "prefix:value:suffix".trimPrefix("prefix:").trimSuffix(":suffix"), true)
+    (state &+ 1, "prefix:value:suffix".trimPrefix("prefix:").trimSuffix(":suffix"), true)
 }
 route POST "/" {
     guard let values = collectBytes(req.bodyBytes, 0, 1, step) else { return 400 }
@@ -50475,7 +50854,7 @@ TEST(frontend, string_slice_preserves_optional_text_through_helpers_and_user_met
            } })",
 #endif
         R"(protocol Slicer { func slice(_ start: i32, _ end: i32) -> i32 }
-           i32 impl Slicer { func slice(self: i32, _ start: i32, _ end: i32) -> i32 => self + start + end }
+           i32 impl Slicer { func slice(self: i32, _ start: i32, _ end: i32) -> i32 => self &+ start &+ end }
            route GET "/" {
                guard (3).slice(1, 2) == 6 else { return 500 }
                guard let empty = "".slice(0, 0) else { return 500 }
@@ -50545,7 +50924,7 @@ TEST(frontend, string_find_preserves_optional_offsets_and_composes_with_slices) 
                hash_key: req.path.slice(0, req.path.find("?").or(req.path.len)).or("fallback"),
                hash_seed: "0123456789abcdef0123456789abcdef") })",
         R"(protocol Finder { func find(_ delta: i32) -> i32 }
-           i32 impl Finder { func find(self: i32, _ delta: i32) -> i32 => self + delta }
+           i32 impl Finder { func find(self: i32, _ delta: i32) -> i32 => self &+ delta }
            route POST "/" {
                guard (3).find(1) == 4 else { return 500 }
                let position: i32 = req.body.find(":")
@@ -50857,27 +51236,26 @@ TEST(frontend, integer_literal_radices_and_signed_width_boundaries) {
     struct Case {
         const char* text;
         i64 value;
-        HirTypeKind type;
     };
     const Case cases[] = {
-        {"0b10__10_", 10, HirTypeKind::I32},
-        {"0o00017", 15, HirTypeKind::I32},
-        {"0xAb_cD_", 43981, HirTypeKind::I32},
-        {"0009", 9, HirTypeKind::I32},
-        {"1__000_000_", 1000000, HirTypeKind::I32},
-        {"0x7fff_ffff", 2147483647, HirTypeKind::I32},
-        {"0x8000_0000", 2147483648LL, HirTypeKind::I64},
-        {"-0x8000_0000", -2147483648LL, HirTypeKind::I32},
-        {"-0x8000_0001", -2147483649LL, HirTypeKind::I64},
-        {"0o17777777777", 2147483647, HirTypeKind::I32},
-        {"0o20000000000", 2147483648LL, HirTypeKind::I64},
-        {"0x7fff_ffff_ffff_ffff", 9223372036854775807LL, HirTypeKind::I64},
-        {"0o777777777777777777777", 9223372036854775807LL, HirTypeKind::I64},
-        {"-0x8000_0000_0000_0000", static_cast<i64>(0x8000000000000000ull), HirTypeKind::I64},
-        {"-0o1000000000000000000000", static_cast<i64>(0x8000000000000000ull), HirTypeKind::I64},
-        {"0b1111111111111111111111111111111", 2147483647, HirTypeKind::I32},
-        {"0b10000000000000000000000000000000", 2147483648LL, HirTypeKind::I64},
-        {"-0b10000000000000000000000000000000", -2147483648LL, HirTypeKind::I32},
+        {"0b10__10_", 10},
+        {"0o00017", 15},
+        {"0xAb_cD_", 43981},
+        {"0009", 9},
+        {"1__000_000_", 1000000},
+        {"0x7fff_ffff", 2147483647},
+        {"0x8000_0000", 2147483648LL},
+        {"-0x8000_0000", -2147483648LL},
+        {"-0x8000_0001", -2147483649LL},
+        {"0o17777777777", 2147483647},
+        {"0o20000000000", 2147483648LL},
+        {"0x7fff_ffff_ffff_ffff", 9223372036854775807LL},
+        {"0o777777777777777777777", 9223372036854775807LL},
+        {"-0x8000_0000_0000_0000", INT64_MIN},
+        {"-0o1000000000000000000000", INT64_MIN},
+        {"0b1111111111111111111111111111111", 2147483647},
+        {"0b10000000000000000000000000000000", 2147483648LL},
+        {"-0b10000000000000000000000000000000", -2147483648LL},
     };
     for (const auto& item : cases) {
         const std::string source =
@@ -50889,21 +51267,16 @@ TEST(frontend, integer_literal_radices_and_signed_width_boundaries) {
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
         REQUIRE_EQ(hir->routes[0].locals.len, 1u);
-        CHECK_EQ(hir->routes[0].locals[0].init.type, item.type);
+        CHECK_EQ(hir->routes[0].locals[0].init.type, HirTypeKind::Int);
         CHECK_EQ(hir->routes[0].locals[0].init.int_value, item.value);
     }
 }
 
 TEST(frontend, integer_literal_overflow_and_invalid_source_spellings) {
-    for (const char* text : {"0x8000000000000000",
-                             "-0x8000000000000001",
-                             "0xffffffffffffffff",
-                             "0o1000000000000000000000",
-                             "-0o1000000000000000000001",
-                             "0b1000000000000000000000000000000000000000000000000000000000000000",
-                             "-0b1000000000000000000000000000000000000000000000000000000000000001",
+    for (const char* text : {"0x80000000000000000000000000000000",
+                             "-0x80000000000000000000000000000001",
                              "0x10000000000000000000000000000000000000000000000000000000000000000",
-                             "18_446_744_073_709_551_616_000"}) {
+                             "170141183460469231731687303715884105728"}) {
         const std::string source =
             std::string("route GET \"/\" { let x = ") + text + " return 200 }";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
@@ -51251,6 +51624,10 @@ TEST(frontend, analyze_rejects_invalid_loop_tuple_destructuring) {
          "tuple destructuring requires a tuple value"},
         // `nil` has no tuple type to destructure.
         {"route GET \"/x\" { for n in [1] { let (a, b) = nil } return 200 }\n", nullptr},
+        {"route GET \"/x\" { let n: i8 = 127 for item in [i8(1)] { "
+         "let (value, overflow) = n + item guard value == i8(-128) else { return 400 } } "
+         "return 204 }\n",
+         "checked arithmetic requires .value or .overflow before tuple destructuring"},
     };
     for (const auto& item : cases) {
         auto lexed = lex(lit(item.src));
@@ -51270,7 +51647,7 @@ TEST(frontend, analyze_tuple_destructuring_let) {
         "guard n == 1 else { return 401 } return 200 }\n",
         // The initializer runs once into a hidden carrier, so a non-literal
         // tuple local can be destructured too.
-        "route GET \"/x\" { let pair = (100 + 100, 1 + 1) let (a, b) = pair "
+        "route GET \"/x\" { let pair = ((100 + 100).value, (1 + 1).value) let (a, b) = pair "
         "guard a == 200 else { return 402 } guard b == 2 else { return 403 } return 200 }\n",
         "route GET \"/x\" { let (tag, n) = (\"ok\", 1) guard tag == \"ok\" else { return 404 } "
         "return 200 }\n",
@@ -52545,7 +52922,7 @@ TEST(frontend, configurable_ast_limits_and_var_range_loops) {
         lex(lit("route GET \"/\" {\n"
                 "    var total = 0\n"
                 "    for i in 0..<5 {\n"
-                "        total = total + i\n"
+                "        total = total &+ i\n"
                 "    }\n"
                 "    if total == 10 { return 200 } else { return 400 }\n"
                 "}\n"));
@@ -52571,7 +52948,7 @@ TEST(frontend, range_loop_http_call_preserves_loop_carrier) {
             for i in 0..<2 {
                 let pending = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100)
                 guard let reply = pending else { continue }
-                completed = completed + i
+                completed = completed &+ i
             }
             if completed == 1 { return 200 } else { return 500 }
         }
@@ -52735,8 +53112,8 @@ TEST(frontend, fnv32_and_fnv64_builtins_lower_and_validate) {
 TEST(frontend, range_loop_if_direct_assignments_lower_and_verify) {
     const char* source =
         "route GET \"/\" { var total = 0 "
-        "for i in 0..<3 { if i == 1 { total = total + 10 } "
-        "else { total = total + 1 } } "
+        "for i in 0..<3 { if i == 1 { total = total &+ 10 } "
+        "else { total = total &+ 1 } } "
         "if total == 12 { return 200 } else { return 400 } }";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -52750,4 +53127,503 @@ TEST(frontend, range_loop_if_direct_assignments_lower_and_verify) {
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
+}
+
+TEST(frontend, checked_integer_constant_failures) {
+    for (const char* expression : {"u8(255) + 1",
+                                   "i8(-128) - 1",
+                                   "u8(0) - 1",
+                                   "u16(65535) * 2",
+                                   "170141183460469231731687303715884105727 + 1",
+                                   "-170141183460469231731687303715884105728 - 1",
+                                   "170141183460469231731687303715884105727 * 2"}) {
+        const std::string source =
+            std::string("route GET \"/\" { let value = ") + expression + " return 200 }";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        const auto& init = hir->routes[0].locals[0].init;
+        CHECK(init.checked_arithmetic && init.checked_arithmetic_folded);
+        REQUIRE(init.args[1] != nullptr);
+        CHECK(init.args[1]->bool_value);
+    }
+    for (const char* expression : {"u64(-1)", "i64(9223372036854775808)"}) {
+        const std::string source =
+            std::string("route GET \"/\" { let value = ") + expression + " return 200 }";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+    const auto unary = lit(
+        R"rut(route GET "/" { let value = -(-170141183460469231731687303715884105728) return 200 })rut");
+    auto unary_tokens = lex(unary);
+    REQUIRE(unary_tokens);
+    auto unary_ast = parse_file_heap(unary_tokens.value());
+    REQUIRE(unary_ast);
+    auto unary_hir = analyze_file_heap(unary_ast.value());
+    REQUIRE(unary_hir);
+    CHECK(unary_hir->routes[0].locals[0].init.checked_arithmetic);
+    CHECK(unary_hir->routes[0].locals[0].init.checked_arithmetic_folded);
+    REQUIRE(unary_hir->routes[0].locals[0].init.args[1] != nullptr);
+    CHECK(unary_hir->routes[0].locals[0].init.args[1]->bool_value);
+}
+
+TEST(frontend, checked_arithmetic_carrier_projects_value_and_overflow) {
+    const auto source = lit(R"rut(
+route GET "/" {
+    let result = 1 + 2
+    guard !result.overflow else { return 500 }
+    let value = result.value
+    return 204
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, checked_arithmetic_if_branch_proves_same_result) {
+    for (const char* source : {
+             R"rut(route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let result = n + 2
+    if result.overflow { return 422 } else {
+        let value = result.value
+        if value == 3 { return 204 } else { return 409 }
+    }
+})rut",
+             R"rut(route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let result = n + 2
+    if !result.overflow {
+        let value = result.value
+        if value == 3 { return 204 } else { return 409 }
+    } else { return 422 }
+})rut",
+         }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    const auto rejected = lit(R"rut(route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let result = n + 2
+    if result.overflow {
+        let value = result.value
+        return value
+    } else { return 204 }
+})rut");
+    auto tokens = lex(rejected);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    CHECK_FALSE(analyze_file_heap(ast.value()));
+}
+
+TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
+    for (
+        const char* source : {
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let first = n + 2 let second = n + 3 guard !first.overflow else { return 500 } let value = second.value return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let flag = result.overflow let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard result.overflow == true else { return 500 } let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let value = result.0 return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let (value, failed) = result return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let value = result | max(_, 7) return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let other = any(result, result) let value = other.0 return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let other = all(result, result) let value = other.0 return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard !result.overflow else { let bad = result.value return 500 } let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let result = i8(127) + i8(1) let value = result.value return 204 })rut",
+            R"rut(route GET "/" { let result = i8(1) / i8(0) let value = result.value return 204 })rut",
+            R"rut(route GET "/" {
+                let n: i8 = 127
+                let result = n + 0
+                if true {
+                    let result = n + 1
+                    let value = result.value
+                    if value == i8(-128) { return 204 } else { return 409 }
+                } else { return 205 }
+            })rut",
+        }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK(!hir);
+    }
+    const auto safe = lit(
+        R"rut(route GET "/" { let result = i8(1) + i8(2) let value = result.value return 204 })rut");
+    auto safe_tokens = lex(safe);
+    REQUIRE(safe_tokens);
+    auto safe_ast = parse_file_heap(safe_tokens.value());
+    REQUIRE(safe_ast);
+    CHECK(analyze_file_heap(safe_ast.value()));
+    const auto guarded = lit(
+        R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard !result.overflow else { return 500 } let value = result.value return 204 })rut");
+    auto guarded_tokens = lex(guarded);
+    REQUIRE(guarded_tokens);
+    auto guarded_ast = parse_file_heap(guarded_tokens.value());
+    REQUIRE(guarded_ast);
+    CHECK(analyze_file_heap(guarded_ast.value()));
+
+    const char* escapes[] = {
+        R"rut(func expose(_ pair: (i8, bool)) -> i8 { pair.0 } route GET "/" { let result = i8(127) + i8(1) let escaped = expose(result) return 204 })rut",
+        R"rut(struct Wrapper { pair: (i8, bool) } route GET "/" { let result = i8(127) + i8(1) let wrapped = Wrapper(pair: result) let value = wrapped.pair.0 return 204 })rut",
+        R"rut(variant Holder { store((i8, bool)) } route GET "/" { let result = i8(127) + i8(1) let wrapped = Holder.store(result) return 204 })rut",
+        R"rut(route GET "/" { let result = i8(127) + i8(1) for pair in [result] { let value = pair.0 } return 204 })rut",
+    };
+    for (const char* source : escapes) {
+        auto escape_tokens = lex(lit(source));
+        REQUIRE(escape_tokens);
+        auto escape_ast = parse_file_heap(escape_tokens.value());
+        REQUIRE(escape_ast);
+        CHECK_FALSE(analyze_file_heap(escape_ast.value()));
+    }
+    const char* ordinary[] = {
+        R"rut(func expose(_ pair: (i8, bool)) -> i8 { pair.0 } route GET "/" { let pair = (i8(7), false) let value = expose(pair) return 204 })rut",
+        R"rut(struct Wrapper { pair: (i8, bool) } route GET "/" { let pair = (i8(7), false) let wrapped = Wrapper(pair: pair) let value = wrapped.pair.0 return 204 })rut",
+    };
+    for (const char* source : ordinary) {
+        auto ordinary_tokens = lex(lit(source));
+        REQUIRE(ordinary_tokens);
+        auto ordinary_ast = parse_file_heap(ordinary_tokens.value());
+        REQUIRE(ordinary_ast);
+        CHECK(analyze_file_heap(ordinary_ast.value()));
+    }
+}
+
+TEST(frontend, checked_arithmetic_elides_provably_safe_widened_range) {
+    const auto source = lit(R"rut(
+route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let narrow = i8(n)
+    let result = i64(narrow) + 1
+    if result.value == i64(8) { return 204 } else { return 409 }
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_FALSE(function_has_op(rir.module.functions[0], rir::Opcode::ArithmeticOverflow));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, checked_arithmetic_branch_facts_elide_safe_widened_range) {
+    const auto source = lit(R"rut(
+route GET "/" {
+    let n = parseInt(req.header("X-N").or("1")).or(1)
+    let narrow = i8(n)
+    let result = i64(narrow) + 1
+    guard !result.overflow else { return 500 }
+    guard result.value >= -127 && result.value <= 128 else { return 400 }
+    return 204
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_FALSE(function_has_op(rir.module.functions[0], rir::Opcode::ArithmeticOverflow));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, checked_arithmetic_carriers_cannot_escape_ifelse_tuple_merge) {
+    const auto source = lit(R"rut(
+func choose(_ n: i32, _ flag: bool) -> (i32, bool) {
+    if flag { n + 1 } else { n + 2 }
+}
+route GET "/" {
+    let n = parseInt(req.header("X").or("2147483647")).or(0)
+    let result = choose(n, req.http11)
+    let value = result.0
+    return 204
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    CHECK_FALSE(hir);
+    if (hir) return;
+    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+}
+
+TEST(frontend, checked_arithmetic_value_can_enter_proven_plain_tuple_branch) {
+    const auto source = lit(R"rut(
+func choose(_ n: i32, _ flag: bool) -> (i32, bool) {
+    if flag {
+        let result = n + 1
+        guard !result.overflow else { (i32(0), true) }
+        (result.value, false)
+    } else { (i32(3), false) }
+}
+route GET "/" {
+    let n = parseInt(req.header("X").or("1")).or(1)
+    let result = choose(n, req.http11)
+    if result.0 == i32(8) { return 204 } else { return 409 }
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, named_tuple_checked_initializer_is_eager_and_reused) {
+    // Keep the tuple in one carrier: both projections must observe the same
+    // initializer, and the checked initializer must remain before the guards.
+    const auto source = lit(R"rut(
+route GET "/" {
+    let divisor = parseInt(req.header("X-Divisor").or("1")).or(1)
+    let pair = (i32(i8(divisor)), 7)
+    guard pair.1 == 7 else { return 403 }
+    guard pair.1 == 7 else { return 409 }
+    return 204
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, default_int_network_read_sizes_lower) {
+    const auto source = lit(R"rut(
+func readLineWithDefaultInt(_ connection: TcpConnection) -> Bytes {
+    let size = 128
+    let pending = connection.readLine(size, 100)
+    guard let value = pending else { nil }
+    value
+}
+route GET "/" {
+    let pending = tcp("{\"address\":\"127.0.0.1\",\"port\":1234}", 100)
+    guard let connection = pending else { return 503 }
+    let result = readLineWithDefaultInt(connection)
+    guard let value = result else { return 503 }
+    let closed = connection.close()
+    return response(200, body: value)
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, default_int_jwt_ttl_lowers) {
+    const auto source = lit(R"rut(
+import Crypto
+route GET "/" {
+    let ttl = 60
+    let issued = jwtIssueHs256("alice", "issuer", "orders",
+                               "01234567890123456789012345678901", ttl)
+    let issuedWithId = jwtIssueHs256WithId(
+        "alice", "issuer", "orders", "request-1", "01234567890123456789012345678901", ttl)
+    let issuedWithScope = jwtIssueHs256WithIdAndScope(
+        "alice", "issuer", "orders", "request-1", "orders:read",
+        "01234567890123456789012345678901", ttl)
+    guard let token = issued else { return 500 }
+    return response(200, body: token)
+}
+)rut");
+    auto tokens = lex(source);
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, default_int_bindings_convert_at_index_builtins) {
+    for (
+        const char* source : {
+            R"rut(route GET "/" { let start = 0 let end = 2 let value = "abc".slice(start, end) return 200 })rut",
+            R"rut(route GET "/" { let start = 0 let value = "abc".find("b", start) return 200 })rut",
+            R"rut(route GET "/" { guard let doc = json.parse("[1]") else { return 400 } let index = 0 guard let value = json.at(doc, index) else { return 500 } return 200 })rut",
+        }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK(analyze_file_heap(ast.value()));
+    }
+    const char* out_of_range =
+        R"rut(route GET "/" { let start = 170141183460469231731687303715884105727 let value = "abc".slice(start, 2) return 200 })rut";
+    auto tokens = lex(lit(out_of_range));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    CHECK(analyze_file_heap(ast.value()));
+}
+
+TEST(frontend, checked_int_fallbacks_and_after_chain_keep_ordered_work) {
+    const char* fallback_source = R"rut(
+func code(_ ok: bool) {
+    let n = 7
+    guard ok else { error(.timeout) }
+    n
+}
+route GET "/" {
+    let first = any(1, code(req.http11))
+    let second = all(1, code(req.http11))
+    return 204
+}
+)rut";
+    auto fallback_tokens = lex(lit(fallback_source));
+    REQUIRE(fallback_tokens);
+    auto fallback_ast = parse_file_heap(fallback_tokens.value());
+    REQUIRE(fallback_ast);
+    auto fallback_hir = analyze_file_heap(fallback_ast.value());
+    REQUIRE(fallback_hir);
+    auto fallback_mir = build_mir_heap(fallback_hir.value());
+    REQUIRE(fallback_mir);
+    FrontendRirModule fallback_rir{};
+    REQUIRE(lower_to_rir(fallback_mir.value(), fallback_rir));
+    CHECK(rir::verify_module(fallback_rir.module).ok);
+    fallback_rir.destroy();
+
+    const char* bitwise_source = R"rut(
+route GET "/" {
+    let divisor = parseInt(req.query("d").or("1")).or(1)
+    let value = (i32(i8(divisor)), 1) | bitwise.and(_1, _2)
+    return 204
+}
+)rut";
+    auto bitwise_tokens = lex(lit(bitwise_source));
+    REQUIRE(bitwise_tokens);
+    auto bitwise_ast = parse_file_heap(bitwise_tokens.value());
+    REQUIRE(bitwise_ast);
+    auto bitwise_hir = analyze_file_heap(bitwise_ast.value());
+    REQUIRE(bitwise_hir);
+    auto bitwise_mir = build_mir_heap(bitwise_hir.value());
+    REQUIRE(bitwise_mir);
+    FrontendRirModule bitwise_rir{};
+    REQUIRE(lower_to_rir(bitwise_mir.value(), bitwise_rir));
+    i64 casts = 0;
+    for (i64 fi = 0; fi < bitwise_rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < bitwise_rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < bitwise_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (bitwise_rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                    rir::Opcode::IntegerCast)
+                    ++casts;
+    CHECK_EQ(casts, 2);
+    bitwise_rir.destroy();
+
+    const char* tuple_max_source = R"rut(
+route GET "/" {
+    let divisor = parseInt(req.query("d").or("1")).or(1)
+    let value = (i32(i8(divisor)), 2) | max(_1, _2)
+    return 204
+}
+)rut";
+    auto tuple_max_tokens = lex(lit(tuple_max_source));
+    REQUIRE(tuple_max_tokens);
+    auto tuple_max_ast = parse_file_heap(tuple_max_tokens.value());
+    REQUIRE(tuple_max_ast);
+    auto tuple_max_hir = analyze_file_heap(tuple_max_ast.value());
+    REQUIRE(tuple_max_hir);
+    auto tuple_max_mir = build_mir_heap(tuple_max_hir.value());
+    REQUIRE(tuple_max_mir);
+    FrontendRirModule tuple_max_rir{};
+    REQUIRE(lower_to_rir(tuple_max_mir.value(), tuple_max_rir));
+    CHECK(rir::verify_module(tuple_max_rir.module).ok);
+    i64 tuple_max_casts = 0;
+    for (i64 fi = 0; fi < tuple_max_rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < tuple_max_rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < tuple_max_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                if (tuple_max_rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                    rir::Opcode::IntegerCast)
+                    ++tuple_max_casts;
+    CHECK_EQ(tuple_max_casts, 2);
+    tuple_max_rir.destroy();
+
+    const char* chain_source = R"rut(
+func decorate(_ req: i32, _ resp: Response) -> i32 {
+    let unused = i8(req)
+    resp.add("X-Test", "v")
+    0
+}
+chain headers { after decorate(req, resp) }
+route GET "/" use chain headers { return 204 }
+)rut";
+    auto chain_tokens = lex(lit(chain_source));
+    REQUIRE(chain_tokens);
+    auto chain_ast = parse_file_heap(chain_tokens.value());
+    REQUIRE(chain_ast);
+    auto chain_hir = analyze_file_heap(chain_ast.value());
+    CHECK_FALSE(chain_hir);
+    if (chain_hir) return;
+    CHECK(chain_hir.error().detail.eq(
+        lit("chain after helpers with checked lexical initializers are not supported")));
 }

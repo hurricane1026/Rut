@@ -27,7 +27,7 @@ func redisScalarFeed(_ stream: Resp2Stream, _ chunk: Bytes) {
 }
 func redisReceive(_ connection: TcpConnection, _ stream: Resp2Stream) {
     if stream.cursor.status == 0 {
-        let pending = connection.receive(stream.cursor.limit - stream.bytes.count, 1000)
+        let pending = resp2ReadChunk(connection, stream)
         guard let chunk = pending else { nil }
         guard chunk.count > 0 else { nil }
         redisScalarFeed(stream, chunk)
@@ -248,12 +248,12 @@ func redisInitializeStream() -> Resp2Stream {
 func redisInitializeFeed(_ stream: Resp2Stream, _ chunk: Bytes) {
     guard let bytes = concatBytes(stream.bytes, chunk, stream.cursor.limit) else { nil }
     guard let steps = collectBytes(bytes, stream.cursor, 2, resp2StreamStep) else { nil }
-    guard let cursor = steps.get(steps.count - 1) else { nil }
+    guard let cursor = steps.get((steps.count - 1).value) else { nil }
     resp2StreamFinish(bytes, cursor)
 }
 func redisInitializeReceive(_ connection: TcpConnection, _ stream: Resp2Stream) {
     if stream.cursor.status == 0 {
-        let pending = connection.receive(stream.cursor.limit - stream.bytes.count, 1000)
+        let pending = resp2ReadChunk(connection, stream)
         guard let chunk = pending else { nil }
         guard chunk.count > 0 else { nil }
         redisInitializeFeed(stream, chunk)

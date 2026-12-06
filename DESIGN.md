@@ -175,10 +175,9 @@ status matrix above.
   or isolated behind explicit escape hatches.
 - **Three-layer model**: `listen` (downstream/client) → .rut file (gateway logic) → `upstream` (backend). No `gateway` or `downstream` keyword — the .rut file IS the gateway, `listen` IS the downstream config
 - **Minimal keyword set**: `func`, `let`, `var`, `const`, `guard`, `struct`, `variant`, `protocol`, `impl`, `type`, `route`, `match`, `if`, `else`, `for`, `in`, `break`, `continue`, `return`, `respond`, `defer`, `upstream`, `listen`, `tls`, `defaults`, `forward`, `websocket`, `fire`, `submit`, `wait`, `timer`, `init`, `shutdown`, `firewall`, `throttle`, `per`, `notify`, `import`, `using`, `as`, `package`, `nil`, `true`, `false`
-- **Swift-exact or absent**: any surface form that looks like Swift must behave
-  exactly like Swift. Near-miss variants (Swift-looking syntax with different
-  semantics) are removed rather than documented, because they are the primary
-  source of LLM-generated errors.
+- **Swift-exact or absent**: Swift-derived features follow Swift's semantics.
+  Rut's ordinary integer operators are a deliberate exception. They produce a
+  result with an explicit overflow status that the caller can handle.
 
 ### 3.2 File Extension
 
@@ -253,8 +252,7 @@ immediately followed by `b`/`kb`/`mb`/`gb`; radix amounts are not ByteSize
 literals, and configuration fields keep their whitespace-separated
 `<radix integer> <unit>` spelling. Hex digits accept either case; prefixes are
 lowercase. Decimal leading zeros remain decimal. All spellings use Rut's
-existing signed `i32`/`i64` magnitude inference, including fused negative
-`i64` minimum; overflow is rejected before accumulation can wrap. Positive hex
+signed 128-bit literal range, including its fused negative minimum; overflow is rejected before accumulation can wrap. Positive hex
 values do not reinterpret unsigned bit patterns. Integer configuration fields
 share this decoder with their existing bounds; numeric listener endpoints stay
 strictly decimal. Duration literals still require plain decimal digits plus
@@ -262,31 +260,38 @@ strictly decimal. Duration literals still require plain decimal digits plus
 Runtime decimal text parsing is unchanged. See
 [source integer literals](docs/language-card.md#source-integer-literals).
 
-Arithmetic is total over `i32` and `i64`: overflow wraps two's-complement, and
-`x / 0` / `x % 0` evaluate to `0` — no traps, no undefined behavior (a SIGFPE
-would take down the whole shard; totality is the eBPF-style boundary the
-runtime needs). `INT_MIN / -1` wraps to `INT_MIN`; `INT_MIN % -1` is `0` (same
-at 64 bits). A literal zero divisor is a compile-time error. Unary minus is
-ordinary negation (`-x` is `0 - x`); `-2147483648` is a valid literal.
+An ordinary `int` has the signed 128-bit value range. The compiler evaluates
+an operation at 64 bits when it can prove its operands and result fit. For
+example, adding two `i32` fields explicitly converted to `int` needs only a
+64-bit addition. Other operations use checked signed 128-bit arithmetic.
+Stored `int` fields carry the full 16 bytes regardless of execution width.
 
-The two integer widths never mix implicitly:
+Explicit `i8/i16/i32/i64` and `u8/u16/u32/u64` fields store one, two, four or
+eight bytes. Every arithmetic step checks the operand type's bounds. A bare
+literal can adopt its typed operand's width. Other mixed-type arithmetic needs
+an explicit conversion. With `retries: u8` equal to 255, `retries + 1` fails
+at the addition and `int(retries) + 1` gives 256. Field construction checks the
+completed value against its destination before publication.
 
-- An int literal types as `i32` when it fits, else `i64` (`60000000000` just
-  works); beyond the i64 range it is a compile error.
-- `i64(x)` is the conversion (Swift-initializer style): it widens an i32
-  value, folds on literals, and is identity on i64. A user function named
-  `i64` shadows the builtin. There is no narrowing conversion yet.
-- Arithmetic and comparisons require same-width operands; mixing a non-literal
-  i32 with an i64 is a compile error with an `i64(x)` fix-it. A bare int
-  literal adopts the i64 side (`i64(x) + 1` works).
-- `i64` is deliberately unavailable in user-declared type positions (like
-  ByteSize): no annotations, struct fields, or function parameters. Built-in
-  grammar may still require it as a fixed marker (`Cache<K, i64>`). Planned
-  typed route captures (`:id(i64)`) are ⏳ and likewise will not make arbitrary
-  i64 annotations legal. `match` on an i64 subject is rejected for now.
-  `bitwise.*` follows the same same-width rule as arithmetic (shift amounts
-  share the operand width and saturate out of range) — the substrate for
-  packing multi-field algorithm state into one i64 slot (§3.3.6).
+Ordinary integer addition, subtraction, multiplication, division and remainder
+produce a result with `.overflow` and `.value`. The same flag covers overflow,
+underflow and a zero divisor. Rut exposes `.value` on a successful branch of the
+same result or when static range analysis proves the flag is always false.
+The compiler emits no runtime overflow check for an operation it proves safe.
+Checked chains evaluate each operand once and propagate earlier failure.
+The caller chooses how to handle a set flag. Division rounds toward zero. At each signed
+type's minimum, division by −1 fails and remainder by −1 yields zero. The same
+rules apply at both ends of the signed 128-bit range. Expressions such as
+`(x + 1) - 1` check the inner addition even when the final value would fit.
+
+Standalone narrowing casts retain their existing conversion contract; they do not
+implicitly become arithmetic operators or provide an overflow proof for a later
+operator. A checked carrier may be projected into an ordinary tuple only after
+the successful result has been proven, and branch merges do not erase carrier
+provenance.
+
+When modular rollover is intentional, Swift-exact `&+`, `&-` and `&*` return
+the operand width's wrapped scalar value and do not produce an overflow status.
 
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
@@ -3157,6 +3162,11 @@ stabilizes request-derived values across rewrites. Existing HTTP wait/for
 restrictions still apply. Mutations cannot rewrite protected 101 Connection,
 Upgrade or Sec-WebSocket handshake fields after negotiation; they fail before
 publishing the handshake. HTTP response effects never become message captures.
+Chain-after helper analysis currently rejects lexical local initializers containing
+checked arithmetic (`+`, `-`, `*`, `/`, `%`) or integer casts. This is an explicit
+unsupported case rather than a permission to reorder or discard those effects;
+ordinary response-header expressions remain available while ordered lexical
+materialization is developed.
 
 ```swift
 upstream chat at "127.0.0.1:9000"
@@ -3399,8 +3409,7 @@ event contexts and session state remain separate work.
 Synchronous message callbacks share `Cache<IP, i64>` reads and reached bare
 writes with the ordinary type checker and shared MIR/RIR. The connection IP
 keeps its IP domain through RIR, rather than degrading to a source integer.
-Read predicates accept `IP` keys; cache counters retain inferred `i64` types,
-without enabling user `i64` annotations. `.get` remains optional and `.set`
+Read predicates accept `IP` keys and cache counters have type `i64`. `.get` remains optional and `.set`
 remains a statement. Lexical sequencing keeps writes behind successful guards
 and inside selected branches. Compiled HTTP and message accesses carry the
 cache declaration name identity as well as its original index. The runtime
@@ -3441,6 +3450,9 @@ error carrier through lexical local storage, `guard let`, `if let` and
 and errors stay distinct. A stored error does not implicitly throw. Named
 error domains survive successful helper branches; incompatible domains are
 rejected. `guard match` uses the same final-wildcard requirement as HTTP.
+The inferred `Int` carrier is also valid across these fallible boundaries and
+preserves its full 128-bit payload; fixed-width fallible `i64` remains rejected
+until explicitly recovered.
 Response/effect/yield helper integration remains pending, and unsupported
 bodies are diagnosed instead of silently dropping work.
 
@@ -5241,8 +5253,8 @@ metrics()                     // Metrics — metrics snapshot for push/export, j
 reload()                      // trigger config hot reload (same as SIGHUP / admin endpoint)
 
 // --- Numeric ---
-i8, i16, i32, i64             // signed integers, wrapping overflow
-u8, u16, u32, u64             // unsigned integers, wrapping overflow
+i8, i16, i32, i64             // signed integers, checked arithmetic
+u8, u16, u32, u64             // unsigned integers, checked arithmetic
 f32, f64                      // floating point
 // Bit operations — built-in `bitwise` namespace (symbols reserved; | is the pipeline):
 bitwise.and(a, b)             // a & b
@@ -5336,9 +5348,8 @@ func auth(_ req: Request, role: string) -> User {
 
 ### 3.8 Swift Syntax Features Used
 
-The rule is **Swift-exact or absent**: every construct below keeps Swift's exact
-semantics. Anything that would look like Swift but behave differently was
-removed from the language instead of documented as a variation.
+The constructs below use Swift syntax. Ordinary integer operators have Rut's
+checked-result semantics, described in the integer arithmetic section.
 
 | Feature | Example | Why |
 |---------|---------|-----|
@@ -11622,7 +11633,8 @@ when user state makes no progress. Nil, work exhaustion and storage failure
 produce no result, never a partial collection.
 
 `Collected<T>` preserves its concrete element shape through helper signatures,
-imports, HIR/MIR/RIR and native code. `.count` and checked `.get(i32)` are the only
+imports, HIR/MIR/RIR and native code, including the default `int` element domain.
+`.count` and checked `.get(i32)` are the only
 read surface. Published collections are immutable. Before committing an item,
 the existing SliceArena owns every string/byte leaf, including nested record
 leaves; source and scratch views cannot escape into a returned record. Existing

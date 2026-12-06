@@ -51,6 +51,16 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
 // Per-compilation state. Holds LLVM context, module, builder, and
 // mapping tables from RIR IDs to LLVM values/blocks.
 
+// Every non-proven arithmetic operation is lowered to this pair before its
+// value is published to the RIR value map.  Keeping the failure bit beside
+// the value makes the checked contract explicit at the lowering boundary:
+// consumers must discharge the bit (or use a proven-safe fast path) before
+// the value can affect subsequent code.
+struct CheckedArithmeticResult {
+    LLVMValueRef value = nullptr;
+    LLVMValueRef failed = nullptr;
+};
+
 struct Ctx {
     LLVMContextRef llvm_ctx;
     LLVMModuleRef llvm_mod;
@@ -58,6 +68,7 @@ struct Ctx {
 
     // Per-function maps (sized to function's value_cap / block_cap).
     LLVMValueRef* value_map;
+    LLVMValueRef* arithmetic_error_map;
     u32 value_map_cap;
     LLVMBasicBlockRef* block_map;
     u32 block_map_cap;
@@ -840,6 +851,8 @@ struct Ctx {
         const rir::Type* ty = cur_fn->values[id.id].type;
         if (!ty) return false;
         switch (ty->kind) {
+            case rir::TypeKind::U8:
+            case rir::TypeKind::U16:
             case rir::TypeKind::U32:
             case rir::TypeKind::U64:
             case rir::TypeKind::ByteSize:
@@ -950,6 +963,15 @@ struct Ctx {
         return nullptr;
     }
 
+    void set_arithmetic_error(rir::ValueId id, LLVMValueRef error) {
+        if (id.id < value_map_cap) arithmetic_error_map[id.id] = error;
+    }
+
+    [[nodiscard]] LLVMValueRef get_arithmetic_error(rir::ValueId id) {
+        if (id.id < value_map_cap) return arithmetic_error_map[id.id];
+        return nullptr;
+    }
+
     LLVMBasicBlockRef get_block(rir::BlockId id) {
         if (id.id < block_map_cap) return block_map[id.id];
         return nullptr;
@@ -982,6 +1004,19 @@ struct Ctx {
         packed |= static_cast<u64>(HandlerAction::ReturnStatus);  // action
         packed |= u64{code} << 8;                                 // status_code
         return LLVMConstInt(i64_ty, packed, 0);
+    }
+
+    void fail_on_arithmetic_error(LLVMValueRef error) {
+        auto function = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder));
+        auto failed_block = LLVMAppendBasicBlockInContext(llvm_ctx, function, "arith.failed");
+        auto success = LLVMAppendBasicBlockInContext(llvm_ctx, function, "arith.ok");
+        LLVMBuildCondBr(builder, error, failed_block, success);
+        LLVMPositionBuilderAtEnd(builder, failed_block);
+        emit_parse_unprime();
+        LLVMBuildRet(
+            builder,
+            make_result_status(ws_body_mode ? std::to_underlying(WsFrameAction::Close) : 500));
+        LLVMPositionBuilderAtEnd(builder, success);
     }
 
     LLVMValueRef make_result_forward(u16 upstream) {
@@ -1022,6 +1057,12 @@ struct Ctx {
                 return void_ty;
             case rir::TypeKind::Bool:
                 return i1_ty;
+            case rir::TypeKind::Int:
+            case rir::TypeKind::I8:
+            case rir::TypeKind::I16:
+            case rir::TypeKind::U8:
+            case rir::TypeKind::U16:
+                return LLVMIntTypeInContext(llvm_ctx, integer_bits(ty->kind));
             case rir::TypeKind::I32:
                 return i32_ty;
             case rir::TypeKind::I64:
@@ -1094,6 +1135,145 @@ struct Ctx {
 
 // ── Instruction Emission ───────────────────────────────────────────
 
+// A cast from a fixed-width value and an exact literal both carry a bound
+// even at -O0. Unknown producers conservatively keep the 128-bit operation.
+struct IntegerRange {
+    __int128 low, high;
+};
+
+[[nodiscard]] static bool integer_range(const rir::Function& fn,
+                                        rir::ValueId id,
+                                        IntegerRange& range) {
+    const auto& value = fn.values[id.id];
+    if (value.def_block.id >= fn.block_count ||
+        value.def_inst >= fn.blocks[value.def_block.id].inst_count)
+        return false;
+    const auto& inst = fn.blocks[value.def_block.id].insts[value.def_inst];
+    if (inst.result != id) return false;
+    if (inst.op == rir::Opcode::ConstInteger) {
+        range = {inst.imm.wide_val.value(), inst.imm.wide_val.value()};
+        return true;
+    }
+    if (inst.op != rir::Opcode::IntegerCast || inst.operand_count != 1 ||
+        inst.operands[0].id >= fn.value_count)
+        return false;
+    const auto source = fn.values[inst.operands[0].id].type->kind;
+    const auto bits = integer_bits(source);
+    if (!bits || bits > 64) return false;
+    const bool uns = unsigned_integer(source);
+    const auto limit = __int128{1} << (uns ? bits : bits - 1);
+    range = {uns ? 0 : -limit, limit - 1};
+    return true;
+}
+
+[[nodiscard]] static bool fits_i64(const IntegerRange& range) {
+    return range.low >= INT64_MIN && range.high <= INT64_MAX;
+}
+
+[[nodiscard]] static bool can_compute_i64(const rir::Function& fn, const rir::Instruction& inst) {
+    if (fn.values[inst.result.id].type->kind != rir::TypeKind::Int) return false;
+    IntegerRange a{}, b{};
+    if (!integer_range(fn, inst.operands[0], a) || !integer_range(fn, inst.operands[1], b) ||
+        !fits_i64(a) || !fits_i64(b))
+        return false;
+    switch (inst.op) {
+        case rir::Opcode::Add:
+            return fits_i64({a.low + b.low, a.high + b.high});
+        case rir::Opcode::Sub:
+            return fits_i64({a.low - b.high, a.high - b.low});
+        case rir::Opcode::Mul:
+            for (auto x : {a.low, a.high})
+                for (auto y : {b.low, b.high})
+                    if (!integer_fits(rir::TypeKind::I64, x * y)) return false;
+            return true;
+        case rir::Opcode::Div:
+        case rir::Opcode::Mod:
+            return (b.high < 0 || b.low > 0) && (a.low > INT64_MIN || b.high < -1 || b.low > -1);
+        default:
+            return false;
+    }
+}
+
+static void emit_proven_i64(Ctx& c, const rir::Instruction& inst) {
+    auto a = LLVMBuildTrunc(c.builder, c.get_value(inst.operands[0]), c.i64_ty, "int.lhs");
+    auto b = LLVMBuildTrunc(c.builder, c.get_value(inst.operands[1]), c.i64_ty, "int.rhs");
+    LLVMValueRef result;
+    switch (inst.op) {
+        case rir::Opcode::Add:
+            result = LLVMBuildAdd(c.builder, a, b, "int.add");
+            break;
+        case rir::Opcode::Sub:
+            result = LLVMBuildSub(c.builder, a, b, "int.sub");
+            break;
+        case rir::Opcode::Mul:
+            result = LLVMBuildMul(c.builder, a, b, "int.mul");
+            break;
+        case rir::Opcode::Div:
+            result = LLVMBuildSDiv(c.builder, a, b, "int.div");
+            break;
+        default:
+            result = LLVMBuildSRem(c.builder, a, b, "int.mod");
+            break;
+    }
+    c.set_value(inst.result,
+                LLVMBuildSExt(c.builder, result, LLVMInt128TypeInContext(c.llvm_ctx), "int.value"));
+}
+
+static void emit_proven_fixed(Ctx& c, const rir::Instruction& inst) {
+    auto a = c.get_value(inst.operands[0]);
+    auto b = c.get_value(inst.operands[1]);
+    LLVMValueRef result = nullptr;
+    switch (inst.op) {
+        case rir::Opcode::Add:
+            result = LLVMBuildAdd(c.builder, a, b, "fixed.add");
+            break;
+        case rir::Opcode::Sub:
+            result = LLVMBuildSub(c.builder, a, b, "fixed.sub");
+            break;
+        case rir::Opcode::Mul:
+            result = LLVMBuildMul(c.builder, a, b, "fixed.mul");
+            break;
+        case rir::Opcode::Div:
+            result = c.is_unsigned_operand(inst.operands[0])
+                         ? LLVMBuildUDiv(c.builder, a, b, "fixed.div")
+                         : LLVMBuildSDiv(c.builder, a, b, "fixed.div");
+            break;
+        case rir::Opcode::Mod:
+            result = c.is_unsigned_operand(inst.operands[0])
+                         ? LLVMBuildURem(c.builder, a, b, "fixed.mod")
+                         : LLVMBuildSRem(c.builder, a, b, "fixed.mod");
+            break;
+        default:
+            break;
+    }
+    c.set_value(inst.result, result);
+}
+
+// Wide multiply/divide can lower to target-specific compiler runtime symbols.
+// Use the shared native helper registry so ORC and precompiled handlers agree.
+[[nodiscard]] static CheckedArithmeticResult emit_wide_helper(Ctx& c,
+                                                              const rir::Instruction& inst) {
+    LLVMTypeRef params[] = {c.i8_ty, c.ptr_ty, c.ptr_ty, c.ptr_ty};
+    auto type = LLVMFunctionType(c.i8_ty, params, 4, 0);
+    auto fn = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_checked_wide");
+    if (!fn) fn = LLVMAddFunction(c.llvm_mod, "rut_helper_checked_wide", type);
+    auto ty = LLVMInt128TypeInContext(c.llvm_ctx);
+    auto lhs = LLVMBuildAlloca(c.builder, ty, "wide.lhs");
+    auto rhs = LLVMBuildAlloca(c.builder, ty, "wide.rhs");
+    auto out = LLVMBuildAlloca(c.builder, ty, "wide.result");
+    for (auto slot : {lhs, rhs, out}) LLVMSetAlignment(slot, 16);
+    LLVMBuildStore(c.builder, c.get_value(inst.operands[0]), lhs);
+    LLVMBuildStore(c.builder, c.get_value(inst.operands[1]), rhs);
+    unsigned op = inst.op == rir::Opcode::Mul ? 0 : inst.op == rir::Opcode::Div ? 1 : 2;
+    LLVMValueRef args[] = {LLVMConstInt(c.i8_ty, op, 0), lhs, rhs, out};
+    auto valid = LLVMBuildCall2(c.builder, type, fn, args, 4, "wide.valid");
+    CheckedArithmeticResult result{};
+    result.failed =
+        LLVMBuildICmp(c.builder, LLVMIntEQ, valid, LLVMConstNull(c.i8_ty), "wide.failed");
+    result.value = LLVMBuildLoad2(c.builder, ty, out, "wide.value");
+    return result;
+}
+
 static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
     switch (inst.op) {
         // ── Constants ──
@@ -1105,6 +1285,37 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::ConstI64: {
             LLVMValueRef v = LLVMConstInt(c.i64_ty, static_cast<u64>(inst.imm.i64_val), 1);
             c.set_value(inst.result, v);
+            break;
+        }
+        case rir::Opcode::ConstInteger: {
+            auto ty = c.map_type(c.cur_fn->values[inst.result.id].type);
+            const auto& bits = inst.imm.wide_val;
+            uint64_t words[] = {bits.low, 0};
+            words[1] = bits.high;
+            c.set_value(
+                inst.result,
+                LLVMConstIntOfArbitraryPrecision(ty, LLVMGetIntTypeWidth(ty) > 64 ? 2 : 1, words));
+            break;
+        }
+        case rir::Opcode::IntegerCast: {
+            const auto from = c.cur_fn->values[inst.operands[0].id].type->kind;
+            const auto to = c.cur_fn->values[inst.result.id].type;
+            auto input = c.get_value(inst.operands[0]);
+            auto target_ty = c.map_type(to);
+            auto wide_ty = LLVMInt128TypeInContext(c.llvm_ctx);
+            auto wide =
+                LLVMBuildIntCast2(c.builder, input, wide_ty, !unsigned_integer(from), "cast.wide");
+            auto result = LLVMBuildIntCast2(c.builder, wide, target_ty, 1, "cast.value");
+            if (integer_bits(to->kind) < integer_bits(from) ||
+                (unsigned_integer(from) != unsigned_integer(to->kind) &&
+                 integer_bits(to->kind) <= integer_bits(from)) ||
+                (!unsigned_integer(from) && unsigned_integer(to->kind))) {
+                auto restored = LLVMBuildIntCast2(
+                    c.builder, result, wide_ty, !unsigned_integer(to->kind), "cast.restored");
+                c.fail_on_arithmetic_error(
+                    LLVMBuildICmp(c.builder, LLVMIntNE, wide, restored, "cast.out.of.range"));
+            }
+            c.set_value(inst.result, result);
             break;
         }
         case rir::Opcode::ConstBool: {
@@ -1425,31 +1636,34 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto count_ptr =
                 LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "frame.count.ptr");
             auto count = LLVMBuildLoad2(c.builder, c.i32_ty, count_ptr, "frame.count");
+            const bool load = inst.op == rir::Opcode::CtxLoadSlotScalar;
+            auto id = load ? inst.result : inst.operands[0];
+            auto type = c.cur_fn->values[id.id].type;
+            auto ty = c.map_type(type);
+            const auto last = slot + (type->kind == rir::TypeKind::Int ? 1u : 0u);
             auto available = LLVMBuildICmp(
-                c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, slot, 0), "frame.available");
-            const u32 byte_offset = static_cast<u32>(sizeof(HandlerCtx)) + slot * 8u;
+                c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, last, 0), "frame.available");
+            const auto byte_offset = sizeof(HandlerCtx) + slot * sizeof(u64);
             off = LLVMConstInt(c.i32_ty, byte_offset, 0);
             auto ptr = LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "frame.slot.ptr");
             auto selected =
                 LLVMBuildSelect(c.builder, available, ptr, c.ctx_store_sink, "frame.safe.ptr");
-            if (inst.op == rir::Opcode::CtxLoadSlotScalar) {
-                LLVMBuildStore(c.builder, LLVMConstInt(c.i64_ty, 0, 0), c.ctx_store_sink);
-                auto value = LLVMBuildLoad2(c.builder, c.i64_ty, selected, "frame.scalar");
-                const auto kind = c.cur_fn->values[inst.result.id].type->kind;
-                if (kind == rir::TypeKind::Bool)
-                    value = LLVMBuildICmp(
-                        c.builder, LLVMIntNE, value, LLVMConstInt(c.i64_ty, 0, 0), "frame.bool");
-                else if (kind == rir::TypeKind::I32)
-                    value = LLVMBuildTrunc(c.builder, value, c.i32_ty, "frame.i32");
-                c.set_value(inst.result, value);
+            if (load) {
+                LLVMBuildStore(c.builder, LLVMConstNull(ty), c.ctx_store_sink);
+                auto value = LLVMBuildLoad2(c.builder, ty, selected, "frame.scalar");
+                LLVMSetAlignment(value, 8);
+                c.set_value(id, value);
             } else {
-                auto value = c.get_value(inst.operands[0]);
-                const auto kind = c.cur_fn->values[inst.operands[0].id].type->kind;
-                if (kind == rir::TypeKind::Bool)
-                    value = LLVMBuildZExt(c.builder, value, c.i64_ty, "frame.bool64");
-                else if (kind == rir::TypeKind::I32)
-                    value = LLVMBuildSExt(c.builder, value, c.i64_ty, "frame.i64");
-                LLVMBuildStore(c.builder, value, selected);
+                auto value = c.get_value(id);
+                if (LLVMGetIntTypeWidth(ty) < 64)
+                    value = LLVMBuildIntCast2(
+                        c.builder,
+                        value,
+                        c.i64_ty,
+                        type->kind != rir::TypeKind::Bool && !unsigned_integer(type->kind),
+                        "frame.scalar64");
+                auto stored = LLVMBuildStore(c.builder, value, selected);
+                LLVMSetAlignment(stored, 8);
             }
             break;
         }
@@ -1573,7 +1787,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.make_global_str(name, is_query ? "qry.at.name" : "hdr.at.name");
             LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
             LLVMValueRef idx = c.get_value(inst.operands[0]);
-            if (c.cur_fn->values[inst.operands[0].id].type->kind == rir::TypeKind::I32)
+            const auto index_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
+            if (index_kind == rir::TypeKind::Int) {
+                auto wide_ty = LLVMInt128TypeInContext(c.llvm_ctx);
+                auto max_i64 = LLVMConstInt(wide_ty, 9223372036854775807ULL, 0);
+                auto wide = idx;
+                auto valid = LLVMBuildICmp(c.builder, LLVMIntULE, wide, max_i64, "idx.i64");
+                auto invalid = LLVMConstAllOnes(wide_ty);
+                auto bounded = LLVMBuildSelect(c.builder, valid, wide, invalid, "idx.safe");
+                idx = LLVMBuildIntCast2(c.builder, bounded, c.i64_ty, 1, "idx.narrow");
+            } else if (index_kind == rir::TypeKind::I32)
                 idx = LLVMBuildSExt(c.builder, idx, c.i64_ty, "idx.i64");
             LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "at.has");
             LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "at.ptr");
@@ -2554,12 +2777,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // (i32 or i64).
             LLVMValueRef a = c.get_value(inst.operands[0]);
             LLVMValueRef n = c.get_value(inst.operands[1]);
-            const rir::Type* lhs_ty = c.cur_fn && inst.operands[0].id < c.cur_fn->value_cap
-                                          ? c.cur_fn->values[inst.operands[0].id].type
-                                          : nullptr;
-            const bool is64 = lhs_ty && lhs_ty->kind == rir::TypeKind::I64;
-            LLVMTypeRef w = is64 ? c.i64_ty : c.i32_ty;
-            const u64 width = is64 ? 64 : 32;
+            LLVMTypeRef w = LLVMTypeOf(a);
+            const auto width = LLVMGetIntTypeWidth(w);
             LLVMValueRef in_range = LLVMBuildICmp(
                 c.builder, LLVMIntULT, n, LLVMConstInt(w, width, 0), "bit.shift.inrange");
             LLVMValueRef safe_n = LLVMBuildSelect(
@@ -2570,6 +2789,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     LLVMBuildSelect(c.builder, in_range, shifted, LLVMConstInt(w, 0, 0), "bit.shl");
                 c.set_value(inst.result, r);
             } else {
+                if (c.is_unsigned_operand(inst.operands[0])) {
+                    auto shifted = LLVMBuildLShr(c.builder, a, safe_n, "bit.shr.raw");
+                    c.set_value(
+                        inst.result,
+                        LLVMBuildSelect(c.builder, in_range, shifted, LLVMConstNull(w), "bit.shr"));
+                    break;
+                }
                 LLVMValueRef shifted = LLVMBuildAShr(c.builder, a, safe_n, "bit.shr.raw");
                 LLVMValueRef sign_fill =
                     LLVMBuildAShr(c.builder, a, LLVMConstInt(w, width - 1, 0), "bit.shr.sign");
@@ -2581,59 +2807,123 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
 
         // ── Arithmetic ──
-        // Semantics must match the analyze-time literal fold in
-        // analyze_arith_expr (analyze.cc): overflow wraps two's-complement,
-        // x / 0 and x % 0 are 0, INT_MIN / -1 is INT_MIN, INT_MIN % -1 is 0.
         case rir::Opcode::Add:
         case rir::Opcode::Sub:
         case rir::Opcode::Mul: {
-            LLVMValueRef a = c.get_value(inst.operands[0]);
-            LLVMValueRef b = c.get_value(inst.operands[1]);
-            // Plain wrap forms — deliberately NOT the NSW variants.
-            LLVMValueRef r =
-                inst.op == rir::Opcode::Add
-                    ? LLVMBuildAdd(c.builder, a, b, "arith.add")
-                    : (inst.op == rir::Opcode::Sub ? LLVMBuildSub(c.builder, a, b, "arith.sub")
-                                                   : LLVMBuildMul(c.builder, a, b, "arith.mul"));
-            c.set_value(inst.result, r);
+            if (inst.wrapping_arithmetic) {
+                LLVMValueRef a = c.get_value(inst.operands[0]);
+                LLVMValueRef b = c.get_value(inst.operands[1]);
+                LLVMValueRef result =
+                    inst.op == rir::Opcode::Add   ? LLVMBuildAdd(c.builder, a, b, "arith.wrap.add")
+                    : inst.op == rir::Opcode::Sub ? LLVMBuildSub(c.builder, a, b, "arith.wrap.sub")
+                                                  : LLVMBuildMul(c.builder, a, b, "arith.wrap.mul");
+                c.set_value(inst.result, result);
+                break;
+            }
+            if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
+                emit_proven_i64(c, inst);
+                break;
+            }
+            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
+                emit_proven_fixed(c, inst);
+                break;
+            }
+            if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int &&
+                inst.op == rir::Opcode::Mul) {
+                auto checked = emit_wide_helper(c, inst);
+                if (inst.checked_arithmetic_result)
+                    c.set_arithmetic_error(inst.result, checked.failed);
+                else
+                    c.fail_on_arithmetic_error(checked.failed);
+                c.set_value(inst.result, checked.value);
+                break;
+            }
+            LLVMValueRef args[] = {c.get_value(inst.operands[0]), c.get_value(inst.operands[1])};
+            auto ty = LLVMTypeOf(args[0]);
+            const char* name = inst.op == rir::Opcode::Add   ? "llvm.sadd.with.overflow"
+                               : inst.op == rir::Opcode::Sub ? "llvm.ssub.with.overflow"
+                                                             : "llvm.smul.with.overflow";
+            if (c.is_unsigned_operand(inst.operands[0]))
+                name = inst.op == rir::Opcode::Add   ? "llvm.uadd.with.overflow"
+                       : inst.op == rir::Opcode::Sub ? "llvm.usub.with.overflow"
+                                                     : "llvm.umul.with.overflow";
+            auto id = LLVMLookupIntrinsicID(name, strlen(name));
+            auto fn = LLVMGetIntrinsicDeclaration(c.llvm_mod, id, &ty, 1);
+            auto checked =
+                LLVMBuildCall2(c.builder, LLVMGlobalGetValueType(fn), fn, args, 2, "arith.checked");
+            CheckedArithmeticResult result{
+                LLVMBuildExtractValue(c.builder, checked, 0, "arith.value"),
+                LLVMBuildExtractValue(c.builder, checked, 1, "arith.overflow")};
+            if (inst.checked_arithmetic_result)
+                c.set_arithmetic_error(inst.result, result.failed);
+            else
+                c.fail_on_arithmetic_error(result.failed);
+            c.set_value(inst.result, result.value);
             break;
         }
         case rir::Opcode::Div:
         case rir::Opcode::Mod: {
-            // sdiv/srem are poison for b == 0 and INT_MIN / -1; feed them a
-            // safe divisor and select the defined results instead. Guard
-            // constants follow the operand width (i32 or i64).
-            LLVMValueRef a = c.get_value(inst.operands[0]);
-            LLVMValueRef b = c.get_value(inst.operands[1]);
-            const rir::Type* lhs_ty = c.cur_fn && inst.operands[0].id < c.cur_fn->value_cap
-                                          ? c.cur_fn->values[inst.operands[0].id].type
-                                          : nullptr;
-            const bool is64 = lhs_ty && lhs_ty->kind == rir::TypeKind::I64;
-            LLVMTypeRef w = is64 ? c.i64_ty : c.i32_ty;
-            LLVMValueRef zero = LLVMConstInt(w, 0, 0);
-            LLVMValueRef int_min =
-                LLVMConstInt(w, is64 ? 0x8000000000000000ull : u64{0x80000000u}, 0);
-            LLVMValueRef neg_one = LLVMConstAllOnes(w);
-            LLVMValueRef is_zero = LLVMBuildICmp(c.builder, LLVMIntEQ, b, zero, "arith.div.zero");
-            LLVMValueRef is_min = LLVMBuildICmp(c.builder, LLVMIntEQ, a, int_min, "arith.div.min");
-            LLVMValueRef is_neg1 =
-                LLVMBuildICmp(c.builder, LLVMIntEQ, b, neg_one, "arith.div.negone");
-            LLVMValueRef ovf = LLVMBuildAnd(c.builder, is_min, is_neg1, "arith.div.ovf");
-            LLVMValueRef bad = LLVMBuildOr(c.builder, is_zero, ovf, "arith.div.bad");
-            LLVMValueRef safe_b =
-                LLVMBuildSelect(c.builder, bad, LLVMConstInt(w, 1, 0), b, "arith.div.safeb");
-            if (inst.op == rir::Opcode::Div) {
-                LLVMValueRef raw = LLVMBuildSDiv(c.builder, a, safe_b, "arith.div.raw");
-                LLVMValueRef ovf_val =
-                    LLVMBuildSelect(c.builder, ovf, int_min, raw, "arith.div.ovfval");
-                LLVMValueRef r = LLVMBuildSelect(c.builder, is_zero, zero, ovf_val, "arith.div");
-                c.set_value(inst.result, r);
-            } else {
-                LLVMValueRef raw = LLVMBuildSRem(c.builder, a, safe_b, "arith.mod.raw");
-                // Both guarded cases (b == 0 and INT_MIN % -1) yield 0.
-                LLVMValueRef r = LLVMBuildSelect(c.builder, bad, zero, raw, "arith.mod");
-                c.set_value(inst.result, r);
+            if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
+                emit_proven_i64(c, inst);
+                break;
             }
+            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
+                emit_proven_fixed(c, inst);
+                break;
+            }
+            if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int) {
+                auto checked = emit_wide_helper(c, inst);
+                if (inst.checked_arithmetic_result)
+                    c.set_arithmetic_error(inst.result, checked.failed);
+                else
+                    c.fail_on_arithmetic_error(checked.failed);
+                c.set_value(inst.result, checked.value);
+                break;
+            }
+            auto a = c.get_value(inst.operands[0]);
+            auto b = c.get_value(inst.operands[1]);
+            auto ty = LLVMTypeOf(a);
+            auto zero = LLVMConstNull(ty);
+            auto one = LLVMConstInt(ty, 1, 0);
+            auto min = LLVMBuildShl(
+                c.builder, one, LLVMConstInt(ty, LLVMGetIntTypeWidth(ty) - 1, 0), "arith.minimum");
+            auto is_zero = LLVMBuildICmp(c.builder, LLVMIntEQ, b, zero, "arith.zero");
+            if (c.is_unsigned_operand(inst.operands[0])) {
+                auto safe_b = LLVMBuildSelect(c.builder, is_zero, one, b, "arith.safe.divisor");
+                CheckedArithmeticResult result{
+                    inst.op == rir::Opcode::Div ? LLVMBuildUDiv(c.builder, a, safe_b, "arith.div")
+                                                : LLVMBuildURem(c.builder, a, safe_b, "arith.mod"),
+                    is_zero};
+                if (inst.checked_arithmetic_result)
+                    c.set_arithmetic_error(inst.result, result.failed);
+                else
+                    c.fail_on_arithmetic_error(result.failed);
+                c.set_value(inst.result, result.value);
+                break;
+            }
+            auto is_min = LLVMBuildICmp(c.builder, LLVMIntEQ, a, min, "arith.min");
+            auto is_neg_one =
+                LLVMBuildICmp(c.builder, LLVMIntEQ, b, LLVMConstAllOnes(ty), "arith.neg.one");
+            auto overflow = LLVMBuildAnd(c.builder, is_min, is_neg_one, "arith.overflow");
+            auto invalid = LLVMBuildOr(c.builder, is_zero, overflow, "arith.invalid");
+            auto divisor = LLVMBuildSelect(c.builder, invalid, one, b, "arith.divisor");
+            auto failed = inst.op == rir::Opcode::Div ? invalid : is_zero;
+            CheckedArithmeticResult result{inst.op == rir::Opcode::Div
+                                               ? LLVMBuildSDiv(c.builder, a, divisor, "arith.div")
+                                               : LLVMBuildSRem(c.builder, a, divisor, "arith.mod"),
+                                           failed};
+            if (inst.checked_arithmetic_result)
+                c.set_arithmetic_error(inst.result, result.failed);
+            else
+                c.fail_on_arithmetic_error(result.failed);
+            c.set_value(inst.result, result.value);
+            break;
+        }
+
+        case rir::Opcode::ArithmeticOverflow: {
+            auto error = c.get_arithmetic_error(inst.operands[0]);
+            if (!error) error = LLVMConstInt(c.i1_ty, 1, 0);
+            c.set_value(inst.result, error);
             break;
         }
 
@@ -2764,6 +3054,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildCondBr(c.builder, has, load, merge);
             LLVMPositionBuilderAtEnd(c.builder, load);
             const auto loaded = LLVMBuildLoad2(c.builder, element_type, pointer, "collect.value");
+            // CollectedValues stores records in the arena's byte-aligned
+            // payload.  In particular, the arena guarantees only 8-byte
+            // bump alignment while an inferred Int maps to LLVM i128, whose
+            // natural alignment is 16.  Keep the load conservative rather
+            // than letting LLVM assume an alignment the runtime does not
+            // provide.
+            LLVMSetAlignment(loaded, 1);
             LLVMBuildBr(c.builder, merge);
             LLVMPositionBuilderAtEnd(c.builder, merge);
             const auto payload = LLVMBuildPhi(c.builder, element_type, "collect.result");
@@ -2790,35 +3087,92 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, c.get_value(inst.operands[0]));
                 break;
             }
-            if (kJsonOp == json::Op::FormatInt) {
+            if (inst.operand_count == 1) {
                 auto value = c.get_value(inst.operands[0]);
-                if (c.cur_fn->values[inst.operands[0].id].type->kind == rir::TypeKind::I32)
-                    value = LLVMBuildSExt(c.builder, value, c.i64_ty, "format.i64");
-                LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
-                const auto kType = LLVMFunctionType(c.i8_ty, params, 5, 0);
-                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_int");
-                if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_format_int", kType);
-                const auto kPointer = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
-                const auto kLength = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
-                LLVMValueRef args[] = {c.param_conn, c.param_arena, value, kPointer, kLength};
-                const auto kHas = LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
-                const auto* result_type = c.cur_fn->values[inst.result.id].type;
-                auto result = LLVMGetUndef(c.map_type(result_type));
-                result = LLVMBuildInsertValue(c.builder, result, kHas, 0, "");
-                result = LLVMBuildInsertValue(
-                    c.builder,
-                    result,
-                    LLVMBuildLoad2(c.builder, c.ptr_ty, kPointer, "format.data"),
-                    1,
-                    "");
-                result = LLVMBuildInsertValue(
-                    c.builder,
-                    result,
-                    LLVMBuildLoad2(c.builder, c.i64_ty, kLength, "format.size"),
-                    2,
-                    "");
-                c.set_value(inst.result, result);
-                break;
+                const auto input_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
+                if (kJsonOp == json::Op::FormatInt ||
+                    (kJsonOp == json::Op::Integer && input_kind == rir::TypeKind::Int)) {
+                    if (input_kind == rir::TypeKind::Int) {
+                        LLVMTypeRef params[] = {c.ptr_ty,
+                                                c.ptr_ty,
+                                                LLVMInt128TypeInContext(c.llvm_ctx),
+                                                c.ptr_ty,
+                                                c.ptr_ty};
+                        const auto kType = LLVMFunctionType(c.i8_ty, params, 5, 0);
+                        auto helper =
+                            LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_wide_int");
+                        if (!helper)
+                            helper =
+                                LLVMAddFunction(c.llvm_mod, "rut_helper_format_wide_int", kType);
+                        const auto ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
+                        const auto len = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
+                        LLVMValueRef args[] = {c.param_conn, c.param_arena, value, ptr, len};
+                        const auto has =
+                            LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
+                        const auto* result_type = c.cur_fn->values[inst.result.id].type;
+                        auto result = LLVMGetUndef(c.str_ty);
+                        result = LLVMBuildInsertValue(
+                            c.builder,
+                            result,
+                            LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "format.data"),
+                            0,
+                            "");
+                        result = LLVMBuildInsertValue(
+                            c.builder,
+                            result,
+                            LLVMBuildLoad2(c.builder, c.i64_ty, len, "format.size"),
+                            1,
+                            "");
+                        if (kJsonOp == json::Op::FormatInt) {
+                            auto optional = LLVMGetUndef(c.map_type(result_type));
+                            optional = LLVMBuildInsertValue(c.builder, optional, has, 0, "");
+                            optional = LLVMBuildInsertValue(
+                                c.builder,
+                                optional,
+                                LLVMBuildExtractValue(c.builder, result, 0, "format.data"),
+                                1,
+                                "");
+                            optional = LLVMBuildInsertValue(
+                                c.builder,
+                                optional,
+                                LLVMBuildExtractValue(c.builder, result, 1, "format.size"),
+                                2,
+                                "");
+                            result = optional;
+                        }
+                        c.set_value(inst.result, result);
+                        break;
+                    }
+                    if (input_kind == rir::TypeKind::I32)
+                        value = LLVMBuildSExt(c.builder, value, c.i64_ty, "format.i64");
+                    LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
+                    const auto kType = LLVMFunctionType(c.i8_ty, params, 5, 0);
+                    auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_format_int");
+                    if (!helper)
+                        helper = LLVMAddFunction(c.llvm_mod, "rut_helper_format_int", kType);
+                    const auto kPointer = LLVMBuildAlloca(c.builder, c.ptr_ty, "format.ptr");
+                    const auto kLength = LLVMBuildAlloca(c.builder, c.i64_ty, "format.len");
+                    LLVMValueRef args[] = {c.param_conn, c.param_arena, value, kPointer, kLength};
+                    const auto kHas =
+                        LLVMBuildCall2(c.builder, kType, helper, args, 5, "format.has");
+                    const auto* result_type = c.cur_fn->values[inst.result.id].type;
+                    auto result = LLVMGetUndef(c.map_type(result_type));
+                    result = LLVMBuildInsertValue(c.builder, result, kHas, 0, "");
+                    result = LLVMBuildInsertValue(
+                        c.builder,
+                        result,
+                        LLVMBuildLoad2(c.builder, c.ptr_ty, kPointer, "format.data"),
+                        1,
+                        "");
+                    result = LLVMBuildInsertValue(
+                        c.builder,
+                        result,
+                        LLVMBuildLoad2(c.builder, c.i64_ty, kLength, "format.size"),
+                        2,
+                        "");
+                    c.set_value(inst.result, result);
+                    break;
+                }
             }
             if (kJsonOp == json::Op::BytesConcat) {
                 const auto left = c.get_value(inst.operands[0]);
@@ -3736,12 +4090,14 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // the operand trees and re-execute any effectful expression).
             LLVMValueRef a = c.get_value(inst.operands[0]);
             LLVMValueRef b = c.get_value(inst.operands[1]);
-            LLVMValueRef cond =
-                LLVMBuildICmp(c.builder,
-                              inst.op == rir::Opcode::MaxInt ? LLVMIntSGT : LLVMIntSLT,
-                              a,
-                              b,
-                              "minmax.cmp");
+            LLVMValueRef cond = LLVMBuildICmp(
+                c.builder,
+                inst.op == rir::Opcode::MaxInt
+                    ? (c.is_unsigned_operand(inst.operands[0]) ? LLVMIntUGT : LLVMIntSGT)
+                    : (c.is_unsigned_operand(inst.operands[0]) ? LLVMIntULT : LLVMIntSLT),
+                a,
+                b,
+                "minmax.cmp");
             LLVMValueRef r = LLVMBuildSelect(c.builder, cond, a, b, "minmax");
             c.set_value(inst.result, r);
             break;
@@ -4452,6 +4808,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     // Small functions use stack scratch space; larger RIR functions allocate
     // maps from the existing compiler arena instead of hitting a Phase 1 cap.
     LLVMValueRef small_values[512]{};
+    LLVMValueRef small_arithmetic_errors[512]{};
     LLVMBasicBlockRef small_blocks[64]{};
     // LLVM's opaque mutable block handles are required by LLVMAddIncoming.
     LLVMBasicBlockRef small_exits[64]{};  // NOLINT(misc-const-correctness)
@@ -4465,11 +4822,15 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         return false;
     c.value_map =
         fn.value_cap <= 512 ? small_values : maps.arena.alloc_array<LLVMValueRef>(fn.value_cap);
+    c.arithmetic_error_map = fn.value_cap <= 512
+                                 ? small_arithmetic_errors
+                                 : maps.arena.alloc_array<LLVMValueRef>(fn.value_cap);
     c.block_map =
         fn.block_cap <= 64 ? small_blocks : maps.arena.alloc_array<LLVMBasicBlockRef>(fn.block_cap);
     LLVMBasicBlockRef* exits =
         fn.block_cap <= 64 ? small_exits : maps.arena.alloc_array<LLVMBasicBlockRef>(fn.block_cap);
-    if (!c.value_map || !c.block_map || !exits) return false;
+    if (!c.value_map || !c.arithmetic_error_map || !c.block_map || !exits) return false;
+    for (i64 index = 0; index < fn.value_cap; ++index) c.arithmetic_error_map[index] = nullptr;
 
     // Create all basic blocks upfront (forward references from Br/Jmp).
     for (u32 i = 0; i < fn.block_count; i++) {
@@ -4540,7 +4901,8 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         auto dispatch = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.dispatch");
         auto failed = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.frame.failed");
         LLVMPositionBuilderAtEnd(c.builder, entry);
-        c.ctx_store_sink = LLVMBuildAlloca(c.builder, c.i64_ty, "ctx.slot.store.sink");
+        c.ctx_store_sink =
+            LLVMBuildAlloca(c.builder, LLVMInt128TypeInContext(c.llvm_ctx), "ctx.slot.store.sink");
         LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty};
         auto type = LLVMFunctionType(c.ptr_ty, params, 5, 0);
         auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_call_frame");
@@ -4578,7 +4940,8 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         LLVMMoveBasicBlockBefore(dispatch_bb, c.block_map[fn.blocks[0].id.id]);
 
         LLVMPositionBuilderAtEnd(c.builder, dispatch_bb);
-        c.ctx_store_sink = LLVMBuildAlloca(c.builder, c.i64_ty, "ctx.slot.store.sink");
+        c.ctx_store_sink =
+            LLVMBuildAlloca(c.builder, LLVMInt128TypeInContext(c.llvm_ctx), "ctx.slot.store.sink");
         // Parse-once: prime the per-thread parse cache before any state runs,
         // so every req_* helper in this invocation shares one parse. Skipped
         // for handlers that never read the request (status/forward only).
@@ -4636,7 +4999,8 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         }
     } else {
         LLVMPositionBuilderAtEnd(c.builder, c.block_map[fn.blocks[0].id.id]);
-        c.ctx_store_sink = LLVMBuildAlloca(c.builder, c.i64_ty, "ctx.slot.store.sink");
+        c.ctx_store_sink =
+            LLVMBuildAlloca(c.builder, LLVMInt128TypeInContext(c.llvm_ctx), "ctx.slot.store.sink");
         // Parse-once: prime the per-thread parse cache at handler entry,
         // unless the handler never reads the request.
         if (kNeedsParse) c.emit_parse_prime();
@@ -4777,6 +5141,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                                       inst.op == rir::Opcode::TimerHandleCancel ||
                                       inst.op == rir::Opcode::TimerHandleReschedule)) ||
                     !rir::valid_string_instruction(fn, inst) || !rir::valid_bytes_read(fn, inst) ||
+                    !rir::valid_integer_operation(fn, inst) ||
                     !rir::valid_integer_parse(fn, inst) || !rir::valid_bytes_field(fn, inst) ||
                     !rir::valid_collected_instruction(fn, inst) ||
                     !rir::valid_bytes_construction(fn, inst))

@@ -6,6 +6,7 @@
 // Adding a helper requires an explicit entry; arbitrary process symbols are
 // never made available through this registry.
 #define RUT_NATIVE_HELPER_SYMBOLS(X)                  \
+    X(rut_helper_checked_wide)                        \
     X(rut_helper_req_path)                            \
     X(rut_helper_req_path_only)                       \
     X(rut_helper_str_transform)                       \
@@ -53,6 +54,7 @@
     X(rut_helper_req_remote_addr)                     \
     X(rut_helper_req_content_length)                  \
     X(rut_helper_format_int)                          \
+    X(rut_helper_format_wide_int)                     \
     X(rut_helper_ip_parse)                            \
     X(rut_helper_ip_in_cidr)                          \
     X(rut_helper_fnv32)                               \

@@ -34,7 +34,7 @@ variant MemcacheWireResult {
 // no retry, resend, quiet/noreply operation or implicit pool return.
 func memcacheReceive(_ connection: TcpConnection, _ stream: MemcacheStream, _ key: Bytes) {
     if stream.reply.kind == 0 {
-        let pending = connection.receive(8192 - stream.bytes.count, 1000)
+        let pending = connection.receive((8192 - stream.bytes.count).value, 1000)
         guard let chunk = pending else { nil }
         guard chunk.count > 0 else { nil }
         memcacheFeed(stream, chunk, key)
@@ -323,7 +323,7 @@ variant MemcacheManyResult {
 func memcacheManyReceive(_ connection: TcpConnection, _ stream: MemcacheManyStream, _ keys: Bytes, _ withCas: bool) -> MemcacheManyStream {
     if stream.kind == 0 {
         guard stream.bytes.count < 8192 else { nil }
-        let reading = connection.receive(8192 - stream.bytes.count, 1000)
+        let reading = connection.receive((8192 - stream.bytes.count).value, 1000)
         guard let chunk = reading else { nil }
         guard chunk.count > 0 else { nil }
         guard let bytes = concatBytes(stream.bytes, chunk, 8192) else { nil }
@@ -402,7 +402,8 @@ variant MemcacheGetsResult {
 func memcacheGetsItem(_ reply: MemcacheManyReply) -> MemcacheGetsResult {
     if reply.count == 0 { MemcacheGetsResult.missing } else {
         guard reply.count == 1 else { MemcacheGetsResult.replyFailure }
-        guard let item = memcacheManyItem(reply, 0) else { MemcacheGetsResult.replyFailure }
+        let pendingItem = memcacheManyItem(reply, 0)
+        guard let item = pendingItem else { MemcacheGetsResult.replyFailure }
         MemcacheGetsResult.value(MemcacheCasItem(data: item.data, flags: item.flags, cas: item.cas))
     }
 }
@@ -437,7 +438,8 @@ func memcacheGats(_ connection: TcpConnection, _ key: Bytes, _ seconds: i32) -> 
 func memcacheGatItem(_ reply: MemcacheManyReply) -> MemcacheGetResult {
     if reply.count == 0 { MemcacheGetResult.missing } else {
         guard reply.count == 1 else { MemcacheGetResult.replyFailure }
-        guard let item = memcacheManyItem(reply, 0) else { MemcacheGetResult.replyFailure }
+        let pendingItem = memcacheManyItem(reply, 0)
+        guard let item = pendingItem else { MemcacheGetResult.replyFailure }
         MemcacheGetResult.value(MemcacheItem(data: item.data, flags: item.flags))
     }
 }

@@ -12,7 +12,7 @@ func redisExpiryFeed(_ stream: Resp2Stream, _ chunk: Bytes) {
 }
 func redisExpiryReceive(_ connection: TcpConnection, _ stream: Resp2Stream) {
     if stream.cursor.status == 0 {
-        let pending = connection.receive(stream.cursor.limit - stream.bytes.count, 1000)
+        let pending = resp2ReadChunk(connection, stream)
         guard let chunk = pending else { nil }
         guard chunk.count > 0 else { nil }
         redisExpiryFeed(stream, chunk)

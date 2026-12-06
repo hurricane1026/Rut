@@ -43,6 +43,10 @@ inline constexpr u32 kMaxConstantTimeEqualBytes = 16 * 1024;
 // data. JIT'd code passes raw request bytes; helpers parse as needed.
 
 extern "C" {
+[[nodiscard]] rut::u8 rut_helper_checked_wide(rut::u8 op,
+                                              const __int128* a,
+                                              const __int128* b,
+                                              __int128* out);
 // Strict IPv4 text -> network-order IP; false initializes output to zero.
 [[nodiscard]] rut::u8 rut_helper_ip_parse(const char* data,
                                           rut::i64 length,
@@ -876,3 +880,5 @@ extern "C" [[nodiscard]] const char* rut_helper_bytes_concat(void* conn,
 
 extern "C" [[nodiscard]] rut::u8 rut_helper_format_int(
     void* conn, void* arena, rut::i64 value, const char** out_ptr, rut::i64* out_size);
+extern "C" [[nodiscard]] rut::u8 rut_helper_format_wide_int(
+    void* conn, void* arena, __int128 value, const char** out_ptr, rut::i64* out_size);
