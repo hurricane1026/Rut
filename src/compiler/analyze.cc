@@ -4400,6 +4400,11 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
     if (!lhs_checked && !rhs_checked) {
         adopt_int_literal_type(&lhs.value(), &rhs.value());
+    } else {
+        if (lhs_checked && rhs->kind == HirExprKind::IntLit)
+            adopt_literal(rhs.value(), lhs->tuple_types[0]);
+        if (rhs_checked && lhs->kind == HirExprKind::IntLit)
+            adopt_literal(lhs.value(), rhs->tuple_types[0]);
     }
     const HirTypeKind lhs_type = lhs_checked ? lhs->tuple_types[0] : lhs->type;
     const HirTypeKind rhs_type = rhs_checked ? rhs->tuple_types[0] : rhs->type;
@@ -4475,8 +4480,6 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                                   integer_range(*rhs, locals, local_count));
         if (out.checked_arithmetic_proven_safe) out.checked_arithmetic_safe = true;
     }
-    if (lhs_checked && rhs->kind == HirExprKind::IntLit) adopt_literal(rhs.value(), lhs_type);
-    if (rhs_checked && lhs->kind == HirExprKind::IntLit) adopt_literal(lhs.value(), rhs_type);
     if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
         !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
         return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -12659,11 +12662,6 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     route->exprs.len = saved_expr_count;
                     route->guards.len = saved_guard_count;
                     if (!field_value) return core::make_unexpected(field_value.error());
-                    if (field_value->checked_arithmetic)
-                        return frontend_error(
-                            FrontendError::UnsupportedSyntax,
-                            expr.field_inits[fi].value->span,
-                            lit_str("checked arithmetic results cannot escape through a struct"));
                     if (field_value->may_nil || field_value->may_error)
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               expr.field_inits[fi].value->span);
@@ -12748,13 +12746,13 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             auto field_value =
                 analyze_expr(*expr.field_inits[fi].value, route, mod, locals, local_count, binding);
             if (!field_value) return core::make_unexpected(field_value.error());
+            auto conversion = convert_integer(*field_value, field_decl.type, *route);
+            if (!conversion) return core::make_unexpected(conversion.error());
             if (field_value->checked_arithmetic)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     expr.field_inits[fi].value->span,
                     lit_str("checked arithmetic results cannot escape through a struct"));
-            auto conversion = convert_integer(*field_value, field_decl.type, *route);
-            if (!conversion) return core::make_unexpected(conversion.error());
             if (field_value->may_nil || field_value->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.field_inits[fi].value->span);
@@ -17275,12 +17273,12 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return fail_call(expr.args[i]->span, "arg has nil or error", nullptr);
             analyzed_args[param_index] = arg.value();
         }
+        auto checked = check_call_arg(param_index, analyzed_args[param_index], expr.args[i]->span);
+        if (!checked) return core::make_unexpected(checked.error());
         if (analyzed_args[param_index].checked_arithmetic)
             return fail_call(expr.args[i]->span,
                              "checked arithmetic results cannot escape through a function call",
                              nullptr);
-        auto checked = check_call_arg(param_index, analyzed_args[param_index], expr.args[i]->span);
-        if (!checked) return core::make_unexpected(checked.error());
     }
     if (pipe_lhs != nullptr && placeholder_count == 0)
         return fail_call(expr.span, "pipe call missing placeholder", nullptr);

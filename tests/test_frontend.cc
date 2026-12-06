@@ -3953,9 +3953,12 @@ TEST(frontend, analyze_constant_folds_arith_literals) {
     REQUIRE_EQ(hir->routes[0].locals.len, 5u);
     const i64 expected[5] = {5, -3, 42, 3, 1};
     for (u32 i = 0; i < 5; i++) {
-        CHECK_EQ(static_cast<u8>(hir->routes[0].locals[i].init.kind),
-                 static_cast<u8>(HirExprKind::IntLit));
-        CHECK_EQ(hir->routes[0].locals[i].init.int_value, expected[i]);
+        const auto& init = hir->routes[0].locals[i].init;
+        CHECK(init.kind == HirExprKind::Tuple && init.checked_arithmetic);
+        REQUIRE(init.args[0] != nullptr);
+        CHECK_EQ(init.args[0]->int_value, expected[i]);
+        REQUIRE(init.args[1] != nullptr);
+        CHECK_FALSE(init.args[1]->bool_value);
     }
 }
 
@@ -3970,9 +3973,9 @@ TEST(frontend, ordinary_arithmetic_extends_beyond_i32) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 3u);
-    CHECK_EQ(hir->routes[0].locals[0].init.int_value, 2147483648LL);
-    CHECK_EQ(hir->routes[0].locals[1].init.int_value, -2147483649LL);
-    CHECK_EQ(hir->routes[0].locals[2].init.int_value, 4294967296LL);
+    CHECK_EQ(hir->routes[0].locals[0].init.args[0]->int_value, 2147483648LL);
+    CHECK_EQ(hir->routes[0].locals[1].init.args[0]->int_value, -2147483649LL);
+    CHECK_EQ(hir->routes[0].locals[2].init.args[0]->int_value, 4294967296LL);
 }
 
 TEST(frontend, parse_negative_int_literals_and_unary_minus) {
