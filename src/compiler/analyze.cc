@@ -4250,7 +4250,9 @@ struct IntegerRange {
                                                 u32 local_count,
                                                 u32 depth = 0) {
     if (depth > 16 || !integer_bits(expr.type) ||
-        (integer_bits(expr.type) > 64 && expr.kind != HirExprKind::IntLit))
+        (integer_bits(expr.type) > 64 && expr.kind != HirExprKind::IntLit &&
+         expr.kind != HirExprKind::LocalRef && expr.kind != HirExprKind::IntegerCast &&
+         expr.kind != HirExprKind::WidenI64))
         return {};
     IntegerRange result = integer_type_range(expr.type);
     switch (expr.kind) {
@@ -4308,10 +4310,8 @@ struct IntegerRange {
     if (unsigned_integer(type)) {
         if (bits > 64) return false;
         const __uint128_t max_value = (__uint128_t{1} << bits) - 1;
-        const __uint128_t values[] = {static_cast<__uint128_t>(lhs.lo),
-                                      static_cast<__uint128_t>(lhs.hi),
-                                      static_cast<__uint128_t>(rhs.lo),
-                                      static_cast<__uint128_t>(rhs.hi)};
+        const __uint128_t values[] = {
+            __uint128_t{lhs.lo}, __uint128_t{lhs.hi}, __uint128_t{rhs.lo}, __uint128_t{rhs.hi}};
         if (kind == HirExprKind::Add) return values[1] <= max_value - values[3];
         if (kind == HirExprKind::Sub) return values[0] >= values[3];
         return values[1] == 0 || values[3] <= max_value / values[1];
