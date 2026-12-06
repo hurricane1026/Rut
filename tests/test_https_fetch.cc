@@ -1230,6 +1230,13 @@ TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
     auto first = worker.reserve_batch(kConnection, 11, 101);
     REQUIRE(first.valid());
     CHECK_EQ(first.count, 2);
+    CHECK(!worker.cancel_batch_arm(first, 0));
+    auto forged = first;
+    forged.slots[0] = 255;
+    CHECK(!worker.release_batch(forged));
+    forged = first;
+    forged.slots[1] = forged.slots[0];
+    CHECK(!worker.release_batch(forged));
     auto second = worker.reserve_batch(kConnection, 11, 102);
     REQUIRE(second.valid());
     auto filled = worker.reserve_batch(kConnection, 11, 103);
@@ -1244,10 +1251,22 @@ TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
     CHECK(worker.release_batch(first));
     auto third = worker.reserve_batch(kConnection, 11, 103);
     REQUIRE(third.valid());
-    auto forged = third;
+    forged = third;
     forged.race_epoch = 104;
     CHECK(!worker.release_batch(forged));
     CHECK(worker.release_batch(third));
+    auto invalid = worker.reserve_batch(kConnection, 12, 105);
+    REQUIRE(invalid.valid());
+    HttpsEndpoint endpoints[2]{};
+    const Str requests[2] = {lit_str(R"({"method":"GET"})"), lit_str(R"({"method":"GET"})")};
+    CHECK(!worker.publish_batch(invalid,
+                                endpoints,
+                                requests,
+                                jwt_monotonic_ms(),
+                                HttpCallWorker::TimeoutMs::constant<1000>()));
+    auto after_invalid = worker.reserve_batch(kConnection, 12, 106);
+    REQUIRE(after_invalid.valid());
+    CHECK(worker.release_batch(after_invalid));
     worker.stop();
 }
 

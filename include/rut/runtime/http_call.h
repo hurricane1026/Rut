@@ -35,9 +35,11 @@ public:
         u8 count = 0;
         u8 slots[2]{};
         [[nodiscard]] bool valid() const {
-            return owner != nullptr && generation != 0 && race_epoch != 0 && count == 2;
+            return owner != nullptr && generation != 0 && race_epoch != 0 && count >= 1 &&
+                   count <= 2;
         }
     };
+    enum class BatchPoll : u8 { Invalid, Pending, Ready, Cancelled };
     HttpCallWorker() = default;
     HttpCallWorker(const HttpCallWorker&) = delete;
     HttpCallWorker& operator=(const HttpCallWorker&) = delete;
@@ -55,6 +57,15 @@ public:
                                                  u64 generation,
                                                  u64 race_epoch);
     [[nodiscard]] bool release_batch(BatchReservation reservation);
+    [[nodiscard]] bool publish_batch(BatchReservation reservation,
+                                     const HttpsEndpoint* endpoints,
+                                     const Str* requests,
+                                     u64 now_ms,
+                                     TimeoutMs timeout_ms);
+    [[nodiscard]] BatchPoll poll_batch(BatchReservation reservation, u8 arm, HttpCallReply& reply);
+    [[nodiscard]] bool cancel_batch_arm(BatchReservation reservation, u8 arm);
+    [[nodiscard]] bool cancel_batch(BatchReservation reservation);
+    [[nodiscard]] bool retire_batch(BatchReservation reservation);
 
 private:
     enum State : u8 { Empty, Reserved, Queued, Running, Done, Cancelled };
