@@ -32852,8 +32852,8 @@ TEST(frontend, mir_unrolls_plain_for_from_static_array_alias) {
     REQUIRE_EQ(mir->functions.len, 1u);
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
-    const i32 expected[] = {1, 2};
-    for (u32 i = 0; i < 2; i++) {
+    const i64 expected[] = {1, 2};
+    for (i64 i = 0; i < 2; i++) {
         const auto& cond = mir->functions[0].blocks[i].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
