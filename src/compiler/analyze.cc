@@ -19705,7 +19705,14 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 local.error_variant_index = init->error_variant_index;
                 local.shape_index = init->shape_index;
                 local.init = init.value();
-                if (!route->locals.push(local))
+                if (arm->race_wait_index != 0xffffffffu) {
+                    if (!route->exprs.push(local.init))
+                        return frontend_error(FrontendError::OutOfMemory, inner.span);
+                    const u32 expr_index = route->exprs.len - 1;
+                    if (!arm->scoped_binds.push(
+                            {expr_index, local.ref_index, arm->guards.len, inner.span}))
+                        return frontend_error(FrontendError::TooManyItems, inner.span);
+                } else if (!route->locals.push(local))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 if (local.ref_index >= HirRoute::kMaxLocals)
                     return frontend_error(FrontendError::TooManyItems, inner.span);
@@ -19818,7 +19825,13 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     auto init = make_guard_bound_init(route, bound.value(), inner.span);
                     if (!init) return core::make_unexpected(init.error());
                     local.init = init.value();
-                    if (!route->locals.push(local))
+                    if (arm->race_wait_index != 0xffffffffu) {
+                        if (!route->exprs.push(local.init))
+                            return frontend_error(FrontendError::OutOfMemory, inner.span);
+                        arm->guards[arm->guards.len - 1].success_bind_expr_index =
+                            route->exprs.len - 1;
+                        arm->guards[arm->guards.len - 1].success_bind_ref_index = local.ref_index;
+                    } else if (!route->locals.push(local))
                         return frontend_error(FrontendError::TooManyItems, inner.span);
                     if (local.ref_index >= HirRoute::kMaxLocals)
                         return frontend_error(FrontendError::TooManyItems, inner.span);
