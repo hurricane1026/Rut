@@ -4152,6 +4152,27 @@ template <typename T>
     }
 }
 
+[[nodiscard]] static __int128 fold_wrapping_arith(HirExprKind kind,
+                                                  HirTypeKind type,
+                                                  __int128 lhs,
+                                                  __int128 rhs) {
+    const u32 bits = integer_bits(type);
+    const __uint128_t mask = bits == 128 ? ~__uint128_t{0} : (__uint128_t{1} << bits) - 1;
+    __uint128_t a{};
+    __uint128_t b{};
+    __builtin_memcpy(&a, &lhs, sizeof(a));
+    __builtin_memcpy(&b, &rhs, sizeof(b));
+    a &= mask;
+    b &= mask;
+    __uint128_t raw = kind == HirExprKind::Add ? a + b : kind == HirExprKind::Sub ? a - b : a * b;
+    raw &= mask;
+    __int128 result{};
+    __builtin_memcpy(&result, &raw, sizeof(result));
+    if (!unsigned_integer(type) && bits < 128 && (raw & (__uint128_t{1} << (bits - 1))))
+        result -= __int128{1} << bits;
+    return result;
+}
+
 static void adopt_literal(HirExpr& expr, HirTypeKind type) {
     if (!integer_bits(type) || expr.kind != HirExprKind::IntLit || !expr.bare_integer) return;
     if (expr.may_nil || expr.may_error) return;
@@ -4549,24 +4570,8 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
     if (wrapping && (arith_kind == HirExprKind::Div || arith_kind == HirExprKind::Mod))
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     if (wrapping && lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
-        const u32 bits = integer_bits(lhs_type);
-        const __uint128_t mask = bits == 128 ? ~__uint128_t{0} : (__uint128_t{1} << bits) - 1;
-        const __int128 lhs_value = integer_value(*lhs);
-        const __int128 rhs_value = integer_value(*rhs);
-        __uint128_t a{};
-        __uint128_t b{};
-        __builtin_memcpy(&a, &lhs_value, sizeof(a));
-        __builtin_memcpy(&b, &rhs_value, sizeof(b));
-        a &= mask;
-        b &= mask;
-        __uint128_t raw = arith_kind == HirExprKind::Add   ? a + b
-                          : arith_kind == HirExprKind::Sub ? a - b
-                                                           : a * b;
-        raw &= mask;
-        __int128 result{};
-        __builtin_memcpy(&result, &raw, sizeof(result));
-        if (!unsigned_integer(lhs_type) && bits < 128 && (raw & (__uint128_t{1} << (bits - 1))))
-            result -= __int128{1} << bits;
+        const __int128 result =
+            fold_wrapping_arith(arith_kind, lhs_type, integer_value(*lhs), integer_value(*rhs));
         HirExpr out{};
         out.kind = HirExprKind::IntLit;
         out.type = lhs_type;
@@ -18619,6 +18624,15 @@ static bool const_eval_expr(
         if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
         if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
         if (lhs.type != rhs.type) return false;
+        if (expr.wrapping_arithmetic &&
+            (expr.kind == HirExprKind::Add || expr.kind == HirExprKind::Sub ||
+             expr.kind == HirExprKind::Mul)) {
+            store_integer(
+                *out,
+                lhs.type,
+                fold_wrapping_arith(expr.kind, lhs.type, integer_value(lhs), integer_value(rhs)));
+            return true;
+        }
         __int128 result;
         if (!integer_bits(lhs.type) ||
             !fold_arith(expr.kind, integer_value(lhs), integer_value(rhs), &result) ||
