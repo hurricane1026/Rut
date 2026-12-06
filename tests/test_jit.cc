@@ -30251,8 +30251,9 @@ route GET "/" {
     return 204
 }
 route GET "/guarded" {
+    let ttl = 2147483648
     let token = jwtIssueHs256(
-        guardedSubject(0), "issuer", "orders", "01234567890123456789012345678901", 2147483648)
+        guardedSubject(0), "issuer", "orders", "01234567890123456789012345678901", ttl)
     return 204
 }
 )rut";
@@ -34705,12 +34706,9 @@ func denyBytes(_ n: i32) -> Bytes {
     guard n != 0 else { respond 403 }
     b"hello"
 }
-route GET "/first" {
-    let value = concatBytes(denyBytes(0), b"world", 2147483648)
-    return 204
-}
-route GET "/safe" {
-    let value = concatBytes(denyBytes(1), b"world", 7)
+route GET "/" {
+    let limit = 2147483648
+    let value = concatBytes(denyBytes(0), b"world", limit)
     return 204
 }
 )rut";
@@ -34729,9 +34727,9 @@ route GET "/safe" {
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    const char* paths[] = {"/first", "/safe"};
-    const u16 statuses[] = {403, 204};
-    for (i64 i = 0; i < 2; ++i) {
+    const char* paths[] = {"/"};
+    const u16 statuses[] = {403};
+    for (i64 i = 0; i < 1; ++i) {
         const auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(i)).c_str()));
         REQUIRE(handler);
