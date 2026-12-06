@@ -20222,9 +20222,28 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 for (u32 li = 0; li < local_count; ++li)
                     if (!then_locals.push(locals[li]))
                         return frontend_error(FrontendError::TooManyItems, stmt.span);
-                if_let_ref_index = subject_ref + 1;
-                auto narrowed =
-                    make_if_let_local(route, bound_expr, stmt.name, if_let_ref_index, stmt.span);
+                FixedVec<HirLocal, HirRoute::kMaxLocals> reserved_locals;
+                for (u32 li = 0; li < local_count; ++li)
+                    if (!reserved_locals.push(locals[li]))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                HirLocal reserved_subject{};
+                reserved_subject.ref_index = subject_ref;
+                reserved_subject.type = bound_expr.type;
+                reserved_subject.may_nil = bound_expr.may_nil;
+                reserved_subject.may_error = bound_expr.may_error;
+                if (!reserved_locals.push(reserved_subject))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+                if_let_ref_index =
+                    next_local_ref_index(route, reserved_locals.data, reserved_locals.len);
+                HirExpr subject_carrier = bound_expr;
+                subject_carrier.kind = HirExprKind::LocalRef;
+                subject_carrier.local_index = subject_ref;
+                subject_carrier.lhs = nullptr;
+                subject_carrier.rhs = nullptr;
+                subject_carrier.args.len = 0;
+                subject_carrier.field_inits.len = 0;
+                auto narrowed = make_if_let_local(
+                    route, subject_carrier, stmt.name, if_let_ref_index, stmt.span);
                 if (!narrowed) return core::make_unexpected(narrowed.error());
                 if (!route->exprs.push(narrowed->init))
                     return frontend_error(FrontendError::OutOfMemory, stmt.span);

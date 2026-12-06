@@ -2433,7 +2433,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         auto append_phase_binds = [&](MirBlock& block,
                                       const HirMatchArm& arm,
                                       u32 phase,
-                                      const ForLoopCtx* ctx = nullptr,
+                                      ForLoopCtx* ctx = nullptr,
                                       bool validate_race = true) -> FrontendResult<void> {
             if (validate_race) {
                 auto valid_race = validate_race_arm_binds(arm);
@@ -2454,13 +2454,23 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 const i64 value_index = fn.values.len;
                 if (!fn.values.push(value.value()))
                     return frontend_error(FrontendError::TooManyItems, span);
+                MirValue carrier = value.value();
+                carrier.kind = MirValueKind::LocalRef;
+                carrier.local_index = ref_index;
+                carrier.lhs = nullptr;
+                carrier.rhs = nullptr;
+                carrier.args.len = 0;
+                carrier.field_inits.len = 0;
+                const u32 carrier_index = fn.values.len;
+                if (!fn.values.push(carrier))
+                    return frontend_error(FrontendError::OutOfMemory, span);
                 if (!block.actions.push({MirBlock::Action::Kind::Bind,
                                          -1,
                                          static_cast<i64>(ref_index),
                                          value_index,
                                          span}))
                     return frontend_error(FrontendError::TooManyItems, span);
-                if (!scoped_ctx.locals.push({ref_index, &fn.values[value_index]}))
+                if (!scoped_ctx.locals.push({ref_index, &fn.values[carrier_index]}))
                     return frontend_error(FrontendError::TooManyItems, span);
                 return {};
             };
@@ -2476,11 +2486,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 auto result = append_expr(bind.expr_index, bind.ref_index, bind.span);
                 if (!result) return core::make_unexpected(result.error());
             }
+            if (ctx != nullptr) *ctx = scoped_ctx;
             return {};
         };
         auto append_case_phase0 = [&](MirBlock& block,
                                       const HirMatchArm& arm,
-                                      const ForLoopCtx* ctx = nullptr,
+                                      ForLoopCtx* ctx = nullptr,
                                       bool validate_race = true) -> FrontendResult<void> {
             if (arm.has_arm_guard) return {};
             return append_phase_binds(block, arm, 0, ctx, validate_race);
@@ -2909,6 +2920,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
 
             for (u32 ai = 0; ai < decision.arms.len; ++ai) {
                 const auto& arm = decision.arms[ai];
+                ForLoopCtx arm_ctx = node_ctx;
                 const bool has_body = arm.has_arm_guard || arm.guards.len != 0 ||
                                       arm.body_kind == HirMatchArm::BodyKind::Decision;
                 const u32 first_guard = arm.has_arm_guard ? 0 : 1;
@@ -2938,7 +2950,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     return no_match_index;
                 };
                 if (arm.has_arm_guard) {
-                    auto cond = mir_value(arm.arm_guard, module, &fn, &node_ctx);
+                    auto cond = mir_value(arm.arm_guard, module, &fn, &arm_ctx);
                     if (!cond) return core::make_unexpected(cond.error());
                     case_block.term.kind = MirTerminatorKind::Branch;
                     case_block.term.span = arm.arm_guard.span;
@@ -2947,7 +2959,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         arm.guards.len != 0 ? guard_index[ai][0] : body_index[ai];
                     case_block.term.else_block = fallback();
                 } else if (arm.guards.len != 0) {
-                    auto cond = mir_value(arm.guards[0].cond, module, &fn, &node_ctx);
+                    auto cond = mir_value(arm.guards[0].cond, module, &fn, &arm_ctx);
                     if (!cond) return core::make_unexpected(cond.error());
                     case_block.term.kind = MirTerminatorKind::Branch;
                     case_block.term.span = arm.guards[0].span;
@@ -2959,7 +2971,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     case_block.term.kind = MirTerminatorKind::Jump;
                     case_block.term.then_block = body_index[ai];
                 } else if (arm.body_kind == HirMatchArm::BodyKind::If) {
-                    auto cond = mir_value(arm.cond, module, &fn, &node_ctx);
+                    auto cond = mir_value(arm.cond, module, &fn, &arm_ctx);
                     if (!cond) return core::make_unexpected(cond.error());
                     case_block.term.kind = MirTerminatorKind::Branch;
                     case_block.term.span = arm.cond.span;
@@ -2973,23 +2985,23 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     const u32 else_block = fn.blocks.len - 1;
                     case_block.term.then_block = then_block;
                     case_block.term.else_block = else_block;
-                    set_term_from_hir(&fn.blocks[then_block].term, arm.then_term, &node_ctx);
-                    set_term_from_hir(&fn.blocks[else_block].term, arm.else_term, &node_ctx);
+                    set_term_from_hir(&fn.blocks[then_block].term, arm.then_term, &arm_ctx);
+                    set_term_from_hir(&fn.blocks[else_block].term, arm.else_term, &arm_ctx);
                 } else {
-                    set_term_from_hir(&case_block.term, arm.direct_term, &node_ctx);
+                    set_term_from_hir(&case_block.term, arm.direct_term, &arm_ctx);
                 }
                 if (!arm.has_arm_guard) {
-                    auto binding = append_case_phase0(case_block, arm, &node_ctx, false);
+                    auto binding = append_case_phase0(case_block, arm, &arm_ctx, false);
                     if (!binding) return core::make_unexpected(binding.error());
                 }
                 if (!has_body && !arm.has_arm_guard) {
-                    auto effects = set_arm_effects(&case_block, arm, &node_ctx);
+                    auto effects = set_arm_effects(&case_block, arm, &arm_ctx);
                     if (!effects) return core::make_unexpected(effects.error());
                 }
                 for (u32 gi = first_guard; gi < arm.guards.len; ++gi) {
                     MirBlock& guard_block = fn.blocks[guard_index[ai][gi]];
                     const auto& guard = arm.guards[gi];
-                    auto cond = mir_value(guard.cond, module, &fn, &node_ctx);
+                    auto cond = mir_value(guard.cond, module, &fn, &arm_ctx);
                     if (!cond) return core::make_unexpected(cond.error());
                     guard_block.label = cont_label();
                     guard_block.term.kind = MirTerminatorKind::Branch;
@@ -2998,17 +3010,17 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     guard_block.term.then_block =
                         gi + 1 < arm.guards.len ? guard_index[ai][gi + 1] : body_index[ai];
                     guard_block.term.else_block = guard_fail_index[ai][gi];
-                    auto binding = append_phase_binds(guard_block, arm, gi, &node_ctx, false);
+                    auto binding = append_phase_binds(guard_block, arm, gi, &arm_ctx, false);
                     if (!binding) return core::make_unexpected(binding.error());
                 }
                 if (has_body) {
                     MirBlock& body = fn.blocks[body_index[ai]];
                     body.label = cont_label();
                     if (arm.body_kind == HirMatchArm::BodyKind::Decision) {
-                        auto nested = self(arm.decision_index, body_index[ai], &node_ctx, self);
+                        auto nested = self(arm.decision_index, body_index[ai], &arm_ctx, self);
                         if (!nested) return core::make_unexpected(nested.error());
                     } else if (arm.body_kind == HirMatchArm::BodyKind::If) {
-                        auto cond = mir_value(arm.cond, module, &fn, &node_ctx);
+                        auto cond = mir_value(arm.cond, module, &fn, &arm_ctx);
                         if (!cond) return core::make_unexpected(cond.error());
                         body.term.kind = MirTerminatorKind::Branch;
                         body.term.span = arm.cond.span;
@@ -3021,14 +3033,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::TooManyItems, arm.span);
                         body.term.then_block = then_block;
                         body.term.else_block = else_block;
-                        set_term_from_hir(&fn.blocks[then_block].term, arm.then_term, &node_ctx);
-                        set_term_from_hir(&fn.blocks[else_block].term, arm.else_term, &node_ctx);
+                        set_term_from_hir(&fn.blocks[then_block].term, arm.then_term, &arm_ctx);
+                        set_term_from_hir(&fn.blocks[else_block].term, arm.else_term, &arm_ctx);
                     } else {
-                        set_term_from_hir(&body.term, arm.direct_term, &node_ctx);
+                        set_term_from_hir(&body.term, arm.direct_term, &arm_ctx);
                     }
-                    auto binding = append_phase_binds(body, arm, arm.guards.len, &node_ctx, false);
+                    auto binding = append_phase_binds(body, arm, arm.guards.len, &arm_ctx, false);
                     if (!binding) return core::make_unexpected(binding.error());
-                    auto effects = set_arm_effects(&body, arm, &node_ctx);
+                    auto effects = set_arm_effects(&body, arm, &arm_ctx);
                     if (!effects) return core::make_unexpected(effects.error());
                 }
             }
