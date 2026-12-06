@@ -3376,6 +3376,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 local_value->kind == MirValueKind::TimerHandleCancel ||
                                 local_value->kind == MirValueKind::TimerHandleReschedule;
                             const auto checked_effect = [&](auto&& self, const MirValue& value) {
+                                if (value.checked_arithmetic && !value.checked_arithmetic_folded)
+                                    return true;
                                 switch (value.kind) {
                                     case MirValueKind::Add:
                                     case MirValueKind::Sub:
@@ -3416,6 +3418,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 binding_value.kind = MirValueKind::BoundValue;
                                 binding_value.type = local_value->type;
                                 binding_value.shape_index = local_value->shape_index;
+                                binding_value.checked_arithmetic = local_value->checked_arithmetic;
+                                binding_value.wrapping_arithmetic =
+                                    local_value->wrapping_arithmetic;
+                                binding_value.checked_arithmetic_safe =
+                                    local_value->checked_arithmetic_safe;
+                                binding_value.checked_arithmetic_folded =
+                                    local_value->checked_arithmetic_folded;
+                                binding_value.checked_arithmetic_proven_safe =
+                                    local_value->checked_arithmetic_proven_safe;
                                 binding_value.lhs = &fn.values[fn.values.len - 1];
                             }
                             auto local_binding =

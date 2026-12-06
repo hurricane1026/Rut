@@ -14821,7 +14821,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (state != KnownValueState::Unknown) {
             out.kind = HirExprKind::BoolLit;
             out.bool_value = state != KnownValueState::Available;
-            if (hir_requires_ordered_evaluation(carrier.value())) {
+            if (hir_requires_ordered_evaluation(carrier.value()) ||
+                hir_has_checked_arithmetic(carrier.value()) ||
+                hir_contains_respond_guard_then(carrier.value())) {
                 if (!route->exprs.push(carrier.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
                 HirExpr* initializer = &route->exprs[route->exprs.len - 1];
@@ -29930,7 +29932,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 route.password_init_ok = false;
                 route.allow_respond_effects = saved_allow_respond_effects;
                 if (!init) return core::make_unexpected(init.error());
-                if (init->type == HirTypeKind::Tuple &&
+                if (init->type == HirTypeKind::Tuple && !init->checked_arithmetic &&
                     hir_expr_reads_mutable_local(init.value(), route.locals.data, route.locals.len))
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,

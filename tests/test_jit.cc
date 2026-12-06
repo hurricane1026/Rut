@@ -38016,6 +38016,95 @@ route GET "/loop" {
     rir.destroy();
 }
 
+TEST(jit, checked_locals_snapshot_mutable_and_static_loop_values) {
+    const auto src = R"rut(
+struct AuthError { err: Error retry: i32 }
+func calc(_ n: i32) -> i32 {
+    let result = 10 / n
+    guard !result.overflow else { respond 422 }
+    result.value
+}
+route GET "/known-error" {
+    let value = error(AuthError, .timeout, "oops", retry: calc(0)) == nil
+    return 204
+}
+route GET "/mutable" {
+    var n: i32 = 1
+    let result = n + 1
+    n = 9
+    guard !result.overflow else { return 500 }
+    if result.value == 2 { return 204 } else { return 409 }
+}
+route GET "/mutable-overflow" {
+    var n: i32 = 2147483647
+    let result = n + 1
+    n = 0
+    guard result.overflow else { return 500 }
+    return 422
+}
+route GET "/loop" {
+    for item in [i64(1)] {
+        let result = time.nowMicros() + item
+        let s = result - item
+        guard !s.overflow else { return 500 }
+        guard s.value == s.value else { return 401 }
+        return 204
+    }
+    return 500
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    i64 now_reads = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi)
+        for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
+            for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
+                now_reads +=
+                    rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros;
+    CHECK_EQ(now_reads, 1);
+    static constexpr const char kMutable[] = "GET /mutable HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kMutableOverflow[] =
+        "GET /mutable-overflow HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kLoop[] = "GET /loop HTTP/1.1\r\nHost: local\r\n\r\n";
+    struct Case {
+        i64 route;
+        const char* request;
+        u64 request_len;
+        u16 status;
+    };
+    static constexpr const char kKnown[] = "GET /known-error HTTP/1.1\r\nHost: local\r\n\r\n";
+    const Case cases[] = {{0, kKnown, sizeof(kKnown) - 1, 422},
+                          {1, kMutable, sizeof(kMutable) - 1, 204},
+                          {2, kMutableOverflow, sizeof(kMutableOverflow) - 1, 422},
+                          {3, kLoop, sizeof(kLoop) - 1, 204}};
+    for (const auto& test : cases) {
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));
+        REQUIRE(handler);
+        const auto result = HandlerResult::unpack(handler(nullptr,
+                                                          nullptr,
+                                                          reinterpret_cast<const u8*>(test.request),
+                                                          test.request_len,
+                                                          nullptr));
+        CHECK_EQ(result.status_code, test.status);
+    }
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
     static constexpr const char* kSource = R"(
         route GET "/check" {
