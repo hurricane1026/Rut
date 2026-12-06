@@ -34711,6 +34711,11 @@ route GET "/" {
     let value = concatBytes(denyBytes(0), b"world", limit)
     return 204
 }
+route GET "/safe" {
+    let limit = 16
+    let value = concatBytes(denyBytes(1), b"world", limit)
+    return 204
+}
 )rut";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -34727,9 +34732,9 @@ route GET "/" {
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    const char* paths[] = {"/"};
-    const u16 statuses[] = {403};
-    for (i64 i = 0; i < 1; ++i) {
+    const char* paths[] = {"/", "/safe"};
+    const u16 statuses[] = {403, 204};
+    for (i64 i = 0; i < 2; ++i) {
         const auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(i)).c_str()));
         REQUIRE(handler);
