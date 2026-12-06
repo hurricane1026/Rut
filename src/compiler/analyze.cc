@@ -4249,7 +4249,9 @@ struct IntegerRange {
                                                 const HirLocal* locals,
                                                 u32 local_count,
                                                 u32 depth = 0) {
-    if (depth > 16 || !integer_bits(expr.type) || integer_bits(expr.type) > 64) return {};
+    if (depth > 16 || !integer_bits(expr.type) ||
+        (integer_bits(expr.type) > 64 && expr.kind != HirExprKind::IntLit))
+        return {};
     IntegerRange result = integer_type_range(expr.type);
     switch (expr.kind) {
         case HirExprKind::IntLit:
@@ -4293,15 +4295,39 @@ struct IntegerRange {
                                                 HirTypeKind type,
                                                 IntegerRange lhs,
                                                 IntegerRange rhs) {
-    if (!lhs.known || !rhs.known || !integer_bits(type) || integer_bits(type) > 64 ||
-        unsigned_integer(type))
+    const u32 bits = integer_bits(type);
+    if (!lhs.known || !rhs.known || !bits) return false;
+    if ((kind == HirExprKind::Div || kind == HirExprKind::Mod) &&
+        (bits > 64 || unsigned_integer(type)))
         return false;
     if (kind == HirExprKind::Div || kind == HirExprKind::Mod) {
         if (rhs.lo <= 0 && rhs.hi >= 0) return false;
-        if (lhs.lo == -(static_cast<__int128>(1) << (integer_bits(type) - 1)) && rhs.lo <= -1 &&
-            rhs.hi >= -1)
-            return false;
+        if (lhs.lo == -(__int128{1} << (bits - 1)) && rhs.lo <= -1 && rhs.hi >= -1) return false;
         return true;
+    }
+    if (unsigned_integer(type)) {
+        if (bits > 64) return false;
+        const __uint128_t max_value = (__uint128_t{1} << bits) - 1;
+        const __uint128_t values[] = {static_cast<__uint128_t>(lhs.lo),
+                                      static_cast<__uint128_t>(lhs.hi),
+                                      static_cast<__uint128_t>(rhs.lo),
+                                      static_cast<__uint128_t>(rhs.hi)};
+        if (kind == HirExprKind::Add) return values[1] <= max_value - values[3];
+        if (kind == HirExprKind::Sub) return values[0] >= values[3];
+        return values[1] == 0 || values[3] <= max_value / values[1];
+    }
+    if (bits == 128) {
+        __int128 out = 0;
+        if (kind == HirExprKind::Add)
+            return !__builtin_add_overflow(lhs.lo, rhs.lo, &out) &&
+                   !__builtin_add_overflow(lhs.hi, rhs.hi, &out);
+        if (kind == HirExprKind::Sub)
+            return !__builtin_sub_overflow(lhs.lo, rhs.hi, &out) &&
+                   !__builtin_sub_overflow(lhs.hi, rhs.lo, &out);
+        return !__builtin_mul_overflow(lhs.lo, rhs.lo, &out) &&
+               !__builtin_mul_overflow(lhs.lo, rhs.hi, &out) &&
+               !__builtin_mul_overflow(lhs.hi, rhs.lo, &out) &&
+               !__builtin_mul_overflow(lhs.hi, rhs.hi, &out);
     }
     __int128 lo = 0;
     __int128 hi = 0;
@@ -4321,11 +4347,8 @@ struct IntegerRange {
             if (values[i] > hi) hi = values[i];
         }
     }
-    const __int128 min_value =
-        unsigned_integer(type) ? 0 : -(static_cast<__int128>(1) << (integer_bits(type) - 1));
-    const __int128 max_value = unsigned_integer(type)
-                                   ? (static_cast<__int128>(1) << integer_bits(type)) - 1
-                                   : (static_cast<__int128>(1) << (integer_bits(type) - 1)) - 1;
+    const __int128 min_value = -(__int128{1} << (bits - 1));
+    const __int128 max_value = (__int128{1} << (bits - 1)) - 1;
     return lo >= min_value && hi <= max_value;
 }
 

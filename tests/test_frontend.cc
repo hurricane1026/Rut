@@ -53062,6 +53062,18 @@ TEST(frontend, checked_integer_constant_failures) {
         REQUIRE(ast);
         CHECK_FALSE(analyze_file_heap(ast.value()));
     }
+    const auto unary = lit(
+        R"rut(route GET "/" { let value = -(-170141183460469231731687303715884105728) return 200 })rut");
+    auto unary_tokens = lex(unary);
+    REQUIRE(unary_tokens);
+    auto unary_ast = parse_file_heap(unary_tokens.value());
+    REQUIRE(unary_ast);
+    auto unary_hir = analyze_file_heap(unary_ast.value());
+    REQUIRE(unary_hir);
+    CHECK(unary_hir->routes[0].locals[0].init.checked_arithmetic);
+    CHECK(unary_hir->routes[0].locals[0].init.checked_arithmetic_folded);
+    REQUIRE(unary_hir->routes[0].locals[0].init.args[1] != nullptr);
+    CHECK(unary_hir->routes[0].locals[0].init.args[1]->bool_value);
 }
 
 TEST(frontend, checked_arithmetic_carrier_projects_value_and_overflow) {

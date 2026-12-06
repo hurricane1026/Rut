@@ -1234,10 +1234,14 @@ static void emit_proven_fixed(Ctx& c, const rir::Instruction& inst) {
             result = LLVMBuildMul(c.builder, a, b, "fixed.mul");
             break;
         case rir::Opcode::Div:
-            result = LLVMBuildSDiv(c.builder, a, b, "fixed.div");
+            result = c.is_unsigned_operand(inst.operands[0])
+                         ? LLVMBuildUDiv(c.builder, a, b, "fixed.div")
+                         : LLVMBuildSDiv(c.builder, a, b, "fixed.div");
             break;
         case rir::Opcode::Mod:
-            result = LLVMBuildSRem(c.builder, a, b, "fixed.mod");
+            result = c.is_unsigned_operand(inst.operands[0])
+                         ? LLVMBuildURem(c.builder, a, b, "fixed.mod")
+                         : LLVMBuildSRem(c.builder, a, b, "fixed.mod");
             break;
         default:
             break;
