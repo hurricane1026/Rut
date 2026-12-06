@@ -150,11 +150,20 @@ static bool valid_http_race_ssa(
             } else if (term->op == Opcode::Jmp) {
                 successors[successor_count++] = term->imm.block_targets[0].id;
             } else if (term->op == Opcode::YieldHttpRace) {
-                successors[successor_count++] =
+                if (!fn.has_explicit_resume_blocks || !fn.resume_blocks || fn.yield_count == 0)
+                    return true;
+                const u32 state =
                     static_cast<u32>((static_cast<u64>(term->imm.i64_val) >> 32) & 0xffffu);
+                if (state == 0 || state > fn.yield_count || state >= Function::kMaxResumeBlocks)
+                    return true;
+                successors[successor_count++] = fn.resume_blocks[state];
             } else if (term->op == Opcode::YieldTimer) {
-                successors[successor_count++] = verify_yield_timer_next_state(*term);
-                if (successors[0] != 0) successors[0] = fn.resume_blocks[successors[0]];
+                if (!fn.has_explicit_resume_blocks || !fn.resume_blocks || fn.yield_count == 0)
+                    return true;
+                const u32 state = verify_yield_timer_next_state(*term);
+                if (state == 0 || state > fn.yield_count || state >= Function::kMaxResumeBlocks)
+                    return true;
+                successors[successor_count++] = fn.resume_blocks[state];
             }
             for (u32 si = 0; si < successor_count; ++si) {
                 const u32 next = successors[si];
