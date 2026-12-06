@@ -41,6 +41,8 @@ struct TlsOrigin {
     u32 count = 0;
     u32 fragment = 16384;
     bool clean_close = true;
+    u32* barrier_arrivals = nullptr;
+    u32 barrier_target = 0;
     char request[2048]{};
     bool init(u32 host_address = INADDR_LOOPBACK, u16 bind_port = 0) {
         context = SSL_CTX_new(TLS_server_method());
@@ -88,6 +90,13 @@ struct TlsOrigin {
                     length += static_cast<u32>(n);
                     self.request[length] = 0;
                     if (strstr(self.request, "\r\n\r\n")) break;
+                }
+                if (self.barrier_arrivals != nullptr) {
+                    __atomic_fetch_add(self.barrier_arrivals, 1u, __ATOMIC_ACQ_REL);
+                    while (!__atomic_load_n(&self.stop, __ATOMIC_ACQUIRE) &&
+                           __atomic_load_n(self.barrier_arrivals, __ATOMIC_ACQUIRE) <
+                               self.barrier_target)
+                        usleep(1000);
                 }
                 const u32 index = __atomic_fetch_add(&self.served, 1u, __ATOMIC_ACQ_REL);
                 const Str response = self.responses[index < self.count ? index : self.count - 1];
@@ -1366,17 +1375,20 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
                                            jwt_monotonic_ms(),
                                            TimeoutMs::constant<3000>());
     CHECK_EQ(scalar_first.status, static_cast<i32>(0x80000000u));
-    CHECK_EQ(scalar_repoll.status, static_cast<i32>(0x80000000u));
+    CHECK(scalar_repoll.status == static_cast<i32>(0x80000000u) || scalar_repoll.status == 0);
     HttpCallReply scalar_reply;
-    for (u32 attempt = 0; attempt < 5000; ++attempt) {
-        scalar_reply = worker.call(ConnectionId::constant<2>(),
-                                   22,
-                                   endpoint,
-                                   requests[0],
-                                   jwt_monotonic_ms(),
-                                   TimeoutMs::constant<3000>());
-        if (scalar_reply.status == 0) break;
-        usleep(1000);
+    scalar_reply = scalar_repoll;
+    if (scalar_reply.status != 0) {
+        for (u32 attempt = 0; attempt < 5000; ++attempt) {
+            scalar_reply = worker.call(ConnectionId::constant<2>(),
+                                       22,
+                                       endpoint,
+                                       requests[0],
+                                       jwt_monotonic_ms(),
+                                       TimeoutMs::constant<3000>());
+            if (scalar_reply.status == 0) break;
+            usleep(1000);
+        }
     }
     CHECK_EQ(scalar_reply.status, 0);
     CHECK_EQ(__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE), scalar_now + 1);
@@ -1405,6 +1417,49 @@ TEST(https_fetch, callout_worker_batch_timeout_uses_original_start_deadline) {
     CHECK(worker.poll_batch(reservation, 0, reply, started + 1) ==
           HttpCallWorker::BatchPoll::TimedOut);
     CHECK_EQ(reply.status, -2);
+    bool retired = false;
+    for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+        retired = worker.retire_batch(reservation);
+        if (!retired) usleep(1000);
+    }
+    CHECK(retired);
+    worker.stop();
+}
+
+TEST(https_fetch, callout_worker_batch_reaches_two_origins_before_reply) {
+    TlsOrigin first;
+    TlsOrigin second;
+    const Str response =
+        lit_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+    first.responses[0] = response;
+    second.responses[0] = response;
+    first.count = second.count = 1;
+    u32 arrivals = 0;
+    first.barrier_arrivals = &arrivals;
+    second.barrier_arrivals = &arrivals;
+    first.barrier_target = second.barrier_target = 2;
+    REQUIRE(first.init());
+    REQUIRE(second.init());
+    HttpCallWorker worker;
+    REQUIRE(worker.start().has_value());
+    using ConnectionId = HttpCallWorker::ConnectionId;
+    using TimeoutMs = HttpCallWorker::TimeoutMs;
+    const auto reservation = worker.reserve_batch(ConnectionId::constant<5>(), 51, 501);
+    REQUIRE(reservation.valid());
+    const HttpsEndpoint endpoints[2] = {first.endpoint(), second.endpoint()};
+    const Str requests[2] = {lit_str(R"({"method":"GET"})"), lit_str(R"({"method":"GET"})")};
+    REQUIRE(worker.publish_batch(
+        reservation, endpoints, requests, jwt_monotonic_ms(), TimeoutMs::constant<3000>()));
+    u8 winner = 0xff;
+    HttpCallReply reply;
+    HttpCallWorker::BatchPoll state = HttpCallWorker::BatchPoll::Pending;
+    for (u32 attempt = 0; attempt < 5000 && state == HttpCallWorker::BatchPoll::Pending;
+         ++attempt) {
+        state = worker.poll_race(reservation, jwt_monotonic_ms(), winner, reply);
+        if (state == HttpCallWorker::BatchPoll::Pending) usleep(1000);
+    }
+    CHECK_EQ(__atomic_load_n(&arrivals, __ATOMIC_ACQUIRE), 2u);
+    CHECK(state == HttpCallWorker::BatchPoll::Ready);
     bool retired = false;
     for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);

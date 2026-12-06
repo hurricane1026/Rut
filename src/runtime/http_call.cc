@@ -429,7 +429,7 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
             slot.race_epoch != reservation.race_epoch || slot.arm != arm)
             return BatchPoll::Invalid;
         states[arm] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (states[arm] == Queued || states[arm] == Running) {
+        if (states[arm] == Queued || states[arm] == Running || states[arm] == Done) {
             u64 elapsed = 0;
             range_int<0, kMaxTimeoutMs> elapsed_ms;
             expired[arm] = sub_overflow(now, slot.started, &elapsed) ||
@@ -454,6 +454,14 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
     // The source-order winner is consumed exactly once; a Done loser is
     // discarded by cancel_batch_arm, including its owned response bytes.
     auto& winning_slot = slots[reservation.slots[winner]];
+    u32 expected_done = Done;
+    if (!__atomic_compare_exchange_n(&winning_slot.state,
+                                     &expected_done,
+                                     u32{Consuming},
+                                     false,
+                                     __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE))
+        return BatchPoll::Pending;
     reply = winning_slot.reply;
     OPENSSL_cleanse(&winning_slot.reply, sizeof(winning_slot.reply));
     __atomic_store_n(&winning_slot.state, u32{Empty}, __ATOMIC_RELEASE);
@@ -471,6 +479,14 @@ bool HttpCallWorker::cancel_batch_arm(BatchReservation reservation, u8 arm) {
     for (;;) {
         if (state == Reserved || state == Empty) return false;
         if (state == Done) {
+            u32 expected_done = Done;
+            if (!__atomic_compare_exchange_n(&slot.state,
+                                             &expected_done,
+                                             u32{Consuming},
+                                             false,
+                                             __ATOMIC_ACQ_REL,
+                                             __ATOMIC_ACQUIRE))
+                return expected_done == Cancelled;
             OPENSSL_cleanse(&slot.reply, sizeof(slot.reply));
             __atomic_store_n(&slot.state, u32{Empty}, __ATOMIC_RELEASE);
             return true;
@@ -581,7 +597,8 @@ void HttpCallWorker::run() {
             auto& fetch = fetches[i];
             auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
             bool batch_claimed = false;
-            if (state == Empty || state == Reserved || state == Done) continue;
+            if (state == Empty || state == Reserved || state == Done || state == Consuming)
+                continue;
             if (state == Cancelled) {
                 fetch.~HttpsFetch();
                 ::new (&fetch) HttpsFetch();

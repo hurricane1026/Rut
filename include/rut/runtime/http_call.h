@@ -80,7 +80,7 @@ public:
     [[nodiscard]] bool retire_batch(BatchReservation reservation);
 
 private:
-    enum State : u8 { Empty, Reserved, Queued, Running, Done, Cancelled };
+    enum State : u8 { Empty, Reserved, Queued, Running, Done, Cancelled, Consuming };
     struct Slot {
         u32 state = Empty;
         ConnectionId connection_id;
