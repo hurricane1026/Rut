@@ -461,7 +461,7 @@ func score(_ msg: WebSocketMessage) -> i64 {
     // Type and receiver validation remain at the MIR boundary too, rather than
     // accepting a forged view or manufacturing a stored message carrier.
     std::vector<HirExpr*> payload_fields;
-    for (u32 i = 0; i < score.exprs.len; ++i) {
+    for (i64 i = 0; i < score.exprs.len; ++i) {
         auto& field = hir->functions[0].exprs[i];
         if (field.kind == HirExprKind::WsMessageField && field.str_value.eq(lit("payload")))
             payload_fields.push_back(&field);

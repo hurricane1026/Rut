@@ -4155,7 +4155,7 @@ template <typename T>
                                                   HirTypeKind type,
                                                   __int128 lhs,
                                                   __int128 rhs) {
-    const u32 bits = integer_bits(type);
+    const i64 bits = integer_bits(type);
     const __uint128_t mask = bits == 128 ? ~__uint128_t{0} : (__uint128_t{1} << bits) - 1;
     __uint128_t a{};
     __uint128_t b{};
@@ -4255,7 +4255,7 @@ struct IntegerRange {
                                                 IntegerRange rhs);
 
 [[nodiscard]] static IntegerRange integer_type_range(HirTypeKind type) {
-    const u32 bits = integer_bits(type);
+    const i64 bits = integer_bits(type);
     if (!bits) return {};
     const __int128 one{1};
     IntegerRange result{};
@@ -4281,8 +4281,8 @@ struct IntegerRange {
 
 [[nodiscard]] static IntegerRange integer_range(const HirExpr& expr,
                                                 const HirLocal* locals,
-                                                u32 local_count,
-                                                u32 depth = 0,
+                                                i64 local_count,
+                                                i64 depth = 0,
                                                 const MatchPayloadBinding* binding = nullptr) {
     if (depth > 16 || (!integer_bits(expr.type) && !expr.checked_arithmetic) ||
         (integer_bits(expr.type) > 64 && expr.kind != HirExprKind::IntLit &&
@@ -4318,7 +4318,7 @@ struct IntegerRange {
                 mul_overflow(lhs.hi, rhs.hi, &products[3]))
                 return {};
             result.lo = result.hi = products[0];
-            for (u32 i = 1; i < 4; ++i) {
+            for (i64 i = 1; i < 4; ++i) {
                 if (products[i] < result.lo) result.lo = products[i];
                 if (products[i] > result.hi) result.hi = products[i];
             }
@@ -4344,7 +4344,7 @@ struct IntegerRange {
             return result;
         }
         case HirExprKind::LocalRef:
-            for (u32 i = local_count; i != 0; --i) {
+            for (i64 i = local_count; i != 0; --i) {
                 const HirLocal& local = locals[i - 1];
                 if (local.ref_index == expr.local_index && !local.is_mutable) {
                     if (local.integer_range_known)
@@ -4360,10 +4360,10 @@ struct IntegerRange {
             return result;
         case HirExprKind::ValueOf: {
             const HirExpr* source = expr.lhs;
-            for (u32 hops = depth; source && source->kind == HirExprKind::LocalRef && hops < 16;
+            for (i64 hops = depth; source && source->kind == HirExprKind::LocalRef && hops < 16;
                  ++hops) {
                 const HirExpr* initializer = nullptr;
-                for (u32 i = local_count; i != 0; --i) {
+                for (i64 i = local_count; i != 0; --i) {
                     const HirLocal& local = locals[i - 1];
                     if (local.ref_index == source->local_index && !local.is_mutable) {
                         initializer = &local.init;
@@ -4406,7 +4406,7 @@ struct IntegerRange {
             if (!binding || !binding->subject) return {};
             const HirExpr* subject = binding->subject;
             if (subject->kind == HirExprKind::LocalRef) {
-                for (u32 i = local_count; i != 0; --i) {
+                for (i64 i = local_count; i != 0; --i) {
                     const HirLocal& local = locals[i - 1];
                     if (local.ref_index == subject->local_index && !local.is_mutable) {
                         subject = &local.init;
@@ -4428,7 +4428,7 @@ struct IntegerRange {
                                                 HirTypeKind type,
                                                 IntegerRange lhs,
                                                 IntegerRange rhs) {
-    const u32 bits = integer_bits(type);
+    const i64 bits = integer_bits(type);
     if (!lhs.known || !rhs.known || !bits) return false;
     if (kind == HirExprKind::Div || kind == HirExprKind::Mod) {
         if (bits > 64 || (rhs.lo <= 0 && rhs.hi >= 0)) return false;
@@ -4470,7 +4470,7 @@ struct IntegerRange {
             lhs.lo * rhs.lo, lhs.lo * rhs.hi, lhs.hi * rhs.lo, lhs.hi * rhs.hi};
         lo = values[0];
         hi = values[0];
-        for (u32 i = 1; i < 4; ++i) {
+        for (i64 i = 1; i < 4; ++i) {
             if (values[i] < lo) lo = values[i];
             if (values[i] > hi) hi = values[i];
         }
@@ -4489,7 +4489,7 @@ struct IntegerRange {
 
 // Only install facts on an edge where its condition is known to hold.
 static void install_arithmetic_facts(
-    const HirExpr& condition, bool truth, HirLocal* locals, u32 local_count, i64 depth = 0) {
+    const HirExpr& condition, bool truth, HirLocal* locals, i64 local_count, i64 depth = 0) {
     if (depth >= 64 || condition.type != HirTypeKind::Bool || condition.may_nil ||
         condition.may_error)
         return;
@@ -4508,7 +4508,7 @@ static void install_arithmetic_facts(
     }
     if (!truth && condition.kind == HirExprKind::TupleSlot && condition.int_value == 1 &&
         condition.lhs && condition.lhs->kind == HirExprKind::LocalRef) {
-        for (u32 i = 0; i < local_count; ++i) {
+        for (i64 i = 0; i < local_count; ++i) {
             auto& local = locals[i];
             if (local.ref_index == condition.lhs->local_index && !local.is_mutable &&
                 local.init.checked_arithmetic) {
@@ -4551,7 +4551,7 @@ static void install_arithmetic_facts(
         !adjust_integer_guard_endpoint(endpoint, upper, &adjusted))
         return;
     if (!truth) upper = !upper;
-    for (u32 i = 0; i < local_count; ++i) {
+    for (i64 i = 0; i < local_count; ++i) {
         auto& local = locals[i];
         if (local.ref_index != reference->local_index || local.is_mutable) continue;
         auto current = local.integer_range_known
@@ -8950,7 +8950,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         auto then_expr = analyze_function_body_stmt(
             *stmt.then_stmt, scratch, mod, then_scoped, then_count, binding, false);
         if (!then_expr) return core::make_unexpected(then_expr.error());
-        for (u32 i = 0; i < local_count; ++i) then_scoped[i] = locals[i];
+        for (i64 i = 0; i < local_count; ++i) then_scoped[i] = locals[i];
         install_arithmetic_facts(cond_expr, false, then_scoped, local_count);
         auto else_expr = analyze_function_body_stmt(
             *stmt.else_stmt, scratch, mod, then_scoped, local_count, binding, false);
@@ -13345,7 +13345,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 if (slot == 0 && !checked->checked_arithmetic_safe) {
                     bool proven = false;
                     if (checked->kind == HirExprKind::LocalRef) {
-                        for (u32 li = 0; li < local_count; ++li) {
+                        for (i64 li = 0; li < local_count; ++li) {
                             if (locals[li].ref_index == checked->local_index &&
                                 (locals[li].checked_arithmetic_success ||
                                  locals[li].init.checked_arithmetic_safe)) {
@@ -13355,7 +13355,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                         }
                     }
                     if (!proven && expr.lhs != nullptr && expr.lhs->kind == AstExprKind::Ident) {
-                        for (u32 li = local_count; li > 0; --li) {
+                        for (i64 li = local_count; li > 0; --li) {
                             const auto& local = locals[li - 1];
                             if (local.name.eq(expr.lhs->name) && local.init.checked_arithmetic &&
                                 (local.checked_arithmetic_success ||
@@ -18583,7 +18583,7 @@ static bool const_eval_expr(
         return const_eval_expr(*expr.lhs, locals, local_count, out, depth + 1);
     if (expr.kind == HirExprKind::TupleSlot && expr.lhs != nullptr) {
         const HirExpr* carrier = expr.lhs;
-        u32 carrier_depth = depth;
+        i64 carrier_depth = depth;
         while (carrier_depth++ <= local_count + HirRoute::kMaxLocals) {
             if (carrier->kind == HirExprKind::BoundValue && carrier->lhs != nullptr) {
                 carrier = carrier->lhs;
@@ -19054,7 +19054,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     if (stmt.kind == AstStmtKind::Block) {
         FixedVec<HirLocal, HirRoute::kMaxLocals> scoped_locals;
-        for (u32 i = 0; i < local_count; i++) {
+        for (i64 i = 0; i < local_count; i++) {
             if (!scoped_locals.push(locals[i]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         }
@@ -19347,7 +19347,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
     bool allow_loop_exit) {
     if (stmt.kind == AstStmtKind::Block) {
         FixedVec<HirLocal, HirRoute::kMaxLocals> scoped_locals;
-        for (u32 i = 0; i < local_count; i++) {
+        for (i64 i = 0; i < local_count; i++) {
             if (!scoped_locals.push(locals[i]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         }
@@ -19754,12 +19754,12 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         // (unless the cond folded to constant false — then the arm is
         // unreachable and the binding is skipped).
         FixedVec<HirLocal, HirRoute::kMaxLocals> then_locals;
-        for (u32 i = 0; i < local_count; i++) {
+        for (i64 i = 0; i < local_count; i++) {
             if (!then_locals.push(locals[i]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         }
         FixedVec<HirLocal, HirRoute::kMaxLocals> else_locals;
-        for (u32 i = 0; i < local_count; i++) {
+        for (i64 i = 0; i < local_count; i++) {
             if (!else_locals.push(locals[i]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         }
@@ -22757,7 +22757,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     } else {
         const HirExpr* array = &fl.iter_expr;
         if (array->kind == HirExprKind::LocalRef) {
-            for (u32 li = route->locals.len; li != 0; --li) {
+            for (i64 li = route->locals.len; li != 0; --li) {
                 const HirLocal& local = route->locals[li - 1];
                 if (local.ref_index == array->local_index &&
                     local.init.kind == HirExprKind::ArrayLit) {
@@ -22768,7 +22768,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
         }
         if (array->kind == HirExprKind::ArrayLit && array->args.len != 0) {
             loop_range.known = true;
-            for (u32 ai = 0; ai < array->args.len; ai++) {
+            for (i64 ai = 0; ai < array->args.len; ai++) {
                 if (array->args[ai] == nullptr) {
                     loop_range.known = false;
                     break;

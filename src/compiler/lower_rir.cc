@@ -1881,7 +1881,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                local_count,
                                                span);
                 if (!tuple) return core::make_unexpected(tuple.error());
-                const auto emit_slot = [&](u32 slot) -> FrontendResult<rir::ValueId> {
+                const auto emit_slot = [&](i64 slot) -> FrontendResult<rir::ValueId> {
                     Str field_name{};
                     if (!build_tuple_field_name(*b.mod->arena, slot, &field_name))
                         return frontend_error(FrontendError::OutOfMemory, span);

@@ -3782,7 +3782,7 @@ route GET "/u8add" {
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    for (u32 route = 0; route < 3; ++route) {
+    for (i64 route = 0; route < 3; ++route) {
         auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(route)).c_str()));
         REQUIRE(handler);
