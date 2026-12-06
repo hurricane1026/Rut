@@ -2040,7 +2040,8 @@ struct Builder {
         if (!cur_func || !result_type || !operands || (operand_count != 6 && operand_count != 3) ||
             (operand_count == 3 && timer_arm > 1) || next_state == 0 ||
             next_state > cur_func->yield_count ||
-            (operand_count == 3 ? timer_ms == 0 : timer_ms != 0))
+            (operand_count == 6 ? (timer_arm != 0xff || timer_ms != 0)
+                                : (timer_arm > 1 || timer_ms == 0 || timer_ms > 60000)))
             return err(RirError::InvalidState);
         for (u32 i = 0; i < operand_count; ++i)
             if (!valid_val(operands[i])) return err(RirError::InvalidState);
@@ -2053,7 +2054,6 @@ struct Builder {
         inst->imm.i64_val = range_int{next_state}.scaled_by<(1LL << 32)>().to<i64>() +
                             range_int{timer_arm}.scaled_by<(1LL << 24)>().to<i64>() +
                             range_int{timer_ms}.to<i64>();
-        cur_func->yield_count++;
         return vid;
     }
 

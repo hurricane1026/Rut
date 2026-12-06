@@ -44,8 +44,8 @@ static bool valid_http_race_instruction(const Function& fn, const Instruction& i
             return false;
     }
     const u32 timer_ms = static_cast<u32>(inst.imm.i64_val & 0xffffff);
-    const u8 timer_arm = static_cast<u8>((inst.imm.i64_val >> 24) & 1);
-    if (inst.operand_count == 6) return timer_ms == 0 && timer_arm == 0;
+    const u8 timer_arm = static_cast<u8>((inst.imm.i64_val >> 24) & 0xff);
+    if (inst.operand_count == 6) return timer_ms == 0 && timer_arm == 0xff;
     return timer_ms != 0 && timer_arm <= 1;
 }
 
