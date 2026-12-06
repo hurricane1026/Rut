@@ -33,7 +33,6 @@ enum class YieldKind : u8 {
     UpstreamConnect = 7,
     UpstreamRecv = 8,
     UpstreamSend = 9,
-    HttpRace = 10,
 };
 
 // ── Handler Result ─────────────────────────────────────────────────

@@ -6,7 +6,6 @@
 #include "rut/common/wait_limits.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/concurrency_verifier.h"
-#include "rut/compiler/ast.h"
 #include "rut/compiler/http_call_profile.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/compiler/rir.h"
@@ -555,7 +554,6 @@ constexpr u8 verify_yield_default_arm_mask(u8 kind, u32 payload) {
         case jit::YieldKind::HttpGet:
         case jit::YieldKind::HttpPost:
         case jit::YieldKind::Forward:
-        case jit::YieldKind::HttpRace:
             return 0;
     }
     return 0;
@@ -718,8 +716,6 @@ inline const char* verify_yield_kind_name(u8 kind) {
             return "UpstreamRecv";
         case jit::YieldKind::UpstreamSend:
             return "UpstreamSend";
-        case jit::YieldKind::HttpRace:
-            return "HttpRace";
     }
     return "Unknown";
 }

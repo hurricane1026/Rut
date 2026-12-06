@@ -1345,33 +1345,6 @@ void print_function(PrintBuf& buf, const Function& fn) {
     if (fn.yield_count == 0) buf.put_cstr(" (all sync)");
     buf.newline();
 
-    if (fn.yield_count != 0 && fn.yield_arm_counts != nullptr) {
-        buf.indent(1);
-        buf.put_cstr("yield_arm_descriptors:");
-        for (u32 i = 0; i < fn.yield_count; ++i) {
-            buf.put_cstr(" state=");
-            buf.put_u32(i + 1);
-            buf.put_cstr(" count=");
-            buf.put_u32(fn.yield_arm_counts[i]);
-            for (u32 arm = 0; arm < fn.yield_arm_counts[i] && arm < 2; ++arm) {
-                const u32 index = i * 2 + arm;
-                buf.put_cstr(" arm=");
-                buf.put_u32(arm);
-                buf.put_cstr(" kind=");
-                buf.put_u32(fn.yield_arm_kinds[index]);
-                buf.put_cstr(" policy=");
-                buf.put_u32(fn.yield_arm_policy_values[index]);
-                buf.put_cstr(" request=");
-                buf.put_u32(fn.yield_arm_request_values[index]);
-                buf.put_cstr(" timeout=");
-                buf.put_u32(fn.yield_arm_timeout_values[index]);
-                buf.put_cstr(" bind=");
-                buf.put_u32(fn.yield_arm_bind_refs[index]);
-            }
-        }
-        buf.newline();
-    }
-
     buf.indent(1);
     buf.put_cstr("states: ");
     buf.put_u32(fn.yield_count + 1);

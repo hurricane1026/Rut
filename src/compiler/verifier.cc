@@ -277,33 +277,6 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        block.inst_count - 1,
                                        next_state);
                 }
-                if (static_cast<jit::YieldKind>(kind) == jit::YieldKind::HttpRace) {
-                    if (!fn->yield_arm_counts || !fn->yield_arm_kinds ||
-                        !fn->yield_arm_policy_values || !fn->yield_arm_request_values ||
-                        !fn->yield_arm_timeout_values || !fn->yield_arm_bind_refs ||
-                        fn->yield_arm_counts[yi] != 2) {
-                        return verify_fail(summary,
-                                           VerifyIssueCode::InvalidYieldRuntimeProtocol,
-                                           function_index,
-                                           bi,
-                                           block.inst_count - 1,
-                                           kind,
-                                           payload);
-                    }
-                    for (u32 arm = 0; arm < 2; ++arm) {
-                        const u32 index = yi * 2 + arm;
-                        if (fn->yield_arm_kinds[index] >
-                            static_cast<u8>(::rut::WaitArmKind::HttpCall)) {
-                            return verify_fail(summary,
-                                               VerifyIssueCode::InvalidYieldRuntimeProtocol,
-                                               function_index,
-                                               bi,
-                                               block.inst_count - 1,
-                                               kind,
-                                               payload);
-                        }
-                    }
-                }
                 seen_yield_next_state[next_state] = true;
             }
             seen_yield_terminators++;

@@ -49,7 +49,6 @@ constexpr YieldContract yield_contract(YieldKind kind, u32 payload) {
         case YieldKind::HttpGet:
         case YieldKind::HttpPost:
         case YieldKind::Forward:
-        case YieldKind::HttpRace:
             return {None, None};
     }
     return {None, None};

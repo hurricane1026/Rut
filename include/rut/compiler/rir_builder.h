@@ -164,12 +164,6 @@ struct Builder {
         fn->yield_payload = nullptr;
         fn->yield_kinds = nullptr;
         fn->yield_arm_masks = nullptr;
-        fn->yield_arm_counts = nullptr;
-        fn->yield_arm_kinds = nullptr;
-        fn->yield_arm_policy_values = nullptr;
-        fn->yield_arm_request_values = nullptr;
-        fn->yield_arm_timeout_values = nullptr;
-        fn->yield_arm_bind_refs = nullptr;
         fn->blocks = blocks;
         fn->block_count = 0;
         fn->block_cap = kInitBlocks;
@@ -189,64 +183,27 @@ struct Builder {
                                  const u32* ms_list,
                                  u32 count,
                                  const u8* kind_list = nullptr,
-                                 const u8* arm_mask_list = nullptr,
-                                 const u8* arm_count_list = nullptr,
-                                 const u8* arm_kind_list = nullptr,
-                                 const u32* arm_policy_list = nullptr,
-                                 const u32* arm_request_list = nullptr,
-                                 const u32* arm_timeout_list = nullptr,
-                                 const u32* arm_bind_ref_list = nullptr) {
+                                 const u8* arm_mask_list = nullptr) {
         if (count == 0) {
             fn->yield_count = 0;
             fn->yield_payload = nullptr;
             fn->yield_kinds = nullptr;
             fn->yield_arm_masks = nullptr;
-            fn->yield_arm_counts = nullptr;
-            fn->yield_arm_kinds = nullptr;
-            fn->yield_arm_policy_values = nullptr;
-            fn->yield_arm_request_values = nullptr;
-            fn->yield_arm_timeout_values = nullptr;
-            fn->yield_arm_bind_refs = nullptr;
             return {};
         }
         auto* buf = mod->arena->alloc_array<u32>(count);
         auto* kinds = mod->arena->alloc_array<u8>(count);
         auto* arm_masks = mod->arena->alloc_array<u8>(count);
-        auto* arm_counts = mod->arena->alloc_array<u8>(count);
-        auto* arm_kinds = mod->arena->alloc_array<u8>(count * 2);
-        auto* arm_policy_values = mod->arena->alloc_array<u32>(count * 2);
-        auto* arm_request_values = mod->arena->alloc_array<u32>(count * 2);
-        auto* arm_timeout_values = mod->arena->alloc_array<u32>(count * 2);
-        auto* arm_bind_refs = mod->arena->alloc_array<u32>(count * 2);
-        if (!buf || !kinds || !arm_masks || !arm_counts || !arm_kinds || !arm_policy_values ||
-            !arm_request_values || !arm_timeout_values || !arm_bind_refs)
-            return err(RirError::OutOfMemory);
+        if (!buf || !kinds || !arm_masks) return err(RirError::OutOfMemory);
         for (u32 i = 0; i < count; i++) {
             buf[i] = ms_list[i];
             kinds[i] = kind_list ? kind_list[i] : kDefaultYieldKind;
             arm_masks[i] =
                 arm_mask_list ? arm_mask_list[i] : default_yield_arm_mask(kinds[i], buf[i]);
-            arm_counts[i] = arm_count_list ? arm_count_list[i] : 0;
-            for (u32 arm = 0; arm < 2; arm++) {
-                const u32 index = i * 2 + arm;
-                arm_kinds[index] = arm_kind_list ? arm_kind_list[index] : 0;
-                arm_policy_values[index] = arm_policy_list ? arm_policy_list[index] : 0xffffffffu;
-                arm_request_values[index] =
-                    arm_request_list ? arm_request_list[index] : 0xffffffffu;
-                arm_timeout_values[index] =
-                    arm_timeout_list ? arm_timeout_list[index] : 0xffffffffu;
-                arm_bind_refs[index] = arm_bind_ref_list ? arm_bind_ref_list[index] : 0xffffffffu;
-            }
         }
         fn->yield_payload = buf;
         fn->yield_kinds = kinds;
         fn->yield_arm_masks = arm_masks;
-        fn->yield_arm_counts = arm_counts;
-        fn->yield_arm_kinds = arm_kinds;
-        fn->yield_arm_policy_values = arm_policy_values;
-        fn->yield_arm_request_values = arm_request_values;
-        fn->yield_arm_timeout_values = arm_timeout_values;
-        fn->yield_arm_bind_refs = arm_bind_refs;
         fn->yield_count = count;
         return {};
     }

@@ -65,8 +65,6 @@ static u8 yield_kind_abi(WaitEventKind kind) {
             return static_cast<u8>(jit::YieldKind::UpstreamRecv);
         case WaitEventKind::UpstreamSend:
             return static_cast<u8>(jit::YieldKind::UpstreamSend);
-        case WaitEventKind::HttpRace:
-            return static_cast<u8>(jit::YieldKind::HttpRace);
     }
     return static_cast<u8>(jit::YieldKind::Timer);
 }
@@ -5898,41 +5896,13 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             u32 ms_list[MirFunction::kMaxWaits]{};
             u8 kind_list[MirFunction::kMaxWaits]{};
             u8 arm_mask_list[MirFunction::kMaxWaits]{};
-            u8 arm_count_list[MirFunction::kMaxWaits]{};
-            u8 arm_kind_list[MirFunction::kMaxWaits * 2]{};
-            u32 arm_policy_list[MirFunction::kMaxWaits * 2];
-            u32 arm_request_list[MirFunction::kMaxWaits * 2];
-            u32 arm_timeout_list[MirFunction::kMaxWaits * 2];
-            u32 arm_bind_ref_list[MirFunction::kMaxWaits * 2]{};
             for (u32 wi = 0; wi < mir.functions[i].waits.len; wi++) {
                 ms_list[wi] = mir.functions[i].waits[wi].ms;
                 kind_list[wi] = yield_kind_abi(mir.functions[i].waits[wi].event_kind);
                 arm_mask_list[wi] = mir.functions[i].waits[wi].arm_mask;
-                arm_count_list[wi] = mir.functions[i].waits[wi].arm_count;
-                for (u32 arm = 0; arm < 2; arm++) {
-                    const u32 index = wi * 2 + arm;
-                    arm_kind_list[index] =
-                        static_cast<u8>(mir.functions[i].waits[wi].arms[arm].kind);
-                    arm_policy_list[index] =
-                        mir.functions[i].waits[wi].arms[arm].policy_value_index;
-                    arm_request_list[index] =
-                        mir.functions[i].waits[wi].arms[arm].request_value_index;
-                    arm_timeout_list[index] =
-                        mir.functions[i].waits[wi].arms[arm].timeout_value_index;
-                    arm_bind_ref_list[index] = mir.functions[i].waits[wi].arms[arm].bind_ref_index;
-                }
             }
-            if (!b.set_yield_payload(fn.value(),
-                                     ms_list,
-                                     mir.functions[i].waits.len,
-                                     kind_list,
-                                     arm_mask_list,
-                                     arm_count_list,
-                                     arm_kind_list,
-                                     arm_policy_list,
-                                     arm_request_list,
-                                     arm_timeout_list,
-                                     arm_bind_ref_list)) {
+            if (!b.set_yield_payload(
+                    fn.value(), ms_list, mir.functions[i].waits.len, kind_list, arm_mask_list)) {
                 out.destroy();
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
