@@ -1304,13 +1304,13 @@ struct Builder {
         }
     }
 
-    Result<ValueId> emit_arith(Opcode arith_op,
-                               ValueId lhs,
-                               ValueId rhs,
-                               SourceLoc loc = {},
-                               bool checked_result = false,
-                               bool proven_safe = false,
-                               bool wrapping = false) {
+    [[nodiscard]] Result<ValueId> emit_arith(Opcode arith_op,
+                                             ValueId lhs,
+                                             ValueId rhs,
+                                             SourceLoc loc = {},
+                                             bool checked_result = false,
+                                             bool proven_safe = false,
+                                             bool wrapping = false) {
         if (!is_arith_opcode(arith_op) || !valid_val(lhs) || !valid_val(rhs))
             return err(RirError::InvalidState);
         if (wrapping &&
@@ -1330,7 +1330,7 @@ struct Builder {
         return vid;
     }
 
-    Result<ValueId> emit_arithmetic_overflow(ValueId arithmetic, SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_arithmetic_overflow(ValueId arithmetic, SourceLoc loc = {}) {
         if (!valid_val(arithmetic)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::Bool));
         auto [inst, vid] = TRY(emit(Opcode::ArithmeticOverflow, ty, loc));

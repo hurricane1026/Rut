@@ -6670,6 +6670,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             (timer_locals || checked_wait_locals) && mir.functions[i].waits.len != 0;
         const bool persistent_timer_locals = timer_locals && mir.functions[i].waits.len != 0;
         i64 frame_slots[MirFunction::kMaxLocals]{};
+        i64 frame_overflow_slots[MirFunction::kMaxLocals]{};
         auto is_checked_frame_local = [](const MirLocal& local) {
             return local.type == MirTypeKind::Tuple && local.init.checked_arithmetic &&
                    local.init.tuple_len == 2 && integer_bits(local.init.tuple_types[0]) &&
@@ -6699,7 +6700,11 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                           local.span,
                                           lit_str("timer wait locals exceed the handler frame"));
                 frame_slots[li] = next_slot;
-                next_slot += slots;
+                next_slot += scalar_slots;
+                if (checked_result) {
+                    frame_overflow_slots[li] = next_slot;
+                    ++next_slot;
+                }
             }
         }
         const bool lexical_locals = callout_locals || timer_locals || lexical_checks;
@@ -7199,9 +7204,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             auto payload = b.emit_struct_field(value, fields[0].name, fields[0].type, location);
             auto flag = b.emit_struct_field(value, fields[1].name, fields[1].type, location);
             if (!payload || !flag) return frontend_error(FrontendError::OutOfMemory, local.span);
-            const bool wide = local.init.tuple_types[0] == MirTypeKind::Int;
             if (!b.emit_ctx_store_scalar(frame_slots[li], payload.value(), location) ||
-                !b.emit_ctx_store_scalar(frame_slots[li] + (wide ? 2 : 1), flag.value(), location))
+                !b.emit_ctx_store_scalar(frame_overflow_slots[li], flag.value(), location))
                 return frontend_error(FrontendError::OutOfMemory, local.span);
             return {};
         };
@@ -7259,9 +7263,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     local_vals[local.ref_index] = restored.value();
                     if (checked_result) {
                         auto flag = b.emit_ctx_load_scalar(
-                            frame_slots[li] + (type == MirTypeKind::Int ? 2 : 1),
-                            rir::TypeKind::Bool,
-                            location);
+                            frame_overflow_slots[li], rir::TypeKind::Bool, location);
                         if (!flag) return frontend_error(FrontendError::OutOfMemory, local.span);
                         const auto shape = resolved_shape(mir, local.init);
                         auto tuple = get_or_create_tuple_lowering(shape.tuple_len,
