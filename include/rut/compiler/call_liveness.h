@@ -36,7 +36,8 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     for (u32 b = 0; b < fn.block_count; ++b) {
         const auto& block = fn.blocks[b];
         bool call = false;
-        for (u32 i = 0; i < block.inst_count; ++i) call |= is_http_call(block.insts[i]);
+        for (i64 i = 0; i < block.inst_count; ++i)
+            call |= is_http_call(block.insts[i]) || is_http_race(block.insts[i]);
         for (u32 i = 0; i < block.inst_count; ++i) {
             const auto& inst = block.insts[i];
             for (u32 o = 0; o < inst.operand_count; ++o) {
@@ -112,11 +113,30 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             for (u32 w = 0; w < kWords; ++w) live[w] = 0;
             const auto* term = fn.blocks[b].terminator();
             if (!term) return false;
-            const u32 successors = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
-            for (u32 edge = 0; edge < successors; ++edge) {
-                const u32 target = term->imm.block_targets[edge].id;
-                if (target >= fn.block_count) return false;
-                const auto kTargetOffset = range_int{target} * kWordCount;
+            i64 targets[2]{};
+            i64 successors = 0;
+            if (term->op == Opcode::Br) {
+                targets[0] = term->imm.block_targets[0].id;
+                targets[1] = term->imm.block_targets[1].id;
+                successors = 2;
+            } else if (term->op == Opcode::Jmp) {
+                targets[0] = term->imm.block_targets[0].id;
+                successors = 1;
+            } else if (term->op == Opcode::YieldHttpRace) {
+                if (!fn.has_explicit_resume_blocks) return false;
+                const u64 next_state = (static_cast<u64>(term->imm.i64_val) >> 32) & 0xffffu;
+                if (next_state == 0 || next_state > fn.yield_count ||
+                    next_state >= Function::kMaxResumeBlocks)
+                    return false;
+                targets[0] = fn.resume_blocks[next_state];
+                successors = 1;
+            }
+            for (i64 edge = 0; edge < successors; ++edge) {
+                const i64 target = targets[edge];
+                range_int<0, kCallLivenessMaxBlockCount + 1> target_idx;
+                if (target < 0 || target >= fn.block_count || !target_idx.try_set(target))
+                    return false;
+                const auto kTargetOffset = target_idx * kWordCount;
                 for (u32 w = 0; w < kWords; ++w) {
                     const auto kOffset = kTargetOffset + range_int{w};
                     live[w] |= inputs[kOffset.index()];
@@ -165,7 +185,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 for (u32 o = 0; o < inst.operand_count; ++o) set(live, inst.operand(o).id);
             // Poll/resume reuses the call arguments too, even when no later
             // source instruction refers to them.
-            if (is_http_call(inst)) {
+            if (is_http_call(inst) || is_http_race(inst)) {
                 for (u32 v = 0; v < candidate_count; ++v) {
                     range_int<0, kCallLivenessMaxValueCount + 1> value;
                     if (!value.try_set(v)) return false;

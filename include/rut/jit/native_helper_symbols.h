@@ -121,6 +121,8 @@
     X(rut_helper_net_call)                            \
     X(rut_helper_net_error)                           \
     X(rut_helper_http_call)                           \
+    X(rut_helper_http_race_two)                       \
+    X(rut_helper_http_race_timer)                     \
     X(rut_helper_password_verify_header)              \
     X(rut_helper_jwt_claims_valid_with_lifetime)      \
     X(rut_helper_hmac_sha256_matches)                 \

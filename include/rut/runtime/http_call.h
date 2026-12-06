@@ -115,5 +115,31 @@ struct HttpCallFrameHeader {
     u32 length;
     i64 http_calls_started = 0;
     i64 http_call_active = 0;
+    u64 race_epoch = 0;
+    u64 race_started_ms = 0;
+    u64 race_meta = 0;  // bit 0: active, bits 8..15: slot0, bits 16..23: slot1
+
+    [[nodiscard]] bool race_active() const { return (race_meta & 1u) != 0; }
+    [[nodiscard]] u8 race_slot0() const { return static_cast<u8>((race_meta >> 8) & 0xffu); }
+    [[nodiscard]] u8 race_slot1() const { return static_cast<u8>((race_meta >> 16) & 0xffu); }
+    void set_race_active(u8 slot0, u8 slot1) {
+        race_meta = 1u | (u64{slot0} << 8) | (u64{slot1} << 16);
+    }
+    void clear_race() {
+        race_epoch = 0;
+        race_started_ms = 0;
+        race_meta = 0;
+    }
+};
+static_assert(sizeof(HttpCallFrameHeader) == 64,
+              "HttpCallFrameHeader must stay aligned with LLVM call_frame_type");
+
+struct HttpRaceReply {
+    i64 outcome = 0;  // 0: ready, 1: timed_out, 2: cancelled/error
+    i64 winner = 0;
+    i64 retry_ms = 0;
+    bool pending = false;
+    bool timer_won = false;
+    HttpCallReply reply{};
 };
 }  // namespace rut

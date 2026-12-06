@@ -23327,7 +23327,10 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     }
     REQUIRE(found_race);
     const auto default_checked = rir::verify_function(&rir.module.functions[0]);
-    CHECK_FALSE(default_checked.ok);
+    CHECK(default_checked.ok);
+    rir::VerifyOptions disabled_verify{};
+    disabled_verify.allow_unlowered_http_race = false;
+    CHECK_FALSE(rir::verify_function(&rir.module.functions[0], 0, disabled_verify).ok);
     rir::VerifyOptions internal_verify{};
     internal_verify.allow_unlowered_http_race = true;
     const auto checked = rir::verify_function(&rir.module.functions[0], 0, internal_verify);
@@ -49760,7 +49763,7 @@ route POST "/" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
     REQUIRE(rir.module.func_count > 0);
-    CHECK_FALSE(rir::verify_function(&rir.module.functions[0]).ok);
+    CHECK(rir::verify_function(&rir.module.functions[0]).ok);
     rir::VerifyOptions internal{};
     internal.allow_unlowered_http_race = true;
     CHECK(rir::verify_function(&rir.module.functions[0], 0, internal).ok);
@@ -49870,7 +49873,7 @@ route POST "/" {
                 stringify_count++;
         }
     CHECK_EQ(stringify_count, 1u);
-    CHECK_FALSE(rir::verify_function(&rir_module->module.functions[0]).ok);
+    CHECK(rir::verify_function(&rir_module->module.functions[0]).ok);
     rir::VerifyOptions internal{};
     internal.allow_unlowered_http_race = true;
     REQUIRE(rir::verify_function(&rir_module->module.functions[0], 0, internal).ok);
@@ -50182,7 +50185,7 @@ route POST "/" {
     CHECK(saw_parent_before_child);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
-    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    CHECK(rir::verify_module_for_internal_propagation(rir.module).ok);
     rir::VerifyOptions internal{};
     internal.allow_unlowered_http_race = true;
     CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);

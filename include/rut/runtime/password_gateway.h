@@ -37,6 +37,7 @@ public:
     ForwardAuthWorker forward_auth;
     HttpCallWorker http_calls;
     NetClientWorker net_clients;
+    u64 next_race_epoch = 1;
     void stop();
     [[nodiscard]] PasswordGatewayReply verify(u32 connection,
                                               u64 generation,
@@ -98,6 +99,18 @@ HttpCallReply http_call_for_request(void* connection,
                                     const HttpsEndpoint& endpoint,
                                     Str request,
                                     u32 timeout_ms);
+HttpRaceReply http_race_two_for_request(void* connection,
+                                        HttpCallFrameHeader& frame,
+                                        const HttpsEndpoint endpoints[2],
+                                        const Str requests[2],
+                                        const i64 timeouts_ms[2]);
+HttpRaceReply http_race_timer_for_request(void* connection,
+                                          HttpCallFrameHeader& frame,
+                                          const HttpsEndpoint& endpoint,
+                                          Str request,
+                                          i64 timeout_ms,
+                                          u8 timer_arm,
+                                          i64 timer_ms);
 
 NetReply net_call_for_request(void* connection,
                               NetOp operation,

@@ -161,7 +161,10 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     b.set_insert_point(fn, arm1);
     VOK(b.emit_ret_status(503));
 
-    CHECK_FALSE(verify_function(fn).ok);
+    CHECK(verify_function(fn).ok);
+    VerifyOptions disabled{};
+    disabled.allow_unlowered_http_race = false;
+    CHECK_FALSE(verify_function(fn, 0, disabled).ok);
     VerifyOptions internal{};
     internal.allow_unlowered_http_race = true;
     const auto checked = verify_function(fn, 0, internal);

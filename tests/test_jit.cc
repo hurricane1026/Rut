@@ -38923,3 +38923,64 @@ route GET "/pass-deep" {
     engine.shutdown();
     rir.destroy();
 }
+
+TEST(jit, http_race_two_and_timer_compile_at_both_opt_levels_and_require_gateway) {
+    static constexpr const char* kSources[] = {
+        R"rut(
+        route POST "/race2" {
+            let tag = req.header("X-Tag").or("none")
+            guard let request = json.parse(req.body) else { return 400 }
+            wait any {
+                a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                    guard let reply = a else { return 502 }
+                    if tag == "ok" { return 200 } else { return 204 }
+                }
+                b = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/b\"}", request, 200) => {
+                    guard let reply = b else { return 502 }
+                    return 201
+                }
+            }
+        }
+        )rut",
+        R"rut(
+        route POST "/racet" {
+            guard let request = json.parse(req.body) else { return 400 }
+            wait any {
+                timer(50) => { return 504 }
+                a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                    guard let reply = a else { return 502 }
+                    return 200
+                }
+            }
+        }
+        )rut",
+    };
+    for (const char* source : kSources) {
+        auto lexed = lex(lit(source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        for (int opt = 0; opt <= 1; ++opt) {
+            FrontendRirModule rir{};
+            REQUIRE(lower_to_rir(mir.value(), rir));
+            REQUIRE(rir::verify_module(rir.module).ok);
+            auto cg = codegen(rir.module);
+            REQUIRE(cg.ok);
+            JitEngine engine;
+            REQUIRE(engine.init());
+            engine.opt_level = opt == 0 ? OptLevel::O0 : OptLevel::O2;
+            REQUIRE(engine.compile(cg.mod, cg.ctx));
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+            REQUIRE(handler != nullptr);
+            auto config = std::make_unique<RouteConfig>();
+            REQUIRE(register_jit_routes(*config, rir.module, engine));
+            CHECK(config->requires_password_gateway());
+            engine.shutdown();
+            rir.destroy();
+        }
+    }
+}

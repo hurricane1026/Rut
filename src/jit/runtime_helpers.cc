@@ -718,6 +718,158 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
     return 0;
 }
 
+static void copy_http_reply_to_arena(ConnectionBase* connection,
+                                     const HttpCallReply& reply,
+                                     u8* has,
+                                     const char** out,
+                                     i64* length) {
+    Str result{reply.document, reply.length};
+    if (reply.status != 0) {
+        result = reply.status == -2 ? lit_str("{\"ok\":false,\"status\":0,\"error\":\"timeout\"}")
+                 : reply.status == -3
+                     ? lit_str("{\"ok\":false,\"status\":0,\"error\":\"capacity\"}")
+                 : reply.status == -4
+                     ? lit_str("{\"ok\":false,\"status\":0,\"error\":\"invalidRequest\"}")
+                     : lit_str("{\"ok\":false,\"status\":0,\"error\":\"transport\"}");
+    }
+    auto& arena = connection->json_arena;
+    range_int<0, 262145> result_size;
+    if (!result_size.try_set(result.len.value()) || !arena.backend.pool ||
+        (!arena.current && !arena.init(arena.backend.pool)) ||
+        arena.space_used() > (range_int<262144, 262145>{} - result_size).to_u64()) {
+        return;
+    }
+    void* raw_storage = arena.alloc(result_size);
+    if (!raw_storage) return;
+    auto* storage = ::new (raw_storage) char[result_size.index()];
+    __builtin_memcpy(storage, result.ptr, result_size.to_u64());
+    *has = 1;
+    *out = storage;
+    *length = result.len.value();
+}
+
+extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection,
+                                                      const char* policy0,
+                                                      i64 policy0_len,
+                                                      const char* request0,
+                                                      i64 request0_len,
+                                                      JitHttpCallTimeoutMs timeout0,
+                                                      const char* policy1,
+                                                      i64 policy1_len,
+                                                      const char* request1,
+                                                      i64 request1_len,
+                                                      JitHttpCallTimeoutMs timeout1,
+                                                      HttpCallFrameHeader* frame,
+                                                      JitHttpRaceScalar* out_outcome,
+                                                      JitHttpRaceScalar* out_winner,
+                                                      u8* has,
+                                                      const char** out,
+                                                      i64* length) {
+    *out_outcome = 2;
+    *out_winner = 0;
+    *has = 0;
+    *out = nullptr;
+    *length = 0;
+    if (!connection || !frame || policy0_len < 0 || request0_len < 0 || policy1_len < 0 ||
+        request1_len < 0 || (policy0_len != 0 && !policy0) || (request0_len != 0 && !request0) ||
+        (policy1_len != 0 && !policy1) || (request1_len != 0 && !request1))
+        return 0;
+    HttpRaceReply race{};
+    if (!frame->race_active()) {
+        if (frame->http_calls_started > 14) {
+            race.outcome = 2;
+            race.winner = 0;
+            race.reply.status = -3;
+            *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
+            *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+            copy_http_reply_to_arena(connection, race.reply, has, out, length);
+            return 0;
+        }
+        frame->http_calls_started += 2;
+    }
+    HttpsEndpoint endpoints[2]{};
+    if (!http_call_policy({policy0, policy0_len}, endpoints[0]) ||
+        !http_call_policy({policy1, policy1_len}, endpoints[1])) {
+        frame->clear_race();
+        race.outcome = 2;
+        race.winner = 0;
+        race.reply.status = -4;
+        *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
+        *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+        copy_http_reply_to_arena(connection, race.reply, has, out, length);
+        return 0;
+    }
+    const Str requests[2] = {{request0, request0_len}, {request1, request1_len}};
+    const i64 timeouts[2] = {timeout0, timeout1};
+    race = http_race_two_for_request(connection, *frame, endpoints, requests, timeouts);
+    if (race.pending) return (static_cast<u64>(race.retry_ms) << 32) | 0x80000000u;
+    *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
+    *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+    copy_http_reply_to_arena(connection, race.reply, has, out, length);
+    return 0;
+}
+
+extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connection,
+                                                        const char* policy,
+                                                        i64 policy_len,
+                                                        const char* request,
+                                                        i64 request_len,
+                                                        JitHttpCallTimeoutMs timeout,
+                                                        i64 timer_arm,
+                                                        i64 timer_ms,
+                                                        HttpCallFrameHeader* frame,
+                                                        JitHttpRaceScalar* out_outcome,
+                                                        JitHttpRaceScalar* out_winner,
+                                                        u8* has,
+                                                        const char** out,
+                                                        i64* length) {
+    *out_outcome = 2;
+    *out_winner = timer_arm == 0 ? 1 : 0;
+    *has = 0;
+    *out = nullptr;
+    *length = 0;
+    if (!connection || !frame || timer_arm < 0 || timer_arm > 1 || timer_ms <= 0 ||
+        timer_ms > 60000 || policy_len < 0 || request_len < 0 || (policy_len != 0 && !policy) ||
+        (request_len != 0 && !request))
+        return 0;
+    HttpRaceReply race{};
+    if (!frame->race_active()) {
+        if (frame->http_calls_started >= 16) {
+            race.outcome = 2;
+            race.winner = timer_arm == 0 ? 1 : 0;
+            race.reply.status = -3;
+            *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
+            *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+            copy_http_reply_to_arena(connection, race.reply, has, out, length);
+            return 0;
+        }
+        frame->http_calls_started += 1;
+    }
+    HttpsEndpoint endpoint{};
+    if (!http_call_policy({policy, policy_len}, endpoint)) {
+        frame->clear_race();
+        race.outcome = 2;
+        race.winner = timer_arm == 0 ? 1 : 0;
+        race.reply.status = -4;
+        *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
+        *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+        copy_http_reply_to_arena(connection, race.reply, has, out, length);
+        return 0;
+    }
+    race = http_race_timer_for_request(connection,
+                                       *frame,
+                                       endpoint,
+                                       {request, request_len},
+                                       timeout,
+                                       static_cast<u8>(timer_arm),
+                                       timer_ms);
+    if (race.pending) return (static_cast<u64>(race.retry_ms) << 32) | 0x80000000u;
+    *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
+    *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+    if (!race.timer_won) copy_http_reply_to_arena(connection, race.reply, has, out, length);
+    return 0;
+}
+
 [[nodiscard]] u64 rut_helper_forward_auth_header(void* connection,
                                                  const u8* data,
                                                  u32 length,
