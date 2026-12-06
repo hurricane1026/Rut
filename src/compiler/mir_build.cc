@@ -2213,6 +2213,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             return {};
         };
+        auto append_case_phase0 = [&](MirBlock& block,
+                                      const HirMatchArm& arm) -> FrontendResult<void> {
+            if (arm.has_arm_guard) return {};
+            return append_phase_binds(block, arm, 0);
+        };
         auto set_route_return_effects = [&](MirBlock& block) -> FrontendResult<void> {
             for (u32 li = 0; li < source_route.locals.len; li++) {
                 const auto& local = source_route.locals[li];
@@ -2768,7 +2773,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     } else {
                         set_term_from_hir(&case_block.term, arm.direct_term);
                     }
-                    auto binding = append_phase_binds(case_block, arm, 0);
+                    auto binding = append_case_phase0(case_block, arm);
                     if (!binding) return core::make_unexpected(binding.error());
                     if (!arm.has_arm_guard && arm.guards.len == 0) {
                         auto effects = set_arm_effects(&case_block, arm);
@@ -2873,7 +2878,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&case_block.term, arm.direct_term);
                         }
-                        auto binding = append_phase_binds(case_block, arm, 0);
+                        auto binding = append_case_phase0(case_block, arm);
                         if (!binding) return core::make_unexpected(binding.error());
                         if (!arm.has_arm_guard && arm.guards.len == 0) {
                             auto effects = set_arm_effects(&case_block, arm);
@@ -4596,7 +4601,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&body_block.term, arm.direct_term);
                         }
-                        auto binding = append_phase_binds(body_block, arm, 0);
+                        auto binding = append_case_phase0(body_block, arm);
                         if (!binding) return core::make_unexpected(binding.error());
                         if (!fn.blocks.push(body_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -4621,6 +4626,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             } else {
                                 set_term_from_hir(&match_body_block.term, arm.direct_term);
                             }
+                            auto binding =
+                                append_phase_binds(match_body_block, arm, arm.guards.len);
+                            if (!binding) return core::make_unexpected(binding.error());
                             if (!fn.blocks.push(match_body_block))
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
                             for (u32 gi = 0; gi < arm.guards.len; gi++) {
@@ -4693,7 +4701,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             } else {
                                 set_term_from_hir(&case_block.term, arm.direct_term);
                             }
-                            auto binding = append_phase_binds(case_block, arm, 0);
+                            auto binding = append_case_phase0(case_block, arm);
                             if (!binding) return core::make_unexpected(binding.error());
                             if (!fn.blocks.push(case_block))
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -4718,6 +4726,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 } else {
                                     set_term_from_hir(&match_body_block.term, arm.direct_term);
                                 }
+                                auto binding =
+                                    append_phase_binds(match_body_block, arm, arm.guards.len);
+                                if (!binding) return core::make_unexpected(binding.error());
                                 if (!fn.blocks.push(match_body_block))
                                     return frontend_error(FrontendError::TooManyItems, fn.span);
                                 for (u32 gi = 0; gi < arm.guards.len; gi++) {
@@ -5112,7 +5123,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     } else {
                         set_term_from_hir(&case_block.term, arm.direct_term);
                     }
-                    auto binding = append_phase_binds(case_block, arm, 0);
+                    auto binding = append_case_phase0(case_block, arm);
                     if (!binding) return core::make_unexpected(binding.error());
                     if (!arm.has_arm_guard && arm.guards.len == 0) {
                         auto effects = set_arm_effects(&case_block, arm);
@@ -5269,7 +5280,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 } else {
                     set_term_from_hir(&case_block.term, arm.direct_term);
                 }
-                auto binding = append_phase_binds(case_block, arm, 0);
+                auto binding = append_case_phase0(case_block, arm);
                 if (!binding) return core::make_unexpected(binding.error());
                 if (!arm.has_arm_guard && arm.guards.len == 0) {
                     auto effects = set_arm_effects(&case_block, arm);
@@ -5366,7 +5377,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     } else {
                         set_term_from_hir(&case_block.term, arm.direct_term);
                     }
-                    auto binding = append_phase_binds(case_block, arm, 0);
+                    auto binding = append_case_phase0(case_block, arm);
                     if (!binding) return core::make_unexpected(binding.error());
                     if (!arm.has_arm_guard && arm.guards.len == 0) {
                         auto effects = set_arm_effects(&case_block, arm);
