@@ -1627,7 +1627,7 @@ struct HirRoute {
     FixedVec<Wait, kMaxWaits> waits;
     FixedVec<HirForLoop, kMaxForLoops> for_loops;
     static constexpr u32 kMaxTerminalDecisions = 8;
-    NodePool<HirTerminalDecision> terminal_decisions;
+    NodePool<HirTerminalDecision, 1> terminal_decisions;
     HirControl control{};
     bool allow_respond_effects = false;
     u32 error_variant_index = 0xffffffffu;

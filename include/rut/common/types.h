@@ -120,6 +120,10 @@ struct FixedVec {
         data[len++] = val;
         return true;
     }
+    T* emplace() {
+        if (len >= Cap) return nullptr;
+        return &data[len++];
+    }
     [[nodiscard]] T& operator[](i64 i) { return data[i]; }
     [[nodiscard]] const T& operator[](i64 i) const { return data[i]; }
     T* begin() { return data; }

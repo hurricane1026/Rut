@@ -9,14 +9,15 @@ namespace rut {
 // as the directory grows; no request-path allocations or C++ library containers.
 // Copies own their nodes; the IR owner rebases internal pointers via index_of().
 // A failed copy is explicitly invalid and must be rejected before lowering.
-template <typename T>
+template <typename T, u32 ChunkSize = 16>
 class NodePool {
+    static_assert(ChunkSize > 0);
 #if defined(__clang__)
     static_assert(__is_trivially_destructible(T));
 #else
     static_assert(__has_trivial_destructor(T));
 #endif
-    static constexpr u32 kChunkSize = 16;
+    static constexpr u32 kChunkSize = ChunkSize;
     MmapArena arena_{};
     T** chunks_ = nullptr;
     u32* address_order_ = nullptr;
@@ -104,6 +105,59 @@ public:
         return true;
     }
 
+    // Return a stable, default-initialized slot without placing a large T on
+    // the caller's stack. Arena::alloc_array value-initializes the chunk, so
+    // resetting the slot preserves T's sentinel defaults without memset.
+    T* emplace() {
+        if (failed_) return nullptr;
+        if (len == 0xffffffffu) {
+            failed_ = true;
+            return nullptr;
+        }
+        if (len / kChunkSize == chunk_count_) {
+            if (!arena_.current && !arena_.init(4096)) {
+                failed_ = true;
+                return nullptr;
+            }
+            if (chunk_count_ == directory_capacity_) {
+                const u32 next = directory_capacity_ == 0 ? 8 : directory_capacity_ * 2;
+                auto** directory = arena_.template alloc_array<T*>(next);
+                auto* order = arena_.template alloc_array<u32>(next);
+                if (!directory || !order) {
+                    failed_ = true;
+                    return nullptr;
+                }
+                for (u32 i = 0; i < chunk_count_; ++i) {
+                    directory[i] = chunks_[i];
+                    order[i] = address_order_[i];
+                }
+                chunks_ = directory;
+                address_order_ = order;
+                directory_capacity_ = next;
+            }
+            auto* chunk = arena_.template alloc_array<T>(kChunkSize);
+            if (!chunk) {
+                failed_ = true;
+                return nullptr;
+            }
+            chunks_[chunk_count_] = chunk;
+            u32 low = 0, high = chunk_count_;
+            const auto address = reinterpret_cast<uintptr_t>(chunk);
+            while (low < high) {
+                const u32 middle = low + (high - low) / 2;
+                if (reinterpret_cast<uintptr_t>(chunks_[address_order_[middle]]) < address)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            __builtin_memmove(address_order_ + low + 1,
+                              address_order_ + low,
+                              range_int{chunk_count_ - low}.scaled_by<sizeof(u32)>().to_u64());
+            address_order_[low] = chunk_count_++;
+        }
+        return &(*this)[len++];
+    }
+
     [[nodiscard]] T& operator[](i64 i) { return chunks_[i / kChunkSize][i % kChunkSize]; }
     [[nodiscard]] const T& operator[](i64 i) const {
         return chunks_[i / kChunkSize][i % kChunkSize];
@@ -132,7 +186,7 @@ public:
         if (offset % sizeof(T) != 0 || !entry.try_set(offset / sizeof(T)) ||
             entry.value() >= len - chunk_start)
             return 0xffffffffu;
-        return chunk_start + entry.to<u32>();
+        return chunk_start + entry.template to<u32>();
     }
 };
 
