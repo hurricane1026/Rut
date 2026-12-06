@@ -1223,6 +1223,11 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
 }
 
 TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
+    TlsOrigin origin;
+    origin.responses[0] =
+        lit_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+    origin.count = 1;
+    REQUIRE(origin.init());
     HttpCallWorker worker;
     REQUIRE(worker.start().has_value());
     using ConnectionId = HttpCallWorker::ConnectionId;
@@ -1271,6 +1276,33 @@ TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
     auto after_invalid = worker.reserve_batch(kConnection, 12, 106);
     REQUIRE(after_invalid.valid());
     CHECK(worker.release_batch(after_invalid));
+    const auto valid_endpoint = origin.endpoint();
+    const Str request = lit_str(R"({"method":"GET"})");
+    const auto occupied = worker.call(ConnectionId::constant<20>(),
+                                      20,
+                                      valid_endpoint,
+                                      request,
+                                      jwt_monotonic_ms(),
+                                      HttpCallWorker::TimeoutMs::constant<3000>());
+    CHECK_EQ(occupied.status, static_cast<i32>(0x80000000u));
+    auto seven_a = worker.reserve_batch(ConnectionId::constant<21>(), 21, 201);
+    auto seven_b = worker.reserve_batch(ConnectionId::constant<22>(), 22, 202);
+    auto seven_c = worker.reserve_batch(ConnectionId::constant<23>(), 23, 203);
+    REQUIRE(seven_a.valid() && seven_b.valid() && seven_c.valid());
+    auto no_partial = worker.reserve_batch(ConnectionId::constant<24>(), 24, 204);
+    CHECK(!no_partial.valid());
+    const auto last = worker.call(ConnectionId::constant<25>(),
+                                  25,
+                                  valid_endpoint,
+                                  request,
+                                  jwt_monotonic_ms(),
+                                  HttpCallWorker::TimeoutMs::constant<3000>());
+    CHECK_EQ(last.status, static_cast<i32>(0x80000000u));
+    worker.cancel(ConnectionId::constant<20>());
+    worker.cancel(ConnectionId::constant<25>());
+    CHECK(worker.release_batch(seven_a));
+    CHECK(worker.release_batch(seven_b));
+    CHECK(worker.release_batch(seven_c));
     worker.stop();
 }
 
@@ -1320,6 +1352,34 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
         if (!retired) usleep(1000);
     }
     CHECK(retired);
+    const auto scalar_now = __atomic_load_n(&origin.served, __ATOMIC_ACQUIRE);
+    const auto scalar_first = worker.call(ConnectionId::constant<2>(),
+                                          22,
+                                          endpoint,
+                                          requests[0],
+                                          jwt_monotonic_ms(),
+                                          TimeoutMs::constant<3000>());
+    const auto scalar_repoll = worker.call(ConnectionId::constant<2>(),
+                                           22,
+                                           endpoint,
+                                           requests[0],
+                                           jwt_monotonic_ms(),
+                                           TimeoutMs::constant<3000>());
+    CHECK_EQ(scalar_first.status, static_cast<i32>(0x80000000u));
+    CHECK_EQ(scalar_repoll.status, static_cast<i32>(0x80000000u));
+    HttpCallReply scalar_reply;
+    for (u32 attempt = 0; attempt < 5000; ++attempt) {
+        scalar_reply = worker.call(ConnectionId::constant<2>(),
+                                   22,
+                                   endpoint,
+                                   requests[0],
+                                   jwt_monotonic_ms(),
+                                   TimeoutMs::constant<3000>());
+        if (scalar_reply.status == 0) break;
+        usleep(1000);
+    }
+    CHECK_EQ(scalar_reply.status, 0);
+    CHECK_EQ(__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE), scalar_now + 1);
     worker.stop();
 }
 
