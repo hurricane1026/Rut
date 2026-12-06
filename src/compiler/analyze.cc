@@ -4167,6 +4167,26 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type) {
 [[nodiscard]] static FrontendResult<void> convert_integer(HirExpr& expr,
                                                           HirTypeKind target,
                                                           HirRoute& route) {
+    if (expr.checked_arithmetic) {
+        if (!expr.checked_arithmetic_safe)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  expr.span,
+                                  lit_str("checked arithmetic value requires a successful guard"));
+        if (expr.checked_arithmetic_folded && expr.args.len >= 1 && expr.args[0] != nullptr) {
+            expr = *expr.args[0];
+        } else {
+            if (!route.exprs.push(expr))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            HirExpr* carrier = &route.exprs[route.exprs.len - 1];
+            HirExpr projection{};
+            projection.kind = HirExprKind::TupleSlot;
+            projection.type = carrier->tuple_types[0];
+            projection.span = carrier->span;
+            projection.int_value = 0;
+            projection.lhs = carrier;
+            expr = projection;
+        }
+    }
     if (!integer_bits(target) || !integer_bits(expr.type) || expr.may_nil || expr.may_error)
         return {};
     if (expr.kind == HirExprKind::IntLit) {
