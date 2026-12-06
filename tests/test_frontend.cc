@@ -49760,6 +49760,10 @@ route POST "/" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
     REQUIRE(rir.module.func_count > 0);
+    CHECK_FALSE(rir::verify_function(&rir.module.functions[0]).ok);
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_function(&rir.module.functions[0], 0, internal).ok);
     rir.destroy();
 }
 

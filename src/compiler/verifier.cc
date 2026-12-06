@@ -128,17 +128,65 @@ static bool valid_http_race_ssa(
         produced.def_inst >= fn.blocks[race_block].inst_count ||
         fn.blocks[race_block].insts[produced.def_inst].result != race.result)
         return false;
+    auto reaches_without_def = [&](u32 start, u32 forbidden, u32 target) {
+        static constexpr u32 kMaxBlocks = 4096;
+        bool seen[kMaxBlocks]{};
+        u32 stack[kMaxBlocks]{};
+        u32 count = 0;
+        if (start >= fn.block_count || start == forbidden) return false;
+        stack[count++] = start;
+        seen[start] = true;
+        while (count != 0) {
+            const u32 block_id = stack[--count];
+            if (block_id == target) return true;
+            const Block& block = fn.blocks[block_id];
+            const Instruction* term = block.terminator();
+            if (!term) continue;
+            u32 successors[2]{};
+            u32 successor_count = 0;
+            if (term->op == Opcode::Br) {
+                successors[successor_count++] = term->imm.block_targets[0].id;
+                successors[successor_count++] = term->imm.block_targets[1].id;
+            } else if (term->op == Opcode::Jmp) {
+                successors[successor_count++] = term->imm.block_targets[0].id;
+            } else if (term->op == Opcode::YieldHttpRace) {
+                successors[successor_count++] =
+                    static_cast<u32>((static_cast<u64>(term->imm.i64_val) >> 32) & 0xffffu);
+            } else if (term->op == Opcode::YieldTimer) {
+                successors[successor_count++] = verify_yield_timer_next_state(*term);
+                if (successors[0] != 0) successors[0] = fn.resume_blocks[successors[0]];
+            }
+            for (u32 si = 0; si < successor_count; ++si) {
+                const u32 next = successors[si];
+                if (next >= fn.block_count || next == forbidden) continue;
+                if (!seen[next]) {
+                    if (count >= kMaxBlocks) return true;
+                    seen[next] = true;
+                    stack[count++] = next;
+                }
+            }
+        }
+        return false;
+    };
     for (u32 i = 0; i < race.operand_count; ++i) {
         const ValueId id = race.operand(i);
         if (id == kNoValue || id.id >= fn.value_count) return false;
         const Value& value = fn.values[id.id];
-        // The internal race lowering materializes all six inputs immediately
-        // before the suspend.  Rejecting other blocks is deliberately
-        // conservative until a dominance-aware lowering exists.
-        if (value.def_block.id != race_block || value.def_inst >= race_inst ||
-            value.def_inst >= fn.blocks[race_block].inst_count ||
-            fn.blocks[race_block].insts[value.def_inst].result != id)
+        if (value.def_block.id >= fn.block_count || !fn.blocks[value.def_block.id].insts ||
+            value.def_inst >= fn.blocks[value.def_block.id].inst_count ||
+            fn.blocks[value.def_block.id].insts[value.def_inst].result != id)
             return false;
+        if (value.def_block.id == race_block) {
+            if (value.def_inst >= race_inst) return false;
+        } else {
+            bool bypass = false;
+            const u32 root_count = fn.has_explicit_resume_blocks ? fn.yield_count + 1 : 1;
+            for (u32 root = 0; root < root_count && !bypass; ++root) {
+                const u32 start = fn.has_explicit_resume_blocks ? fn.resume_blocks[root] : 0;
+                bypass = reaches_without_def(start, value.def_block.id, race_block);
+            }
+            if (bypass) return false;
+        }
     }
     if (!fn.has_explicit_resume_blocks || next_state >= Function::kMaxResumeBlocks) return false;
     const u32 resume_id = fn.resume_blocks[next_state];
