@@ -23000,6 +23000,14 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         route.control.kind = HirControlKind::Match;
         route.control.match_expr = winner;
         route.control.match_arms.len = 0;
+        u32 binder_count = 0;
+        for (u32 ai = 0; ai < 2; ++ai)
+            if (stmt.match_arms[ai].bind_value) binder_count++;
+        const u32 binder_base = next_local_ref_index(&route, route.locals.data, route.locals.len);
+        if (binder_base > HirRoute::kMaxLocals || binder_count > HirRoute::kMaxLocals - binder_base)
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        u32 binder_refs[2]{};
+        for (u32 ai = 0; ai < 2; ++ai) binder_refs[ai] = binder_base + ai;
         for (u32 ai = 0; ai < 2; ++ai) {
             const auto& ast_arm = stmt.match_arms[ai];
             if (!ast_arm.stmt || (is_timer[ai] && ast_arm.bind_value))
@@ -23014,6 +23022,12 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             for (u32 li = 0; li < route.locals.len; ++li)
                 if (!scoped.push(route.locals[li]))
                     return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+            for (u32 bi = 0; bi < binder_count; ++bi) {
+                HirLocal placeholder{};
+                placeholder.ref_index = binder_refs[bi];
+                if (!scoped.push(placeholder))
+                    return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+            }
             if (ast_arm.bind_value) {
                 HirLocal local{};
                 local.span = ast_arm.span;
@@ -23021,7 +23035,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 local.type = HirTypeKind::Json;
                 local.may_nil = true;
                 local.wait_index = wait_index;
-                local.ref_index = next_local_ref_index(&route, scoped.data, scoped.len) + ai;
+                local.ref_index = binder_refs[ai];
                 HirExpr reply{};
                 reply.kind = HirExprKind::WaitField;
                 reply.type = HirTypeKind::Json;
@@ -23034,6 +23048,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 const u32 reply_index = route.exprs.len - 1;
                 arm.bind_expr_index = reply_index;
                 arm.bind_ref_index = local.ref_index;
+                scoped[route.locals.len + ai] = local;
                 local.init.kind = HirExprKind::WaitField;
                 local.init.type = HirTypeKind::Json;
                 local.init.may_nil = true;

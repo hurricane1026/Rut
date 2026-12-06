@@ -2134,10 +2134,21 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (arm.bind_expr_index >= source_route.exprs.len ||
                 arm.bind_ref_index >= HirRoute::kMaxLocals)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-            if (arm.bind_expr_index >= source_route.exprs.len ||
-                source_route.exprs[arm.bind_expr_index].kind != HirExprKind::WaitField ||
-                !source_route.exprs[arm.bind_expr_index].str_value.eq(lit_str("reply")))
+            const auto& bind_expr = source_route.exprs[arm.bind_expr_index];
+            if (bind_expr.kind != HirExprKind::WaitField || bind_expr.type != HirTypeKind::Json ||
+                !bind_expr.may_nil || bind_expr.may_error ||
+                !bind_expr.str_value.eq(lit_str("reply")) ||
+                bind_expr.wait_index >= source_route.waits.len ||
+                source_route.waits[bind_expr.wait_index].kind != WaitKind::HttpRace)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            bool matching_arm = false;
+            const auto& wait = source_route.waits[bind_expr.wait_index];
+            for (u32 wi = 0; wi < wait.arm_count; ++wi) {
+                if (wait.arms[wi].kind == WaitArmKind::HttpCall &&
+                    wait.arms[wi].bind_ref_index == arm.bind_ref_index)
+                    matching_arm = true;
+            }
+            if (!matching_arm) return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             auto value = mir_value(source_route.exprs[arm.bind_expr_index], module, &fn);
             if (!value) return core::make_unexpected(value.error());
             const i64 value_index = fn.values.len;
