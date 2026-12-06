@@ -5459,7 +5459,7 @@ static FrontendResult<HirExpr> analyze_json_call(const AstExpr& expr,
         HirExpr values[3]{};
         i64 guard_begin[3]{};
         i64 guard_end[3]{};
-        for (i64 i = 0; i < entry.arity; ++i) {
+        for (u32 i = 0; i < entry.arity; ++i) {
             guard_begin[i] = route->guards.len;
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
@@ -5483,7 +5483,7 @@ static FrontendResult<HirExpr> analyze_json_call(const AstExpr& expr,
                     lit_str("JSON argument type mismatch; unwrap optional values first"));
             values[i] = value.value();
         }
-        for (u32 i = 0; i < entry.arity; ++i) {
+        for (i64 i = 0; i < entry.arity; ++i) {
             if (guard_end[i] == guard_begin[i]) continue;
             auto wrapped =
                 embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
@@ -16466,7 +16466,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         if (expr.args.len != 3)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr* values[3]{};
-        for (i64 i = 0; i < 3; ++i) {
+        for (u32 i = 0; i < 3; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto value = analyze_builtin_arg(*expr.args[i]);
@@ -17089,7 +17089,7 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             values[i] = value.value();
         }
-        for (u32 i = 0; i < 3; ++i) {
+        for (i64 i = 0; i < 3; ++i) {
             if (guard_end[i] == guard_begin[i]) continue;
             auto wrapped =
                 embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
