@@ -2572,11 +2572,11 @@ TEST(jit, frontend_static_for_loop_optional_guard_let_executes) {
     auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
     REQUIRE(handler != nullptr);
 
-    for (u32 i = 0; i < 3; i++) {
+    for (i64 i = 0; i < 3; i++) {
         auto r = HandlerResult::unpack(handler(nullptr,
                                                nullptr,
                                                reinterpret_cast<const u8*>(requests[i]),
-                                               static_cast<u32>(__builtin_strlen(requests[i])),
+                                               __builtin_strlen(requests[i]),
                                                nullptr));
         CHECK(r.action == HandlerAction::ReturnStatus);
         CHECK_EQ(r.status_code, expected[i]);
@@ -2931,11 +2931,11 @@ TEST(jit, frontend_byte_size_literals_execute) {
     auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
     REQUIRE(handler != nullptr);
 
-    for (u32 i = 0; i < 3; i++) {
+    for (i64 i = 0; i < 3; i++) {
         auto r = HandlerResult::unpack(handler(nullptr,
                                                nullptr,
                                                reinterpret_cast<const u8*>(requests[i]),
-                                               static_cast<u32>(__builtin_strlen(requests[i])),
+                                               __builtin_strlen(requests[i]),
                                                nullptr));
         CHECK(r.action == HandlerAction::ReturnStatus);
         CHECK_EQ(r.status_code, expected[i]);
@@ -2976,7 +2976,7 @@ TEST(jit, frontend_for_loop_tuple_destructuring_executes) {
     auto r = HandlerResult::unpack(handler(nullptr,
                                            nullptr,
                                            reinterpret_cast<const u8*>(request),
-                                           static_cast<u32>(__builtin_strlen(request)),
+                                           __builtin_strlen(request),
                                            nullptr));
     CHECK(r.action == HandlerAction::ReturnStatus);
     CHECK_EQ(r.status_code, 401);
