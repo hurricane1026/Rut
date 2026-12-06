@@ -4229,11 +4229,24 @@ struct IntegerRange {
     bool known = false;
 };
 
+[[nodiscard]] static bool arithmetic_range_safe(HirExprKind kind,
+                                                HirTypeKind type,
+                                                IntegerRange lhs,
+                                                IntegerRange rhs);
+
 [[nodiscard]] static IntegerRange integer_type_range(HirTypeKind type) {
     const u32 bits = integer_bits(type);
-    if (!bits || bits > 64) return {};
+    if (!bits) return {};
     const __int128 one{1};
     IntegerRange result{};
+    if (bits == 128 && !unsigned_integer(type)) {
+        const __int128 max_value = (one << 126) * 2 + 1;
+        result.lo = -max_value - 1;
+        result.hi = max_value;
+        result.known = true;
+        return result;
+    }
+    if (bits > 64) return {};
     if (unsigned_integer(type)) {
         result.lo = 0;
         result.hi = (one << bits) - 1;
@@ -4249,11 +4262,49 @@ struct IntegerRange {
                                                 const HirLocal* locals,
                                                 u32 local_count,
                                                 u32 depth = 0) {
-    if (depth > 16 || !integer_bits(expr.type) ||
+    if (depth > 16 || (!integer_bits(expr.type) && !expr.checked_arithmetic) ||
         (integer_bits(expr.type) > 64 && expr.kind != HirExprKind::IntLit &&
          expr.kind != HirExprKind::LocalRef && expr.kind != HirExprKind::IntegerCast &&
          expr.kind != HirExprKind::WidenI64))
         return {};
+    if (expr.checked_arithmetic && expr.tuple_len == 2 && expr.args.len >= 2 &&
+        expr.args[0] != nullptr && expr.args[1] != nullptr) {
+        const HirTypeKind value_type = expr.tuple_types[0];
+        const auto lhs = integer_range(*expr.args[0], locals, local_count, depth + 1);
+        const auto rhs = integer_range(*expr.args[1], locals, local_count, depth + 1);
+        const HirExprKind kind = expr.int_value == 0   ? HirExprKind::Add
+                                 : expr.int_value == 1 ? HirExprKind::Sub
+                                 : expr.int_value == 2 ? HirExprKind::Mul
+                                 : expr.int_value == 3 ? HirExprKind::Div
+                                                       : HirExprKind::Mod;
+        if (!arithmetic_range_safe(kind, value_type, lhs, rhs)) return {};
+        IntegerRange result{};
+        result.known = true;
+        if (kind == HirExprKind::Add) {
+            if (add_overflow(lhs.lo, rhs.lo, &result.lo) ||
+                add_overflow(lhs.hi, rhs.hi, &result.hi))
+                return {};
+        } else if (kind == HirExprKind::Sub) {
+            if (sub_overflow(lhs.lo, rhs.hi, &result.lo) ||
+                sub_overflow(lhs.hi, rhs.lo, &result.hi))
+                return {};
+        } else if (kind == HirExprKind::Mul) {
+            __int128 products[4]{};
+            if (mul_overflow(lhs.lo, rhs.lo, &products[0]) ||
+                mul_overflow(lhs.lo, rhs.hi, &products[1]) ||
+                mul_overflow(lhs.hi, rhs.lo, &products[2]) ||
+                mul_overflow(lhs.hi, rhs.hi, &products[3]))
+                return {};
+            result.lo = result.hi = products[0];
+            for (u32 i = 1; i < 4; ++i) {
+                if (products[i] < result.lo) result.lo = products[i];
+                if (products[i] > result.hi) result.hi = products[i];
+            }
+        } else {
+            return {};
+        }
+        return result;
+    }
     IntegerRange result = integer_type_range(expr.type);
     switch (expr.kind) {
         case HirExprKind::IntLit:
@@ -4282,11 +4333,12 @@ struct IntegerRange {
         case HirExprKind::LocalRef:
             for (u32 i = local_count; i != 0; --i) {
                 const HirLocal& local = locals[i - 1];
-                if (local.ref_index == expr.local_index && !local.is_mutable &&
-                    !(local.init.kind == HirExprKind::LocalRef &&
-                      local.init.local_index == local.ref_index)) {
+                if (local.ref_index == expr.local_index && !local.is_mutable) {
                     if (local.integer_range_known)
                         return {local.integer_range_lo, local.integer_range_hi, true};
+                    if (local.init.kind == HirExprKind::LocalRef &&
+                        local.init.local_index == local.ref_index)
+                        return {};
                     return integer_range(local.init, locals, local_count, depth + 1);
                 }
             }
@@ -4574,12 +4626,12 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                     : arith_kind == HirExprKind::Div ? 3
                                                      : 4;
     out.span = expr.span;
-    const IntegerRange lhs_range = lhs_checked && lhs->checked_arithmetic_safe
-                                       ? integer_type_range(lhs_type)
-                                       : integer_range(*lhs, locals, local_count);
-    const IntegerRange rhs_range = rhs_checked && rhs->checked_arithmetic_safe
-                                       ? integer_type_range(rhs_type)
-                                       : integer_range(*rhs, locals, local_count);
+    IntegerRange lhs_range = integer_range(*lhs, locals, local_count);
+    IntegerRange rhs_range = integer_range(*rhs, locals, local_count);
+    if (!lhs_range.known && lhs_checked && lhs->checked_arithmetic_safe)
+        lhs_range = integer_type_range(lhs_type);
+    if (!rhs_range.known && rhs_checked && rhs->checked_arithmetic_safe)
+        rhs_range = integer_type_range(rhs_type);
     out.checked_arithmetic_proven_safe =
         arithmetic_range_safe(arith_kind, lhs_type, lhs_range, rhs_range);
     if (out.checked_arithmetic_proven_safe) out.checked_arithmetic_safe = true;
@@ -5383,7 +5435,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             if (!cancel) {
                 auto delay = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
                 if (!delay) return core::make_unexpected(delay.error());
-                if (integer_bits(delay->type) && delay->type != HirTypeKind::I32) {
+                if ((integer_bits(delay->type) || delay->checked_arithmetic) &&
+                    delay->type != HirTypeKind::I32) {
                     auto converted = convert_integer(*delay, HirTypeKind::I64, *route);
                     if (!converted) return core::make_unexpected(converted.error());
                 }
@@ -14535,6 +14588,19 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (!lhs) return core::make_unexpected(lhs.error());
         auto rhs = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
         if (!rhs) return core::make_unexpected(rhs.error());
+        auto project_safe_checked = [&](HirExpr& value) -> FrontendResult<void> {
+            if (!value.checked_arithmetic) return {};
+            if (value.tuple_len != 2 || !value.checked_arithmetic_safe)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    value.span,
+                    lit_str("checked arithmetic value requires a successful guard"));
+            return convert_integer(value, value.tuple_types[0], *route);
+        };
+        auto lhs_projection = project_safe_checked(lhs.value());
+        if (!lhs_projection) return core::make_unexpected(lhs_projection.error());
+        auto rhs_projection = project_safe_checked(rhs.value());
+        if (!rhs_projection) return core::make_unexpected(rhs_projection.error());
         adopt_int_literal_type(&lhs.value(), &rhs.value());
         const bool lhs_maybe_missing = lhs->may_nil || lhs->may_error;
         const bool rhs_maybe_missing = rhs->may_nil || rhs->may_error;
@@ -19172,10 +19238,13 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             if (result && body->iteration_timer_locals) {
                 for (u32 li = 0; li < body->locals.len; ++li) {
                     const auto& local = body->locals[li];
+                    const bool checked_carrier =
+                        local.type == HirTypeKind::Tuple && local.init.checked_arithmetic;
                     if (local.may_nil || local.may_error ||
-                        (local.type != HirTypeKind::Bool && local.type != HirTypeKind::I32 &&
-                         local.type != HirTypeKind::I64 && local.type != HirTypeKind::Int &&
-                         local.type != HirTypeKind::Str && local.type != HirTypeKind::TimerHandle))
+                        (!checked_carrier && local.type != HirTypeKind::Bool &&
+                         local.type != HirTypeKind::I32 && local.type != HirTypeKind::I64 &&
+                         local.type != HirTypeKind::Int && local.type != HirTypeKind::Str &&
+                         local.type != HirTypeKind::TimerHandle))
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
                             local.span,
@@ -22480,6 +22549,55 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
         loop_var.init.tuple_struct_indices[ti] = loop_var.tuple_struct_indices[ti];
     }
     loop_var.init.span = stmt.span;
+
+    // Preserve the closed domain of static loop values for later numeric
+    // consumers. Resolve only the compile-time array initializer or explicit
+    // range bounds; never infer a range from the loop variable self-reference.
+    IntegerRange loop_range{};
+    if (is_range_loop) {
+        const auto start_range =
+            integer_range(fl.range_start, route->locals.data, route->locals.len);
+        const auto end_range = integer_range(fl.range_end, route->locals.data, route->locals.len);
+        if (start_range.known && end_range.known) {
+            loop_range.lo = start_range.lo < end_range.lo ? start_range.lo : end_range.lo;
+            loop_range.hi = start_range.hi > end_range.hi ? start_range.hi : end_range.hi;
+            loop_range.known = true;
+        }
+    } else {
+        const HirExpr* array = &fl.iter_expr;
+        if (array->kind == HirExprKind::LocalRef) {
+            for (u32 li = route->locals.len; li != 0; --li) {
+                const HirLocal& local = route->locals[li - 1];
+                if (local.ref_index == array->local_index &&
+                    local.init.kind == HirExprKind::ArrayLit) {
+                    array = &local.init;
+                    break;
+                }
+            }
+        }
+        if (array->kind == HirExprKind::ArrayLit && array->args.len != 0) {
+            loop_range.known = true;
+            for (u32 ai = 0; ai < array->args.len; ai++) {
+                if (array->args[ai] == nullptr) {
+                    loop_range.known = false;
+                    break;
+                }
+                const auto element_range =
+                    integer_range(*array->args[ai], route->locals.data, route->locals.len);
+                if (!element_range.known) {
+                    loop_range.known = false;
+                    break;
+                }
+                if (ai == 0 || element_range.lo < loop_range.lo) loop_range.lo = element_range.lo;
+                if (ai == 0 || element_range.hi > loop_range.hi) loop_range.hi = element_range.hi;
+            }
+        }
+    }
+    if (loop_range.known) {
+        loop_var.integer_range_known = true;
+        loop_var.integer_range_lo = loop_range.lo;
+        loop_var.integer_range_hi = loop_range.hi;
+    }
     if (!route->locals.push(loop_var))
         return frontend_error(FrontendError::TooManyItems, stmt.span);
 
@@ -23280,6 +23398,12 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto subject = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
             if (!subject) return core::make_unexpected(subject.error());
+            if (subject->checked_arithmetic) {
+                if (!subject->checked_arithmetic_safe || subject->tuple_len != 2)
+                    return frontend_error(FrontendError::UnsupportedSyntax, bstmt.expr.span);
+                auto projected = convert_integer(*subject, subject->tuple_types[0], *route);
+                if (!projected) return core::make_unexpected(projected.error());
+            }
             if (subject->may_nil || subject->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, bstmt.expr.span);
             if (!static_for_init_repeatable(subject.value()))
