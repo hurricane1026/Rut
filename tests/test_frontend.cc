@@ -6516,7 +6516,20 @@ route GET "/x" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes.len, 1u);
-    CHECK_EQ(hir->routes[0].guards.len, 1u);
+    const auto& route = hir->routes[0];
+    CHECK_EQ(route.guards.len, 0u);
+    REQUIRE_EQ(route.locals.len, 1u);
+    const auto& box = route.locals[0].init;
+    REQUIRE(box.kind == HirExprKind::StructInit);
+    REQUIRE_EQ(box.field_inits.len, 1u);
+    const auto* field = box.field_inits[0].value;
+    REQUIRE(field != nullptr);
+    REQUIRE(field->kind == HirExprKind::RespondGuardThen);
+    CHECK_EQ(field->respond_status_code, 401);
+    i64 embedded_guards = 0;
+    for (i64 index = 0; index < route.exprs.len; ++index)
+        embedded_guards += route.exprs[index].kind == HirExprKind::RespondGuardThen;
+    CHECK_EQ(embedded_guards, 1);
 }
 
 TEST(frontend, analyze_generic_struct_inference_rolls_back_respond_probe_exprs) {

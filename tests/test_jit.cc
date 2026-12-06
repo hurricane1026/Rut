@@ -37919,6 +37919,8 @@ TEST(helpers, request_header_at_and_query_count_at_borrow_and_bounds_check) {
 
 TEST(jit, checked_fallback_and_operand_order_preserve_runtime_status) {
     const auto src = R"rut(
+struct Pair { first: i32 second: u8 }
+struct PairError { err: Error first: i32 second: u8 }
 func calc(_ n: i32) -> i32 {
     let r = 10 / n
     guard !r.overflow else { respond 422 }
@@ -38001,6 +38003,26 @@ route GET "/pipe-bitwise-reverse" {
     let value = deny(0) | bitwise.and(i32(n), _)
     if value == i32(0) { return 204 } else { return 409 }
 }
+route GET "/struct-deny-first" {
+    let n: i32 = 256
+    let pair = Pair(first: deny(0), second: n)
+    return 204
+}
+route GET "/struct-cast-first" {
+    let n: i32 = 256
+    let pair = Pair(second: n, first: deny(0))
+    return 204
+}
+route GET "/error-deny-first" {
+    let n: i32 = 256
+    let missing = error(PairError, .timeout, "oops", first: deny(0), second: n) == nil
+    return 204
+}
+route GET "/error-cast-first" {
+    let n: i32 = 256
+    let missing = error(PairError, .timeout, "oops", second: n, first: deny(0)) == nil
+    return 204
+}
 )rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -38048,6 +38070,14 @@ route GET "/pipe-bitwise-reverse" {
         "GET /pipe-max-reverse HTTP/1.1\r\nHost: local\r\n\r\n";
     static constexpr const char kPipeBitwiseReverse[] =
         "GET /pipe-bitwise-reverse HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kStructDenyFirst[] =
+        "GET /struct-deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kStructCastFirst[] =
+        "GET /struct-cast-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kErrorDenyFirst[] =
+        "GET /error-deny-first HTTP/1.1\r\nHost: local\r\n\r\n";
+    static constexpr const char kErrorCastFirst[] =
+        "GET /error-cast-first HTTP/1.1\r\nHost: local\r\n\r\n";
     const Case cases[] = {{0, kAll, sizeof(kAll) - 1, 422},
                           {1, kDenyFirst, sizeof(kDenyFirst) - 1, 403},
                           {2, kCastFirst, sizeof(kCastFirst) - 1, 500},
@@ -38062,7 +38092,11 @@ route GET "/pipe-bitwise-reverse" {
                           {9, kBitwiseDenyFirst, sizeof(kBitwiseDenyFirst) - 1, 403},
                           {10, kPipeMaxDenyFirst, sizeof(kPipeMaxDenyFirst) - 1, 403},
                           {11, kPipeMaxReverse, sizeof(kPipeMaxReverse) - 1, 403},
-                          {12, kPipeBitwiseReverse, sizeof(kPipeBitwiseReverse) - 1, 403}};
+                          {12, kPipeBitwiseReverse, sizeof(kPipeBitwiseReverse) - 1, 403},
+                          {13, kStructDenyFirst, sizeof(kStructDenyFirst) - 1, 403},
+                          {14, kStructCastFirst, sizeof(kStructCastFirst) - 1, 500},
+                          {15, kErrorDenyFirst, sizeof(kErrorDenyFirst) - 1, 403},
+                          {16, kErrorCastFirst, sizeof(kErrorCastFirst) - 1, 500}};
     for (const auto& test : cases) {
         auto handler = reinterpret_cast<HandlerFn>(
             engine.lookup((std::string("handler_route_") + std::to_string(test.route)).c_str()));

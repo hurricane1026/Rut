@@ -13201,9 +13201,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, expr.field_inits[fi].name);
             const auto& field_decl = mod.structs[concrete_struct_index].fields[field_index];
+            const i64 guard_begin = route->guards.len;
             auto field_value =
                 analyze_expr(*expr.field_inits[fi].value, route, mod, locals, local_count, binding);
             if (!field_value) return core::make_unexpected(field_value.error());
+            const i64 guard_end = route->guards.len;
             auto conversion = convert_integer(*field_value, field_decl.type, *route);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (field_value->checked_arithmetic)
@@ -13225,6 +13227,13 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!same_hir_type_shape(mod, field_value.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.field_inits[fi].value->span);
+            if (guard_end != guard_begin) {
+                auto wrapped =
+                    embed_operand_guards(field_value.value(), *route, mod, guard_begin, guard_end);
+                if (!wrapped) return core::make_unexpected(wrapped.error());
+                field_value.value() = wrapped.value();
+                while (route->guards.len > guard_begin) route->guards.len--;
+            }
             if (!route->exprs.push(field_value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             HirExpr::FieldInit field_init{};
@@ -14274,9 +14283,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 if (field_decl.name.eq({"err", 3}) && field_decl.is_error_type)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, expr.span, expr.field_inits[fi].name);
+                const i64 guard_begin = route->guards.len;
                 auto field_value = analyze_expr(
                     *expr.field_inits[fi].value, route, mod, locals, local_count, binding);
                 if (!field_value) return core::make_unexpected(field_value.error());
+                const i64 guard_end = route->guards.len;
                 auto conversion = convert_integer(*field_value, field_decl.type, *route);
                 if (!conversion) return core::make_unexpected(conversion.error());
                 if (field_value->may_nil || field_value->may_error)
@@ -14293,6 +14304,13 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 if (!same_hir_type_shape(mod, field_value.value(), expected))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           expr.field_inits[fi].value->span);
+                if (guard_end != guard_begin) {
+                    auto wrapped = embed_operand_guards(
+                        field_value.value(), *route, mod, guard_begin, guard_end);
+                    if (!wrapped) return core::make_unexpected(wrapped.error());
+                    field_value.value() = wrapped.value();
+                    while (route->guards.len > guard_begin) route->guards.len--;
+                }
                 if (!route->exprs.push(field_value.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
                 HirExpr::FieldInit field_init{};
