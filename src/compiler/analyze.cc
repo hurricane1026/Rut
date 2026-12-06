@@ -22919,6 +22919,133 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     if (stmt.match_arms.len != 2)
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
 
+    bool has_http_arm = false;
+    for (u32 ai = 0; ai < stmt.match_arms.len; ++ai) {
+        const auto* pattern = stmt.match_arms[ai].pattern;
+        if (pattern && pattern->kind == AstExprKind::Call && pattern->name.eq(lit_str("httpCall")))
+            has_http_arm = true;
+    }
+    if (has_http_arm) {
+        if (route.waits.len != 0)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+        HirRoute::Wait wait{};
+        wait.span = stmt.span;
+        wait.kind = WaitKind::HttpRace;
+        wait.arm_count = 2;
+        HirExpr analyzed_args[2][3]{};
+        bool is_timer[2]{};
+        for (u32 ai = 0; ai < 2; ++ai) {
+            const auto& ast_arm = stmt.match_arms[ai];
+            u32 timer_value = 0;
+            if (ast_arm.pattern && wait_timer_call_ms(*ast_arm.pattern, timer_value)) {
+                if (has_http_arm && timer_value == 0)
+                    return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+                is_timer[ai] = true;
+                wait.arms[ai].kind = WaitArmKind::Timer;
+                wait.arms[ai].payload = timer_value;
+                continue;
+            }
+            if (!ast_arm.pattern || ast_arm.pattern->kind != AstExprKind::Call ||
+                !ast_arm.pattern->name.eq(lit_str("httpCall")) || ast_arm.pattern->args.len != 3)
+                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+            for (u32 vi = 0; vi < 3; ++vi) {
+                if (!ast_arm.pattern->args[vi])
+                    return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+                auto value = analyze_expr(*ast_arm.pattern->args[vi],
+                                          &route,
+                                          mod,
+                                          route.locals.data,
+                                          route.locals.len,
+                                          nullptr);
+                if (!value) return core::make_unexpected(value.error());
+                analyzed_args[ai][vi] = value.value();
+            }
+            HttpsEndpoint endpoint;
+            if (analyzed_args[ai][0].kind != HirExprKind::StrLit ||
+                !http_call_policy(analyzed_args[ai][0].str_value, endpoint) ||
+                analyzed_args[ai][1].type != HirTypeKind::Json || analyzed_args[ai][1].may_nil ||
+                analyzed_args[ai][1].may_error ||
+                analyzed_args[ai][2].kind != HirExprKind::IntLit ||
+                analyzed_args[ai][2].int_value < 1 || analyzed_args[ai][2].int_value > 60000)
+                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+            wait.arms[ai].kind = WaitArmKind::HttpCall;
+            for (u32 vi = 0; vi < 3; ++vi) {
+                if (!route.exprs.push(analyzed_args[ai][vi]))
+                    return frontend_error(FrontendError::OutOfMemory, ast_arm.span);
+                const u32 index = route.exprs.len - 1;
+                if (vi == 0) wait.arms[ai].policy_expr_index = index;
+                if (vi == 1) wait.arms[ai].request_expr_index = index;
+                if (vi == 2) wait.arms[ai].timeout_expr_index = index;
+            }
+        }
+        if (is_timer[0] && is_timer[1])
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+        const u32 wait_index = route.waits.len;
+        if (!route.waits.push(wait)) return frontend_error(FrontendError::TooManyItems, stmt.span);
+        HirExpr base{};
+        base.kind = HirExprKind::WaitResult;
+        base.type = HirTypeKind::Unknown;
+        base.span = stmt.span;
+        base.wait_index = wait_index;
+        base.is_wait_result = true;
+        if (!route.exprs.push(base)) return frontend_error(FrontendError::OutOfMemory, stmt.span);
+        const u32 base_index = route.exprs.len - 1;
+        HirExpr winner{};
+        winner.kind = HirExprKind::WaitField;
+        winner.type = HirTypeKind::I32;
+        winner.span = stmt.span;
+        winner.str_value = lit_str("winner");
+        winner.wait_index = wait_index;
+        winner.lhs = &route.exprs[base_index];
+        route.control.kind = HirControlKind::Match;
+        route.control.match_expr = winner;
+        route.control.match_arms.len = 0;
+        for (u32 ai = 0; ai < 2; ++ai) {
+            const auto& ast_arm = stmt.match_arms[ai];
+            if (!ast_arm.stmt || (is_timer[ai] && ast_arm.bind_value))
+                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+            HirMatchArm arm{};
+            arm.span = ast_arm.span;
+            arm.pattern.kind = HirExprKind::IntLit;
+            arm.pattern.type = HirTypeKind::I32;
+            arm.pattern.span = ast_arm.pattern->span;
+            arm.pattern.int_value = ai;
+            FixedVec<HirLocal, HirRoute::kMaxLocals> scoped;
+            for (u32 li = 0; li < route.locals.len; ++li)
+                if (!scoped.push(route.locals[li]))
+                    return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+            if (ast_arm.bind_value) {
+                HirLocal local{};
+                local.span = ast_arm.span;
+                local.name = ast_arm.bind_name;
+                local.type = HirTypeKind::Json;
+                local.may_nil = true;
+                local.wait_index = wait_index;
+                local.is_wait_result = true;
+                local.ref_index = next_local_ref_index(&route, scoped.data, scoped.len);
+                local.init.kind = HirExprKind::WaitField;
+                local.init.type = HirTypeKind::Json;
+                local.init.may_nil = true;
+                local.init.str_value = lit_str("reply");
+                local.init.wait_index = wait_index;
+                local.init.lhs = &route.exprs[base_index];
+                if (!scoped.push(local))
+                    return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+                wait.arms[ai].bind_ref_index = local.ref_index;
+                route.waits[wait_index].arms[ai].bind_ref_index = local.ref_index;
+            }
+            const u32 saved = route.locals.len;
+            auto body = analyze_match_arm_body(
+                *ast_arm.stmt, &arm, &route, mod, scoped.data, scoped.len, nullptr);
+            route.locals.len = saved;
+            if (!body) return core::make_unexpected(body.error());
+            if (!route.control.match_arms.push(arm))
+                return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+        }
+        route.waits[wait_index].arm_count = 2;
+        return {};
+    }
+
     u32 timer_ms = 0;
     const AstStatement::MatchArm* timer_arm = nullptr;
     const AstStatement::MatchArm* recv_arm = nullptr;
