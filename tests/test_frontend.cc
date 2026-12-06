@@ -52948,7 +52948,7 @@ TEST(frontend, range_loop_http_call_preserves_loop_carrier) {
             for i in 0..<2 {
                 let pending = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100)
                 guard let reply = pending else { continue }
-                completed = completed + i
+                completed = completed &+ i
             }
             if completed == 1 { return 200 } else { return 500 }
         }
