@@ -26,23 +26,34 @@ func redisTransactionCommand(_ name: Bytes) -> bool {
     let names = b"|GET|SET|DEL|UNLINK|EXISTS|TTL|PTTL|EXPIRE|PEXPIRE|PERSIST|INCR|DECR|INCRBY|DECRBY|MGET|MSET|HGET|HSET|HDEL|HGETALL|LPUSH|RPUSH|LPOP|RPOP|LRANGE|SADD|SREM|SMEMBERS|ZADD|ZREM|ZRANGE|PING|"
     names.find(selected) != nil
 }
+func redisTransactionAdvance(_ state: RedisTransactionRequestState, _ token: Resp2Token, _ root: bool, _ last: bool) -> (RedisTransactionRequestState, RedisTransactionRequestItem, bool) {
+    let count = state.count + resp2Select(root, 1, 0)
+    let pending = resp2Select(root, 1, state.pending) - 1 + token.children
+    guard !count.overflow else { nil }
+    guard !pending.overflow else { nil }
+    guard count.value < 9 else { nil }
+    (RedisTransactionRequestState(offset: token.next, pending: pending.value, count: count.value, name: root),
+        RedisTransactionRequestItem(next: token.next, count: count.value, pending: pending.value),
+        pending.value == 0 && last)
+}
 func redisTransactionRequestStep(_ bytes: Bytes, _ state: RedisTransactionRequestState) -> (RedisTransactionRequestState, RedisTransactionRequestItem, bool) {
     guard let token = resp2Token(bytes, state.offset) else { nil }
     let root = state.pending == 0
     guard (root && token.kind == 5 && token.children > 0) || (!root && token.kind == 4) else { nil }
     guard !state.name || redisTransactionCommand(token.data) else { nil }
-    let count = state.count + resp2Select(root, 1, 0)
-    let pending = resp2Select(root, 1, state.pending) - 1 + token.children
-    guard count < 9 else { nil }
-    (RedisTransactionRequestState(offset: token.next, pending: pending, count: count, name: root),
-        RedisTransactionRequestItem(next: token.next, count: count, pending: pending), pending == 0 && token.next == bytes.count)
+    redisTransactionAdvance(state, token, root, token.next == bytes.count)
 }
 func redisTransactionValid(_ batch: RedisTransaction) -> bool {
     guard batch.count > 0 && batch.count < 9 && batch.request.count > 0 && batch.request.count < 8179 else { false }
     let initial = RedisTransactionRequestState(offset: 0, pending: 0, count: 0, name: false)
     guard let tokens = collectBytes(batch.request, initial, 64, redisTransactionRequestStep) else { false }
-    guard let last = tokens.get(tokens.count - 1) else { false }
+    guard let last = tokens.get((tokens.count - 1).value) else { false }
     last.next == batch.request.count && last.count == batch.count && last.pending == 0
+}
+func redisTransactionAppended(_ bytes: Bytes, _ count: i32) -> RedisTransaction {
+    let next = count + 1
+    guard !next.overflow else { nil }
+    RedisTransaction(request: bytes, count: next.value)
 }
 func redisTransactionAdd(_ batch: RedisTransaction, _ request: Bytes) {
     guard batch.count > -1 && batch.count < 8 &&
@@ -52,8 +63,7 @@ func redisTransactionAdd(_ batch: RedisTransaction, _ request: Bytes) {
     guard let command = resp2Token(request, root.next) else { nil }
     guard redisTransactionCommand(command.data) else { nil }
     guard let bytes = concatBytes(batch.request, request, 8178) else { nil }
-    let result = RedisTransaction(request: bytes, count: batch.count + 1)
-    result
+    redisTransactionAppended(bytes, batch.count)
 }
 func redisTransactionFailure(_ code: i32) -> RedisTransactionResult {
     if code == 0 { RedisTransactionResult.replyFailure } else { RedisTransactionResult.transportFailure(code) }
@@ -66,8 +76,10 @@ func redisTransactionAckStep(_ bytes: Bytes, _ state: RedisTransactionAckState) 
     guard (token.kind == 1 && token.data == b"QUEUED") || token.kind == 2 else { nil }
     let detail = redisTransactionQueueError(token, state.detail)
     guard state.count > -1 && state.count < state.expected else { nil }
-    (RedisTransactionAckState(offset: token.next, count: state.count + 1, expected: state.expected, detail: detail, failed: max(state.failed, resp2Select(token.kind == 2, 1, 0))),
-        RedisTransactionAck(next: token.next, detail: detail, failed: max(state.failed, resp2Select(token.kind == 2, 1, 0))), state.count + 1 == state.expected)
+    let count = state.count + 1
+    guard !count.overflow else { nil }
+    (RedisTransactionAckState(offset: token.next, count: count.value, expected: state.expected, detail: detail, failed: max(state.failed, resp2Select(token.kind == 2, 1, 0))),
+        RedisTransactionAck(next: token.next, detail: detail, failed: max(state.failed, resp2Select(token.kind == 2, 1, 0))), count.value == state.expected)
 }
 func redisTransactionExecResult(_ bytes: Bytes, _ count: i32, _ detail: Bytes, _ failed: i32) -> RedisTransactionResult {
     guard let values = decodeResp2(bytes) else { RedisTransactionResult.replyFailure }
@@ -86,7 +98,7 @@ func redisTransactionParse(_ bytes: Bytes, _ count: i32) -> RedisTransactionResu
     guard count > 0 && count < 9 else { RedisTransactionResult.replyFailure }
     let initial = RedisTransactionAckState(offset: 0, count: 0, expected: count, detail: b"", failed: 0)
     guard let values = collectBytes(bytes, initial, 8, redisTransactionAckStep) else { RedisTransactionResult.replyFailure }
-    guard let last = values.get(values.count - 1) else { RedisTransactionResult.replyFailure }
+    guard let last = values.get((values.count - 1).value) else { RedisTransactionResult.replyFailure }
     guard let frame = bytes.slice(last.next, bytes.count) else { RedisTransactionResult.replyFailure }
     redisTransactionExecResult(frame, count, last.detail, last.failed)
 }
@@ -98,7 +110,9 @@ func redisTransactionReceivePair(_ connection: TcpConnection, _ stream: Resp2Str
     second
 }
 func redisTransactionRead(_ connection: TcpConnection, _ count: i32) {
-    let initial = Resp2Stream(bytes: b"", cursor: Resp2Cursor(offset: 0, pending: count + 1, nodes: 0,
+    let pending = count + 1
+    guard !pending.overflow else { nil }
+    let initial = Resp2Stream(bytes: b"", cursor: Resp2Cursor(offset: 0, pending: pending.value, nodes: 0,
         status: 0, search: 1, bulkEnd: -1, limit: 8192))
     let readingFirst = redisTransactionReceivePair(connection, initial)
     guard let first = readingFirst else { nil }
