@@ -23349,6 +23349,43 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     CHECK(gate.insts[1].op == rir::Opcode::StructField);
     CHECK(gate.insts[2].op == rir::Opcode::StructField);
     CHECK(gate.insts[gate.inst_count - 1].op == rir::Opcode::Jmp);
+    const auto winner_projection = gate.insts[1].result;
+    bool winner_compared = false;
+    bool winner_branches = false;
+    bool saw_204 = false;
+    bool saw_503 = false;
+    for (u32 bi = 0; bi < race_fn.block_count; ++bi) {
+        const auto& block = race_fn.blocks[bi];
+        for (u32 ii = 0; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii];
+            if (inst.op == rir::Opcode::CmpEq && inst.operand_count >= 1 &&
+                (inst.operand(0) == winner_projection ||
+                 (inst.operand_count >= 2 && inst.operand(1) == winner_projection))) {
+                winner_compared = true;
+                for (u32 jj = ii + 1; jj < block.inst_count; ++jj) {
+                    if (block.insts[jj].op != rir::Opcode::Br ||
+                        block.insts[jj].operand_count == 0 ||
+                        block.insts[jj].operand(0) != inst.result)
+                        continue;
+                    winner_branches = true;
+                    const auto then_block = block.insts[jj].imm.block_targets[0];
+                    const auto else_block = block.insts[jj].imm.block_targets[1];
+                    for (const auto target : {then_block, else_block}) {
+                        REQUIRE(target.id < race_fn.block_count);
+                        const auto* terminal = race_fn.blocks[target.id].terminator();
+                        if (!terminal || terminal->op != rir::Opcode::RetStatus) continue;
+                        const u16 status = static_cast<u16>(terminal->imm.i64_val & 0xffff);
+                        saw_204 |= status == 204;
+                        saw_503 |= status == 503;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(winner_compared);
+    CHECK(winner_branches);
+    CHECK(saw_204);
+    CHECK(saw_503);
     rir.destroy();
 
     auto expect_bad = [&](auto mutate) {
@@ -23356,6 +23393,20 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
         mutate(bad->routes[0]);
         CHECK_FALSE(build_mir_heap(*bad).has_value());
     };
+    auto expect_lower_bad = [&](auto mutate) {
+        auto bad = std::make_unique<HirModule>(*hir);
+        mutate(bad->routes[0]);
+        auto bad_mir = build_mir_heap(*bad);
+        REQUIRE(bad_mir);
+        FrontendRirModule bad_rir{};
+        CHECK_FALSE(lower_to_rir(bad_mir.value(), bad_rir).has_value());
+        bad_rir.destroy();
+    };
+    expect_lower_bad([&](HirRoute& r) { r.exprs[r.exprs.len - 2].wait_index = 5; });
+    expect_lower_bad([&](HirRoute& r) {
+        r.exprs[r.exprs.len - 1].type = HirTypeKind::Str;
+        r.control.match_expr.type = HirTypeKind::Str;
+    });
     expect_bad([&](HirRoute& r) { r.waits[0].arms[0].policy_expr_index = r.exprs.len; });
     expect_bad([&](HirRoute& r) {
         r.exprs[r.waits[0].arms[0].timeout_expr_index].type = HirTypeKind::I64;

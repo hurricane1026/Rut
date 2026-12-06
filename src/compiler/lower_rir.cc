@@ -2695,22 +2695,32 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         WaitIndex wait_index;
         if (!wait_index.try_set(value.wait_index))
             return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
-        if (race_ctx && race_ctx->function && value.wait_index < race_ctx->function->waits.len &&
+        if (race_ctx && race_ctx->function) {
+            if (value.wait_index >= race_ctx->function->waits.len)
+                return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+        }
+        if (race_ctx && race_ctx->function &&
             race_ctx->function->waits[value.wait_index].kind == WaitKind::HttpRace) {
             const auto& race = race_ctx->waits[value.wait_index];
             if (!race.projected)
                 return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
             if (value.str_value.eq({"outcome", 7})) {
+                if (value.type != MirTypeKind::I32 || value.may_nil || value.may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
                 if (race.outcome == rir::kNoValue)
                     return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
                 return race.outcome;
             }
             if (value.str_value.eq({"winner", 6})) {
+                if (value.type != MirTypeKind::I32 || value.may_nil || value.may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
                 if (race.winner == rir::kNoValue)
                     return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
                 return race.winner;
             }
             if (value.str_value.eq({"reply", 5})) {
+                if (value.type != MirTypeKind::Str || !value.may_nil || value.may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
                 if (race.reply == rir::kNoValue)
                     return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
                 return race.reply;
