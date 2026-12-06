@@ -4431,11 +4431,9 @@ struct IntegerRange {
                                                 IntegerRange rhs) {
     const u32 bits = integer_bits(type);
     if (!lhs.known || !rhs.known || !bits) return false;
-    if ((kind == HirExprKind::Div || kind == HirExprKind::Mod) &&
-        (bits > 64 || unsigned_integer(type)))
-        return false;
     if (kind == HirExprKind::Div || kind == HirExprKind::Mod) {
-        if (rhs.lo <= 0 && rhs.hi >= 0) return false;
+        if (bits > 64 || (rhs.lo <= 0 && rhs.hi >= 0)) return false;
+        if (unsigned_integer(type)) return true;
         if (lhs.lo == -(__int128{1} << (bits - 1)) && rhs.lo <= -1 && rhs.hi >= -1) return false;
         return true;
     }
