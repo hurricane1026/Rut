@@ -19722,8 +19722,9 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
             if (seen_wildcard)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-            HirMatchArm* child = decision->arms.emplace();
-            if (child == nullptr) return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+            if (decision->arms.len >= HirTerminalDecision::kMaxArms)
+                return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+            HirMatchArm* child = &decision->arms.data[decision->arms.len++];
             child->span = ast_arm.span;
             child->race_wait_index = arm->race_wait_index;
             child->race_logical_arm = arm->race_logical_arm;

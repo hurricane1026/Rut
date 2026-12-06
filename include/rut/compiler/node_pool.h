@@ -155,7 +155,9 @@ public:
                               range_int{chunk_count_ - low}.scaled_by<sizeof(u32)>().to_u64());
             address_order_[low] = chunk_count_++;
         }
-        return &(*this)[len++];
+        T* slot = &(*this)[len++];
+        ::new (static_cast<void*>(slot)) T{};
+        return slot;
     }
 
     [[nodiscard]] T& operator[](i64 i) { return chunks_[i / kChunkSize][i % kChunkSize]; }
