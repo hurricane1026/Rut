@@ -3978,6 +3978,11 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
+        if (pipe_lhs->checked_arithmetic)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  arg.span,
+                                  lit_str("checked arithmetic requires .value or .overflow before "
+                                          "a placeholder"));
         if (pipe_lhs->type != HirTypeKind::Tuple) {
             if (arg.int_value != 1)
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -13874,6 +13879,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!payload) return core::make_unexpected(payload.error());
             if (payload->may_nil || payload->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+            if (payload->checked_arithmetic)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("checked arithmetic results cannot escape through a variant payload"));
             const auto expected = make_expected_type_expr(case_decl.payload_type,
                                                           case_decl.payload_variant_index,
                                                           case_decl.payload_struct_index,
@@ -13935,6 +13945,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             // tuple layout across the array.
             if (elem->type == HirTypeKind::Unknown || elem->may_error || elem->may_nil)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
+            if (elem->checked_arithmetic)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.args[i]->span,
+                    lit_str("checked arithmetic results cannot escape through an array element"));
             if (!route->exprs.push(elem.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             if (!out.args.push(&route->exprs[route->exprs.len - 1]))
@@ -14402,6 +14417,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 FrontendError::UnsupportedSyntax, expr.rhs->span, kPipePlaceholderDetail);
         auto lhs = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
         if (!lhs) return core::make_unexpected(lhs.error());
+        if (lhs->checked_arithmetic)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  expr.lhs->span,
+                                  lit_str("checked arithmetic requires .value or .overflow before "
+                                          "a pipe stage"));
         if (expr.rhs->kind == AstExprKind::MethodCall && expr.rhs->lhs != nullptr &&
             expr.rhs->lhs->kind == AstExprKind::Placeholder && expr.rhs->lhs->int_value != 1) {
             const i32 slot = static_cast<i32>(expr.rhs->lhs->int_value);
@@ -15663,6 +15683,11 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder value in conditional pipe must be 1"));
+        if (source->checked_arithmetic)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  arg.span,
+                                  lit_str("checked arithmetic requires .value or .overflow before "
+                                          "a placeholder"));
         if (source->type != HirTypeKind::Tuple) {
             if (arg.int_value != 1)
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -15823,6 +15848,11 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         HirExpr rhs_value{};
         auto args = analyze_fallback_builtin_args(&lhs_value, &rhs_value);
         if (!args) return core::make_unexpected(args.error());
+        if (lhs_value.checked_arithmetic || rhs_value.checked_arithmetic)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  expr.span,
+                                  lit_str("checked arithmetic requires .value or .overflow before "
+                                          "any"));
         HirExpr* lhs = &lhs_value;
         HirExpr* rhs = &rhs_value;
         if (rhs->may_nil) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -15958,6 +15988,11 @@ static FrontendResult<HirExpr> analyze_call_expr(const AstExpr& expr,
         HirExpr rhs_value{};
         auto args = analyze_fallback_builtin_args(&lhs_value, &rhs_value);
         if (!args) return core::make_unexpected(args.error());
+        if (lhs_value.checked_arithmetic || rhs_value.checked_arithmetic)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  expr.span,
+                                  lit_str("checked arithmetic requires .value or .overflow before "
+                                          "all"));
         HirExpr* lhs = &lhs_value;
         HirExpr* rhs = &rhs_value;
         LexicalCallArguments eager_args{route, {}};

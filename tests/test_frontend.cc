@@ -53236,6 +53236,9 @@ TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
             R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard result.overflow == true else { return 500 } let value = result.value return 204 })rut",
             R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let value = result.0 return 204 })rut",
             R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let (value, failed) = result return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 let value = result | max(_, 7) return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let value = any(n + 2, 7) return 204 })rut",
+            R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let value = all(n + 2, 7) return 204 })rut",
             R"rut(route GET "/" { let n = parseInt(req.header("X-N").or("1")).or(1) let result = n + 2 guard !result.overflow else { let bad = result.value return 500 } let value = result.value return 204 })rut",
             R"rut(route GET "/" { let result = i8(127) + i8(1) let value = result.value return 204 })rut",
             R"rut(route GET "/" { let result = i8(1) / i8(0) let value = result.value return 204 })rut",
@@ -53265,6 +53268,8 @@ TEST(frontend, checked_arithmetic_value_requires_its_own_success_proof) {
     const char* escapes[] = {
         R"rut(func expose(_ pair: (i8, bool)) -> i8 { pair.0 } route GET "/" { let result = i8(127) + i8(1) let escaped = expose(result) return 204 })rut",
         R"rut(struct Wrapper { pair: (i8, bool) } route GET "/" { let result = i8(127) + i8(1) let wrapped = Wrapper(pair: result) let value = wrapped.pair.0 return 204 })rut",
+        R"rut(variant Holder { store((i8, bool)) } route GET "/" { let result = i8(127) + i8(1) let wrapped = Holder.store(result) return 204 })rut",
+        R"rut(route GET "/" { let result = i8(127) + i8(1) for pair in [result] { let value = pair.0 } return 204 })rut",
     };
     for (const char* source : escapes) {
         auto escape_tokens = lex(lit(source));
