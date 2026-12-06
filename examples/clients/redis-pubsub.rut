@@ -22,7 +22,11 @@ func redisPubSubName(_ mode: i32, _ closing: bool) -> Bytes {
     let names = b"subscribepsubscribessubscribeunsubscribepunsubscribesunsubscribe"
     let starts = b"\x00\x09\x13\x1d\x28\x34\x40"
     let index = resp2Select(mode == 2, 1, resp2Select(mode == 3, 2, 0)) + resp2Select(closing, 3, 0)
-    names.slice(starts[index].or(0), starts[index + 1].or(64)).or(b"")
+    guard !index.overflow else { b"" }
+    let safeIndex = index.value
+    let limitIndex = safeIndex + 1
+    guard !limitIndex.overflow else { b"" }
+    names.slice(starts[safeIndex].or(0), starts[limitIndex.value].or(64)).or(b"")
 }
 func redisPubSubAtom(_ bytes: Bytes, _ offset: i32, _ prefix: i32, _ text: Bytes, _ next: i32) -> Resp2Token {
     if prefix == 36 {
@@ -46,10 +50,14 @@ func redisPubSubHeader(_ prefix: i32, _ text: Bytes, _ next: i32) -> Resp2Token 
 }
 func redisPubSubToken(_ bytes: Bytes, _ offset: i32) -> Resp2Token {
     guard let prefix = bytes[offset] else { nil }
-    guard let end = bytes.find(b"\r\n", offset + 1) else { nil }
-    guard let text = bytes.slice(offset + 1, end) else { nil }
-    if offset == 0 { redisPubSubHeader(prefix, text, end + 2) }
-    else { redisPubSubAtom(bytes, offset, prefix, text, end + 2) }
+    let start = offset + 1
+    guard !start.overflow else { nil }
+    guard let end = bytes.find(b"\r\n", start.value) else { nil }
+    guard let text = bytes.slice(start.value, end) else { nil }
+    let next = end + 2
+    guard !next.overflow else { nil }
+    if offset == 0 { redisPubSubHeader(prefix, text, next.value) }
+    else { redisPubSubAtom(bytes, offset, prefix, text, next.value) }
 }
 func redisPubSubEnd(_ bytes: Bytes, _ root: Resp2Token) -> i32 {
     if root.kind == 2 { root.next } else {
@@ -73,7 +81,9 @@ func redisPubSubFrame(_ bytes: Bytes) -> RedisPubSubFrame {
 func redisPubSubReceive(_ connection: TcpConnection, _ buffered: Bytes) -> Bytes {
     if redisPubSubFrame(buffered) == nil {
         guard buffered.count < 8192 else { nil }
-        let reading = connection.receive(8192 - buffered.count, 1000)
+        let amount = 8192 - buffered.count
+        guard !amount.overflow else { nil }
+        let reading = connection.receive(amount.value, 1000)
         guard let chunk = reading else { nil }
         guard chunk.count > 0 else { nil }
         concatBytes(buffered, chunk, 8192)
@@ -112,16 +122,22 @@ func redisPubSubMessage(_ frame: RedisPubSubFrame, _ state: RedisSubscription, _
         guard let origin = redisPubSubToken(frame.frame, channel.next) else { RedisPubSubResult.replyFailure }
         guard let payload = redisPubSubToken(frame.frame, origin.next) else { RedisPubSubResult.replyFailure }
         guard origin.kind == 4 && payload.kind == 4 && payload.next == frame.frame.count else { RedisPubSubResult.replyFailure }
+        let dataStart = payload.next - 2 - payload.data.count
+        let originStart = origin.next - 2 - origin.data.count
+        guard !dataStart.overflow && !originStart.overflow else { RedisPubSubResult.replyFailure }
         RedisPubSubResult.message(RedisPubSubFrame(frame: frame.frame, rest: frame.rest,
-            dataStart: payload.next - 2 - payload.data.count, dataCount: payload.data.count,
-            originStart: origin.next - 2 - origin.data.count, originCount: origin.data.count))
+            dataStart: dataStart.value, dataCount: payload.data.count,
+            originStart: originStart.value, originCount: origin.data.count))
     } else {
         guard name.data == redisPubSubMessageName(state.mode) && channel.data == state.channel else { RedisPubSubResult.replyFailure }
         guard let payload = redisPubSubToken(frame.frame, channel.next) else { RedisPubSubResult.replyFailure }
         guard payload.kind == 4 && payload.next == frame.frame.count else { RedisPubSubResult.replyFailure }
+        let dataStart = payload.next - 2 - payload.data.count
+        let originStart = channel.next - 2 - channel.data.count
+        guard !dataStart.overflow && !originStart.overflow else { RedisPubSubResult.replyFailure }
         RedisPubSubResult.message(RedisPubSubFrame(frame: frame.frame, rest: frame.rest,
-            dataStart: payload.next - 2 - payload.data.count, dataCount: payload.data.count,
-            originStart: channel.next - 2 - channel.data.count, originCount: channel.data.count))
+            dataStart: dataStart.value, dataCount: payload.data.count,
+            originStart: originStart.value, originCount: channel.data.count))
     }
 }
 func redisPubSubParse(_ frame: RedisPubSubFrame, _ state: RedisSubscription, _ starting: bool) -> RedisPubSubResult {
@@ -208,11 +224,15 @@ func redisUnsubscribe(_ connection: TcpConnection, _ state: RedisSubscription, _
 
 func redisPubSubData(_ message: RedisPubSubFrame) -> Bytes {
     guard message.dataStart > -1 else { nil }
-    message.frame.slice(message.dataStart, message.dataStart + message.dataCount)
+    let end = message.dataStart + message.dataCount
+    guard !end.overflow else { nil }
+    message.frame.slice(message.dataStart, end.value)
 }
 func redisPubSubOrigin(_ message: RedisPubSubFrame) -> Bytes {
     guard message.originStart > -1 else { nil }
-    message.frame.slice(message.originStart, message.originStart + message.originCount)
+    let end = message.originStart + message.originCount
+    guard !end.overflow else { nil }
+    message.frame.slice(message.originStart, end.value)
 }
 
 // Continue an acknowledged subscription without replaying its command.
