@@ -4472,14 +4472,15 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                     : arith_kind == HirExprKind::Div ? 3
                                                      : 4;
     out.span = expr.span;
-    if (!lhs_checked && !rhs_checked) {
-        out.checked_arithmetic_proven_safe =
-            arithmetic_range_safe(arith_kind,
-                                  lhs_type,
-                                  integer_range(*lhs, locals, local_count),
-                                  integer_range(*rhs, locals, local_count));
-        if (out.checked_arithmetic_proven_safe) out.checked_arithmetic_safe = true;
-    }
+    const IntegerRange lhs_range = lhs_checked && lhs->checked_arithmetic_safe
+                                       ? integer_type_range(lhs_type)
+                                       : integer_range(*lhs, locals, local_count);
+    const IntegerRange rhs_range = rhs_checked && rhs->checked_arithmetic_safe
+                                       ? integer_type_range(rhs_type)
+                                       : integer_range(*rhs, locals, local_count);
+    out.checked_arithmetic_proven_safe =
+        arithmetic_range_safe(arith_kind, lhs_type, lhs_range, rhs_range);
+    if (out.checked_arithmetic_proven_safe) out.checked_arithmetic_safe = true;
     if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
         !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
         return frontend_error(FrontendError::OutOfMemory, expr.span);

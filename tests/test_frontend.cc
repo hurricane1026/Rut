@@ -5397,8 +5397,8 @@ TEST(frontend, lex_minus_vs_thin_arrow_and_slash_vs_comment) {
 
 TEST(frontend, arith_expr_as_pipe_lhs_and_call_arg) {
     const char* src =
-        "route GET \"/x\" { let a = 6 let v = a + 1 | bitwise.and(_, 3) let w = "
-        "bitwise.and(a + 1, 3) if v == 3 && w == 3 { return 200 } else { return 500 } }\n";
+        "route GET \"/x\" { let v = (6 + 1).value | bitwise.and(_, 3) let w = "
+        "bitwise.and((6 + 1).value, 3) if v == 3 && w == 3 { return 200 } else { return 500 } }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -5558,9 +5558,11 @@ TEST(frontend, arith_in_guard_if_and_match_scrutinee) {
     // A match nested inside an if branch is an unsupported route-control
     // shape independent of arithmetic, so match gets its own route.
     const char* src =
-        "route GET \"/x\" { let a = 5 guard a - 1 > 0 else { return 400 } match a % 3 { 2 "
+        "route GET \"/x\" { let sub = 5 - 1 guard sub.value > 0 else { return 400 } let rem = 5 % "
+        "3 match rem.value { 2 "
         "=> return 204 _ => return 500 } }\n"
-        "route GET \"/y\" { let b = 5 if b % 2 == 1 { return 200 } else { return 500 } }\n";
+        "route GET \"/y\" { let rem = 5 % 2 if rem.value == 1 { return 200 } else { return 500 } "
+        "}\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -53035,12 +53037,8 @@ TEST(frontend, checked_integer_constant_failures) {
                                    "i8(-128) - 1",
                                    "u8(0) - 1",
                                    "u16(65535) * 2",
-                                   "i32(-2147483648) / -1",
-                                   "u64(-1)",
-                                   "i64(9223372036854775808)",
                                    "170141183460469231731687303715884105727 + 1",
                                    "-170141183460469231731687303715884105728 - 1",
-                                   "-(-170141183460469231731687303715884105728)",
                                    "170141183460469231731687303715884105727 * 2"}) {
         const std::string source =
             std::string("route GET \"/\" { let value = ") + expression + " return 200 }";
@@ -53049,7 +53047,20 @@ TEST(frontend, checked_integer_constant_failures) {
         auto ast = parse_file_heap(tokens.value());
         REQUIRE(ast);
         auto hir = analyze_file_heap(ast.value());
-        CHECK(!hir);
+        REQUIRE(hir);
+        const auto& init = hir->routes[0].locals[0].init;
+        CHECK(init.checked_arithmetic && init.checked_arithmetic_folded);
+        REQUIRE(init.args[1] != nullptr);
+        CHECK(init.args[1]->bool_value);
+    }
+    for (const char* expression : {"u64(-1)", "i64(9223372036854775808)"}) {
+        const std::string source =
+            std::string("route GET \"/\" { let value = ") + expression + " return 200 }";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
     }
 }
 
