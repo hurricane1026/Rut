@@ -13,6 +13,10 @@ namespace rut {
 
 namespace {
 
+static bool is_mir_yield(MirTerminatorKind kind) {
+    return kind == MirTerminatorKind::YieldTimer || kind == MirTerminatorKind::YieldHttpRace;
+}
+
 static bool response_read_deadline_request_policy_is_admitted_for_term(const MirModule& module,
                                                                        u8 route_method,
                                                                        const MirTerminator& term) {
@@ -5963,9 +5967,11 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             u8 kind_list[MirFunction::kMaxWaits]{};
             u8 arm_mask_list[MirFunction::kMaxWaits]{};
             for (u32 wi = 0; wi < mir.functions[i].waits.len; wi++) {
-                ms_list[wi] = mir.functions[i].waits[wi].ms;
-                kind_list[wi] = yield_kind_abi(mir.functions[i].waits[wi].event_kind);
-                arm_mask_list[wi] = mir.functions[i].waits[wi].arm_mask;
+                const auto& wait = mir.functions[i].waits[wi];
+                ms_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.ms;
+                kind_list[wi] = wait.kind == WaitKind::HttpRace ? rir::kUnloweredHttpRaceYieldKind
+                                                                : yield_kind_abi(wait.event_kind);
+                arm_mask_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.arm_mask;
             }
             if (!b.set_yield_payload(
                     fn.value(), ms_list, mir.functions[i].waits.len, kind_list, arm_mask_list)) {
@@ -6385,8 +6391,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 const auto& term = mir.functions[i].blocks[cur].term;
                 u32 next = 0;
                 bool has_next = false;
-                if (term.kind == MirTerminatorKind::YieldTimer &&
-                    mir.functions[i].has_explicit_resume_blocks &&
+                if (is_mir_yield(term.kind) && mir.functions[i].has_explicit_resume_blocks &&
                     term.yield_next_state <= mir.functions[i].waits.len) {
                     // A `wait` yields, then resumes unconditionally at the
                     // recorded continuation block — a linear transfer.
@@ -6499,7 +6504,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         covered = true;
                     else
                         covered = self(self, term.then_block) && self(self, term.else_block);
-                } else if (!covered && term.kind == MirTerminatorKind::YieldTimer &&
+                } else if (!covered && is_mir_yield(term.kind) &&
                            mir.functions[i].has_explicit_resume_blocks &&
                            term.yield_next_state <= mir.functions[i].waits.len) {
                     covered = self(self, mir.functions[i].resume_blocks[term.yield_next_state]);
@@ -6609,7 +6614,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         }
                         if (err_then) succ[succ_count++] = term.then_block;
                         if (err_else) succ[succ_count++] = term.else_block;
-                    } else if (term.kind == MirTerminatorKind::YieldTimer) {
+                    } else if (is_mir_yield(term.kind)) {
                         if (mir.functions[i].has_explicit_resume_blocks &&
                             term.yield_next_state <= mir.functions[i].waits.len) {
                             succ[succ_count++] =

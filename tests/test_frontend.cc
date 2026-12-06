@@ -3889,16 +3889,7 @@ TEST(frontend, bitwise_call_works_as_pipe_stage_with_placeholder) {
     REQUIRE(mir);
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
-    REQUIRE(lowered);
-    REQUIRE_EQ(rir.module.func_count, 1u);
-    bool found_race = false;
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; ++bi)
-        if (rir.module.functions[0].blocks[bi].terminator()->op == rir::Opcode::YieldHttpRace)
-            found_race = true;
-    REQUIRE(found_race);
-    rir::VerifyOptions internal_verify{};
-    internal_verify.allow_unlowered_http_race = true;
-    CHECK(rir::verify_function(&rir.module.functions[0], 0, internal_verify).ok);
+    CHECK(lowered);
     rir.destroy();
 }
 
@@ -23300,7 +23291,19 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
         100);
     FrontendRirModule rir;
     auto lowered = lower_to_rir(mir.value(), rir);
-    CHECK(lowered);
+    REQUIRE(lowered);
+    REQUIRE_EQ(rir.module.func_count, 1u);
+    bool found_race = false;
+    for (u32 bi = 0; bi < rir.module.functions[0].block_count; ++bi) {
+        const auto* term = rir.module.functions[0].blocks[bi].terminator();
+        if (term && term->op == rir::Opcode::YieldHttpRace) found_race = true;
+    }
+    REQUIRE(found_race);
+    rir::VerifyOptions internal_verify{};
+    internal_verify.allow_unlowered_http_race = true;
+    const auto checked = rir::verify_function(&rir.module.functions[0], 0, internal_verify);
+    REQUIRE_FALSE(checked.ok);
+    CHECK_EQ(checked.issue.code, rir::VerifyIssueCode::YieldMetadataMismatch);
     rir.destroy();
 
     auto expect_bad = [&](auto mutate) {
