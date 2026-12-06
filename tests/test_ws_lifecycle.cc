@@ -41,13 +41,15 @@ route GET "/ws" {
    true => counts.set(key, 10)
    false => counts.set(key, 0)
   }
-  counts.set(key, counts.get(key).or(0) + 1)
+  let next = counts.get(key).or(0) + 1
+  if !next.overflow { counts.set(key, next.value) }
  }
  onClose: { closed in
   let key = peer(closed.connection)
   if closed.wasClean && status(closed) == 3001 && closed.upstreamCode == 3002 {
    guard closed.reason == "ack" && closed.upstreamReason == "ack" else { return }
-   counts.set(key, counts.get(key).or(0) + 100)
+   let next = counts.get(key).or(0) + 100
+   if !next.overflow { counts.set(key, next.value) }
   }
  }
 }
@@ -132,7 +134,9 @@ TEST(ws_lifecycle, sequential_conditions_keep_bounded_shared_control_flow) {
         "let counts = Cache<IP, i64>(capacity: 64)\nupstream ws\nroute GET \"/\" { return "
         "websocket(ws) { msg in msg.forward() } onOpen: { c in let key = c.remoteAddr\n";
     for (u32 i = 0; i < 7; ++i)
-        source += "if c.remotePort > 0 { counts.set(key, counts.get(key).or(0) + 1) }\n";
+        source +=
+            "if c.remotePort > 0 { let next = counts.get(key).or(0) + 1 "
+            "if !next.overflow { counts.set(key, next.value) } }\n";
     source += "} onClose: { c in guard c.wasClean else { return } } }";
     auto tokens = lex({source.data(), static_cast<u32>(source.size())});
     REQUIRE(tokens);
