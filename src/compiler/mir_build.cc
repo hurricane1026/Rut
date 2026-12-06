@@ -2793,6 +2793,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
             const auto& decision = source_route.terminal_decisions[decision_index];
             if (!decision.complete || decision.subject_expr_index >= source_route.exprs.len ||
+                (decision.kind == HirTerminalDecision::Kind::Match &&
+                 decision.subject_local_expr_index >= source_route.exprs.len) ||
                 decision.subject_ref_index >= HirRoute::kMaxLocals)
                 return frontend_error(FrontendError::UnsupportedSyntax, decision.span);
 
@@ -2875,13 +2877,33 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 MirBlock& test = fn.blocks[test_index[test_cursor]];
                 arm_test_index[ai] = test_index[test_cursor];
                 test.label = match_test_label();
-                auto pattern = mir_value(arm.pattern, module, &fn, &node_ctx);
-                if (!pattern) return core::make_unexpected(pattern.error());
                 test.term.kind = MirTerminatorKind::Branch;
                 test.term.use_cmp = true;
                 test.term.span = arm.span;
-                test.term.lhs = *subject_value;
-                test.term.rhs = pattern.value();
+                if (arm.pattern.kind == HirExprKind::VariantCase) {
+                    MirValue tag{};
+                    tag.kind = MirValueKind::VariantTag;
+                    tag.type = MirTypeKind::I32;
+                    tag.lhs = subject_value;
+                    tag.variant_index = arm.pattern.variant_index;
+                    const u32 tag_index = fn.values.len;
+                    if (!fn.values.push(tag))
+                        return frontend_error(FrontendError::OutOfMemory, arm.span);
+                    MirValue case_value{};
+                    case_value.kind = MirValueKind::IntConst;
+                    case_value.type = MirTypeKind::I32;
+                    case_value.int_value = arm.pattern.case_index;
+                    const u32 case_value_index = fn.values.len;
+                    if (!fn.values.push(case_value))
+                        return frontend_error(FrontendError::OutOfMemory, arm.span);
+                    test.term.lhs = fn.values[tag_index];
+                    test.term.rhs = fn.values[case_value_index];
+                } else {
+                    auto pattern = mir_value(arm.pattern, module, &fn, &node_ctx);
+                    if (!pattern) return core::make_unexpected(pattern.error());
+                    test.term.lhs = *subject_value;
+                    test.term.rhs = pattern.value();
+                }
                 u32 next = no_match_index;
                 for (u32 next_ai = ai + 1; next_ai < decision.arms.len; ++next_ai) {
                     if (!decision.arms[next_ai].is_wildcard) {
@@ -2936,7 +2958,58 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 }
                 for (u32 gi = 0; gi < arm.guards.len; ++gi) {
                     guard_fail_index[ai][gi] = fn.blocks.len;
-                    auto emitted = emit_guard_fail(arm.guards[gi], &node_ctx);
+                    // A guard failure may read bindings established by this
+                    // arm's earlier phases, but never a success binding from
+                    // the failing guard. Reconstruct that path-sensitive
+                    // scope from definitions only. Do not lower an
+                    // initializer again: the actual phase actions already
+                    // run on the guard predecessor.
+                    ForLoopCtx fail_ctx = node_ctx;
+                    auto add_definition = [&](u32 ref_index,
+                                              const HirExpr& definition,
+                                              Span span) -> FrontendResult<void> {
+                        HirExpr local = definition;
+                        local.kind = HirExprKind::LocalRef;
+                        local.local_index = ref_index;
+                        local.lhs = nullptr;
+                        local.rhs = nullptr;
+                        local.args.len = 0;
+                        local.field_inits.len = 0;
+                        auto value = mir_value(local, module, &fn);
+                        if (!value) return core::make_unexpected(value.error());
+                        MirValue carrier = value.value();
+                        carrier.kind = MirValueKind::LocalRef;
+                        carrier.local_index = ref_index;
+                        carrier.lhs = nullptr;
+                        carrier.rhs = nullptr;
+                        carrier.args.len = 0;
+                        carrier.field_inits.len = 0;
+                        if (!fn.values.push(carrier))
+                            return frontend_error(FrontendError::OutOfMemory, span);
+                        if (!fail_ctx.locals.push({ref_index, &fn.values[fn.values.len - 1]}))
+                            return frontend_error(FrontendError::TooManyItems, span);
+                        return {};
+                    };
+                    for (u32 phase = 0; phase <= gi; ++phase) {
+                        if (phase > 0) {
+                            const auto& prior = arm.guards[phase - 1];
+                            if (prior.success_bind_expr_index != 0xffffffffu) {
+                                auto added = add_definition(
+                                    prior.success_bind_ref_index,
+                                    source_route.exprs[prior.success_bind_expr_index],
+                                    prior.span);
+                                if (!added) return core::make_unexpected(added.error());
+                            }
+                        }
+                        for (u32 bi = 0; bi < arm.scoped_binds.len; ++bi) {
+                            const auto& bind = arm.scoped_binds[bi];
+                            if (bind.phase != phase) continue;
+                            auto added = add_definition(
+                                bind.ref_index, source_route.exprs[bind.expr_index], bind.span);
+                            if (!added) return core::make_unexpected(added.error());
+                        }
+                    }
+                    auto emitted = emit_guard_fail(arm.guards[gi], &fail_ctx);
                     if (!emitted) return core::make_unexpected(emitted.error());
                 }
 
@@ -3016,6 +3089,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (has_body) {
                     MirBlock& body = fn.blocks[body_index[ai]];
                     body.label = cont_label();
+                    // Final-phase bindings and effects are part of the arm
+                    // body entry.  A nested Decision evaluates its subject
+                    // at that entry, so these actions must precede the child
+                    // subject bind rather than being appended afterwards.
+                    auto binding = append_phase_binds(body, arm, arm.guards.len, &arm_ctx, false);
+                    if (!binding) return core::make_unexpected(binding.error());
+                    auto effects = set_arm_effects(&body, arm, &arm_ctx);
+                    if (!effects) return core::make_unexpected(effects.error());
                     if (arm.body_kind == HirMatchArm::BodyKind::Decision) {
                         auto nested = self(arm.decision_index, body_index[ai], &arm_ctx, self);
                         if (!nested) return core::make_unexpected(nested.error());
@@ -3038,10 +3119,6 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     } else {
                         set_term_from_hir(&body.term, arm.direct_term, &arm_ctx);
                     }
-                    auto binding = append_phase_binds(body, arm, arm.guards.len, &arm_ctx, false);
-                    if (!binding) return core::make_unexpected(binding.error());
-                    auto effects = set_arm_effects(&body, arm, &arm_ctx);
-                    if (!effects) return core::make_unexpected(effects.error());
                 }
             }
             return {};
@@ -3155,6 +3232,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!node.complete || node.owner_wait_index != owner_wait ||
                             node.owner_arm != owner_arm || node.depth != depth ||
                             node.subject_expr_index >= source_route.exprs.len ||
+                            (node.kind == HirTerminalDecision::Kind::Match &&
+                             node.subject_local_expr_index >= source_route.exprs.len) ||
                             node.subject_ref_index >= HirRoute::kMaxLocals || node.arms.len == 0 ||
                             node.arms.len > HirTerminalDecision::kMaxArms ||
                             (node.kind != HirTerminalDecision::Kind::Match &&

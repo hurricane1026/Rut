@@ -1197,6 +1197,10 @@ struct HirTerminalDecision {
     Kind kind = Kind::Match;
     HirExpr subject{};
     u32 subject_expr_index = 0xffffffffu;
+    // Stable LocalRef carrier for payload expressions.  The raw subject is
+    // evaluated once at subject_expr_index; payload reads must use this
+    // pooled LocalRef so they cannot rematerialize the subject.
+    u32 subject_local_expr_index = 0xffffffffu;
     u32 subject_ref_index = 0xffffffffu;
     FixedVec<HirMatchArm, kMaxArms> arms;
     u32 owner_wait_index = 0xffffffffu;

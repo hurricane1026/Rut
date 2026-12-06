@@ -50109,7 +50109,8 @@ route POST "/" {
         true => {
           if let again = a {
             guard let text = json.stringify(again) else { return 208 }
-            match saved {
+            let nested_subject = saved
+            match nested_subject {
               true => { return 204 }
               false => { return 205 }
             }
@@ -50146,9 +50147,186 @@ route POST "/" {
     CHECK_EQ(hir->routes[0].terminal_decisions[2].depth, 2u);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
+    const auto& nested_parent_arm = hir->routes[0].terminal_decisions[1].arms[0];
+    REQUIRE(nested_parent_arm.scoped_binds.len != 0);
+    const u32 child_subject_ref = hir->routes[0].terminal_decisions[2].subject_ref_index;
+    bool saw_parent_before_child = false;
+    for (u32 si = 0; si < nested_parent_arm.scoped_binds.len; ++si) {
+        const u32 parent_bind_ref = nested_parent_arm.scoped_binds[si].ref_index;
+        for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+            u32 parent_action = 0xffffffffu;
+            u32 child_action = 0xffffffffu;
+            for (u32 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
+                const auto& action = mir->functions[0].blocks[bi].actions[ai];
+                if (action.kind != MirBlock::Action::Kind::Bind) continue;
+                if (action.local_ref_index == static_cast<i64>(parent_bind_ref)) parent_action = ai;
+                if (action.local_ref_index == static_cast<i64>(child_subject_ref))
+                    child_action = ai;
+            }
+            if (parent_action != 0xffffffffu && child_action != 0xffffffffu) {
+                CHECK_LT(parent_action, child_action);
+                saw_parent_before_child = true;
+            }
+        }
+    }
+    CHECK(saw_parent_before_child);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
     CHECK_FALSE(rir::verify_module(rir.module).ok);
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    rir.destroy();
+}
+
+TEST(frontend, analyze_race_match_guarded_case_falls_through_to_unguarded_case) {
+    const char* source = R"rut(
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let saved = req.http11
+      match saved {
+        true if req.path == "/never" => { return 201 }
+        true => { return 202 }
+        false => { return 203 }
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    const auto& decision = hir->routes[0].terminal_decisions[0];
+    REQUIRE_EQ(decision.arms.len, 3u);
+    u32 first_test = 0xffffffffu;
+    u32 second_test = 0xffffffffu;
+    u32 guarded_case = 0xffffffffu;
+    for (u32 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& term = mir->functions[0].blocks[bi].term;
+        if (term.use_cmp && term.span.start == decision.arms[0].span.start) first_test = bi;
+        if (term.use_cmp && term.span.start == decision.arms[1].span.start) second_test = bi;
+        if (!term.use_cmp && term.span.start == decision.arms[0].arm_guard.span.start)
+            guarded_case = bi;
+    }
+    REQUIRE_LT(first_test, mir->functions[0].blocks.len);
+    REQUIRE_LT(second_test, mir->functions[0].blocks.len);
+    REQUIRE_LT(guarded_case, mir->functions[0].blocks.len);
+    CHECK_EQ(mir->functions[0].blocks[first_test].term.else_block, second_test);
+    CHECK_EQ(mir->functions[0].blocks[guarded_case].term.else_block, second_test);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    rir.destroy();
+}
+
+TEST(frontend, analyze_race_variant_payload_uses_canonical_subject_carrier) {
+    const char* source = R"rut(
+variant Answer { found(i32), missing }
+func answer(_ value: i32) -> Answer { Answer.found(value) }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let result = answer(7)
+      match result {
+        .found(item) if req.path == "/never" => { return 501 }
+        .found(item) => {
+          guard item == 7 else { return 502 }
+          guard item == 7 else { return 503 }
+          return 204
+        }
+        .missing => { return 404 }
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    const auto& decision = hir->routes[0].terminal_decisions[0];
+    REQUIRE_EQ(decision.kind, HirTerminalDecision::Kind::Match);
+    REQUIRE(decision.subject_local_expr_index < hir->routes[0].exprs.len);
+    const auto& subject_carrier = hir->routes[0].exprs[decision.subject_local_expr_index];
+    CHECK_EQ(subject_carrier.kind, HirExprKind::LocalRef);
+    CHECK_EQ(subject_carrier.local_index, decision.subject_ref_index);
+    bool saw_payload_carrier = false;
+    u32 payload_uses = 0;
+    for (u32 ei = 0; ei < hir->routes[0].exprs.len; ++ei) {
+        const auto& expr = hir->routes[0].exprs[ei];
+        if (expr.kind != HirExprKind::MatchPayload) continue;
+        saw_payload_carrier = true;
+        ++payload_uses;
+        REQUIRE(expr.lhs != nullptr);
+        CHECK_EQ(expr.lhs, &subject_carrier);
+    }
+    CHECK(saw_payload_carrier);
+    CHECK_GE(payload_uses, 2u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    bool saw_variant_tag = false;
+    for (u32 vi = 0; vi < mir->functions[0].values.len; ++vi)
+        saw_variant_tag |= mir->functions[0].values[vi].kind == MirValueKind::VariantTag;
+    CHECK(saw_variant_tag);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    rir.destroy();
+}
+
+TEST(frontend, analyze_race_iflet_bound_string_feeds_forward_hash_key) {
+    const char* source = R"rut(
+upstream api { backends: ["127.0.0.1:9001", "127.0.0.1:9002"] }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      guard let reply = a else { return 502 }
+      if let key = json.stringify(reply) {
+        guard req.http11 else { return forward(api, load_balance: .consistentHash, hash_key: key, hash_seed: "0123456789abcdef0123456789abcdef") }
+        return 204
+      } else {
+        return 503
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    u32 stringify_count = 0;
+    for (u32 bi = 0; bi < rir.module.functions[0].block_count; ++bi)
+        for (u32 ii = 0; ii < rir.module.functions[0].blocks[bi].inst_count; ++ii)
+            stringify_count +=
+                rir.module.functions[0].blocks[bi].insts[ii].op == rir::Opcode::JsonOp &&
+                rir.module.functions[0].blocks[bi].insts[ii].imm.i32_val ==
+                    static_cast<i32>(json::Op::Stringify);
+    CHECK_EQ(stringify_count, 1u);
     rir::VerifyOptions internal{};
     internal.allow_unlowered_http_race = true;
     CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);

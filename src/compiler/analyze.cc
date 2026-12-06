@@ -506,6 +506,7 @@ struct MatchPayloadBinding {
     u32 tuple_variant_indices[kMaxTupleSlots]{};
     u32 tuple_struct_indices[kMaxTupleSlots]{};
     const HirExpr* subject = nullptr;
+    bool subject_is_stable_carrier = false;
 };
 
 struct RouteNamedErrorCase {
@@ -15553,9 +15554,13 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.tuple_variant_indices[ti] = binding->tuple_variant_indices[ti];
             out.tuple_struct_indices[ti] = binding->tuple_struct_indices[ti];
         }
-        if (!route->exprs.push(*binding->subject))
-            return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        if (binding->subject_is_stable_carrier) {
+            out.lhs = const_cast<HirExpr*>(binding->subject);
+        } else {
+            if (!route->exprs.push(*binding->subject))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs[route->exprs.len - 1];
+        }
         return out;
     }
     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
@@ -19709,13 +19714,23 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         decision->subject = route->exprs[subject_index];
         decision->subject_expr_index = subject_index;
         decision->subject_ref_index = subject_ref;
+        HirExpr subject_carrier = subject.value();
+        subject_carrier.kind = HirExprKind::LocalRef;
+        subject_carrier.local_index = subject_ref;
+        subject_carrier.lhs = nullptr;
+        subject_carrier.rhs = nullptr;
+        subject_carrier.args.len = 0;
+        subject_carrier.field_inits.len = 0;
+        if (!route->exprs.push(subject_carrier))
+            return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
+        const u32 subject_local_index = route->exprs.len - 1;
+        decision->subject_local_expr_index = subject_local_index;
         decision->owner_wait_index = arm->race_wait_index;
         decision->owner_arm = arm->race_logical_arm;
         decision->depth = decision_depth;
         bool seen_wildcard = false;
-        bool seen_true = false;
-        bool seen_false = false;
-        bool seen_variant[HirVariant::kMaxCases]{};
+        bool seen_unguarded_bool_case[2]{};
+        bool seen_unguarded_variant_case[HirVariant::kMaxCases]{};
         u32 seen_variant_count = 0;
         for (u32 ai = 0; ai < stmt.match_arms.len; ++ai) {
             const auto& ast_arm = stmt.match_arms[ai];
@@ -19742,18 +19757,22 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
                 if (is_binary_match_case(pattern.value())) {
                     const bool value = binary_match_case_value(pattern.value());
-                    bool& seen = value ? seen_true : seen_false;
-                    if (seen) return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-                    seen = true;
+                    const u32 bool_index = value ? 1u : 0u;
+                    if (seen_unguarded_bool_case[bool_index])
+                        return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+                    if (!ast_arm.has_guard) seen_unguarded_bool_case[bool_index] = true;
                 } else if (pattern->kind == HirExprKind::VariantCase) {
                     const u32 case_index = pattern->case_index;
                     if (pattern->variant_index >= mod.variants.len ||
                         pattern->variant_index != subject->variant_index ||
                         case_index >= mod.variants[pattern->variant_index].cases.len ||
-                        case_index >= HirVariant::kMaxCases || seen_variant[case_index])
+                        case_index >= HirVariant::kMaxCases ||
+                        seen_unguarded_variant_case[case_index])
                         return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-                    seen_variant[case_index] = true;
-                    ++seen_variant_count;
+                    if (!ast_arm.has_guard) {
+                        seen_unguarded_variant_case[case_index] = true;
+                        ++seen_variant_count;
+                    }
                     const auto& decl = mod.variants[pattern->variant_index].cases[case_index];
                     if (decl.has_payload && ast_arm.pattern->lhs != nullptr) {
                         child->bind_payload = true;
@@ -19795,7 +19814,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                             child_binding.tuple_struct_indices[ti] =
                                 decl.payload_tuple_struct_indices[ti];
                         }
-                        child_binding.subject = &route->exprs[subject_index];
+                        child_binding.subject = &route->exprs[subject_local_index];
+                        child_binding.subject_is_stable_carrier = true;
                         child_binding_ptr = &child_binding;
                     }
                 }
@@ -19830,7 +19850,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         if (!seen_wildcard) {
             bool exhaustive = false;
             if (subject->type == HirTypeKind::Bool)
-                exhaustive = seen_true && seen_false;
+                exhaustive = seen_unguarded_bool_case[0] && seen_unguarded_bool_case[1];
             else if (subject->type == HirTypeKind::Variant &&
                      subject->variant_index < mod.variants.len)
                 exhaustive = seen_variant_count == mod.variants[subject->variant_index].cases.len;
@@ -20235,6 +20255,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
                 if_let_ref_index =
                     next_local_ref_index(route, reserved_locals.data, reserved_locals.len);
+                if (if_let_ref_index >= HirRoute::kMaxLocals)
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
                 HirExpr subject_carrier = bound_expr;
                 subject_carrier.kind = HirExprKind::LocalRef;
                 subject_carrier.local_index = subject_ref;
