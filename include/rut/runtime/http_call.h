@@ -23,6 +23,8 @@ struct HttpCallReply {
 };
 class HttpCallWorker {
 public:
+    // Batch APIs are shard-thread owned; stop() runs after consumers retire all
+    // batch slots. The worker thread owns only slot state transitions.
     static constexpr u32 kCapacity = 8;
     static constexpr i64 kMaxTimeoutMs = 60000;
     using ConnectionId = range_int<0, kMaxConnectionCapacity>;

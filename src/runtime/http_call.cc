@@ -281,7 +281,7 @@ void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
     for (u32 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (state == Empty || state == Reserved ||
+        if (state == Empty || state == Reserved || state == Consuming ||
             slot.connection_id.value() != connection_id.value() ||
             (generation && slot.generation != generation))
             continue;
@@ -389,29 +389,29 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_batch(BatchReservation reservatio
     reply = {};
     if (!batch_shape(reservation, this) || arm >= reservation.count) return BatchPoll::Invalid;
     auto& slot = slots[reservation.slots[arm]];
+    const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
     if (slot.connection_id.value() != reservation.connection_id.value() ||
         slot.generation != reservation.generation || slot.race_epoch != reservation.race_epoch ||
         slot.arm != arm)
         return BatchPoll::Invalid;
-    const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
     if (state == Cancelled) return BatchPoll::Cancelled;
+    if (state == Empty) return BatchPoll::Invalid;
+    if (state == Done) {
+        reply = slot.reply;
+        return BatchPoll::Ready;
+    }
     if ((state == Queued || state == Running) && now == 0) now = jwt_monotonic_ms();
     if (state == Queued || state == Running) {
         u64 elapsed = 0;
         range_int<0, kMaxTimeoutMs> elapsed_ms;
         if (sub_overflow(now, slot.started, &elapsed) || !elapsed_ms.try_set(elapsed) ||
             elapsed_ms.value() >= slot.timeout_ms.value()) {
-            if (cancel_batch(reservation)) {
-                reply.status = -2;
-                return BatchPoll::TimedOut;
-            }
+            reply.status = -2;
+            return BatchPoll::TimedOut;
         }
     }
     if (state != Done) return state == Empty ? BatchPoll::Invalid : BatchPoll::Pending;
-    reply = slot.reply;
-    OPENSSL_cleanse(&slot.reply, sizeof(slot.reply));
-    __atomic_store_n(&slot.state, u32{Empty}, __ATOMIC_RELEASE);
-    return BatchPoll::Ready;
+    return BatchPoll::Pending;
 }
 HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation,
                                                     u64 now,
@@ -424,11 +424,13 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
     bool expired[2]{};
     for (u8 arm = 0; arm < 2; ++arm) {
         auto& slot = slots[reservation.slots[arm]];
+        states[arm] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+        if (states[arm] == Cancelled) return BatchPoll::Cancelled;
+        if (states[arm] == Empty) return BatchPoll::Invalid;
         if (slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
             slot.race_epoch != reservation.race_epoch || slot.arm != arm)
             return BatchPoll::Invalid;
-        states[arm] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (states[arm] == Queued || states[arm] == Running || states[arm] == Done) {
             u64 elapsed = 0;
             range_int<0, kMaxTimeoutMs> elapsed_ms;
@@ -477,7 +479,7 @@ bool HttpCallWorker::cancel_batch_arm(BatchReservation reservation, u8 arm) {
         return false;
     u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
     for (;;) {
-        if (state == Reserved || state == Empty) return false;
+        if (state == Reserved || state == Empty || state == Consuming) return false;
         if (state == Done) {
             u32 expected_done = Done;
             if (!__atomic_compare_exchange_n(&slot.state,
