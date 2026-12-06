@@ -2132,7 +2132,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                    const HirMatchArm& arm) -> FrontendResult<void> {
             if (arm.bind_expr_index == 0xffffffffu) return {};
             if (arm.bind_expr_index >= source_route.exprs.len ||
-                arm.bind_ref_index >= HirRoute::kMaxLocals)
+                arm.bind_ref_index == 0xffffffffu || arm.bind_ref_index >= HirRoute::kMaxLocals)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             const auto& bind_expr = source_route.exprs[arm.bind_expr_index];
             if (bind_expr.kind != HirExprKind::WaitField || bind_expr.type != HirTypeKind::Json ||
@@ -2146,6 +2146,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 !subject.str_value.eq(lit_str("winner")) ||
                 subject.wait_index != bind_expr.wait_index || subject.lhs == nullptr ||
                 subject.lhs->kind != HirExprKind::WaitResult ||
+                subject.lhs->wait_index != bind_expr.wait_index || bind_expr.lhs == nullptr ||
+                bind_expr.lhs->kind != HirExprKind::WaitResult ||
+                bind_expr.lhs->wait_index != bind_expr.wait_index ||
                 arm.pattern.kind != HirExprKind::IntLit || arm.pattern.type != HirTypeKind::I32 ||
                 arm.pattern.int_value < 0 || arm.pattern.int_value > 1)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);

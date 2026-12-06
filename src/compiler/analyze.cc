@@ -23007,7 +23007,8 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         if (binder_base > HirRoute::kMaxLocals || binder_count > HirRoute::kMaxLocals - binder_base)
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         u32 binder_refs[2]{};
-        for (u32 ai = 0; ai < 2; ++ai) binder_refs[ai] = binder_base + ai;
+        for (u32 bi = 0; bi < binder_count; ++bi) binder_refs[bi] = binder_base + bi;
+        u32 binder_ordinal = 0;
         for (u32 ai = 0; ai < 2; ++ai) {
             const auto& ast_arm = stmt.match_arms[ai];
             if (!ast_arm.stmt || (is_timer[ai] && ast_arm.bind_value))
@@ -23029,13 +23030,14 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                     return frontend_error(FrontendError::TooManyItems, ast_arm.span);
             }
             if (ast_arm.bind_value) {
+                const u32 ordinal = binder_ordinal++;
                 HirLocal local{};
                 local.span = ast_arm.span;
                 local.name = ast_arm.bind_name;
                 local.type = HirTypeKind::Json;
                 local.may_nil = true;
                 local.wait_index = wait_index;
-                local.ref_index = binder_refs[ai];
+                local.ref_index = binder_refs[ordinal];
                 HirExpr reply{};
                 reply.kind = HirExprKind::WaitField;
                 reply.type = HirTypeKind::Json;
@@ -23048,15 +23050,13 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 const u32 reply_index = route.exprs.len - 1;
                 arm.bind_expr_index = reply_index;
                 arm.bind_ref_index = local.ref_index;
-                scoped[route.locals.len + ai] = local;
                 local.init.kind = HirExprKind::WaitField;
                 local.init.type = HirTypeKind::Json;
                 local.init.may_nil = true;
                 local.init.str_value = lit_str("reply");
                 local.init.wait_index = wait_index;
                 local.init.lhs = &route.exprs[base_index];
-                if (!scoped.push(local))
-                    return frontend_error(FrontendError::TooManyItems, ast_arm.span);
+                scoped[route.locals.len + ordinal] = local;
                 wait.arms[ai].bind_ref_index = local.ref_index;
                 route.waits[wait_index].arms[ai].bind_ref_index = local.ref_index;
             }
