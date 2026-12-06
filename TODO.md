@@ -154,7 +154,8 @@ without presenting lossy or per-shard state as exact shared state.
   with network-order scalar values compatible with `req.remoteAddr`, typed
   helper/optional lowering and JIT/native execution. Octet boundaries, canonical
   spelling and invalid-input/guard-page behavior have focused tests. IPv6 and
-  CIDR/Duration parsing remain separate M1 work.
+  Duration parsing remain separate M1 work; IPv4 CIDR matching is covered by the
+  merged S1.2a primitive.
 
 - [x] Expose byte-exact `str.trimPrefix(str)` / `str.trimSuffix(str)` as pure,
   allocation-free borrowed views through HIR/MIR/RIR, JIT and native compilation.
@@ -229,8 +230,9 @@ without presenting lossy or per-shard state as exact shared state.
 - [x] Kong/APISIX plan #819 M1: request-owned `uuid() -> str?` uses OS CSPRNG
   entropy, RFC 9562 v4 formatting, explicit failures and bounded SliceArena
   storage. Direct-route-let and wait/timer/effect restrictions preserve evaluation and
-  lifetime semantics; general byte arrays/randomBytes and request-ID header
-  propagation remain separate follow-ups. Fresh expressions must gain single
+  lifetime semantics; request-ID header propagation remains a separate follow-up.
+  The merged `randomBytes(n)` primitive provides bounded general random bytes.
+  Fresh expressions must gain single
   evaluation in guards/helper-local lowering before widening UUID placement.
 
 - [x] Handler bodies reject `respond` with a `return` fix-it, while middleware
@@ -635,6 +637,10 @@ canonical spelling for common gateway tasks.
 协议适配逻辑及控制面服务统一使用 Rut，不要求用户编写其他语言插件。
 本节为实施计划；未完成项不构成当前语言支持承诺。
 
+> **AI-First 单一规范形态收敛计划与进度表**：见 [docs/kong-plan.md](docs/kong-plan.md)
+> （基于“Rut 用户是 AI、同一能力只保留一种规范形态、宁可啰嗦不添语法糖”原则，
+> 给出明确裁撤清单、剩余正交底座原语与收敛 Batch 进度追踪）。
+
 ### 架构边界与交付形式
 
 - 复用现有 C++23 编译器/运行时作为执行底座，不把“全部用 Rut”解释为本轮重写
@@ -660,10 +666,11 @@ canonical spelling for common gateway tasks.
 
 场景固定编号及当前证据见 [场景审计索引](docs/scenario-audit-index.md)；编号本身不表示已完成验收。
 
-- [ ] 为上节 140 项建立稳定编号及对应表，记录：Rut 当前入口、实现文件、现有测试、
+- [x] 为上节 140 项建立稳定编号及对应表，记录：Rut 当前入口、实现文件、现有测试、
   缺口、所属阶段、外部服务依赖、验收用例和状态。复合项目拆分子场景，保留原条目映射。
-- [ ] 逐项编译/运行最小示例；区分已实现、部分实现、仅设计、缺失，不凭文档示例推定支持。
-- [ ] 校正 DESIGN §3.10 的覆盖表：去除与当前实现不符的 Fully Covered 声明，
+  见 [docs/kong-mapping.md](docs/kong-mapping.md)（K001–K140）。
+- [x] 逐项核对编译/codegen/runtime 状态，区分已实现、部分实现、仅设计、缺失，不凭文档示例推定支持。
+- [x] 校正 DESIGN §3.10 的覆盖表：去除与当前实现不符的 Fully Covered 声明，
   把旧头字段赋值等写法与语言卡同步；原来的 Out of Scope 改为本计划的后续范围。
 - [ ] 给每个场景记录可复现的竞品基线与差异，不把功能名称相同视为语义相同。
 - [ ] 固定每批验收环境、数据集及功能关闭基线；记录吞吐、延迟、内存、连接和状态容量。

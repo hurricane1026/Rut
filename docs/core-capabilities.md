@@ -3,6 +3,12 @@
 Rut should keep the gateway capabilities needed for production, but each
 capability needs one canonical syntax and one verifier-visible meaning.
 
+The pinned `main` baseline for the current capability audit is
+`cf0b5ae6b3b062da1b7608bc67d5deb12bb7a4e3`. It includes the merged S1.2
+primitive batches (#1380/#1381/#1383/#1387), indexed reads and timer loop
+control (#1389/#1391), and FNV builtins (#1392). These additions do not make
+the whole M1 surface or the 140-item compatibility map complete.
+
 ## Core Surface
 
 The stable core surface should prioritize features that lower directly to a
@@ -15,7 +21,7 @@ route automaton:
 - terminal `return`,
 - terminal `return forward(upstream, load_balance: .roundRobin)`,
 - explicit `wait(...)` and `wait any { ... }`,
-- route `chain` before handler steps,
+- route `chain` `before` (and header-only `after`) handler steps,
 - bounded per-shard state.
 
 ## Async Boundaries
@@ -41,6 +47,20 @@ one-off outbound HTTP calls are required capabilities, but they should share the
 same explicit async discipline before they are treated as stable core syntax.
 They must produce verifier-visible operations, replay events, and fail-closed
 paths.
+
+S2.1a is merged in #1395: bounded sequential `httpCall` composition using the
+existing canonical syntax and loop model. Its observable contract covers
+different bounded request inputs per iteration, an immutable inbound
+`frame->request` snapshot, zero-trip loops, pending-resume without replay,
+response consumption, failure short-circuit, and cancellation on both
+backends. The dynamic per-request HTTP budget applies only to `httpCall` and is
+16 semantic invocations per request, including immediate invalid/capacity/
+transport outcomes; pending repoll is not charged. It is independent of the
+unchanged static combined HTTP/network limit (16), loop limit (1024), and
+network-client semantics. The seventeenth call returns bounded-capacity JSON
+without submitting worker/network work; only arena-copy allocation failure is
+`nil`. `submit`, parallel fanout, `wait any`, and callback mixing remain future,
+unimplemented forms.
 
 ## Optional And Fallback
 
@@ -92,11 +112,12 @@ route {
 }
 ```
 
-The implemented chain boundary is `before` handler. More precise sequencing
-belongs inside the handler body. `before` steps may fail closed with an explicit
-status. `after` is reserved for handler-adjacent observability or cleanup, but
-chains containing it are rejected until response-side lowering exists. Group
-chains and entry chains compose in source order.
+The implemented chain boundary supports `before` steps and `Response`-header
+`after` steps (`set`/`add`/`remove` on direct and forwarded routes without
+`wait` or `for`). More precise sequencing belongs inside the handler body.
+`before` steps may fail closed with an explicit status. Full buffered
+body/status `after` lowering remains pending until a stream-owned `Response`
+exists. Group chains and entry chains compose in source order.
 
 See [chains.md](chains.md) for the current design direction.
 
@@ -110,3 +131,30 @@ The current decorator design has two known risks:
 These are not blockers for compatibility, but decorators should not become
 stable core syntax unless they can mechanically lower to the same chain model
 without adding hidden ordering or binding rules.
+
+## AI-First Single Canonical Surface
+
+Rut's primary authors are AI agents rather than humans typing by hand.
+Explicit, slightly verbose code is acceptable and preferred over multiple
+equivalent idioms or convenience syntax.
+
+Therefore, each gateway capability should have **one canonical form** in the
+language and runtime:
+
+- Prefer plain typed built-in functions over dedicated syntax sugar (no
+  dedicated `post http://... { ... }` grammar, no numeric/size literal
+  variants, no `as` cast sugar).
+- Prefer connection-scoped automatic resource cleanup over general `defer`
+  syntax so disconnect/cancel paths cannot leak sockets or concurrency leases.
+- Prefer bounded indexed reads / existing `HeaderAll` / `QueryAll` /
+  `json.count`+`at` plus one bounded integer loop over introducing
+  unbounded dynamic collections on the hot path.
+- Keep route declarations flat (`route METHOD "/path"`, optional `host:` when
+  indexed) and express header/query/expression routing with ordinary `if`,
+  `guard`, and `match` inside handlers instead of nested route-group DSLs.
+- Expose irreducible runtime primitives (such as explicit `backend: idx`
+  selection, strict bounded state tables, and async `httpCall`/`fire`/`tcp`)
+  rather than adding competing C++ algorithms or per-plugin runtime features.
+
+See [kong-plan.md](kong-plan.md) for the converged development plan and
+progress tracker derived from this rule.
