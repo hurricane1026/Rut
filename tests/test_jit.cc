@@ -1033,9 +1033,37 @@ route GET "/" {
 
 TEST(jit, checked_respond_helper_preserves_unused_arithmetic) {
     const char* source = R"rut(
-route GET "/" {
+func checked(n: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    let unused = 10 / (n - 1)
+    guard !unused.overflow else { respond 500 }
+    7
+}
+func post_guard(n: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    let unused = 10 / n
+    guard !unused.overflow else { respond 500 }
+    7
+}
+func pre_guard(n: i32) -> i32 {
+    let unused = 10 / n
+    guard !unused.overflow else { respond 500 }
+    guard n > 0 else { respond 403 }
+    7
+}
+func guard_only(_ n: i32, _ unused: i32) -> i32 {
+    guard n > 0 else { respond 403 }
+    7
+}
+route GET "/r0-zero" { let value = checked(0) return 204 }
+route GET "/r1-one" { let value = checked(1) return 204 }
+route GET "/r2-two" { let value = checked(2) return 204 }
+route GET "/r3-post-zero" { let value = post_guard(0) return 204 }
+route GET "/r4-post-one" { let value = post_guard(1) return 204 }
+route GET "/r5-pre-zero" { let value = pre_guard(0) return 204 }
+route GET "/r6-checked-argument" {
     let large = parseInt(req.header("X-N").or("128")).or(128)
-    for item in [i32(i8(large))] { return 204 }
+    let value = guard_only(0, i32(i8(large)))
     return 204
 }
 )rut";
@@ -25999,21 +26027,13 @@ TEST(jit, uuid_storage_budget_failure_and_live_views) {
 
 TEST(jit, uuid_helper_inlining_single_evaluation_and_response_lifetime) {
     const char* source = R"rut(
-
-route GET "/fail" {
-    let large = parseInt(req.header("X-N").or("128")).or(128)
-    guard false else { let unused = i32(i8(large)) return 422 }
-    return 204
-}
-route GET "/pass" {
-    let large = parseInt(req.header("X-N").or("128")).or(128)
-    guard true else { let unused = i32(i8(large)) return 422 }
-    return 204
-}
-route GET "/narrow" {
-    let source = parseInt(req.header("X-Value").or("256")).or(256)
-    guard false else { let unused: u8 = source return 422 }
-    return 204
+func useId(_ id: str) -> str => id
+route GET "/id" {
+    let pending = uuid()
+    guard let id = pending else { return 503 }
+    let echoed = useId(id)
+    guard echoed == id else { return 500 }
+    return response(200, body: id)
 }
 )rut";
     auto tokens = lex(lit(source));
