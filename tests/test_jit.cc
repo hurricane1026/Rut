@@ -3624,12 +3624,12 @@ TEST(jit, frontend_i64_addition_overflow_fails) {
 TEST(jit, checked_arithmetic_carrier_executes_value_and_failure) {
     const auto src = R"rut(
 route GET "/safe" {
-    let result = checked.add(i8(1), i8(2))
+    let result = i8(1) + i8(2)
     guard !result.overflow else { return 500 }
     if result.value == i8(3) { return 204 } else { return 500 }
 }
 route GET "/overflow" {
-    let result = checked.add(i8(127), i8(1))
+    let result = i8(127) + i8(1)
     guard result.overflow else { return 500 }
     return 204
 }

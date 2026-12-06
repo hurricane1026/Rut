@@ -53053,7 +53053,7 @@ TEST(frontend, checked_integer_constant_failures) {
 TEST(frontend, checked_arithmetic_carrier_projects_value_and_overflow) {
     const auto source = lit(R"rut(
 route GET "/" {
-    let result = checked.add(1, 2)
+    let result = 1 + 2
     guard !result.overflow else { return 500 }
     let value = result.value
     return 204
