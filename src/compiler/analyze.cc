@@ -14609,11 +14609,28 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (!rhs) return core::make_unexpected(rhs.error());
         auto project_safe_checked = [&](HirExpr& value) -> FrontendResult<void> {
             if (!value.checked_arithmetic) return {};
-            if (value.tuple_len != 2 || !value.checked_arithmetic_safe)
+            if (value.tuple_len != 2) {
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     value.span,
                     lit_str("checked arithmetic value requires a successful guard"));
+            }
+            if (!value.checked_arithmetic_safe) {
+                ConstValue known{};
+                if (!const_eval_expr(value, locals, local_count, &known, 0) ||
+                    !integer_bits(known.type))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        value.span,
+                        lit_str("checked arithmetic value requires a successful guard"));
+                HirExpr literal{};
+                literal.kind = HirExprKind::IntLit;
+                literal.type = known.type;
+                literal.span = value.span;
+                store_integer(literal, known.type, integer_value(known));
+                value = literal;
+                return {};
+            }
             return convert_integer(value, value.tuple_types[0], *route);
         };
         auto lhs_projection = project_safe_checked(lhs.value());
@@ -18441,6 +18458,80 @@ static bool const_eval_expr(
     if (depth > local_count + HirRoute::kMaxLocals) return false;
     if (expr.kind == HirExprKind::BoundValue && expr.lhs != nullptr)
         return const_eval_expr(*expr.lhs, locals, local_count, out, depth + 1);
+    if (expr.kind == HirExprKind::TupleSlot && expr.lhs != nullptr) {
+        const HirExpr* carrier = expr.lhs;
+        u32 carrier_depth = depth;
+        while (carrier_depth++ <= local_count + HirRoute::kMaxLocals) {
+            if (carrier->kind == HirExprKind::BoundValue && carrier->lhs != nullptr) {
+                carrier = carrier->lhs;
+                continue;
+            }
+            if (carrier->kind != HirExprKind::LocalRef || locals == nullptr ||
+                carrier->local_index >= local_count || locals[carrier->local_index].is_mutable)
+                break;
+            carrier = &locals[carrier->local_index].init;
+        }
+        if (!carrier->checked_arithmetic || carrier->tuple_len != 2 || carrier->args.len < 2)
+            return false;
+        if (!carrier->checked_arithmetic_folded) {
+            if (carrier->args[0] == nullptr || carrier->args[1] == nullptr) return false;
+            ConstValue lhs{};
+            ConstValue rhs{};
+            if (!const_eval_expr(*carrier->args[0], locals, local_count, &lhs, depth + 1) ||
+                !const_eval_expr(*carrier->args[1], locals, local_count, &rhs, depth + 1) ||
+                lhs.type != rhs.type)
+                return false;
+            __int128 result = 0;
+            const HirExprKind kind = carrier->int_value == 0   ? HirExprKind::Add
+                                     : carrier->int_value == 1 ? HirExprKind::Sub
+                                     : carrier->int_value == 2 ? HirExprKind::Mul
+                                     : carrier->int_value == 3 ? HirExprKind::Div
+                                                               : HirExprKind::Mod;
+            const bool success =
+                integer_bits(lhs.type) &&
+                fold_arith(kind, integer_value(lhs), integer_value(rhs), &result) &&
+                integer_fits(lhs.type, result);
+            if (expr.int_value == 1) {
+                out->type = HirTypeKind::Bool;
+                out->bool_value = !success;
+                return true;
+            }
+            if (!success || expr.int_value != 0) return false;
+            store_integer(*out, lhs.type, result);
+            return true;
+        }
+        if (carrier->args[1] == nullptr || carrier->args[1]->kind != HirExprKind::BoolLit)
+            return false;
+        if (expr.int_value == 1) {
+            out->type = HirTypeKind::Bool;
+            out->bool_value = carrier->args[1]->bool_value;
+            return true;
+        }
+        if (expr.int_value != 0 || carrier->args[0] == nullptr || carrier->args[1]->bool_value)
+            return false;
+        return const_eval_expr(*carrier->args[0], locals, local_count, out, depth + 1);
+    }
+    if (expr.checked_arithmetic && expr.args.len >= 2 && expr.args[0] != nullptr &&
+        expr.args[1] != nullptr) {
+        ConstValue lhs{};
+        ConstValue rhs{};
+        if (!const_eval_expr(*expr.args[0], locals, local_count, &lhs, depth + 1) ||
+            !const_eval_expr(*expr.args[1], locals, local_count, &rhs, depth + 1) ||
+            lhs.type != rhs.type)
+            return false;
+        __int128 result = 0;
+        const HirExprKind kind = expr.int_value == 0   ? HirExprKind::Add
+                                 : expr.int_value == 1 ? HirExprKind::Sub
+                                 : expr.int_value == 2 ? HirExprKind::Mul
+                                 : expr.int_value == 3 ? HirExprKind::Div
+                                                       : HirExprKind::Mod;
+        if (!integer_bits(lhs.type) ||
+            !fold_arith(kind, integer_value(lhs), integer_value(rhs), &result) ||
+            !integer_fits(lhs.type, result))
+            return false;
+        store_integer(*out, lhs.type, result);
+        return true;
+    }
     if (expr.kind == HirExprKind::LetIn && expr.lhs != nullptr && expr.rhs != nullptr) {
         ConstValue initializer{};
         return const_eval_expr(*expr.lhs, locals, local_count, &initializer, depth + 1) &&
