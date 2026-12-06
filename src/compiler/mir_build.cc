@@ -4550,6 +4550,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&body_block.term, arm.direct_term);
                         }
+                        auto binding = append_arm_bind(body_block, arm);
+                        if (!binding) return core::make_unexpected(binding.error());
                         if (!fn.blocks.push(body_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
                         auto guard_blocks =
@@ -4645,6 +4647,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             } else {
                                 set_term_from_hir(&case_block.term, arm.direct_term);
                             }
+                            auto binding = append_arm_bind(case_block, arm);
+                            if (!binding) return core::make_unexpected(binding.error());
                             if (!fn.blocks.push(case_block))
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
                             auto guard_blocks =
