@@ -19,6 +19,10 @@
 namespace rut {
 namespace rir {
 
+// Reserved compiler-only marker for a YieldHttpRace before runtime ABI
+// lowering. It is never a valid JIT YieldKind and must not escape verification.
+static constexpr u8 kUnloweredHttpRaceYieldKind = 0xff;
+
 inline constexpr i64 kMaxVerifiedLoopBound = 1024;
 
 // ── Builder Error ───────────────────────────────────────────────────

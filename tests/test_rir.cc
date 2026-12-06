@@ -109,6 +109,144 @@ TEST(RirVerifier, Fnv32AndFnv64VerifyOperandAndResultTypes) {
     }
 }
 
+TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("race"), lit("/race"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    auto resume = V(b.create_block(fn, lit("resume")));
+    auto arm0 = V(b.create_block(fn, lit("arm0")));
+    auto arm1 = V(b.create_block(fn, lit("arm1")));
+    auto* str = V(b.make_type(TypeKind::Str));
+    auto* i32 = V(b.make_type(TypeKind::I32));
+    auto* i64 = V(b.make_type(TypeKind::I64));
+    auto* opt_str = V(b.make_type(TypeKind::Optional, str));
+    FieldDef fields[3] = {{lit("outcome"), i32}, {lit("winner"), i32}, {lit("reply"), opt_str}};
+    auto* sd = V(b.create_struct(lit("HttpRace"), fields, 3));
+    auto* aggregate = V(b.make_type(TypeKind::Struct, nullptr, sd));
+    fn->yield_count = 1;
+    fn->yield_payload = ctx.arena.alloc_array<u32>(1);
+    fn->yield_kinds = ctx.arena.alloc_array<u8>(1);
+    fn->yield_arm_masks = ctx.arena.alloc_array<u8>(1);
+    REQUIRE(fn->yield_payload && fn->yield_kinds && fn->yield_arm_masks);
+    fn->yield_payload[0] = 0;
+    fn->yield_kinds[0] = 0xff;
+    fn->yield_arm_masks[0] = 0;
+    fn->has_explicit_resume_blocks = true;
+    fn->resume_blocks[0] = entry.id;
+    fn->resume_blocks[1] = resume.id;
+
+    b.set_insert_point(fn, entry);
+    auto p0 = V(b.emit_const_str(
+        lit(R"({"address":"127.0.0.1","serverName":"localhost","caFile":"/ca.pem","path":"/"})")));
+    auto r0 = V(b.emit_const_str(lit("{}")));
+    auto t0 = V(b.emit_const_i32(100));
+    auto p1 = V(b.emit_const_str(
+        lit(R"({"address":"127.0.0.1","serverName":"localhost","caFile":"/ca.pem","path":"/"})")));
+    auto r1 = V(b.emit_const_str(lit("{}")));
+    auto t1 = V(b.emit_const_i32(100));
+    ValueId args[6] = {p0, r0, t0, p1, r1, t1};
+    auto race = V(b.emit_yield_http_race(aggregate, args, 6, 0xff, 0, 1));
+    b.set_insert_point(fn, resume);
+    auto outcome = V(b.emit_struct_field(race, lit("outcome"), i32));
+    auto winner = V(b.emit_struct_field(race, lit("winner"), i32));
+    V(b.emit_struct_field(race, lit("reply"), opt_str));
+    auto zero = V(b.emit_const_i32(0));
+    auto winner_zero = V(b.emit_cmp(Opcode::CmpEq, winner, zero));
+    VOK(b.emit_br(winner_zero, arm0, arm1));
+    b.set_insert_point(fn, arm0);
+    VOK(b.emit_ret_status(204));
+    b.set_insert_point(fn, arm1);
+    VOK(b.emit_ret_status(503));
+
+    CHECK_FALSE(verify_function(fn).ok);
+    VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    const auto checked = verify_function(fn, 0, internal);
+    CHECK(checked.ok);
+    CHECK_EQ(checked.summary.reachable_block_count, 4u);
+
+    auto& entry_block = fn->blocks[entry.id];
+    auto& resume_block = fn->blocks[resume.id];
+    auto& race_inst = entry_block.insts[entry_block.inst_count - 1];
+    auto expect_internal = [&](VerifyIssueCode code) {
+        const auto result = verify_function(fn, 0, internal);
+        CHECK_FALSE(result.ok);
+        CHECK_EQ(result.issue.code, code);
+    };
+    const auto saved_race = race_inst;
+    race_inst.operands[0] = {fn->value_count + 1};
+    expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
+    race_inst = saved_race;
+    const Type* saved_operand_type = fn->values[p0.id].type;
+    fn->values[p0.id].type = i32;
+    expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
+    fn->values[p0.id].type = saved_operand_type;
+    Type forged_str{TypeKind::Str, i32, nullptr};
+    fn->values[p0.id].type = &forged_str;
+    expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
+    fn->values[p0.id].type = saved_operand_type;
+    const Value saved_input_def = fn->values[p0.id];
+    fn->values[p0.id].def_inst = entry_block.inst_count - 1;
+    expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
+    fn->values[p0.id] = saved_input_def;
+    const Value saved_result_def = fn->values[race.id];
+    fn->values[race.id].def_inst = entry_block.inst_count - 2;
+    expect_internal(VerifyIssueCode::YieldMetadataMismatch);
+    fn->values[race.id] = saved_result_def;
+    const Type* saved_reply_type = sd->fields()[2].type;
+    sd->fields()[2].type = nullptr;
+    expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
+    sd->fields()[2].type = saved_reply_type;
+    const Type* saved_field_type = resume_block.insts[0].imm.struct_ref.type;
+    resume_block.insts[0].imm.struct_ref.type = nullptr;
+    expect_internal(VerifyIssueCode::YieldMetadataMismatch);
+    resume_block.insts[0].imm.struct_ref.type = saved_field_type;
+    race_inst.imm.i64_val = static_cast<decltype(race_inst.imm.i64_val)>(1ull << 48);
+    expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
+    race_inst = saved_race;
+    race_inst.operand_count = 3;
+    race_inst.imm.i64_val = static_cast<decltype(race_inst.imm.i64_val)>(60001u | (1ull << 32));
+    expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
+    race_inst = saved_race;
+    race_inst.imm.i64_val =
+        static_cast<decltype(race_inst.imm.i64_val)>(1u | (2ull << 24) | (1ull << 32));
+    expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
+    race_inst = saved_race;
+    fn->yield_kinds[0] = static_cast<u8>(jit::YieldKind::Timer);
+    expect_internal(VerifyIssueCode::YieldMetadataMismatch);
+    fn->yield_kinds[0] = 0xff;
+    race_inst.imm.i64_val =
+        static_cast<decltype(race_inst.imm.i64_val)>((0xffull << 24) | (2ull << 32));
+    expect_internal(VerifyIssueCode::InvalidYieldNextState);
+    race_inst = saved_race;
+    const u32 saved_resume = fn->resume_blocks[1];
+    fn->resume_blocks[1] = entry.id;
+    expect_internal(VerifyIssueCode::YieldMetadataMismatch);
+    fn->resume_blocks[1] = saved_resume;
+    const Str saved_field_name = resume_block.insts[1].imm.struct_ref.name;
+    resume_block.insts[1].imm.struct_ref.name = lit("outcome");
+    expect_internal(VerifyIssueCode::YieldMetadataMismatch);
+    resume_block.insts[1].imm.struct_ref.name = saved_field_name;
+    const u32 saved_terminal_operands = resume_block.insts[5].operand_count;
+    const ValueId saved_terminal_operand = resume_block.insts[5].operands[0];
+    resume_block.insts[5].operand_count = 1;
+    resume_block.insts[5].operands[0] = race;
+    expect_internal(VerifyIssueCode::YieldMetadataMismatch);
+    resume_block.insts[5].operand_count = saved_terminal_operands;
+    resume_block.insts[5].operands[0] = saved_terminal_operand;
+    CHECK(verify_function(fn, 0, internal).ok);
+    const auto saved_terminal = resume_block.insts[5];
+    resume_block.insts[5].op = Opcode::Jmp;
+    resume_block.insts[5].imm.block_targets[0] = resume;
+    expect_internal(VerifyIssueCode::UnreachableBlock);
+    resume_block.insts[5] = saved_terminal;
+    CHECK(verify_function(fn, 0, internal).ok);
+    ctx.destroy();
+}
+
 TEST(RirLiveness, CompactWordBoundaries) {
     for (u32 candidate_count : {63u, 64u, 65u}) {
         TestContext ctx;
