@@ -2,12 +2,14 @@
 
 namespace rut {
 
+using WireLength = u32;  // RUT_32BIT: PROTOCOL wire packet length for comparison fixture.
+
 struct Packet {
-    u32 method_length = 0;
+    WireLength method_length = 0;
     u16 header_count = 0;
 };
 
-bool rejected_loops(const u8* data, u32 len, const Packet& pkt) {
+bool rejected_loops(const u8* data, WireLength len, const Packet& pkt) {
     // expected-warning@+1 {{mixed signed and unsigned integer comparison}}
     for (i64 i = 0; i < len; i++) {
         if (data[i] == ' ') return true;
@@ -23,7 +25,7 @@ bool rejected_loops(const u8* data, u32 len, const Packet& pkt) {
     return false;
 }
 
-bool rejected_comparisons(i64 signed_val, u32 unsigned_val, u64 wide_unsigned) {
+bool rejected_comparisons(i64 signed_val, WireLength unsigned_val, u64 wide_unsigned) {
     // expected-warning@+1 {{mixed signed and unsigned integer comparison}}
     if (signed_val == unsigned_val) return true;
     // expected-warning@+1 {{mixed signed and unsigned integer comparison}}
@@ -37,7 +39,7 @@ bool rejected_comparisons(i64 signed_val, u32 unsigned_val, u64 wide_unsigned) {
     return false;
 }
 
-bool accepted_comparisons(const u8* data, i64 len, u32 raw_len, const Packet& pkt) {
+bool accepted_comparisons(const u8* data, i64 len, WireLength raw_len, const Packet& pkt) {
     for (i64 i = 0; i < len; i++) {
         if (data[i] == ' ' || data[i] == 0) return true;
     }
@@ -59,7 +61,7 @@ bool template_mixed(i64 a, T b) {
     return a < b;
 }
 
-bool instantiate_template(i64 a, u32 b) {
+bool instantiate_template(i64 a, WireLength b) {
     return template_mixed(a, b);
 }
 
