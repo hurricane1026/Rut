@@ -4994,13 +4994,13 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         auto result_type = b.make_type(rir::TypeKind::Struct, nullptr, result_def.value());
         if (!result_type) return frontend_error(FrontendError::OutOfMemory, term.span);
         rir::ValueId operands[6]{};
-        u32 operand_count = 0;
-        for (u32 arm = 0; arm < 2; arm++) {
+        i64 operand_count = 0;
+        for (i64 arm = 0; arm < 2; arm++) {
             if (wait.arms[arm].kind == WaitArmKind::Timer) continue;
-            const u32 ids[3] = {wait.arms[arm].policy_value_index,
+            const i64 ids[3] = {wait.arms[arm].policy_value_index,
                                 wait.arms[arm].request_value_index,
                                 wait.arms[arm].timeout_value_index};
-            for (u32 value = 0; value < 3; value++) {
+            for (i64 value = 0; value < 3; value++) {
                 if (ids[value] >= function.values.len)
                     return frontend_error(FrontendError::UnsupportedSyntax, term.span);
                 auto materialized = materialize_value(function.values[ids[value]],
@@ -5024,8 +5024,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         if (operand_count != 6 && operand_count != 3)
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
         u8 timer_arm = 0xff;
-        u32 timer_ms = 0;
-        for (u32 arm = 0; arm < 2; arm++)
+        i64 timer_ms = 0;
+        for (i64 arm = 0; arm < 2; arm++)
             if (wait.arms[arm].kind == WaitArmKind::Timer) {
                 timer_arm = static_cast<u8>(arm);
                 timer_ms = wait.arms[arm].payload;
@@ -6973,7 +6973,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             }
             block_ids[bi] = block.value();
         }
-        for (u32 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
+        for (i64 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
             if (mir.functions[i].waits[wi].kind != WaitKind::HttpRace) continue;
             if (mir.functions[i].resume_blocks[wi + 1] >= mir.functions[i].blocks.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
@@ -7904,8 +7904,10 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     if (!init_local) {
                         const auto& init = mir.functions[i].values[action.value_index];
                         race_local.span = action.span;
-                        race_local.ref_index =
-                            static_cast<decltype(race_local.ref_index)>(action.local_ref_index);
+                        if (!range_int{action.local_ref_index}.to(&race_local.ref_index)) {
+                            out.destroy();
+                            return frontend_error(FrontendError::UnsupportedSyntax, action.span);
+                        }
                         race_local.type = init.type;
                         race_local.shape_index = init.shape_index;
                         race_local.may_nil = init.may_nil;
@@ -8206,7 +8208,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Jump)
                 record_rir_exit_block(bi);
         }
-        for (u32 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
+        for (i64 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
             auto& race = race_ctx.waits[wi];
             if (race.resume_gate == rir::kNoBlock) continue;
             if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock ||

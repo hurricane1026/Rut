@@ -2032,9 +2032,9 @@ struct Builder {
     // hidden frame or function-level side table is involved.
     Result<ValueId> emit_yield_http_race(const Type* result_type,
                                          const ValueId* operands,
-                                         u32 operand_count,
+                                         i64 operand_count,
                                          u8 timer_arm,
-                                         u32 timer_ms,
+                                         i64 timer_ms,
                                          u16 next_state,
                                          SourceLoc loc = {}) {
         if (!cur_func || !result_type || !operands || (operand_count != 6 && operand_count != 3) ||
@@ -2043,10 +2043,10 @@ struct Builder {
             (operand_count == 6 ? (timer_arm != 0xff || timer_ms != 0)
                                 : (timer_arm > 1 || timer_ms == 0 || timer_ms > 60000)))
             return err(RirError::InvalidState);
-        for (u32 i = 0; i < operand_count; ++i)
+        for (i64 i = 0; i < operand_count; ++i)
             if (!valid_val(operands[i])) return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(Opcode::YieldHttpRace, result_type, loc));
-        auto set = set_operands(inst, operands, operand_count);
+        auto set = set_operands(inst, operands, operand_count == 6 ? 6u : 3u);
         if (!set) {
             rollback_emit({inst, vid});
             return core::make_unexpected(set.error());

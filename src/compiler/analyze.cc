@@ -13027,14 +13027,14 @@ static FrontendResult<WaitSpec> analyze_wait_io_op_spec(const AstExpr& op, const
     return frontend_error(FrontendError::UnsupportedSyntax, op.span, op.name);
 }
 
-static bool wait_timer_call_ms(const AstExpr& op, u32& ms) {
+[[nodiscard]] static bool wait_timer_call_ms(const AstExpr& op, i64* ms) {
     // The upper bound keeps the i64 literal inside the u32 yield payload.
-    if (op.kind != AstExprKind::Call || !op.name.eq({"timer", 5}) || op.args.len != 1 ||
+    if (!ms || op.kind != AstExprKind::Call || !op.name.eq({"timer", 5}) || op.args.len != 1 ||
         op.args[0] == nullptr || op.args[0]->kind != AstExprKind::IntLit ||
         op.args[0]->int_value <= 0 || op.args[0]->int_value > 0xffffffffLL) {
         return false;
     }
-    ms = static_cast<u32>(op.args[0]->int_value);
+    *ms = op.args[0]->int_value;
     return true;
 }
 
@@ -19662,19 +19662,19 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                       decision_depth);
     }
     if (stmt.kind == AstStmtKind::Match) {
-        if (arm->race_wait_index == 0xffffffffu || decision_depth >= 4 ||
+        if (arm->race_wait_index == 0xffffffff || decision_depth >= 4 ||
             route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         auto subject = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
         if (!subject) return core::make_unexpected(subject.error());
         if (!route->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
-        const u32 subject_index = route->exprs.len - 1;
-        const u32 subject_ref = next_local_ref_index(route, locals, local_count);
+        const i64 subject_index = route->exprs.len - 1;
+        const auto subject_ref = next_local_ref_index(route, locals, local_count);
         if (subject_ref >= HirRoute::kMaxLocals)
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         FixedVec<HirLocal, HirRoute::kMaxLocals> decision_locals;
-        for (u32 li = 0; li < local_count; ++li)
+        for (i64 li = 0; li < local_count; ++li)
             if (!decision_locals.push(locals[li]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         HirLocal subject_local{};
@@ -19687,14 +19687,14 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         subject_local.generic_has_ord_constraint = subject->generic_has_ord_constraint;
         subject_local.generic_protocol_index = subject->generic_protocol_index;
         subject_local.generic_protocol_count = subject->generic_protocol_count;
-        for (u32 pi = 0; pi < subject->generic_protocol_count; ++pi)
+        for (i64 pi = 0; pi < range_int{subject->generic_protocol_count}.value(); ++pi)
             subject_local.generic_protocol_indices[pi] = subject->generic_protocol_indices[pi];
         subject_local.may_nil = subject->may_nil;
         subject_local.may_error = subject->may_error;
         subject_local.variant_index = subject->variant_index;
         subject_local.struct_index = subject->struct_index;
         subject_local.tuple_len = subject->tuple_len;
-        for (u32 ti = 0; ti < subject->tuple_len; ++ti) {
+        for (i64 ti = 0; ti < range_int{subject->tuple_len}.value(); ++ti) {
             subject_local.tuple_types[ti] = subject->tuple_types[ti];
             subject_local.tuple_variant_indices[ti] = subject->tuple_variant_indices[ti];
             subject_local.tuple_struct_indices[ti] = subject->tuple_struct_indices[ti];
@@ -19706,7 +19706,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         subject_local.init = route->exprs[subject_index];
         if (!decision_locals.push(subject_local))
             return frontend_error(FrontendError::TooManyItems, stmt.span);
-        const u32 decision_index = route->terminal_decisions.len;
+        const i64 decision_index = route->terminal_decisions.len;
         HirTerminalDecision* decision = route->terminal_decisions.emplace();
         if (decision == nullptr) return frontend_error(FrontendError::TooManyItems, stmt.span);
         decision->span = stmt.span;
@@ -19723,7 +19723,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         subject_carrier.field_inits.len = 0;
         if (!route->exprs.push(subject_carrier))
             return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
-        const u32 subject_local_index = route->exprs.len - 1;
+        const i64 subject_local_index = route->exprs.len - 1;
         decision->subject_local_expr_index = subject_local_index;
         decision->owner_wait_index = arm->race_wait_index;
         decision->owner_arm = arm->race_logical_arm;
@@ -19731,8 +19731,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         bool seen_wildcard = false;
         bool seen_unguarded_bool_case[2]{};
         bool seen_unguarded_variant_case[HirVariant::kMaxCases]{};
-        u32 seen_variant_count = 0;
-        for (u32 ai = 0; ai < stmt.match_arms.len; ++ai) {
+        i64 seen_variant_count = 0;
+        for (i64 ai = 0; ai < stmt.match_arms.len; ++ai) {
             const auto& ast_arm = stmt.match_arms[ai];
             if (!ast_arm.stmt || (ast_arm.has_guard && ast_arm.guard == nullptr))
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
@@ -19757,12 +19757,12 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
                 if (is_binary_match_case(pattern.value())) {
                     const bool value = binary_match_case_value(pattern.value());
-                    const u32 bool_index = value ? 1u : 0u;
+                    const i64 bool_index = value ? 1 : 0;
                     if (seen_unguarded_bool_case[bool_index])
                         return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
                     if (!ast_arm.has_guard) seen_unguarded_bool_case[bool_index] = true;
                 } else if (pattern->kind == HirExprKind::VariantCase) {
-                    const u32 case_index = pattern->case_index;
+                    const auto case_index = pattern->case_index;
                     if (pattern->variant_index >= mod.variants.len ||
                         pattern->variant_index != subject->variant_index ||
                         case_index >= mod.variants[pattern->variant_index].cases.len ||
@@ -19781,7 +19781,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                         child->bind_variant_index = decl.payload_variant_index;
                         child->bind_struct_index = decl.payload_struct_index;
                         child->bind_tuple_len = decl.payload_tuple_len;
-                        for (u32 ti = 0; ti < decl.payload_tuple_len; ++ti) {
+                        for (i64 ti = 0; ti < range_int{decl.payload_tuple_len}.value(); ++ti) {
                             child->bind_tuple_types[ti] = decl.payload_tuple_types[ti];
                             child->bind_tuple_variant_indices[ti] =
                                 decl.payload_tuple_variant_indices[ti];
@@ -19799,7 +19799,9 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                             decl.payload_generic_has_ord_constraint;
                         child_binding.generic_protocol_index = decl.payload_generic_protocol_index;
                         child_binding.generic_protocol_count = decl.payload_generic_protocol_count;
-                        for (u32 pi = 0; pi < decl.payload_generic_protocol_count; ++pi)
+                        for (i64 pi = 0;
+                             pi < range_int{decl.payload_generic_protocol_count}.value();
+                             ++pi)
                             child_binding.generic_protocol_indices[pi] =
                                 decl.payload_generic_protocol_indices[pi];
                         child_binding.variant_index = child->bind_variant_index;
@@ -19807,7 +19809,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                         child_binding.case_index = case_index;
                         child_binding.shape_index = decl.payload_shape_index;
                         child_binding.tuple_len = decl.payload_tuple_len;
-                        for (u32 ti = 0; ti < decl.payload_tuple_len; ++ti) {
+                        for (i64 ti = 0; ti < range_int{decl.payload_tuple_len}.value(); ++ti) {
                             child_binding.tuple_types[ti] = decl.payload_tuple_types[ti];
                             child_binding.tuple_variant_indices[ti] =
                                 decl.payload_tuple_variant_indices[ti];
@@ -19856,8 +19858,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 exhaustive = seen_variant_count == mod.variants[subject->variant_index].cases.len;
             if (!exhaustive) return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         }
-        u32 subtree_arms = decision->arms.len;
-        for (u32 ai = 0; ai < decision->arms.len; ++ai) {
+        i64 subtree_arms = decision->arms.len;
+        for (i64 ai = 0; ai < decision->arms.len; ++ai) {
             const auto& child = decision->arms[ai];
             if (child.body_kind != HirMatchArm::BodyKind::Decision) continue;
             if (child.decision_index >= route->terminal_decisions.len)
@@ -19931,7 +19933,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 if (arm->race_wait_index != 0xffffffffu) {
                     if (!route->exprs.push(local.init))
                         return frontend_error(FrontendError::OutOfMemory, inner.span);
-                    const u32 expr_index = route->exprs.len - 1;
+                    const i64 expr_index = route->exprs.len - 1;
                     if (!arm->scoped_binds.push(
                             {expr_index, local.ref_index, arm->guards.len, inner.span}))
                         return frontend_error(FrontendError::TooManyItems, inner.span);
@@ -19952,14 +19954,14 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 auto bound = analyze_expr(
                     inner.expr, route, mod, scoped_locals.data, scoped_locals.len, binding);
                 if (!bound) return core::make_unexpected(bound.error());
-                if (arm->race_wait_index != 0xffffffffu && bound->kind != HirExprKind::LocalRef) {
-                    const u32 hidden_ref =
+                if (arm->race_wait_index != 0xffffffff && bound->kind != HirExprKind::LocalRef) {
+                    const auto hidden_ref =
                         next_local_ref_index(route, scoped_locals.data, scoped_locals.len);
                     if (hidden_ref >= HirRoute::kMaxLocals)
                         return frontend_error(FrontendError::TooManyItems, inner.span);
                     if (!route->exprs.push(bound.value()))
                         return frontend_error(FrontendError::OutOfMemory, inner.span);
-                    const u32 hidden_expr = route->exprs.len - 1;
+                    const i64 hidden_expr = route->exprs.len - 1;
                     HirLocal hidden{};
                     hidden.span = inner.span;
                     hidden.ref_index = hidden_ref;
@@ -19970,14 +19972,14 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     hidden.generic_has_ord_constraint = bound->generic_has_ord_constraint;
                     hidden.generic_protocol_index = bound->generic_protocol_index;
                     hidden.generic_protocol_count = bound->generic_protocol_count;
-                    for (u32 cpi = 0; cpi < hidden.generic_protocol_count; ++cpi)
+                    for (i64 cpi = 0; cpi < range_int{hidden.generic_protocol_count}.value(); ++cpi)
                         hidden.generic_protocol_indices[cpi] = bound->generic_protocol_indices[cpi];
                     hidden.may_nil = bound->may_nil;
                     hidden.may_error = bound->may_error;
                     hidden.variant_index = bound->variant_index;
                     hidden.struct_index = bound->struct_index;
                     hidden.tuple_len = bound->tuple_len;
-                    for (u32 ti = 0; ti < hidden.tuple_len; ++ti) {
+                    for (i64 ti = 0; ti < range_int{hidden.tuple_len}.value(); ++ti) {
                         hidden.tuple_types[ti] = bound->tuple_types[ti];
                         hidden.tuple_variant_indices[ti] = bound->tuple_variant_indices[ti];
                         hidden.tuple_struct_indices[ti] = bound->tuple_struct_indices[ti];
@@ -20220,11 +20222,11 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             }
             if (!route->exprs.push(stmt.bind_value ? bound_expr : cond_expr))
                 return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
-            const u32 subject_index = route->exprs.len - 1;
-            const u32 subject_ref = next_local_ref_index(route, locals, local_count);
+            const i64 subject_index = route->exprs.len - 1;
+            const auto subject_ref = next_local_ref_index(route, locals, local_count);
             if (subject_ref >= HirRoute::kMaxLocals)
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
-            const u32 decision_index = route->terminal_decisions.len;
+            const i64 decision_index = route->terminal_decisions.len;
             auto* decision = route->terminal_decisions.emplace();
             if (decision == nullptr) return frontend_error(FrontendError::TooManyItems, stmt.span);
             decision->span = stmt.span;
@@ -20237,7 +20239,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             decision->owner_arm = arm->race_logical_arm;
             decision->depth = decision_depth;
             FixedVec<HirLocal, HirRoute::kMaxLocals> decision_locals;
-            for (u32 li = 0; li < local_count; ++li)
+            for (i64 li = 0; li < local_count; ++li)
                 if (!decision_locals.push(locals[li]))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
             HirLocal subject_local{};
@@ -20251,7 +20253,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             subject_local.generic_has_ord_constraint = decision->subject.generic_has_ord_constraint;
             subject_local.generic_protocol_index = decision->subject.generic_protocol_index;
             subject_local.generic_protocol_count = decision->subject.generic_protocol_count;
-            for (u32 pi = 0; pi < subject_local.generic_protocol_count; ++pi)
+            for (i64 pi = 0; pi < range_int{subject_local.generic_protocol_count}.value(); ++pi)
                 subject_local.generic_protocol_indices[pi] =
                     decision->subject.generic_protocol_indices[pi];
             subject_local.may_nil = decision->subject.may_nil;
@@ -20262,7 +20264,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             subject_local.error_variant_index = decision->subject.error_variant_index;
             subject_local.shape_index = decision->subject.shape_index;
             subject_local.tuple_len = decision->subject.tuple_len;
-            for (u32 ti = 0; ti < subject_local.tuple_len; ++ti) {
+            for (i64 ti = 0; ti < range_int{subject_local.tuple_len}.value(); ++ti) {
                 subject_local.tuple_types[ti] = decision->subject.tuple_types[ti];
                 subject_local.tuple_variant_indices[ti] =
                     decision->subject.tuple_variant_indices[ti];
@@ -20279,11 +20281,11 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                     !else_locals.push(decision_locals[li]))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
             }
-            u32 if_let_expr_index = 0xffffffffu;
-            u32 if_let_ref_index = 0xffffffffu;
+            i64 if_let_expr_index = 0xffffffff;
+            auto if_let_ref_index = decltype(subject_ref){0xffffffffu};
             if (stmt.bind_value) {
                 FixedVec<HirLocal, HirRoute::kMaxLocals> reserved_locals;
-                for (u32 li = 0; li < decision_locals.len; ++li)
+                for (i64 li = 0; li < decision_locals.len; ++li)
                     if (!reserved_locals.push(decision_locals[li]))
                         return frontend_error(FrontendError::TooManyItems, stmt.span);
                 HirLocal reserved_subject{};
@@ -20317,7 +20319,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 install_arithmetic_facts(cond_expr, true, then_locals.data, then_locals.len);
                 install_arithmetic_facts(cond_expr, false, else_locals.data, else_locals.len);
             }
-            for (u32 branch = 0; branch < 2; ++branch) {
+            for (i64 branch = 0; branch < 2; ++branch) {
                 if (decision->arms.len >= HirTerminalDecision::kMaxArms)
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
                 auto* child = &decision->arms.data[decision->arms.len++];
@@ -23386,7 +23388,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
 
     bool has_http_arm = false;
-    for (u32 ai = 0; ai < stmt.match_arms.len; ++ai) {
+    for (i64 ai = 0; ai < stmt.match_arms.len; ++ai) {
         const auto* pattern = stmt.match_arms[ai].pattern;
         if (pattern && pattern->kind == AstExprKind::Call &&
             pattern->name.eq(lit_str("httpCall")) &&
@@ -23399,9 +23401,9 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             route.is_lexical_helper || route.for_loops.len != 0 || route.has_password_prefix)
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         const auto has_resumable_value = [&]() {
-            for (u32 li = 0; li < route.locals.len; ++li)
+            for (i64 li = 0; li < route.locals.len; ++li)
                 if (hir_has_resumable_call(route.locals[li].init)) return true;
-            for (u32 ei = 0; ei < route.exprs.len; ++ei)
+            for (i64 ei = 0; ei < range_int{route.exprs.len}.value(); ++ei)
                 if (hir_has_resumable_call(route.exprs[ei])) return true;
             return false;
         };
@@ -23413,12 +23415,12 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         wait.arm_count = 2;
         HirExpr analyzed_args[2][3]{};
         bool is_timer[2]{};
-        for (u32 ai = 0; ai < 2; ++ai) {
+        for (i64 ai = 0; ai < 2; ++ai) {
             const auto& ast_arm = stmt.match_arms[ai];
-            u32 timer_value = 0;
+            i64 timer_value = 0;
             if (ast_arm.has_guard)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-            if (ast_arm.pattern && wait_timer_call_ms(*ast_arm.pattern, timer_value)) {
+            if (ast_arm.pattern && wait_timer_call_ms(*ast_arm.pattern, &timer_value)) {
                 if (has_http_arm && timer_value == 0)
                     return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
                 is_timer[ai] = true;
@@ -23429,7 +23431,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             if (!ast_arm.pattern || ast_arm.pattern->kind != AstExprKind::Call ||
                 !ast_arm.pattern->name.eq(lit_str("httpCall")) || ast_arm.pattern->args.len != 3)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-            for (u32 vi = 0; vi < 3; ++vi) {
+            for (i64 vi = 0; vi < 3; ++vi) {
                 if (!ast_arm.pattern->args[vi])
                     return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
                 auto value = analyze_expr(*ast_arm.pattern->args[vi],
@@ -23450,10 +23452,10 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 analyzed_args[ai][2].int_value < 1 || analyzed_args[ai][2].int_value > 60000)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
             wait.arms[ai].kind = WaitArmKind::HttpCall;
-            for (u32 vi = 0; vi < 3; ++vi) {
+            for (i64 vi = 0; vi < 3; ++vi) {
                 if (!route.exprs.push(analyzed_args[ai][vi]))
                     return frontend_error(FrontendError::OutOfMemory, ast_arm.span);
-                const u32 index = route.exprs.len - 1;
+                const i64 index = route.exprs.len - 1;
                 if (vi == 0) wait.arms[ai].policy_expr_index = index;
                 if (vi == 1) wait.arms[ai].request_expr_index = index;
                 if (vi == 2) wait.arms[ai].timeout_expr_index = index;
@@ -23461,36 +23463,38 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         }
         if (is_timer[0] && is_timer[1])
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-        const u32 wait_index = route.waits.len;
+        const i64 wait_index = route.waits.len;
         if (!route.waits.push(wait)) return frontend_error(FrontendError::TooManyItems, stmt.span);
         HirExpr base{};
         base.kind = HirExprKind::WaitResult;
         base.type = HirTypeKind::Unknown;
         base.span = stmt.span;
-        base.wait_index = wait_index;
+        if (!range_int{wait_index}.to(&base.wait_index))
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
         base.is_wait_result = true;
         if (!route.exprs.push(base)) return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        const u32 base_index = route.exprs.len - 1;
+        const i64 base_index = route.exprs.len - 1;
         HirExpr winner{};
         winner.kind = HirExprKind::WaitField;
         winner.type = HirTypeKind::I32;
         winner.span = stmt.span;
         winner.str_value = lit_str("winner");
-        winner.wait_index = wait_index;
+        winner.wait_index = base.wait_index;
         winner.lhs = &route.exprs[base_index];
         route.control.kind = HirControlKind::Match;
         route.control.match_expr = winner;
         route.control.match_arms.len = 0;
-        u32 binder_count = 0;
-        for (u32 ai = 0; ai < 2; ++ai)
+        i64 binder_count = 0;
+        for (i64 ai = 0; ai < 2; ++ai)
             if (stmt.match_arms[ai].bind_value) binder_count++;
-        const u32 binder_base = next_local_ref_index(&route, route.locals.data, route.locals.len);
-        if (binder_base > HirRoute::kMaxLocals || binder_count > HirRoute::kMaxLocals - binder_base)
+        const i64 binder_base = next_local_ref_index(&route, route.locals.data, route.locals.len);
+        const i64 max_locals = range_int{HirRoute::kMaxLocals}.value();
+        if (binder_base < 0 || binder_base > max_locals || binder_count > max_locals - binder_base)
             return frontend_error(FrontendError::TooManyItems, stmt.span);
-        u32 binder_refs[2]{};
-        for (u32 bi = 0; bi < binder_count; ++bi) binder_refs[bi] = binder_base + bi;
-        u32 binder_ordinal = 0;
-        for (u32 ai = 0; ai < 2; ++ai) {
+        i64 binder_refs[2]{};
+        for (i64 bi = 0; bi < binder_count; ++bi) binder_refs[bi] = binder_base + bi;
+        i64 binder_ordinal = 0;
+        for (i64 ai = 0; ai < 2; ++ai) {
             const auto& ast_arm = stmt.match_arms[ai];
             if (!ast_arm.stmt || (is_timer[ai] && ast_arm.bind_value))
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
@@ -23503,34 +23507,36 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             arm.pattern.span = ast_arm.pattern->span;
             arm.pattern.int_value = ai;
             FixedVec<HirLocal, HirRoute::kMaxLocals> scoped;
-            for (u32 li = 0; li < route.locals.len; ++li)
+            for (i64 li = 0; li < route.locals.len; ++li)
                 if (!scoped.push(route.locals[li]))
                     return frontend_error(FrontendError::TooManyItems, ast_arm.span);
-            for (u32 bi = 0; bi < binder_count; ++bi) {
+            for (i64 bi = 0; bi < binder_count; ++bi) {
                 HirLocal placeholder{};
-                placeholder.ref_index = binder_refs[bi];
+                if (!range_int{binder_refs[bi]}.to(&placeholder.ref_index))
+                    return frontend_error(FrontendError::TooManyItems, ast_arm.span);
                 if (!scoped.push(placeholder))
                     return frontend_error(FrontendError::TooManyItems, ast_arm.span);
             }
             if (ast_arm.bind_value) {
-                const u32 ordinal = binder_ordinal++;
+                const i64 ordinal = binder_ordinal++;
                 HirLocal local{};
                 local.span = ast_arm.span;
                 local.name = ast_arm.bind_name;
                 local.type = HirTypeKind::Json;
                 local.may_nil = true;
-                local.wait_index = wait_index;
-                local.ref_index = binder_refs[ordinal];
+                local.wait_index = base.wait_index;
+                if (!range_int{binder_refs[ordinal]}.to(&local.ref_index))
+                    return frontend_error(FrontendError::TooManyItems, ast_arm.span);
                 HirExpr reply{};
                 reply.kind = HirExprKind::WaitField;
                 reply.type = HirTypeKind::Json;
                 reply.may_nil = true;
                 reply.str_value = lit_str("reply");
-                reply.wait_index = wait_index;
+                reply.wait_index = base.wait_index;
                 reply.lhs = &route.exprs[base_index];
                 if (!route.exprs.push(reply))
                     return frontend_error(FrontendError::OutOfMemory, ast_arm.span);
-                const u32 reply_index = route.exprs.len - 1;
+                const i64 reply_index = route.exprs.len - 1;
                 arm.bind_expr_index = reply_index;
                 arm.bind_ref_index = local.ref_index;
                 if (!arm.scoped_binds.push({reply_index, local.ref_index, 0, ast_arm.span}))
@@ -23539,13 +23545,13 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 local.init.type = HirTypeKind::Json;
                 local.init.may_nil = true;
                 local.init.str_value = lit_str("reply");
-                local.init.wait_index = wait_index;
+                local.init.wait_index = base.wait_index;
                 local.init.lhs = &route.exprs[base_index];
                 scoped[route.locals.len + ordinal] = local;
                 wait.arms[ai].bind_ref_index = local.ref_index;
                 route.waits[wait_index].arms[ai].bind_ref_index = local.ref_index;
             }
-            const u32 saved = route.locals.len;
+            const auto saved = route.locals.len;
             auto body = analyze_match_arm_body(
                 *ast_arm.stmt, &arm, &route, mod, scoped.data, scoped.len, nullptr);
             route.locals.len = saved;
@@ -23559,13 +23565,13 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         return {};
     }
 
-    u32 timer_ms = 0;
+    i64 timer_ms = 0;
     const AstStatement::MatchArm* timer_arm = nullptr;
     const AstStatement::MatchArm* recv_arm = nullptr;
-    for (u32 ai = 0; ai < stmt.match_arms.len; ai++) {
+    for (i64 ai = 0; ai < stmt.match_arms.len; ai++) {
         const auto& arm = stmt.match_arms[ai];
-        u32 arm_timer_ms = 0;
-        if (wait_timer_call_ms(*arm.pattern, arm_timer_ms)) {
+        i64 arm_timer_ms = 0;
+        if (wait_timer_call_ms(*arm.pattern, &arm_timer_ms)) {
             if (timer_arm != nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             timer_ms = arm_timer_ms;
@@ -23595,7 +23601,8 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     HirRoute::Wait wait{};
     wait.span = stmt.span;
     wait.event_kind = WaitEventKind::Any;
-    wait.ms = timer_ms;
+    if (!range_int{timer_ms}.to(&wait.ms))
+        return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     wait.arm_mask = u8{kWaitEventArmRecv | kWaitEventArmTimer};
     const u32 wait_index = route.waits.len;
     if (!route.waits.push(wait)) return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -23606,7 +23613,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     base.span = stmt.span;
     base.is_wait_result = true;
     base.wait_event_kind = WaitEventKind::Any;
-    base.wait_payload = timer_ms;
+    base.wait_payload = wait.ms;
     base.wait_arm_mask = wait.arm_mask;
     base.wait_index = wait_index;
     if (!route.exprs.push(base)) return frontend_error(FrontendError::OutOfMemory, stmt.span);
@@ -31850,104 +31857,109 @@ static FrontendResult<HirModule*> analyze_file_internal(
             return frontend_error(FrontendError::UnsupportedSyntax, route_decl.span);
 
         FixedVec<RouteNamedErrorCase, HirVariant::kMaxCases> named_error_cases;
-        for (u32 li = 0; li < route.locals.len; li++) {
-            auto collected = collect_named_error_cases(route.locals[li].init, named_error_cases);
+        const auto collect_guard_cases = [&](const HirGuard& guard) -> FrontendResult<void> {
+            auto collected = collect_named_error_cases(guard.cond, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-        }
-        for (u32 gi = 0; gi < route.guards.len; gi++) {
-            auto collected = collect_named_error_cases(route.guards[gi].cond, named_error_cases);
+            collected = collect_named_error_cases(guard.fail_match_expr, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-            collected =
-                collect_named_error_cases(route.guards[gi].fail_match_expr, named_error_cases);
-            if (!collected) return core::make_unexpected(collected.error());
-            for (u32 li = 0; li < route.guards[gi].fail_body.locals.len; li++) {
-                collected = collect_named_error_cases(route.guards[gi].fail_body.locals[li].init,
+            for (i64 li = 0; li < guard.fail_body.locals.len; li++) {
+                collected =
+                    collect_named_error_cases(guard.fail_body.locals[li].init, named_error_cases);
+                if (!collected) return core::make_unexpected(collected.error());
+            }
+            if (guard.fail_kind == HirGuard::FailKind::Body &&
+                guard.fail_body.body_kind == HirGuardBody::BodyKind::If) {
+                collected = collect_named_error_cases(guard.fail_body.cond, named_error_cases);
+                if (!collected) return core::make_unexpected(collected.error());
+            }
+            for (i64 fai = 0; fai < range_int{guard.fail_match_count}.value(); fai++) {
+                collected = collect_named_error_cases(
+                    mod.guard_match_arms[guard.fail_match_start + fai].pattern, named_error_cases);
+                if (!collected) return core::make_unexpected(collected.error());
+            }
+            if (guard.success_bind_expr_index != 0xffffffff &&
+                guard.success_bind_expr_index < range_int{route.exprs.len}.value()) {
+                collected = collect_named_error_cases(route.exprs[guard.success_bind_expr_index],
                                                       named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            for (u32 ai = 0; ai < route.guards[gi].fail_match_count; ai++) {
-                collected = collect_named_error_cases(
-                    mod.guard_match_arms[route.guards[gi].fail_match_start + ai].pattern,
-                    named_error_cases);
+            return {};
+        };
+        const auto collect_arm_cases = [&](const HirMatchArm& arm) -> FrontendResult<void> {
+            auto collected = collect_named_error_cases(arm.pattern, named_error_cases);
+            if (!collected) return core::make_unexpected(collected.error());
+            if (arm.has_arm_guard) {
+                collected = collect_named_error_cases(arm.arm_guard, named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
+            for (i64 gi = 0; gi < arm.guards.len; gi++) {
+                collected = collect_guard_cases(arm.guards[gi]);
+                if (!collected) return core::make_unexpected(collected.error());
+            }
+            collected = collect_named_error_cases(arm.cond, named_error_cases);
+            if (!collected) return core::make_unexpected(collected.error());
+            for (i64 bi = 0; bi < arm.scoped_binds.len; bi++) {
+                const i64 expr_index = arm.scoped_binds[bi].expr_index;
+                if (expr_index != 0xffffffff && expr_index < range_int{route.exprs.len}.value()) {
+                    collected =
+                        collect_named_error_cases(route.exprs[expr_index], named_error_cases);
+                    if (!collected) return core::make_unexpected(collected.error());
+                }
+            }
+            for (i64 ei = 0; ei < arm.effect_expr_indices.len; ei++) {
+                const i64 expr_index = arm.effect_expr_indices[ei];
+                if (expr_index >= 0 && expr_index < range_int{route.exprs.len}.value()) {
+                    collected =
+                        collect_named_error_cases(route.exprs[expr_index], named_error_cases);
+                    if (!collected) return core::make_unexpected(collected.error());
+                }
+            }
+            return {};
+        };
+        for (i64 li = 0; li < route.locals.len; li++) {
+            auto collected = collect_named_error_cases(route.locals[li].init, named_error_cases);
+            if (!collected) return core::make_unexpected(collected.error());
         }
-        for (u32 fi = 0; fi < route.for_loops.len; fi++) {
+        for (i64 gi = 0; gi < route.guards.len; gi++) {
+            auto collected = collect_guard_cases(route.guards[gi]);
+            if (!collected) return core::make_unexpected(collected.error());
+        }
+        for (i64 fi = 0; fi < route.for_loops.len; fi++) {
             auto collected =
                 collect_named_error_cases(route.for_loops[fi].iter_expr, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-            for (u32 li = 0; li < route.for_loops[fi].body.locals.len; li++) {
+            for (i64 li = 0; li < route.for_loops[fi].body.locals.len; li++) {
                 collected = collect_named_error_cases(route.for_loops[fi].body.locals[li].init,
                                                       named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            for (u32 gi = 0; gi < route.for_loops[fi].body.guards.len; gi++) {
-                HirGuard& guard = route.for_loops[fi].body.guards[gi];
-                collected = collect_named_error_cases(guard.cond, named_error_cases);
+            for (i64 gi = 0; gi < route.for_loops[fi].body.guards.len; gi++) {
+                collected = collect_guard_cases(route.for_loops[fi].body.guards[gi]);
                 if (!collected) return core::make_unexpected(collected.error());
-                collected = collect_named_error_cases(guard.fail_match_expr, named_error_cases);
-                if (!collected) return core::make_unexpected(collected.error());
-                for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
-                    collected = collect_named_error_cases(guard.fail_body.locals[li].init,
-                                                          named_error_cases);
-                    if (!collected) return core::make_unexpected(collected.error());
-                }
-                if (guard.fail_kind == HirGuard::FailKind::Body &&
-                    guard.fail_body.body_kind == HirGuardBody::BodyKind::If) {
-                    collected = collect_named_error_cases(guard.fail_body.cond, named_error_cases);
-                    if (!collected) return core::make_unexpected(collected.error());
-                }
-                for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
-                    collected = collect_named_error_cases(
-                        mod.guard_match_arms[guard.fail_match_start + ai].pattern,
-                        named_error_cases);
-                    if (!collected) return core::make_unexpected(collected.error());
-                }
             }
-            for (u32 ii = 0; ii < route.for_loops[fi].body.ifs.len; ii++) {
+            for (i64 ii = 0; ii < route.for_loops[fi].body.ifs.len; ii++) {
                 collected = collect_named_error_cases(route.for_loops[fi].body.ifs[ii].cond,
                                                       named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            for (u32 mi = 0; mi < route.for_loops[fi].body.matches.len; mi++) {
+            for (i64 mi = 0; mi < route.for_loops[fi].body.matches.len; mi++) {
                 collected = collect_named_error_cases(
                     route.for_loops[fi].body.matches[mi].match_expr, named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
-                for (u32 ai = 0; ai < route.for_loops[fi].body.matches[mi].arms.len; ai++) {
+                for (i64 ai = 0; ai < route.for_loops[fi].body.matches[mi].arms.len; ai++) {
                     HirForLoopMatchArm& arm = route.for_loops[fi].body.matches[mi].arms[ai];
                     collected = collect_named_error_cases(arm.pattern, named_error_cases);
                     if (!collected) return core::make_unexpected(collected.error());
                     collected = collect_named_error_cases(arm.arm_guard, named_error_cases);
                     if (!collected) return core::make_unexpected(collected.error());
-                    for (u32 li = 0; li < arm.locals.len; li++) {
+                    for (i64 li = 0; li < arm.locals.len; li++) {
                         collected =
                             collect_named_error_cases(arm.locals[li].init, named_error_cases);
                         if (!collected) return core::make_unexpected(collected.error());
                     }
-                    for (u32 gi = 0; gi < arm.guards.len; gi++) {
-                        HirGuard& guard = arm.guards[gi];
-                        collected = collect_named_error_cases(guard.cond, named_error_cases);
+                    for (i64 gi = 0; gi < arm.guards.len; gi++) {
+                        collected = collect_guard_cases(arm.guards[gi]);
                         if (!collected) return core::make_unexpected(collected.error());
-                        collected =
-                            collect_named_error_cases(guard.fail_match_expr, named_error_cases);
-                        if (!collected) return core::make_unexpected(collected.error());
-                        for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
-                            collected = collect_named_error_cases(guard.fail_body.locals[li].init,
-                                                                  named_error_cases);
-                            if (!collected) return core::make_unexpected(collected.error());
-                        }
-                        if (guard.fail_kind == HirGuard::FailKind::Body &&
-                            guard.fail_body.body_kind == HirGuardBody::BodyKind::If) {
-                            collected =
-                                collect_named_error_cases(guard.fail_body.cond, named_error_cases);
-                            if (!collected) return core::make_unexpected(collected.error());
-                        }
-                        for (u32 fai = 0; fai < guard.fail_match_count; fai++) {
-                            collected = collect_named_error_cases(
-                                mod.guard_match_arms[guard.fail_match_start + fai].pattern,
-                                named_error_cases);
-                            if (!collected) return core::make_unexpected(collected.error());
-                        }
                     }
                     collected = collect_named_error_cases(arm.cond, named_error_cases);
                     if (!collected) return core::make_unexpected(collected.error());
@@ -31960,43 +31972,29 @@ static FrontendResult<HirModule*> analyze_file_internal(
         } else if (route.control.kind == HirControlKind::Match) {
             auto collected = collect_named_error_cases(route.control.match_expr, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-            for (u32 ai = 0; ai < route.control.match_arms.len; ai++) {
-                collected = collect_named_error_cases(route.control.match_arms[ai].pattern,
+            for (i64 ai = 0; ai < route.control.match_arms.len; ai++) {
+                collected = collect_arm_cases(route.control.match_arms[ai]);
+                if (!collected) return core::make_unexpected(collected.error());
+            }
+        }
+        for (i64 di = 0; di < range_int{route.terminal_decisions.len}.value(); di++) {
+            const auto& decision = route.terminal_decisions[di];
+            auto collected = collect_named_error_cases(decision.subject, named_error_cases);
+            if (!collected) return core::make_unexpected(collected.error());
+            if (decision.subject_expr_index != 0xffffffff &&
+                decision.subject_expr_index < range_int{route.exprs.len}.value()) {
+                collected = collect_named_error_cases(route.exprs[decision.subject_expr_index],
                                                       named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
-                if (route.control.match_arms[ai].has_arm_guard) {
-                    collected = collect_named_error_cases(route.control.match_arms[ai].arm_guard,
-                                                          named_error_cases);
-                    if (!collected) return core::make_unexpected(collected.error());
-                }
-                for (u32 gi = 0; gi < route.control.match_arms[ai].guards.len; gi++) {
-                    collected = collect_named_error_cases(
-                        route.control.match_arms[ai].guards[gi].cond, named_error_cases);
-                    if (!collected) return core::make_unexpected(collected.error());
-                    collected = collect_named_error_cases(
-                        route.control.match_arms[ai].guards[gi].fail_match_expr, named_error_cases);
-                    if (!collected) return core::make_unexpected(collected.error());
-                    for (u32 li = 0;
-                         li < route.control.match_arms[ai].guards[gi].fail_body.locals.len;
-                         li++) {
-                        collected = collect_named_error_cases(
-                            route.control.match_arms[ai].guards[gi].fail_body.locals[li].init,
-                            named_error_cases);
-                        if (!collected) return core::make_unexpected(collected.error());
-                    }
-                    for (u32 fai = 0;
-                         fai < route.control.match_arms[ai].guards[gi].fail_match_count;
-                         fai++) {
-                        collected = collect_named_error_cases(
-                            mod.guard_match_arms
-                                [route.control.match_arms[ai].guards[gi].fail_match_start + fai]
-                                    .pattern,
-                            named_error_cases);
-                        if (!collected) return core::make_unexpected(collected.error());
-                    }
-                }
-                collected =
-                    collect_named_error_cases(route.control.match_arms[ai].cond, named_error_cases);
+            }
+            if (decision.subject_local_expr_index != 0xffffffff &&
+                decision.subject_local_expr_index < range_int{route.exprs.len}.value()) {
+                collected = collect_named_error_cases(
+                    route.exprs[decision.subject_local_expr_index], named_error_cases);
+                if (!collected) return core::make_unexpected(collected.error());
+            }
+            for (i64 ai = 0; ai < decision.arms.len; ai++) {
+                collected = collect_arm_cases(decision.arms[ai]);
                 if (!collected) return core::make_unexpected(collected.error());
             }
         }
@@ -32004,7 +32002,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             HirVariant error_variant{};
             error_variant.span = route_decl.span;
             error_variant.name = {"__error_route", 13};
-            for (u32 ci = 0; ci < named_error_cases.len; ci++) {
+            for (i64 ci = 0; ci < named_error_cases.len; ci++) {
                 HirVariant::CaseDecl case_decl{};
                 case_decl.name = named_error_cases[ci].name;
                 if (!error_variant.cases.push(case_decl))
@@ -32013,225 +32011,97 @@ static FrontendResult<HirModule*> analyze_file_internal(
             if (!mod.variants.push(error_variant))
                 return frontend_error(FrontendError::TooManyItems, route_decl.span);
             route.error_variant_index = mod.variants.len - 1;
-            for (u32 li = 0; li < route.locals.len; li++) {
-                patch_named_error_variant(
-                    &route.locals[li].init, route.error_variant_index, named_error_cases);
-                patch_error_variant_refs(&route.locals[li].init, route.error_variant_index);
+            const auto patch_expr = [&](HirExpr* expr) {
+                patch_named_error_variant(expr, route.error_variant_index, named_error_cases);
+                patch_error_variant_refs(expr, route.error_variant_index);
+            };
+            const auto patch_guard = [&](HirGuard* guard) {
+                patch_expr(&guard->cond);
+                patch_expr(&guard->fail_match_expr);
+                for (i64 li = 0; li < guard->fail_body.locals.len; li++) {
+                    HirLocal& local = guard->fail_body.locals[li];
+                    patch_expr(&local.init);
+                    if (local.may_error && local.error_variant_index == 0xffffffff)
+                        local.error_variant_index = route.error_variant_index;
+                }
+                if (guard->fail_kind == HirGuard::FailKind::Body &&
+                    guard->fail_body.body_kind == HirGuardBody::BodyKind::If)
+                    patch_expr(&guard->fail_body.cond);
+                for (i64 fai = 0; fai < range_int{guard->fail_match_count}.value(); fai++)
+                    patch_expr(&mod.guard_match_arms[guard->fail_match_start + fai].pattern);
+                if (guard->success_bind_expr_index != 0xffffffff &&
+                    guard->success_bind_expr_index < range_int{route.exprs.len}.value())
+                    patch_expr(&route.exprs[guard->success_bind_expr_index]);
+            };
+            const auto patch_arm = [&](HirMatchArm* arm) {
+                patch_expr(&arm->pattern);
+                if (arm->has_arm_guard) patch_expr(&arm->arm_guard);
+                for (i64 gi = 0; gi < arm->guards.len; gi++) patch_guard(&arm->guards[gi]);
+                patch_expr(&arm->cond);
+                for (i64 bi = 0; bi < arm->scoped_binds.len; bi++) {
+                    const i64 expr_index = arm->scoped_binds[bi].expr_index;
+                    if (expr_index != 0xffffffff && expr_index < range_int{route.exprs.len}.value())
+                        patch_expr(&route.exprs[expr_index]);
+                }
+                for (i64 ei = 0; ei < arm->effect_expr_indices.len; ei++) {
+                    const i64 expr_index = arm->effect_expr_indices[ei];
+                    if (expr_index >= 0 && expr_index < range_int{route.exprs.len}.value())
+                        patch_expr(&route.exprs[expr_index]);
+                }
+            };
+            for (i64 li = 0; li < route.locals.len; li++) {
+                patch_expr(&route.locals[li].init);
                 if (route.locals[li].may_error &&
-                    route.locals[li].error_variant_index == 0xffffffffu)
+                    route.locals[li].error_variant_index == 0xffffffff)
                     route.locals[li].error_variant_index = route.error_variant_index;
             }
-            for (u32 gi = 0; gi < route.guards.len; gi++) {
-                patch_named_error_variant(
-                    &route.guards[gi].cond, route.error_variant_index, named_error_cases);
-                patch_error_variant_refs(&route.guards[gi].cond, route.error_variant_index);
-                patch_named_error_variant(&route.guards[gi].fail_match_expr,
-                                          route.error_variant_index,
-                                          named_error_cases);
-                patch_error_variant_refs(&route.guards[gi].fail_match_expr,
-                                         route.error_variant_index);
-                for (u32 li = 0; li < route.guards[gi].fail_body.locals.len; li++) {
-                    HirLocal& local = route.guards[gi].fail_body.locals[li];
-                    patch_named_error_variant(
-                        &local.init, route.error_variant_index, named_error_cases);
-                    patch_error_variant_refs(&local.init, route.error_variant_index);
-                    if (local.may_error && local.error_variant_index == 0xffffffffu)
-                        local.error_variant_index = route.error_variant_index;
-                }
-                for (u32 ai = 0; ai < route.guards[gi].fail_match_count; ai++) {
-                    patch_named_error_variant(
-                        &mod.guard_match_arms[route.guards[gi].fail_match_start + ai].pattern,
-                        route.error_variant_index,
-                        named_error_cases);
-                    patch_error_variant_refs(
-                        &mod.guard_match_arms[route.guards[gi].fail_match_start + ai].pattern,
-                        route.error_variant_index);
-                }
-            }
-            for (u32 fi = 0; fi < route.for_loops.len; fi++) {
-                patch_named_error_variant(
-                    &route.for_loops[fi].iter_expr, route.error_variant_index, named_error_cases);
-                patch_error_variant_refs(&route.for_loops[fi].iter_expr, route.error_variant_index);
-                for (u32 li = 0; li < route.for_loops[fi].body.locals.len; li++) {
+            for (i64 gi = 0; gi < route.guards.len; gi++) patch_guard(&route.guards[gi]);
+            for (i64 fi = 0; fi < route.for_loops.len; fi++) {
+                patch_expr(&route.for_loops[fi].iter_expr);
+                for (i64 li = 0; li < route.for_loops[fi].body.locals.len; li++) {
                     HirLocal& local = route.for_loops[fi].body.locals[li];
-                    patch_named_error_variant(
-                        &local.init, route.error_variant_index, named_error_cases);
-                    patch_error_variant_refs(&local.init, route.error_variant_index);
-                    if (local.may_error && local.error_variant_index == 0xffffffffu)
+                    patch_expr(&local.init);
+                    if (local.may_error && local.error_variant_index == 0xffffffff)
                         local.error_variant_index = route.error_variant_index;
                 }
-                for (u32 gi = 0; gi < route.for_loops[fi].body.guards.len; gi++) {
-                    HirGuard& guard = route.for_loops[fi].body.guards[gi];
-                    patch_named_error_variant(
-                        &guard.cond, route.error_variant_index, named_error_cases);
-                    patch_error_variant_refs(&guard.cond, route.error_variant_index);
-                    patch_named_error_variant(
-                        &guard.fail_match_expr, route.error_variant_index, named_error_cases);
-                    patch_error_variant_refs(&guard.fail_match_expr, route.error_variant_index);
-                    for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
-                        HirLocal& local = guard.fail_body.locals[li];
-                        patch_named_error_variant(
-                            &local.init, route.error_variant_index, named_error_cases);
-                        patch_error_variant_refs(&local.init, route.error_variant_index);
-                        if (local.may_error && local.error_variant_index == 0xffffffffu)
-                            local.error_variant_index = route.error_variant_index;
-                    }
-                    if (guard.fail_kind == HirGuard::FailKind::Body &&
-                        guard.fail_body.body_kind == HirGuardBody::BodyKind::If) {
-                        patch_named_error_variant(
-                            &guard.fail_body.cond, route.error_variant_index, named_error_cases);
-                        patch_error_variant_refs(&guard.fail_body.cond, route.error_variant_index);
-                    }
-                    for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
-                        patch_named_error_variant(
-                            &mod.guard_match_arms[guard.fail_match_start + ai].pattern,
-                            route.error_variant_index,
-                            named_error_cases);
-                        patch_error_variant_refs(
-                            &mod.guard_match_arms[guard.fail_match_start + ai].pattern,
-                            route.error_variant_index);
-                    }
-                }
-                for (u32 ii = 0; ii < route.for_loops[fi].body.ifs.len; ii++) {
-                    patch_named_error_variant(&route.for_loops[fi].body.ifs[ii].cond,
-                                              route.error_variant_index,
-                                              named_error_cases);
-                    patch_error_variant_refs(&route.for_loops[fi].body.ifs[ii].cond,
-                                             route.error_variant_index);
-                }
-                for (u32 mi = 0; mi < route.for_loops[fi].body.matches.len; mi++) {
-                    patch_named_error_variant(&route.for_loops[fi].body.matches[mi].match_expr,
-                                              route.error_variant_index,
-                                              named_error_cases);
-                    patch_error_variant_refs(&route.for_loops[fi].body.matches[mi].match_expr,
-                                             route.error_variant_index);
-                    for (u32 ai = 0; ai < route.for_loops[fi].body.matches[mi].arms.len; ai++) {
+                for (i64 gi = 0; gi < route.for_loops[fi].body.guards.len; gi++)
+                    patch_guard(&route.for_loops[fi].body.guards[gi]);
+                for (i64 ii = 0; ii < route.for_loops[fi].body.ifs.len; ii++)
+                    patch_expr(&route.for_loops[fi].body.ifs[ii].cond);
+                for (i64 mi = 0; mi < route.for_loops[fi].body.matches.len; mi++) {
+                    patch_expr(&route.for_loops[fi].body.matches[mi].match_expr);
+                    for (i64 ai = 0; ai < route.for_loops[fi].body.matches[mi].arms.len; ai++) {
                         HirForLoopMatchArm& arm = route.for_loops[fi].body.matches[mi].arms[ai];
-                        patch_named_error_variant(
-                            &arm.pattern, route.error_variant_index, named_error_cases);
-                        patch_error_variant_refs(&arm.pattern, route.error_variant_index);
-                        patch_named_error_variant(
-                            &arm.arm_guard, route.error_variant_index, named_error_cases);
-                        patch_error_variant_refs(&arm.arm_guard, route.error_variant_index);
-                        for (u32 li = 0; li < arm.locals.len; li++) {
+                        patch_expr(&arm.pattern);
+                        patch_expr(&arm.arm_guard);
+                        for (i64 li = 0; li < arm.locals.len; li++) {
                             HirLocal& local = arm.locals[li];
-                            patch_named_error_variant(
-                                &local.init, route.error_variant_index, named_error_cases);
-                            patch_error_variant_refs(&local.init, route.error_variant_index);
-                            if (local.may_error && local.error_variant_index == 0xffffffffu)
+                            patch_expr(&local.init);
+                            if (local.may_error && local.error_variant_index == 0xffffffff)
                                 local.error_variant_index = route.error_variant_index;
                         }
-                        for (u32 gi = 0; gi < arm.guards.len; gi++) {
-                            HirGuard& guard = arm.guards[gi];
-                            patch_named_error_variant(
-                                &guard.cond, route.error_variant_index, named_error_cases);
-                            patch_error_variant_refs(&guard.cond, route.error_variant_index);
-                            patch_named_error_variant(&guard.fail_match_expr,
-                                                      route.error_variant_index,
-                                                      named_error_cases);
-                            patch_error_variant_refs(&guard.fail_match_expr,
-                                                     route.error_variant_index);
-                            for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
-                                HirLocal& local = guard.fail_body.locals[li];
-                                patch_named_error_variant(
-                                    &local.init, route.error_variant_index, named_error_cases);
-                                patch_error_variant_refs(&local.init, route.error_variant_index);
-                                if (local.may_error && local.error_variant_index == 0xffffffffu)
-                                    local.error_variant_index = route.error_variant_index;
-                            }
-                            if (guard.fail_kind == HirGuard::FailKind::Body &&
-                                guard.fail_body.body_kind == HirGuardBody::BodyKind::If) {
-                                patch_named_error_variant(&guard.fail_body.cond,
-                                                          route.error_variant_index,
-                                                          named_error_cases);
-                                patch_error_variant_refs(&guard.fail_body.cond,
-                                                         route.error_variant_index);
-                            }
-                            for (u32 fai = 0; fai < guard.fail_match_count; fai++) {
-                                patch_named_error_variant(
-                                    &mod.guard_match_arms[guard.fail_match_start + fai].pattern,
-                                    route.error_variant_index,
-                                    named_error_cases);
-                                patch_error_variant_refs(
-                                    &mod.guard_match_arms[guard.fail_match_start + fai].pattern,
-                                    route.error_variant_index);
-                            }
-                        }
-                        patch_named_error_variant(
-                            &arm.cond, route.error_variant_index, named_error_cases);
-                        patch_error_variant_refs(&arm.cond, route.error_variant_index);
+                        for (i64 gi = 0; gi < arm.guards.len; gi++) patch_guard(&arm.guards[gi]);
+                        patch_expr(&arm.cond);
                     }
                 }
             }
             if (route.control.kind == HirControlKind::If) {
-                patch_named_error_variant(
-                    &route.control.cond, route.error_variant_index, named_error_cases);
-                patch_error_variant_refs(&route.control.cond, route.error_variant_index);
+                patch_expr(&route.control.cond);
             } else if (route.control.kind == HirControlKind::Match) {
-                patch_named_error_variant(
-                    &route.control.match_expr, route.error_variant_index, named_error_cases);
-                patch_error_variant_refs(&route.control.match_expr, route.error_variant_index);
-                for (u32 ai = 0; ai < route.control.match_arms.len; ai++) {
-                    patch_named_error_variant(&route.control.match_arms[ai].pattern,
-                                              route.error_variant_index,
-                                              named_error_cases);
-                    patch_error_variant_refs(&route.control.match_arms[ai].pattern,
-                                             route.error_variant_index);
-                    if (route.control.match_arms[ai].has_arm_guard) {
-                        patch_named_error_variant(&route.control.match_arms[ai].arm_guard,
-                                                  route.error_variant_index,
-                                                  named_error_cases);
-                        patch_error_variant_refs(&route.control.match_arms[ai].arm_guard,
-                                                 route.error_variant_index);
-                    }
-                    for (u32 gi = 0; gi < route.control.match_arms[ai].guards.len; gi++) {
-                        patch_named_error_variant(&route.control.match_arms[ai].guards[gi].cond,
-                                                  route.error_variant_index,
-                                                  named_error_cases);
-                        patch_error_variant_refs(&route.control.match_arms[ai].guards[gi].cond,
-                                                 route.error_variant_index);
-                        patch_named_error_variant(
-                            &route.control.match_arms[ai].guards[gi].fail_match_expr,
-                            route.error_variant_index,
-                            named_error_cases);
-                        patch_error_variant_refs(
-                            &route.control.match_arms[ai].guards[gi].fail_match_expr,
-                            route.error_variant_index);
-                        for (u32 li = 0;
-                             li < route.control.match_arms[ai].guards[gi].fail_body.locals.len;
-                             li++) {
-                            HirLocal& local =
-                                route.control.match_arms[ai].guards[gi].fail_body.locals[li];
-                            patch_named_error_variant(
-                                &local.init, route.error_variant_index, named_error_cases);
-                            patch_error_variant_refs(&local.init, route.error_variant_index);
-                            if (local.may_error && local.error_variant_index == 0xffffffffu)
-                                local.error_variant_index = route.error_variant_index;
-                        }
-                        for (u32 fai = 0;
-                             fai < route.control.match_arms[ai].guards[gi].fail_match_count;
-                             fai++) {
-                            patch_named_error_variant(
-                                &mod.guard_match_arms
-                                     [route.control.match_arms[ai].guards[gi].fail_match_start +
-                                      fai]
-                                         .pattern,
-                                route.error_variant_index,
-                                named_error_cases);
-                            patch_error_variant_refs(
-                                &mod.guard_match_arms
-                                     [route.control.match_arms[ai].guards[gi].fail_match_start +
-                                      fai]
-                                         .pattern,
-                                route.error_variant_index);
-                        }
-                    }
-                    patch_named_error_variant(&route.control.match_arms[ai].cond,
-                                              route.error_variant_index,
-                                              named_error_cases);
-                    patch_error_variant_refs(&route.control.match_arms[ai].cond,
-                                             route.error_variant_index);
-                }
+                patch_expr(&route.control.match_expr);
+                for (i64 ai = 0; ai < route.control.match_arms.len; ai++)
+                    patch_arm(&route.control.match_arms[ai]);
+            }
+            for (i64 di = 0; di < range_int{route.terminal_decisions.len}.value(); di++) {
+                auto& decision = route.terminal_decisions[di];
+                patch_expr(&decision.subject);
+                if (decision.subject_expr_index != 0xffffffff &&
+                    decision.subject_expr_index < range_int{route.exprs.len}.value())
+                    patch_expr(&route.exprs[decision.subject_expr_index]);
+                if (decision.subject_local_expr_index != 0xffffffff &&
+                    decision.subject_local_expr_index < range_int{route.exprs.len}.value())
+                    patch_expr(&route.exprs[decision.subject_local_expr_index]);
+                for (i64 ai = 0; ai < decision.arms.len; ai++) patch_arm(&decision.arms[ai]);
             }
         }
 

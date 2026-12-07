@@ -120,14 +120,16 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     auto arm0 = V(b.create_block(fn, lit("arm0")));
     auto arm1 = V(b.create_block(fn, lit("arm1")));
     auto* str = V(b.make_type(TypeKind::Str));
-    auto* i32 = V(b.make_type(TypeKind::I32));
-    auto* i64 = V(b.make_type(TypeKind::I64));
+    auto* i32_ty = V(b.make_type(TypeKind::I32));
+    auto* i64_ty = V(b.make_type(TypeKind::I64));
     auto* opt_str = V(b.make_type(TypeKind::Optional, str));
-    FieldDef fields[3] = {{lit("outcome"), i32}, {lit("winner"), i32}, {lit("reply"), opt_str}};
+    FieldDef fields[3] = {
+        {lit("outcome"), i32_ty}, {lit("winner"), i32_ty}, {lit("reply"), opt_str}};
     auto* sd = V(b.create_struct(lit("HttpRace"), fields, 3));
     auto* aggregate = V(b.make_type(TypeKind::Struct, nullptr, sd));
     fn->yield_count = 1;
-    fn->yield_payload = ctx.arena.alloc_array<u32>(1);
+    fn->yield_payload = ctx.arena.alloc_array<decltype(+*fn->yield_payload)>(1);
+    (void)i64_ty;
     fn->yield_kinds = ctx.arena.alloc_array<u8>(1);
     fn->yield_arm_masks = ctx.arena.alloc_array<u8>(1);
     REQUIRE(fn->yield_payload && fn->yield_kinds && fn->yield_arm_masks);
@@ -150,8 +152,8 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     ValueId args[6] = {p0, r0, t0, p1, r1, t1};
     auto race = V(b.emit_yield_http_race(aggregate, args, 6, 0xff, 0, 1));
     b.set_insert_point(fn, resume);
-    auto outcome = V(b.emit_struct_field(race, lit("outcome"), i32));
-    auto winner = V(b.emit_struct_field(race, lit("winner"), i32));
+    auto outcome = V(b.emit_struct_field(race, lit("outcome"), i32_ty));
+    auto winner = V(b.emit_struct_field(race, lit("winner"), i32_ty));
     V(b.emit_struct_field(race, lit("reply"), opt_str));
     auto zero = V(b.emit_const_i32(0));
     auto winner_zero = V(b.emit_cmp(Opcode::CmpEq, winner, zero));
@@ -184,10 +186,10 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     race_inst = saved_race;
     const Type* saved_operand_type = fn->values[p0.id].type;
-    fn->values[p0.id].type = i32;
+    fn->values[p0.id].type = i32_ty;
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     fn->values[p0.id].type = saved_operand_type;
-    Type forged_str{TypeKind::Str, i32, nullptr};
+    Type forged_str{TypeKind::Str, i32_ty, nullptr};
     fn->values[p0.id].type = &forged_str;
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     fn->values[p0.id].type = saved_operand_type;
@@ -225,7 +227,7 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
         static_cast<decltype(race_inst.imm.i64_val)>((0xffull << 24) | (2ull << 32));
     expect_internal(VerifyIssueCode::InvalidYieldNextState);
     race_inst = saved_race;
-    const u32 saved_resume = fn->resume_blocks[1];
+    const auto saved_resume = fn->resume_blocks[1];
     fn->resume_blocks[1] = entry.id;
     expect_internal(VerifyIssueCode::YieldMetadataMismatch);
     fn->resume_blocks[1] = saved_resume;
@@ -233,7 +235,7 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     resume_block.insts[1].imm.struct_ref.name = lit("outcome");
     expect_internal(VerifyIssueCode::YieldMetadataMismatch);
     resume_block.insts[1].imm.struct_ref.name = saved_field_name;
-    const u32 saved_terminal_operands = resume_block.insts[5].operand_count;
+    const auto saved_terminal_operands = resume_block.insts[5].operand_count;
     const ValueId saved_terminal_operand = resume_block.insts[5].operands[0];
     resume_block.insts[5].operand_count = 1;
     resume_block.insts[5].operands[0] = race;

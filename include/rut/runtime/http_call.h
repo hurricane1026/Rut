@@ -85,7 +85,7 @@ public:
 private:
     enum State : u8 { Empty, Reserved, Queued, Running, Done, Cancelled, Consuming };
     struct Slot {
-        u32 state = Empty;
+        i64 state = Empty;
         ConnectionId connection_id;
         u64 generation = 0;
         u64 race_epoch = 0;

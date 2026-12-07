@@ -278,9 +278,9 @@ void HttpCallWorker::stop() {
 }
 void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
     if (!started) return;
-    for (u32 i = 0; i < kCapacity; ++i) {
+    for (i64 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
-        u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+        i64 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (state == Empty || state == Reserved || state == Consuming ||
             slot.connection_id.value() != connection_id.value() ||
             (generation && slot.generation != generation))
@@ -288,7 +288,7 @@ void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
         while (
             state != Empty && state != Cancelled &&
             !__atomic_compare_exchange_n(
-                &slot.state, &state, u32{Cancelled}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                &slot.state, &state, i64{Cancelled}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         }
     }
 }
@@ -297,11 +297,11 @@ HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId conn
                                                                u64 race_epoch) {
     BatchReservation reservation{this, connection_id, generation, race_epoch, 0, {}};
     if (!started || !generation || !race_epoch) return {};
-    for (u32 i = 0; i < kCapacity && reservation.count < 2; ++i) {
+    for (i64 i = 0; i < kCapacity && reservation.count < 2; ++i) {
         auto& slot = slots[i];
-        u32 expected = Empty;
+        i64 expected = Empty;
         if (!__atomic_compare_exchange_n(
-                &slot.state, &expected, u32{Reserved}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                &slot.state, &expected, i64{Reserved}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             continue;
         slot.connection_id = connection_id;
         slot.generation = generation;
@@ -330,9 +330,9 @@ bool HttpCallWorker::release_batch(BatchReservation reservation) {
     bool released = true;
     for (u8 n = 0; n < reservation.count; ++n) {
         auto& slot = slots[reservation.slots[n]];
-        u32 expected = Reserved;
+        i64 expected = Reserved;
         if (!__atomic_compare_exchange_n(
-                &slot.state, &expected, u32{Empty}, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+                &slot.state, &expected, i64{Empty}, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
             released = false;
     }
     return released;
@@ -360,7 +360,7 @@ bool HttpCallWorker::publish_batch(BatchReservation reservation,
             for (u8 clear = 0; clear < reservation.count; ++clear) {
                 auto& abandoned = slots[reservation.slots[clear]];
                 OPENSSL_cleanse(abandoned.request, sizeof(abandoned.request));
-                __atomic_store_n(&abandoned.state, u32{Empty}, __ATOMIC_RELEASE);
+                __atomic_store_n(&abandoned.state, i64{Empty}, __ATOMIC_RELEASE);
             }
             return false;
         }
@@ -371,7 +371,7 @@ bool HttpCallWorker::publish_batch(BatchReservation reservation,
         slot.batch_peer = reservation.slots[n == 0 ? 1 : 0];
     }
     for (u8 n = 0; n < reservation.count; ++n)
-        __atomic_store_n(&slots[reservation.slots[n]].state, u32{Queued}, __ATOMIC_RELEASE);
+        __atomic_store_n(&slots[reservation.slots[n]].state, i64{Queued}, __ATOMIC_RELEASE);
     return true;
 }
 bool HttpCallWorker::publish_batch(BatchReservation reservation,
@@ -421,7 +421,7 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
     winner = 0xff;
     reply = {};
     if (!batch_shape(reservation, this) || !now) return BatchPoll::Invalid;
-    u32 states[2];
+    i64 states[2];
     bool expired[2]{};
     bool cancelled = false;
     bool retired_cancel = false;
@@ -465,24 +465,24 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
     // The source-order winner is consumed exactly once; a Done loser is
     // discarded by cancel_batch_arm, including its owned response bytes.
     auto& winning_slot = slots[reservation.slots[winner]];
-    u32 expected_done = Done;
+    i64 expected_done = Done;
     if (!__atomic_compare_exchange_n(&winning_slot.state,
                                      &expected_done,
-                                     u32{Consuming},
+                                     i64{Consuming},
                                      false,
                                      __ATOMIC_ACQ_REL,
                                      __ATOMIC_ACQUIRE))
         return BatchPoll::Pending;
     reply = winning_slot.reply;
     OPENSSL_cleanse(&winning_slot.reply, sizeof(winning_slot.reply));
-    __atomic_store_n(&winning_slot.state, u32{Empty}, __ATOMIC_RELEASE);
+    __atomic_store_n(&winning_slot.state, i64{Empty}, __ATOMIC_RELEASE);
     (void)cancel_batch_arm(reservation, loser);
     return BatchPoll::Ready;
 }
 bool HttpCallWorker::cancel_batch_arm(BatchReservation reservation, u8 arm) {
     if (!batch_shape(reservation, this) || arm >= reservation.count) return false;
     auto& slot = slots[reservation.slots[arm]];
-    u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+    i64 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
     if (slot.connection_id.value() != reservation.connection_id.value() ||
         slot.generation != reservation.generation || slot.race_epoch != reservation.race_epoch ||
         slot.arm != arm)
@@ -490,21 +490,21 @@ bool HttpCallWorker::cancel_batch_arm(BatchReservation reservation, u8 arm) {
     for (;;) {
         if (state == Reserved || state == Empty || state == Consuming) return false;
         if (state == Done) {
-            u32 expected_done = Done;
+            i64 expected_done = Done;
             if (!__atomic_compare_exchange_n(&slot.state,
                                              &expected_done,
-                                             u32{Consuming},
+                                             i64{Consuming},
                                              false,
                                              __ATOMIC_ACQ_REL,
                                              __ATOMIC_ACQUIRE))
                 return expected_done == Cancelled;
             OPENSSL_cleanse(&slot.reply, sizeof(slot.reply));
-            __atomic_store_n(&slot.state, u32{Empty}, __ATOMIC_RELEASE);
+            __atomic_store_n(&slot.state, i64{Empty}, __ATOMIC_RELEASE);
             return true;
         }
         if (state == Cancelled) return true;
         if (__atomic_compare_exchange_n(
-                &slot.state, &state, u32{Cancelled}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                &slot.state, &state, i64{Cancelled}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return true;
     }
 }
@@ -558,7 +558,7 @@ bool HttpCallWorker::retire_batch(BatchReservation reservation) {
         if (__atomic_load_n(&found->state, __ATOMIC_ACQUIRE) == Done) {
             reply = found->reply;
             OPENSSL_cleanse(&found->reply, sizeof(found->reply));
-            __atomic_store_n(&found->state, u32{Empty}, __ATOMIC_RELEASE);
+            __atomic_store_n(&found->state, i64{Empty}, __ATOMIC_RELEASE);
             return reply;
         }
     } else {
@@ -581,7 +581,7 @@ bool HttpCallWorker::retire_batch(BatchReservation reservation) {
             slot.timeout_ms = timeout_ms;
             slot.reply = {};
             found = &slot;
-            __atomic_store_n(&slot.state, u32{Queued}, __ATOMIC_RELEASE);
+            __atomic_store_n(&slot.state, i64{Queued}, __ATOMIC_RELEASE);
             break;
         }
     }
@@ -615,7 +615,7 @@ void HttpCallWorker::run() {
                 ::new (&fetch) HttpsFetch();
                 OPENSSL_cleanse(slot.request, sizeof(slot.request));
                 OPENSSL_cleanse(&slot.reply, sizeof(slot.reply));
-                __atomic_store_n(&slot.state, u32{Empty}, __ATOMIC_RELEASE);
+                __atomic_store_n(&slot.state, i64{Empty}, __ATOMIC_RELEASE);
                 continue;
             }
             if (state == Queued && slot.race_epoch != 0) {
@@ -628,10 +628,10 @@ void HttpCallWorker::run() {
                     peer.generation != slot.generation || peer.race_epoch != slot.race_epoch ||
                     peer.arm != 1)
                     continue;
-                u32 expected = Queued;
+                i64 expected = Queued;
                 if (!__atomic_compare_exchange_n(&slot.state,
                                                  &expected,
-                                                 u32{Running},
+                                                 i64{Running},
                                                  false,
                                                  __ATOMIC_ACQ_REL,
                                                  __ATOMIC_ACQUIRE))
@@ -639,21 +639,21 @@ void HttpCallWorker::run() {
                 expected = Queued;
                 if (!__atomic_compare_exchange_n(&peer.state,
                                                  &expected,
-                                                 u32{Running},
+                                                 i64{Running},
                                                  false,
                                                  __ATOMIC_ACQ_REL,
                                                  __ATOMIC_ACQUIRE)) {
-                    __atomic_store_n(&slot.state, u32{Cancelled}, __ATOMIC_RELEASE);
+                    __atomic_store_n(&slot.state, i64{Cancelled}, __ATOMIC_RELEASE);
                     continue;
                 }
                 state = Running;
                 batch_claimed = true;
             }
             if (state == Queued || batch_claimed) {
-                u32 expected = Queued;
+                i64 expected = Queued;
                 if (!batch_claimed && !__atomic_compare_exchange_n(&slot.state,
                                                                    &expected,
-                                                                   u32{Running},
+                                                                   i64{Running},
                                                                    false,
                                                                    __ATOMIC_ACQ_REL,
                                                                    __ATOMIC_ACQUIRE))
@@ -678,9 +678,9 @@ void HttpCallWorker::run() {
             OPENSSL_cleanse(slot.request, sizeof(slot.request));
             fetch.~HttpsFetch();
             ::new (&fetch) HttpsFetch();
-            u32 expected = Running;
+            i64 expected = Running;
             __atomic_compare_exchange_n(
-                &slot.state, &expected, u32{Done}, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                &slot.state, &expected, i64{Done}, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
         }
         nanosleep(&idle, nullptr);
     }

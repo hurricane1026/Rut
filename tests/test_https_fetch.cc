@@ -41,8 +41,8 @@ struct TlsOrigin {
     u32 count = 0;
     u32 fragment = 16384;
     bool clean_close = true;
-    u32* barrier_arrivals = nullptr;
-    u32 barrier_target = 0;
+    i64* barrier_arrivals = nullptr;
+    i64 barrier_target = 0;
     char request[2048]{};
     bool init(u32 host_address = INADDR_LOOPBACK, u16 bind_port = 0) {
         context = SSL_CTX_new(TLS_server_method());
@@ -1293,7 +1293,7 @@ TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
                                       request,
                                       jwt_monotonic_ms(),
                                       HttpCallWorker::TimeoutMs::constant<3000>());
-    CHECK_EQ(occupied.status, static_cast<i32>(0x80000000u));
+    CHECK_EQ(occupied.status, INT32_MIN);
     auto seven_a = worker.reserve_batch(ConnectionId::constant<21>(), 21, 201);
     auto seven_b = worker.reserve_batch(ConnectionId::constant<22>(), 22, 202);
     auto seven_c = worker.reserve_batch(ConnectionId::constant<23>(), 23, 203);
@@ -1306,7 +1306,7 @@ TEST(https_fetch, callout_worker_batch_reservation_is_atomic_and_epoch_bound) {
                                   request,
                                   jwt_monotonic_ms(),
                                   HttpCallWorker::TimeoutMs::constant<3000>());
-    CHECK_EQ(last.status, static_cast<i32>(0x80000000u));
+    CHECK_EQ(last.status, INT32_MIN);
     worker.cancel(ConnectionId::constant<20>());
     worker.cancel(ConnectionId::constant<25>());
     CHECK(worker.release_batch(seven_a));
@@ -1335,7 +1335,7 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     u8 winner = 0xff;
     HttpCallReply reply;
     auto race_state = HttpCallWorker::BatchPoll::Pending;
-    for (u32 attempt = 0; attempt < 5000 && race_state == HttpCallWorker::BatchPoll::Pending;
+    for (i64 attempt = 0; attempt < 5000 && race_state == HttpCallWorker::BatchPoll::Pending;
          ++attempt) {
         race_state = worker.poll_race(reservation, jwt_monotonic_ms(), winner, reply);
         if (race_state == HttpCallWorker::BatchPoll::Pending) usleep(1000);
@@ -1344,7 +1344,7 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     CHECK_EQ(reply.status, 0);
     (void)worker.cancel_batch(reservation);
     bool initial_retired = false;
-    for (u32 attempt = 0; attempt < 5000 && !initial_retired; ++attempt) {
+    for (i64 attempt = 0; attempt < 5000 && !initial_retired; ++attempt) {
         initial_retired = worker.retire_batch(reservation);
         if (!initial_retired) usleep(1000);
     }
@@ -1356,7 +1356,7 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     CHECK(worker.cancel_batch_arm(cancelled, 0));
     HttpCallReply cancelled_observed;
     HttpCallWorker::BatchPoll cancelled_state = HttpCallWorker::BatchPoll::Cancelled;
-    for (u32 attempt = 0; attempt < 5000 && cancelled_state != HttpCallWorker::BatchPoll::Invalid;
+    for (i64 attempt = 0; attempt < 5000 && cancelled_state != HttpCallWorker::BatchPoll::Invalid;
          ++attempt) {
         cancelled_state = worker.inspect_batch_arm(cancelled, 0, cancelled_observed);
         if (cancelled_state != HttpCallWorker::BatchPoll::Invalid) usleep(1000);
@@ -1367,7 +1367,7 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     CHECK(worker.poll_race(cancelled, jwt_monotonic_ms(), cancelled_winner, cancelled_reply) ==
           HttpCallWorker::BatchPoll::Cancelled);
     bool retired = false;
-    for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(cancelled);
         if (!retired) usleep(1000);
     }
@@ -1385,12 +1385,12 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
                                            requests[0],
                                            jwt_monotonic_ms(),
                                            TimeoutMs::constant<3000>());
-    CHECK_EQ(scalar_first.status, static_cast<i32>(0x80000000u));
-    CHECK(scalar_repoll.status == static_cast<i32>(0x80000000u) || scalar_repoll.status == 0);
+    CHECK_EQ(scalar_first.status, INT32_MIN);
+    CHECK(scalar_repoll.status == INT32_MIN || scalar_repoll.status == 0);
     HttpCallReply scalar_reply;
     scalar_reply = scalar_repoll;
     if (scalar_reply.status != 0) {
-        for (u32 attempt = 0; attempt < 5000; ++attempt) {
+        for (i64 attempt = 0; attempt < 5000; ++attempt) {
             scalar_reply = worker.call(ConnectionId::constant<2>(),
                                        22,
                                        endpoint,
@@ -1430,7 +1430,7 @@ TEST(https_fetch, callout_worker_batch_timeout_uses_original_start_deadline) {
           HttpCallWorker::BatchPoll::TimedOut);
     CHECK_EQ(reply.status, -2);
     bool retired = false;
-    for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);
         if (!retired) usleep(1000);
     }
@@ -1446,7 +1446,7 @@ TEST(https_fetch, callout_worker_batch_reaches_two_origins_before_reply) {
     first.responses[0] = response;
     second.responses[0] = response;
     first.count = second.count = 1;
-    u32 arrivals = 0;
+    i64 arrivals = 0;
     first.barrier_arrivals = &arrivals;
     second.barrier_arrivals = &arrivals;
     first.barrier_target = second.barrier_target = 2;
@@ -1466,7 +1466,7 @@ TEST(https_fetch, callout_worker_batch_reaches_two_origins_before_reply) {
     for (u8 arm = 0; arm < 2; ++arm) {
         HttpCallReply observed;
         HttpCallWorker::BatchPoll observed_state = HttpCallWorker::BatchPoll::Pending;
-        for (u32 attempt = 0;
+        for (i64 attempt = 0;
              attempt < 5000 && observed_state == HttpCallWorker::BatchPoll::Pending;
              ++attempt) {
             observed_state = worker.inspect_batch_arm(reservation, arm, observed);
@@ -1478,12 +1478,12 @@ TEST(https_fetch, callout_worker_batch_reaches_two_origins_before_reply) {
     u8 winner = 0xff;
     HttpCallReply reply;
     const auto state = worker.poll_race(reservation, started, winner, reply);
-    CHECK_EQ(__atomic_load_n(&arrivals, __ATOMIC_ACQUIRE), 2u);
+    CHECK_EQ(__atomic_load_n(&arrivals, __ATOMIC_ACQUIRE), 2);
     CHECK(state == HttpCallWorker::BatchPoll::Ready);
     CHECK_EQ(winner, 0);
     CHECK(worker.inspect_batch_arm(reservation, 0, reply) == HttpCallWorker::BatchPoll::Invalid);
     bool retired = false;
-    for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);
         if (!retired) usleep(1000);
     }
@@ -1518,7 +1518,7 @@ TEST(https_fetch, callout_worker_batch_poll_race_orders_timeout) {
     CHECK_EQ(winner, 1);
     CHECK_EQ(reply.status, -2);
     bool retired = false;
-    for (u32 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);
         if (!retired) usleep(1000);
     }

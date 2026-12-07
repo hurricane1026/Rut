@@ -39075,6 +39075,54 @@ TEST(jit, http_race_compound_if_let_and_error_carrier_execute_expected_arms) {
             )rut",
             404u,
         },
+        {
+            R"rut(
+            route GET "/race" {
+                guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+                wait any {
+                    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                        let failed = error(.timeout)
+                        guard match failed else {
+                            .timeout => return 503
+                            _ => return 500
+                        }
+                        return 200
+                    }
+                    b = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/b\"}", request, 200) => {
+                        return 504
+                    }
+                }
+            }
+            )rut",
+            503u,
+        },
+        {
+            R"rut(
+            route GET "/race" {
+                guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+                wait any {
+                    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                        if req.http11 {
+                            let nested = error(.unavailable)
+                            guard match nested else {
+                                .timeout => return 504
+                                .unavailable => return 503
+                                _ => return 500
+                            }
+                            return 200
+                        } else {
+                            return 404
+                        }
+                    }
+                    b = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/b\"}", request, 200) => {
+                        let dead = error(.timeout)
+                        return 504
+                    }
+                }
+            }
+            )rut",
+            503u,
+        },
     };
     const auto request = lit_str("GET /race HTTP/1.1\r\nHost: test\r\n\r\n");
     for (const auto& test_case : kCases) {

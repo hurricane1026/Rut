@@ -405,7 +405,7 @@ struct MirTerminator {
     u32 yield_ms = 0;
     u8 yield_arm_mask = kWaitEventArmTimer;
     u16 yield_next_state = 0;
-    u32 yield_wait_index = 0xffffffffu;
+    i64 yield_wait_index = 0xffffffff;
     // Optional response body literal — carried verbatim from HIR for
     // ReturnStatus terminators. lower_rir maps identical literals to a
     // shared body_idx that codegen packs into HandlerResult.upstream_id.
@@ -486,11 +486,11 @@ struct MirFunction {
     struct Wait {
         struct Arm {
             WaitArmKind kind = WaitArmKind::Timer;
-            u32 payload = 0;
-            u32 policy_value_index = 0xffffffffu;
-            u32 request_value_index = 0xffffffffu;
-            u32 timeout_value_index = 0xffffffffu;
-            u32 bind_ref_index = 0xffffffffu;
+            i64 payload = 0;
+            i64 policy_value_index = 0xffffffff;
+            i64 request_value_index = 0xffffffff;
+            i64 timeout_value_index = 0xffffffff;
+            i64 bind_ref_index = 0xffffffff;
         };
         Span span{};
         WaitKind kind = WaitKind::Event;
