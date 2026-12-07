@@ -313,6 +313,7 @@ jobs:
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_functional_cast_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_mixed_sign_compare_gate.py build/check_u64_to_i64.so --clang clang-22
           audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
@@ -353,6 +354,7 @@ jobs:
               signed_buffer_base=$SIGNED_BUFFER_MIGRATION_BASE
             fi
             audit_args+=(--signed-buffer-base "$signed_buffer_base")
+            audit_args+=(--mixed-sign-compare-base "$cast_base")
             parameter_base=$cast_base
             if git merge-base --is-ancestor "$parameter_base" "$U32_PARAMETER_MIGRATION_BASE" 2>/dev/null && \
                git merge-base --is-ancestor "$U32_PARAMETER_MIGRATION_BASE" HEAD; then
@@ -373,6 +375,7 @@ jobs:
             --explicit-i64-inventory explicit-i64-conversions.txt \
             --diagnostic-inventory integer-policy-diagnostics.txt \
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
+            --mixed-sign-compare-inventory mixed-sign-comparisons.txt \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
             --strict-signed-buffer-function rut::build_redirect_response \

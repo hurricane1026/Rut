@@ -2728,6 +2728,84 @@ class UnsignedParameterWidthAction : public PluginASTAction {
         return true;
     }
 };
+
+class MixedSignCompareVisitor : public RecursiveASTVisitor<MixedSignCompareVisitor> {
+    ASTContext& context;
+    llvm::DenseSet<unsigned> reported;
+
+    static bool is_plain_integer(QualType type) {
+        const auto canonical = type.getCanonicalType();
+        return canonical->isIntegerType() && !canonical->isBooleanType() &&
+               !canonical->isEnumeralType();
+    }
+
+    bool is_nonnegative_literal(const Expr* expr) const {
+        if (!expr) return false;
+        expr = expr->IgnoreParens();
+        while (const auto* unary = dyn_cast<UnaryOperator>(expr)) {
+            if (unary->getOpcode() != UO_Plus) return false;
+            expr = unary->getSubExpr()->IgnoreParens();
+        }
+        if (!isa<IntegerLiteral, CharacterLiteral>(expr)) return false;
+        if (const auto value = expr->getIntegerConstantExpr(context)) {
+            return value->isNonNegative();
+        }
+        return false;
+    }
+
+public:
+    explicit MixedSignCompareVisitor(ASTContext& context) : context(context) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (!op->isComparisonOp() || op->isValueDependent() || op->isTypeDependent()) return true;
+        const auto loc = op->getOperatorLoc();
+        if (loc.isInvalid() || context.getSourceManager().isInSystemHeader(loc)) return true;
+
+        const Expr* lhs = op->getLHS()->IgnoreParenImpCasts();
+        const Expr* rhs = op->getRHS()->IgnoreParenImpCasts();
+        const QualType lhs_type = lhs->getType();
+        const QualType rhs_type = rhs->getType();
+        if (!is_plain_integer(lhs_type) || !is_plain_integer(rhs_type)) return true;
+
+        const bool lhs_signed = lhs_type->isSignedIntegerType();
+        const bool lhs_unsigned = lhs_type->isUnsignedIntegerType();
+        const bool rhs_signed = rhs_type->isSignedIntegerType();
+        const bool rhs_unsigned = rhs_type->isUnsignedIntegerType();
+        if (!((lhs_signed && rhs_unsigned) || (lhs_unsigned && rhs_signed))) return true;
+
+        // Allow comparing an unsigned value against a non-negative signed literal
+        // such as `u32_len == 0`, `u32_len < 16`, or `byte == ' '`.
+        if (lhs_signed && is_nonnegative_literal(lhs)) return true;
+        if (rhs_signed && is_nonnegative_literal(rhs)) return true;
+
+        if (!reported.insert(loc.getRawEncoding()).second) return true;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning,
+                                                    "mixed signed and unsigned integer comparison; "
+                                                    "align operand types or widen via range_int");
+        diagnostics.Report(loc, id) << op->getSourceRange();
+        return true;
+    }
+};
+
+class MixedSignCompareConsumer : public ASTConsumer {
+public:
+    void HandleTranslationUnit(ASTContext& context) override {
+        MixedSignCompareVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class MixedSignCompareAction : public PluginASTAction {
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<MixedSignCompareConsumer>();
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        return args.empty();
+    }
+};
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
@@ -2760,3 +2838,7 @@ static FrontendPluginRegistry::Add<SignedBufferArithmeticAction> signed_buffer_r
 
 static FrontendPluginRegistry::Add<UnsignedParameterWidthAction> parameter_width_registration(
     "rut-u32-parameters", "Audit unsigned 32-bit parameters and 32-bit aggregate fields");
+
+static FrontendPluginRegistry::Add<MixedSignCompareAction> mixed_sign_compare_registration(
+    "rut-mixed-sign-compare",
+    "Disallow mixed signed and unsigned integer comparisons without explicit widening");
