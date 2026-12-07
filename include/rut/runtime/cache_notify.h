@@ -90,9 +90,8 @@ public:
         i32 remaining = kPerTurn;
         for (u32 visited = 0; visited < shard_count_ && remaining > 0; ++visited) {
             const u32 source = next;
-            const i32 next_index = static_cast<i32>(next);
-            const i32 shard_limit = static_cast<i32>(shard_count_);
-            next = next_index + 1 == shard_limit ? 0 : static_cast<u32>(next_index + 1);
+            const auto advanced = range_int{next} + range_constant<1>();
+            if (advanced == shard_count_ || !advanced.to(&next)) next = 0;
             if (source == destination) continue;
             auto& queue = ring(source, destination);
             i32 count = 0;

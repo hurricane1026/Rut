@@ -1,5 +1,6 @@
 #include "rut/common/ebpf_bytecode.h"
 #include "rut/common/ebpf_plan.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/native_program.h"
 
@@ -14,7 +15,7 @@ namespace {
 struct Writer {
     int fd;
     bool ok = true;
-    void bytes(const char* data, u32 length) {
+    void bytes(const char* data, size_t length) {
         while (ok && length) {
             const ssize_t kN = write(fd, data, length);
             if (kN < 0 && errno == EINTR) continue;
@@ -23,18 +24,29 @@ struct Writer {
                 return;
             }
             data += kN;
-            length -= static_cast<u32>(kN);
+            range_int<0> written;
+            if (!written.try_set(kN)) {
+                ok = false;
+                return;
+            }
+            length -= written.to_u64();
         }
     }
-    void text(const char* data) { bytes(data, static_cast<u32>(strlen(data))); }
-    void number(u32 value) {
-        char data[10];
-        u32 position = sizeof(data);
+    void text(const char* data) { bytes(data, strlen(data)); }
+    void number(u64 value) {
+        char data[20];
+        i64 position = sizeof(data);
         do {
-            data[--position] = static_cast<char>('0' + value % 10);
+            data[--position] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
             value /= 10;
         } while (value);
-        bytes(data + position, sizeof(data) - position);
+        const i64 kCapacity = sizeof(data);
+        range_int<0, sizeof(data) + 1> length;
+        if (!length.try_set(kCapacity - position)) {
+            ok = false;
+            return;
+        }
+        bytes(data + position, length.to_u64());
     }
     void string(const char* data, u32 length) {
         text("\"");
@@ -65,18 +77,22 @@ bool write_ebpf_plan_json(const NativeProgram& program, int fd) {
         "\"active_routes\":0,\"runtime_handoff\":\"unavailable\",\"candidate_count\":");
     writer.number(plan.candidate_count);
     writer.text(",\"bytecode\":{\"parser_bytes\":");
-    writer.number(plan.parser_instructions * sizeof(ebpf::Instruction));
+    writer.number(
+        range_int{plan.parser_instructions}.scaled_by<sizeof(ebpf::Instruction)>().to_u64());
     writer.text(",\"verdict_bytes\":");
-    writer.number(plan.verdict_instructions * sizeof(ebpf::Instruction));
+    writer.number(
+        range_int{plan.verdict_instructions}.scaled_by<sizeof(ebpf::Instruction)>().to_u64());
     writer.text(
         ",\"frame_bytes\":4096,\"relocations\":{\"front_port_instruction\":3,"
         "\"budget_map_instruction\":6,\"socket_map_instruction\":22}},"
         "\"capabilities\":{\"program_type\":14,\"attach_types\":[4,5],"
         "\"map_types\":[15,2],\"helpers\":[1,52]},\"handoff\":{\"mode\":\"packet-verdict\","
         "\"verdict_bytes\":");
-    writer.number(plan.handoff.verdict_count * sizeof(ebpf::Instruction));
+    writer.number(
+        range_int{plan.handoff.verdict_count}.scaled_by<sizeof(ebpf::Instruction)>().to_u64());
     writer.text(",\"commit_bytes\":");
-    writer.number(plan.handoff.commit_count * sizeof(ebpf::Instruction));
+    writer.number(
+        range_int{plan.handoff.commit_count}.scaled_by<sizeof(ebpf::Instruction)>().to_u64());
     writer.text(",\"relocations\":{\"verdict_state_map\":");
     writer.number(plan.handoff.verdict_state_map);
     writer.text(",\"verdict_target_map\":");

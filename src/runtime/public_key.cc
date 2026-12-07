@@ -54,12 +54,16 @@ bool jwk_modulus(Str input, unsigned char (&output)[512], u32& length) {
     for (i64 i = 0; i < input.len.value(); ++i) {
         const char c = input.ptr[i];
         u32 value = 0;
-        if (c >= 'A' && c <= 'Z')
-            value = static_cast<u32>(c - 'A');
-        else if (c >= 'a' && c <= 'z')
-            value = static_cast<u32>(c - 'a' + 26);
-        else if (c >= '0' && c <= '9')
-            value = static_cast<u32>(c - '0' + 52);
+        const i64 ch = range_int{c}.value();
+        range_int<'A', 'Z' + 1> upper;
+        range_int<'a', 'z' + 1> lower;
+        range_int<'0', '9' + 1> digit;
+        if (upper.try_set(ch))
+            value = (upper - range_constant<'A'>()).to<u8>();
+        else if (lower.try_set(ch))
+            value = (lower - range_constant<'a'>() + range_constant<26>()).to<u8>();
+        else if (digit.try_set(ch))
+            value = (digit - range_constant<'0'>() + range_constant<52>()).to<u8>();
         else if (c == '-')
             value = 62;
         else if (c == '_')

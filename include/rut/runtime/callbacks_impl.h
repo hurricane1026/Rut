@@ -553,28 +553,30 @@ inline void hold_backend_active(Connection& conn, const RouteConfig* cfg = nullp
 // Format "<ipv4>:<port>" (network-order sockaddr_in) for the probe Host header.
 // out must hold >= 22 bytes ("255.255.255.255:65535"). Returns bytes written.
 inline u32 format_probe_host(char* out, const struct sockaddr_in& addr) {
-    u32 w = 0;
+    i64 w = 0;
     const auto* bytes = reinterpret_cast<const u8*>(&addr.sin_addr.s_addr);
-    for (u32 i = 0; i < 4; i++) {
+    for (i64 i = 0; i < 4; i++) {
         if (i > 0) out[w++] = '.';
         const u8 kOctet = bytes[i];
-        if (kOctet >= 100) out[w++] = static_cast<char>('0' + kOctet / 100);
-        if (kOctet >= 10) out[w++] = static_cast<char>('0' + (kOctet / 10) % 10);
-        out[w++] = static_cast<char>('0' + kOctet % 10);
+        if (kOctet >= 100)
+            out[w++] = last_decimal_digit(range_int{kOctet}.divided_by<100>().to_u64());
+        if (kOctet >= 10)
+            out[w++] = last_decimal_digit(range_int{kOctet}.divided_by<10>().to_u64());
+        out[w++] = last_decimal_digit(range_int{kOctet}.to_u64());
     }
     out[w++] = ':';
     u16 port = ntohs(addr.sin_port);
     char tmp[5];
-    u32 t = 0;
+    i64 t = 0;
     if (port == 0) tmp[t++] = '0';
     while (port > 0) {
-        tmp[t++] = static_cast<char>('0' + port % 10);
-        port = static_cast<u16>(port / 10);
+        tmp[t++] = last_decimal_digit(range_int{port}.to_u64());
+        port = range_int{port}.divided_by<10>().to<u16>();
     }
-    for (u32 i = 0; i < t; i++)
-        out[w++] = tmp[wrapping_sub(wrapping_sub(range_int{t}.template to<u32>(), u32{1}),
-                                    range_int{i}.template to<u32>())];
-    return w;
+    for (i64 i = 0; i < t; i++) out[w++] = tmp[t - 1 - i];
+    range_int<0, 32> written;
+    if (!written.try_set(w)) return 0;
+    return written.to<decltype(addr.sin_addr.s_addr)>();
 }
 
 // Build `GET <hc_path> HTTP/1.1\r\nHost: <ip:port>\r\nConnection: close\r\n
@@ -3885,9 +3887,11 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // goes immediately, then paced). client_send advances tat by len*1e9/bps at
     // full precision (see there) — there is no precomputed ns-per-byte, which
     // would round to 0 and silently disable throttling for rates >= ~1 GB/s.
+    range_int<0, __int128_t{UINT32_MAX} + 1> cache_route;
+    if (route && !cache_route.try_set(route - config->routes)) cache_route = {};
     http_cache_prepare(conn,
                        config,
-                       route ? static_cast<u32>(route - config->routes) : 0,
+                       cache_route.to<CacheIdentityWord>(),
                        route ? route->http_cache_ttl : 0,
                        conn.recv_buf.data(),
                        conn.req_header_end);
@@ -4401,11 +4405,13 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
         if constexpr (requires(Loop* l, Connection& c) { l->submit_send_file(c, 0, 0u, 0u); }) {
             // A plaintext body with a sealed memfd leaves by sendfile: the
             // socket takes page-cache pages instead of a copy of the bytes.
-            if (conn.local_body_file_fd >= 0 && !conn.tls_active && conn.local_body_base) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> body_offset;
+            if (conn.local_body_file_fd >= 0 && !conn.tls_active && conn.local_body_base &&
+                body_offset.try_set(conn.local_body_cursor - conn.local_body_base)) {
                 const auto outcome = loop->submit_send_file(
                     conn,
                     conn.local_body_file_fd,
-                    static_cast<u32>(conn.local_body_cursor - conn.local_body_base),
+                    body_offset.template to<decltype(conn.local_body_send_len)>(),
                     n);
                 if (outcome == decltype(outcome)::Armed) {
                     throttle_advance(conn, range_int{n});
@@ -8294,7 +8300,9 @@ inline bool request_policy_comma_value_has_token(const u8* value_start,
         const u8* t0 = tok;
         const u8* t1 = tok_end;
         request_policy_trim_ows(t0, t1);
-        if (t1 > t0 && request_policy_name_eq(t0, static_cast<u32>(t1 - t0), token, token_len))
+        range_int<0, __int128_t{UINT32_MAX} + 1> tok_len;
+        if (t1 > t0 && tok_len.try_set(t1 - t0) &&
+            request_policy_name_eq(t0, tok_len.to<decltype(token_len)>(), token, token_len))
             return true;
         if (tok_end >= value_end) break;
         tok = tok_end + 1;
@@ -8643,7 +8651,9 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
         const u8* colon = hs;
         while (colon < le && *colon != ':') colon++;
         if (colon == hs || colon == le) return RequestPolicyBodyState::Invalid;
-        const u32 name_len = static_cast<u32>(colon - hs);
+        range_int<0, __int128_t{UINT32_MAX} + 1> name_span;
+        if (!name_span.try_set(colon - hs)) return RequestPolicyBodyState::Invalid;
+        const auto name_len = name_span.to<decltype(UINT32_MAX)>();
         if (request_policy_name_eq(hs, name_len, "content-length", 14)) cl_count++;
         if (request_policy_name_eq(hs, name_len, "transfer-encoding", 17))
             return RequestPolicyBodyState::Invalid;
@@ -8662,7 +8672,8 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
             const u8* host_end_trim = le;
             request_policy_trim_ows(host_start, host_end_trim);
             host_value_start = host_start;
-            host_value_len = static_cast<u32>(host_end_trim - host_start);
+            const i64 host_span = host_end_trim - host_start;
+            if (!range_int{host_span}.to(&host_value_len)) return RequestPolicyBodyState::Invalid;
         }
         // Every `te` field is admitted here regardless of its value (see the
         // `has_te` gate below): the serializer decides `te`'s fate as one
@@ -8707,8 +8718,10 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
                     const u8* t1 = tok_end;
                     while (t0 < t1 && (*t0 == ' ' || *t0 == '\t')) t0++;
                     while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\t')) t1--;
-                    if (t1 > t0 && request_policy_connection_nomination_is_protected(
-                                       t0, static_cast<u32>(t1 - t0)))
+                    range_int<0, __int128_t{UINT32_MAX} + 1> tok_span;
+                    if (t1 > t0 && (!tok_span.try_set(t1 - t0) ||
+                                    request_policy_connection_nomination_is_protected(
+                                        t0, tok_span.to<decltype(UINT32_MAX)>())))
                         return RequestPolicyBodyState::Invalid;
                     if (tok_end >= value_end) break;
                     tok = tok_end + 1;
@@ -8786,7 +8799,9 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
                 while (le2 + 1 < end && !(le2[0] == '\r' && le2[1] == '\n')) le2++;
                 const u8* colon2 = hs2;
                 while (colon2 < le2 && *colon2 != ':') colon2++;
-                const u32 hname_len = static_cast<u32>(colon2 - hs2);
+                range_int<0, __int128_t{UINT32_MAX} + 1> hname_span;
+                if (!hname_span.try_set(colon2 - hs2)) return false;
+                const auto hname_len = hname_span.to<decltype(name_len)>();
                 if (request_policy_name_eq(hs2, hname_len, "connection", 10)) {
                     const u8* value_start2 = colon2 + 1;
                     const u8* value_end2 = le2;
@@ -9076,7 +9091,9 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
             const u8* colon = hs;
             while (colon < le && *colon != ':') colon++;
             if (colon == hs || colon == le) return false;
-            const u32 name_len = static_cast<u32>(colon - hs);
+            range_int<0, __int128_t{UINT32_MAX} + 1> name_span;
+            if (!name_span.try_set(colon - hs)) return false;
+            const auto name_len = name_span.to<decltype(UINT32_MAX)>();
             const u8* value_start = colon + 1;
             const u8* value_end = le;
             while (value_start < value_end && (*value_start == ' ' || *value_start == '\t'))
@@ -9092,7 +9109,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
             if (request_policy_name_eq(hs, name_len, "host", 4)) {
                 host_count++;
                 host_value_start = value_start;
-                host_value_len = static_cast<u32>(value_end - value_start);
+                const i64 host_span = value_end - value_start;
+                if (!range_int{host_span}.to(&host_value_len)) return false;
             } else if (request_policy_name_eq(hs, name_len, "x-forwarded-proto", 17)) {
                 xfp_count++;
             } else if (request_policy_name_eq(hs, name_len, "te", 2)) {
@@ -9119,8 +9137,10 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
                     const u8* t1 = tok_end;
                     while (t0 < t1 && (*t0 == ' ' || *t0 == '\t')) t0++;
                     while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\t')) t1--;
-                    if (t1 > t0 && request_policy_connection_nomination_is_protected(
-                                       t0, static_cast<u32>(t1 - t0)))
+                    range_int<0, __int128_t{UINT32_MAX} + 1> tok_span;
+                    if (t1 > t0 && (!tok_span.try_set(t1 - t0) ||
+                                    request_policy_connection_nomination_is_protected(
+                                        t0, tok_span.to<decltype(UINT32_MAX)>())))
                         return false;
                     if (tok_end >= value_end) break;
                     tok = tok_end + 1;
@@ -9201,7 +9221,9 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
             while (le2 + 1 < end && !(le2[0] == '\r' && le2[1] == '\n')) le2++;
             const u8* colon2 = hs2;
             while (colon2 < le2 && *colon2 != ':') colon2++;
-            const u32 hname_len = static_cast<u32>(colon2 - hs2);
+            range_int<0, __int128_t{UINT32_MAX} + 1> hname_span;
+            if (!hname_span.try_set(colon2 - hs2)) return false;
+            const auto hname_len = hname_span.to<decltype(name_len)>();
             if (request_policy_name_eq(hs2, hname_len, "connection", 10)) {
                 const u8* value_start2 = colon2 + 1;
                 const u8* value_end2 = le2;
@@ -9302,7 +9324,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
         measuring = (pass == 0);
         measured_len = 0;
         conn.send_buf.reset();
-        const u32 method_prefix = static_cast<u32>(path_ptr - data);
+        const i64 method_prefix = path_ptr - data;
         if (!append(data, method_prefix) || !append(path_ptr, req.path.len.value()) ||
             !append_lit(" ", 1) || !append_lit(request_policy_version(policy_id), 8) ||
             !append_lit("\r\n", 2))
@@ -9332,7 +9354,9 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
                 while (le + 1 < end && !(le[0] == '\r' && le[1] == '\n')) le++;
                 const u8* colon = hs;
                 while (colon < le && *colon != ':') colon++;
-                const u32 name_len = static_cast<u32>(colon - hs);
+                range_int<0, __int128_t{UINT32_MAX} + 1> name_span;
+                if (!name_span.try_set(colon - hs)) return false;
+                const auto name_len = name_span.to<decltype(UINT32_MAX)>();
                 const u8* value_start = colon + 1;
                 const u8* value_end = le;
                 while (value_start < value_end && (*value_start == ' ' || *value_start == '\t'))
@@ -9432,7 +9456,9 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
                 // literal `x-forwarded-proto` header text is untouched when
                 // already present; only the internal `:scheme`
                 // pseudo-header is lowercased), not case-normalized.
-                const u32 xfp_value_len = static_cast<u32>(value_end - value_start);
+                range_int<0, __int128_t{UINT32_MAX} + 1> xfp_span;
+                if (!xfp_span.try_set(value_end - value_start)) return false;
+                const auto xfp_value_len = xfp_span.to<decltype(UINT32_MAX)>();
                 const bool xfp_scheme_valid =
                     is_xfp && (request_policy_name_eq(value_start, xfp_value_len, "http", 4) ||
                                request_policy_name_eq(value_start, xfp_value_len, "https", 5));
@@ -9465,8 +9491,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
                         // body copy below; only the wire spelling changes
                         // here.
                         if (!append_lit("content-length: ", 16) ||
-                            !append(value_start, static_cast<u32>(value_end - value_start)) ||
-                            !append_lit("\r\n", 2))
+                            !append(value_start, value_end - value_start) || !append_lit("\r\n", 2))
                             return false;
                     } else if (emit_te_here) {
                         if (!append_lit("te: trailers\r\n", 14)) return false;
@@ -9478,8 +9503,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
                         saw_xfp = true;
                     } else {
                         if (!append_lower(hs, name_len) || !append_lit(": ", 2) ||
-                            !append(value_start, static_cast<u32>(value_end - value_start)) ||
-                            !append_lit("\r\n", 2))
+                            !append(value_start, value_end - value_start) || !append_lit("\r\n", 2))
                             return false;
                         if (is_xfp) saw_xfp = true;
                     }
@@ -9632,7 +9656,9 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             if (measured_le + 1 >= end || measured_index >= req.header_count) return false;
             const u8* colon = measured_hs;
             while (colon < measured_le && *colon != ':') ++colon;
-            const u32 name_len = static_cast<u32>(colon - measured_hs);
+            range_int<0, __int128_t{UINT32_MAX} + 1> name_span;
+            if (!name_span.try_set(colon - measured_hs)) return false;
+            const auto name_len = name_span.to<decltype(UINT32_MAX)>();
             const Header& parsed_header = req.headers[measured_index++];
             // Match the parser spans to boundaries already found in this buffer.
             if (colon == measured_hs || colon == measured_le ||
@@ -9697,7 +9723,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
     };
 
     conn.send_buf.reset();
-    const u32 method_prefix = static_cast<u32>(path_ptr - data);
+    const i64 method_prefix = path_ptr - data;
     if (!append(data, method_prefix) || !append(path_ptr, req.path.len.value()) ||
         !append_lit(" ", 1) || !append_lit(request_policy_version(policy_id), 8) ||
         !append_lit("\r\n", 2))
@@ -9751,7 +9777,9 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         while (le + 1 < end && !(le[0] == '\r' && le[1] == '\n')) le++;
         const u8* colon = hs;
         while (colon < le && *colon != ':') colon++;
-        const u32 name_len = static_cast<u32>(colon - hs);
+        range_int<0, __int128_t{UINT32_MAX} + 1> name_span;
+        if (!name_span.try_set(colon - hs)) return false;
+        const auto name_len = name_span.to<decltype(UINT32_MAX)>();
         const bool is_cl = request_policy_name_eq(hs, name_len, "content-length", 14);
         const bool drop = is_cl || request_policy_name_eq(hs, name_len, "host", 4) ||
                           request_policy_name_eq(hs, name_len, "connection", 10) ||
@@ -13662,7 +13690,10 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
 [[nodiscard]] inline bool ws_value_has_token(const char* v, i64 vlen, const char* tok, i64 tlen) {
     if (vlen < 0 || tlen < 0 || (vlen != 0 && !v) || (tlen != 0 && !tok)) return false;
     auto lc = [](char ch) {
-        return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+        range_int<'A', 'Z' + 1> upper;
+        if (upper.try_set(range_int{ch}.value()))
+            return (upper + range_constant<'a' - 'A'>()).to<char>();
+        return ch;
     };
     i64 i = 0;
     while (i < vlen) {
@@ -13912,7 +13943,9 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                     while (t0 < t1 && (*t0 == ' ' || *t0 == '\t')) t0++;
                     while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\t')) t1--;
                     if (t1 > t0) {
-                        const u32 tok_len = static_cast<u32>(t1 - t0);
+                        range_int<0, __int128_t{UINT32_MAX} + 1> tok_span;
+                        if (!tok_span.try_set(t1 - t0)) return false;
+                        const auto tok_len = tok_span.to<decltype(UINT32_MAX)>();
                         const bool is_close = http_header_name_eq_ci(t0, tok_len, "close", 5);
                         const bool is_genuine_upgrade_nomination =
                             upgrade_value_nonempty &&
@@ -14385,9 +14418,10 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
         return length.try_set(__builtin_strlen(text)) &&
                put(reinterpret_cast<const u8*>(text), length.value());
     };
-    char status[3] = {static_cast<char>('0' + policy.status_code / 100),
-                      static_cast<char>('0' + (policy.status_code / 10) % 10),
-                      static_cast<char>('0' + policy.status_code % 10)};
+    char status[3] = {
+        last_decimal_digit(range_int{policy.status_code}.template divided_by<100>().to_u64()),
+        last_decimal_digit(range_int{policy.status_code}.template divided_by<10>().to_u64()),
+        last_decimal_digit(range_int{policy.status_code}.to_u64())};
     char date[32];
     char length[10];
     const u32 date_len = strict_response_date(date, realtime_us());
@@ -14913,7 +14947,9 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
         if (fixed_upload) {
             const auto& proof = conn.response_read_deadline_upload;
             ResponseReadDeadlineFixedUploadRequest rewritten{};
-            const u16 route_index = static_cast<u16>(route - config->routes);
+            range_int<0, __int128_t{UINT16_MAX} + 1> route_span;
+            if (!route_span.try_set(route - config->routes)) return false;
+            const u16 route_index = route_span.to<u16>();
             if (proof.handler_generation == 0 || proof.handler_generation != conn.handler_gen ||
                 proof.route_index != route_index || proof.route_fn != route->fn ||
                 proof.upstream_id != conn.upstream_idx ||
@@ -15464,8 +15500,10 @@ inline u32 strict_response_date(char* out, u64 now_us) {
     if (gmtime_r(&second, &tm) == nullptr) return 0;
     char* p = out;
     auto two = [&](int v) {
-        *p++ = static_cast<char>('0' + v / 10);
-        *p++ = static_cast<char>('0' + v % 10);
+        range_int<0, 100> bounded;
+        if (!bounded.try_set(v)) bounded = {};
+        *p++ = last_decimal_digit(bounded.divided_by<10>().to_u64());
+        *p++ = last_decimal_digit(bounded.to_u64());
     };
     for (const char* s = kWeek[tm.tm_wday]; *s; ++s) *p++ = *s;
     *p++ = ',';
@@ -15474,11 +15512,12 @@ inline u32 strict_response_date(char* out, u64 now_us) {
     *p++ = ' ';
     for (const char* s = kMonth[tm.tm_mon]; *s; ++s) *p++ = *s;
     *p++ = ' ';
-    int year = tm.tm_year + 1900;
-    *p++ = static_cast<char>('0' + year / 1000);
-    *p++ = static_cast<char>('0' + (year / 100) % 10);
-    *p++ = static_cast<char>('0' + (year / 10) % 10);
-    *p++ = static_cast<char>('0' + year % 10);
+    range_int<0, 10000> year;
+    if (!year.try_set((range_int{tm.tm_year} + range_constant<1900>()).value())) return 0;
+    *p++ = last_decimal_digit(year.divided_by<1000>().to_u64());
+    *p++ = last_decimal_digit(year.divided_by<100>().to_u64());
+    *p++ = last_decimal_digit(year.divided_by<10>().to_u64());
+    *p++ = last_decimal_digit(year.to_u64());
     *p++ = ' ';
     two(tm.tm_hour);
     *p++ = ':';
@@ -15489,13 +15528,14 @@ inline u32 strict_response_date(char* out, u64 now_us) {
     *p++ = 'G';
     *p++ = 'M';
     *p++ = 'T';
-    const u32 kLen = static_cast<u32>(p - out);
-    if (kLen == sizeof(cache.bytes)) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> len;
+    if (!len.try_set(p - out)) return 0;
+    if (len.value() == sizeof(cache.bytes)) {
         __builtin_memcpy(cache.bytes, out, sizeof(cache.bytes));
         cache.second = second;
         cache.valid = true;
     }
-    return kLen;
+    return len.to<decltype(UINT32_MAX)>();
 }
 
 struct RedirectAuthorityView {
@@ -15669,9 +15709,10 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
             conn, legacy_profile, &req, &target_start, &path_len, &query_len, &authority))
         return false;
 
-    char status[3] = {static_cast<char>('0' + policy.status_code / 100),
-                      static_cast<char>('0' + (policy.status_code / 10) % 10),
-                      static_cast<char>('0' + policy.status_code % 10)};
+    char status[3] = {
+        last_decimal_digit(range_int{policy.status_code}.template divided_by<100>().to_u64()),
+        last_decimal_digit(range_int{policy.status_code}.template divided_by<10>().to_u64()),
+        last_decimal_digit(range_int{policy.status_code}.to_u64())};
     char date[32];
     char body_scratch[kFormatIntegerBufferSize];
     char port_scratch[kFormatIntegerBufferSize];
@@ -16045,9 +16086,10 @@ inline bool build_upstream_order_response_headers(
         StrLength length;
         return length.try_set(__builtin_strlen(p)) && put(p, length.value());
     };
-    char line[3] = {static_cast<char>('0' + resp.status_code / 100),
-                    static_cast<char>('0' + (resp.status_code / 10) % 10),
-                    static_cast<char>('0' + resp.status_code % 10)};
+    char line[3] = {
+        last_decimal_digit(range_int{resp.status_code}.template divided_by<100>().to_u64()),
+        last_decimal_digit(range_int{resp.status_code}.template divided_by<10>().to_u64()),
+        last_decimal_digit(range_int{resp.status_code}.to_u64())};
     if (!put_lit("HTTP/1.1 ") || !put(line, 3) || !put_lit(" ") ||
         !put(reason.ptr, reason.len.value()) || !put_lit("\r\n"))
         return false;
@@ -16122,7 +16164,9 @@ inline bool build_upstream_order_response_headers(
             end--;
         for (i64 c = 0; c < name.len.value(); c++) {
             char lower = name.ptr[c];
-            if (lower >= 'A' && lower <= 'Z') lower = static_cast<char>(lower + 32);
+            range_int<'A', 'Z' + 1> upper;
+            if (upper.try_set(range_int{lower}.value()))
+                lower = (upper + range_constant<'a' - 'A'>()).to<char>();
             if (!put(&lower, 1)) return false;
         }
         const char* value = start == 0 ? h.raw_value.ptr : h.raw_value.ptr + start;
@@ -16220,9 +16264,9 @@ inline bool build_strict_response_headers(
     };
     char num[kFormatIntegerBufferSize];
     char line[32];
-    line[0] = static_cast<char>('0' + resp.status_code / 100);
-    line[1] = static_cast<char>('0' + (resp.status_code / 10) % 10);
-    line[2] = static_cast<char>('0' + resp.status_code % 10);
+    line[0] = last_decimal_digit(range_int{resp.status_code}.template divided_by<100>().to_u64());
+    line[1] = last_decimal_digit(range_int{resp.status_code}.template divided_by<10>().to_u64());
+    line[2] = last_decimal_digit(range_int{resp.status_code}.to_u64());
     if (!put_lit("HTTP/1.1 ") || !put(line, 3) || !put_lit(" ") ||
         !put(resp.reason.ptr, resp.reason.len.value()) || !put_lit("\r\nServer: ") ||
         !put(policy.server.ptr, policy.server.len.value()) || !put_lit("\r\nDate: "))

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/arena.h"
 
@@ -192,7 +193,8 @@ public:
         if (low == 0) return 0xffffffffu;
         const u32 i = address_order_[low - 1];
         const auto begin = reinterpret_cast<uintptr_t>(chunks_[i]);
-        const u32 chunk_start = i * kChunkSize;
+        decltype(len) chunk_start = 0;
+        if (mul_overflow(i, kChunkSize, &chunk_start) || chunk_start > len) return 0xffffffffu;
         const auto offset = address - begin;
         range_int<0, kChunkSize> entry;
         if (offset % sizeof(T) != 0 || !entry.try_set(offset / sizeof(T)) ||

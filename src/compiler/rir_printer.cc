@@ -62,7 +62,7 @@ void PrintBuf::put_u32(u32 val) {
     char tmp[10];
     i32 i = 0;
     while (val > 0) {
-        tmp[i++] = static_cast<char>('0' + val % 10);
+        tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(val)).to<char>();
         val /= 10;
     }
     while (i > 0) put(tmp[--i]);
@@ -90,7 +90,7 @@ void PrintBuf::put_i64(i64 val) {
         char tmp[20];
         i32 i = 0;
         while (abs > 0) {
-            tmp[i++] = static_cast<char>('0' + abs % 10);
+            tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(abs)).to<char>();
             abs /= 10;
         }
         while (i > 0) put(tmp[--i]);
@@ -103,7 +103,7 @@ void PrintBuf::put_i64(i64 val) {
         char tmp[20];
         i32 i = 0;
         while (v > 0) {
-            tmp[i++] = static_cast<char>('0' + v % 10);
+            tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
             v /= 10;
         }
         while (i > 0) put(tmp[--i]);

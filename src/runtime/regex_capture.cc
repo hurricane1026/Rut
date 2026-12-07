@@ -74,14 +74,15 @@ u8 capture_regex_match(void* raw, SliceArena& arena, Str subject, u32 group, Str
         subject_len > 8192 || !arena.backend.pool)
         return 2;
     const auto& regex = static_cast<const CaptureProgram*>(raw)->regex;
-    if (group > static_cast<u32>(regex.NumberOfCapturingGroups())) return 2;
+    range_int<0, 9> group_index;
+    if (!group_index.try_set(group) || group_index > regex.NumberOfCapturingGroups()) return 2;
     re2::StringView captures[9];
     if (!regex.Match(CaptureProgram::view(subject),
                      0,
                      subject_len,
                      re2::RE2::UNANCHORED,
                      captures,
-                     int(range_int{group}.template to<i64>() + 1)))
+                     (group_index + range_constant<1>()).to<int>()))
         return 0;
     const auto kCapture = captures[group];
     if (!kCapture.data()) return 0;
@@ -130,7 +131,7 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
         if (!size.try_set(kNextSize.value())) return 0;
         if (end == start) {
             if (end == subject_len) break;
-            search = u32(range_int{end}.template to<i64>() + 1);
+            if (!(range_int{end} + range_constant<1>()).to(&search)) return 0;
         } else
             search = end;
     }
@@ -154,9 +155,9 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
         written += range_int{replacement_len}.template to<i64>();
         copied = range_int{match.end}.template to<i64>();
     }
-    if (range_int{subject_len}.template to<i64>() > copied)
-        __builtin_memcpy(
-            data + written, text.ptr + copied, range_int{subject_len}.template to<i64>() - copied);
+    range_int<1, __int128_t{UINT32_MAX} + 1> tail_len;
+    if (tail_len.try_set(range_int{subject_len}.value() - copied))
+        __builtin_memcpy(data + written, text.ptr + copied, tail_len.to_u64());
     *output = {data, size.to<i64>()};
     return 1;
 }

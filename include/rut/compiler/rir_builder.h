@@ -1851,7 +1851,9 @@ struct Builder {
     u16 intern_response_body(Str body) {
         if (!mod || !mod->arena) return 0;
         for (u32 i = 0; i < mod->response_body_count; i++) {
-            if (mod->response_bodies[i].eq(body)) return static_cast<u16>(i + 1);
+            range_int<0, Module::kMaxResponseBodies> id;
+            if (mod->response_bodies[i].eq(body) && id.try_set(i))
+                return (id + range_constant<1>()).to<u16>();
         }
         if (mod->response_body_count >= Module::kMaxResponseBodies) return 0;
         char* buf = nullptr;
@@ -1864,7 +1866,9 @@ struct Builder {
         }
         const u32 idx = mod->response_body_count++;
         mod->response_bodies[idx] = {buf, body.len.value()};
-        return static_cast<u16>(idx + 1);
+        range_int<0, Module::kMaxResponseBodies> id;
+        if (!id.try_set(idx)) return 0;
+        return (id + range_constant<1>()).to<u16>();
     }
 
     // Intern a response header set (array of {key, value} pairs) into
@@ -1891,7 +1895,8 @@ struct Builder {
                     break;
                 }
             }
-            if (match) return static_cast<u16>(i + 1);
+            range_int<0, Module::kMaxHeaderSets> id;
+            if (match && id.try_set(i)) return (id + range_constant<1>()).to<u16>();
         }
         if (mod->header_set_count >= Module::kMaxHeaderSets) return 0;
         // Subtraction-safe capacity check for the flat pool.
@@ -1921,7 +1926,9 @@ struct Builder {
         mod->header_pool_used += count;
         const u32 idx = mod->header_set_count++;
         mod->header_sets[idx] = {offset, static_cast<u16>(count)};
-        return static_cast<u16>(idx + 1);
+        range_int<0, Module::kMaxHeaderSets> id;
+        if (!id.try_set(idx)) return 0;
+        return (id + range_constant<1>()).to<u16>();
     }
 
     // Runtime-value form: status code is read from a SSA value (e.g. result

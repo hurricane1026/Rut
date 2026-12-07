@@ -10,21 +10,25 @@ namespace {
 // production cursor advances relative to its previous iovec and remaining length.
 consteval bool suffix_matches(
     const BufferedSendVector& v, const u8* first, u32 n, const u8* second, u32 m, u32 sent) {
-    const i64 total = range_int{n}.template to<i64>() + range_int{m}.template to<i64>();
+    const auto total = range_int{n} + range_int{m};
     if (v.first_source != first || v.first_size != n || v.second_source != second ||
-        v.total_size != total)
+        v.total_size != total.value())
         return false;
-    if (sent < n)
+    if (sent < n) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> remaining;
+        if (!remaining.try_set((range_int{n} - range_int{sent}).value())) return false;
         return v.message.msg_iov == v.parts && v.message.msg_iovlen == 2 &&
-               v.parts[0].iov_base == first + range_int{sent}.template to<i64>() &&
-               v.parts[0].iov_len ==
-                   u64(range_int{n}.template to<i64>() - range_int{sent}.template to<i64>()) &&
-               v.parts[1].iov_base == second && v.parts[1].iov_len == m;
-    if (sent < total)
+               v.parts[0].iov_base == first + range_int{sent}.index() &&
+               v.parts[0].iov_len == remaining.to_u64() && v.parts[1].iov_base == second &&
+               v.parts[1].iov_len == m;
+    }
+    if (range_int{sent}.value() < total.value()) {
+        range_int<0, __int128_t{UINT32_MAX} * 2 + 1> remaining;
+        if (!remaining.try_set((total - range_int{sent}).value())) return false;
         return v.message.msg_iov == v.parts + 1 && v.message.msg_iovlen == 1 &&
-               v.parts[1].iov_base == second + (range_int{sent}.template to<i64>() -
-                                                range_int{n}.template to<i64>()) &&
-               v.parts[1].iov_len == u64(total - range_int{sent}.template to<i64>());
+               v.parts[1].iov_base == second + (range_int{sent} - range_int{n}).value() &&
+               v.parts[1].iov_len == remaining.to_u64();
+    }
     return v.message.msg_iov == v.parts + 2 && v.message.msg_iovlen == 0;
 }
 
@@ -33,23 +37,21 @@ consteval bool vector_cursor_contract() {
     u8 second[4]{};
     for (u32 n = 1; n <= sizeof(first); ++n) {
         for (u32 m = 1; m <= sizeof(second); ++m) {
-            for (u32 start = 0;
-                 start <= range_int{n}.template to<i64>() + range_int{m}.template to<i64>();
-                 ++start) {
-                for (u32 end = start;
-                     end <= range_int{n}.template to<i64>() + range_int{m}.template to<i64>();
-                     ++end) {
+            constexpr i64 kMaxTotal = 9;
+            static_assert(kMaxTotal > sizeof(first) + sizeof(second));
+            range_int<0, kMaxTotal> total;
+            if (!total.try_set((range_int{n} + range_int{m}).value())) return false;
+            const u8 kTotal = total.to<u8>();
+            for (u8 start = 0; start <= kTotal; ++start) {
+                for (u8 end = start; end <= kTotal; ++end) {
+                    range_int<0, kMaxTotal> delta;
+                    if (!delta.try_set((range_int{end} - range_int{start}).value())) return false;
                     BufferedSendVector v{};
                     if (!v.bind(first, n, second, m)) return false;
-                    if (!v.matches(
-                            first,
-                            u32(range_int{n}.template to<i64>() + range_int{m}.template to<i64>())))
-                        return false;
+                    if (!v.matches(first, total.to<u8>())) return false;
                     if (!v.advance(start)) return false;
                     if (!suffix_matches(v, first, n, second, m, start)) return false;
-                    if (!v.advance(u32(range_int{end}.template to<i64>() -
-                                       range_int{start}.template to<i64>())))
-                        return false;
+                    if (!v.advance(delta.to<u8>())) return false;
                     if (!suffix_matches(v, first, n, second, m, end)) return false;
                 }
             }

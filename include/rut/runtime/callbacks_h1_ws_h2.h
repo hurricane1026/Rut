@@ -5,6 +5,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/callbacks.h"
+#include "rut/runtime/format_integer.h"
 
 namespace rut {
 template <typename Loop>
@@ -30,9 +31,15 @@ void h1ws_h2_drive(Loop*, Connection&);
     Str status{};
     for (i64 i = 0; i < count; ++i)
         if (headers[i].name.eq(lit_str(":status"))) status = headers[i].value;
-    if (status.len.value() == 3)
-        c.resp_status = static_cast<u16>((status.ptr[0] - '0') * 100 + (status.ptr[1] - '0') * 10 +
-                                         status.ptr[2] - '0');
+    if (status.len.value() == 3) {
+        range_int<0, 10> d0;
+        range_int<0, 10> d1;
+        range_int<0, 10> d2;
+        if (d0.try_set((range_int{status.ptr[0]} - range_constant<'0'>()).value()) &&
+            d1.try_set((range_int{status.ptr[1]} - range_constant<'0'>()).value()) &&
+            d2.try_set((range_int{status.ptr[2]} - range_constant<'0'>()).value()))
+            c.resp_status = (d0.scaled_by<100>() + d1.scaled_by<10>() + d2).to<u16>();
+    }
     if (accepted) {
         if (!c.ws_handshake_slice ||
             !put(lit_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
@@ -334,9 +341,9 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             return false;
         auto reject = [&](u16 status) {
             hpack::Header header{lit_str(":status"), {}};
-            char digits[] = {static_cast<char>('0' + status / 100),
-                             static_cast<char>('0' + status / 10 % 10),
-                             static_cast<char>('0' + status % 10)};
+            char digits[] = {last_decimal_digit(range_int{status}.divided_by<100>().to_u64()),
+                             last_decimal_digit(range_int{status}.divided_by<10>().to_u64()),
+                             last_decimal_digit(range_int{status}.to_u64())};
             header.value = {digits, 3};
             c.send_buf.reset();
             const i64 kWritten = h1ws_h2_response(
@@ -403,9 +410,11 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                 return true;
             }
             for (i64 j = 0; j < h.name.len.value(); ++j) {
-                const char kCh = h.name.ptr[j];
-                names[range_int{used}.template to<i64>() + j] =
-                    kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
+                char ch = h.name.ptr[j];
+                range_int<'A', 'Z' + 1> upper;
+                if (upper.try_set(range_int{ch}.value()))
+                    ch = (upper + range_constant<'a' - 'A'>()).to<char>();
+                names[range_int{used}.template to<i64>() + j] = ch;
             }
             hs[n++] = {{names + range_int{used}.template to<i64>(), name_len.value()}, h.value};
             used = name_end;

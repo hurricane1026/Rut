@@ -880,7 +880,9 @@ inline bool h2_finalize_synth_body(Http2Conn& h2) {
     const auto new_len = bounded_len + range_int{kIns};
     if (new_len.value() > cap) return false;
     const i64 kAt = body_start - 2;
-    __builtin_memmove(buf + kAt + range_int{kIns}.value(), buf + kAt, *len - kAt);
+    range_int<0, __int128_t{UINT32_MAX} + 1> tail_len;
+    if (!tail_len.try_set(*len - kAt)) return false;
+    __builtin_memmove(buf + kAt + range_int{kIns}.value(), buf + kAt, tail_len.to_u64());
     i64 o = kAt;
     for (u32 i = 0; i < kKeyLen; i++) buf[o++] = static_cast<u8>(kKey[i]);
     for (u32 i = 0; i < nd; i++) buf[o++] = static_cast<u8>(digits[i]);
@@ -1605,13 +1607,16 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
             h2_emit_status(d, stream_id, 503);
         else {
             const u32 ttl = route ? route->http_cache_ttl : 0;
-            const u32 index = route ? static_cast<u32>(route - cfg->routes) : 0;
+            range_int<0, __int128_t{UINT32_MAX} + 1> route_index;
+            if (route && !route_index.try_set(route - cfg->routes)) route_index = {};
             if (d.conn->h2->pending_stream == stream_id) {
                 d.conn->h2->pending_http_cache_ttl = ttl;
-                d.conn->h2->pending_http_cache_route = index;
+                d.conn->h2->pending_http_cache_route =
+                    route_index.to<decltype(d.conn->h2->pending_http_cache_route)>();
             } else {
                 d.conn->h2->async_http_cache_ttl = ttl;
-                d.conn->h2->async_http_cache_route = index;
+                d.conn->h2->async_http_cache_route =
+                    route_index.to<decltype(d.conn->h2->async_http_cache_route)>();
             }
         }
         return;
@@ -2230,14 +2235,17 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                     h2_emit_status(d, stream_id, 400);
                     return;
                 }
-                if (!h2_suspend_proxy(d,
-                                      stream_id,
-                                      config,
-                                      route->upstream_id,
-                                      synth,
-                                      synth_length.to<decltype(Http2Conn::async_synth_len)>(),
-                                      route->http_cache_ttl,
-                                      static_cast<u32>(route - config->routes)))
+                range_int<0, __int128_t{UINT32_MAX} + 1> route_index;
+                if (!route_index.try_set(route - config->routes) ||
+                    !h2_suspend_proxy(
+                        d,
+                        stream_id,
+                        config,
+                        route->upstream_id,
+                        synth,
+                        synth_length.to<decltype(Http2Conn::async_synth_len)>(),
+                        route->http_cache_ttl,
+                        route_index.to<decltype(Http2Conn::pending_http_cache_route)>()))
                     h2_emit_status(d, stream_id, 503);  // a stream is already suspended
             }
             return;

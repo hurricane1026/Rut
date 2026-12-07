@@ -303,8 +303,6 @@ jobs:
           NODISCARD_MIGRATION_BASE: e8792155336985c02140a586c6c39ea14a0acb77
           # Inventory existing u32 buffer arithmetic while enforcing subsequent changes.
           SIGNED_BUFFER_MIGRATION_BASE: 54c64e69b2f22c45484b2bcaa71b6120577741a3
-          # Inventory existing arithmetic result conversions.
-          ARITHMETIC_NARROWING_MIGRATION_BASE: 89bffd947396acb31cec9f3b406426619ee8f91d
           # Scan all compiled signatures and enforce declarations changed since this snapshot.
           U32_PARAMETER_MIGRATION_BASE: 89bffd947396acb31cec9f3b406426619ee8f91d
           # Inventory existing fields and enforce the AST policy on subsequent changes.
@@ -355,12 +353,6 @@ jobs:
               signed_buffer_base=$SIGNED_BUFFER_MIGRATION_BASE
             fi
             audit_args+=(--signed-buffer-base "$signed_buffer_base")
-            narrowing_base=$cast_base
-            if git merge-base --is-ancestor "$narrowing_base" "$ARITHMETIC_NARROWING_MIGRATION_BASE" 2>/dev/null && \
-               git merge-base --is-ancestor "$ARITHMETIC_NARROWING_MIGRATION_BASE" HEAD; then
-              narrowing_base=$ARITHMETIC_NARROWING_MIGRATION_BASE
-            fi
-            audit_args+=(--arithmetic-narrowing-base "$narrowing_base")
             parameter_base=$cast_base
             if git merge-base --is-ancestor "$parameter_base" "$U32_PARAMETER_MIGRATION_BASE" 2>/dev/null && \
                git merge-base --is-ancestor "$U32_PARAMETER_MIGRATION_BASE" HEAD; then

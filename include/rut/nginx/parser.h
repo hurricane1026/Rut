@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/listener_address.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/compiler/diagnostic.h"
 
@@ -12,8 +13,10 @@ inline bool valid_proxy_hide_header_name(Str name) {
     if (name.ptr == nullptr || name.len.value() < 3u || name.len.value() > 46u ||
         (name.ptr[0] != 'X' && name.ptr[0] != 'x') || name.ptr[1] != '-')
         return false;
-    const auto lower = [](char c) {
-        return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+    const auto lower = [](char c) -> char {
+        range_int<'A', 'Z' + 1> upper;
+        if (upper.try_set(byte_value(c))) return (upper + range_constant<'a' - 'A'>()).to<char>();
+        return c;
     };
     if ((name.len.value() == 5u && lower(name.ptr[2]) == 'p' && lower(name.ptr[3]) == 'a' &&
          lower(name.ptr[4]) == 'd') ||

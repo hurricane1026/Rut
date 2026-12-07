@@ -376,7 +376,9 @@ u16 RouteTrie::match_key(Str path,
         }
         bool descended = false;
         while (frame.next_child <= node.children.param_count) {
-            const u16 kChild = node.children[range_int{frame.next_child++}.template to<i64>() - 1];
+            range_int<1, 256> child_slot;
+            if (!child_slot.try_set(frame.next_child++)) return TrieNode::kInvalidRoute;
+            const u16 kChild = node.children[(child_slot - range_constant<1>()).to<u8>()];
             if ((nodes[kChild].children.method_mask & kEligibleMethods) == 0) continue;
             u32 depth;
             if (!(range_int{frame.depth} + range_int<1, 2>{}).to(&depth))

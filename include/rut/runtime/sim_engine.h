@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/access_log.h"
@@ -204,10 +205,12 @@ inline SimResult sim_one(u16 server_port, const CaptureEntry& entry) {
     // Parse status code from "HTTP/1.1 NNN ..."
     if (resp[0] != 'H' || resp[8] != ' ') return result;
     // Validate digits
-    if (resp[9] < '0' || resp[9] > '9' || resp[10] < '0' || resp[10] > '9' || resp[11] < '0' ||
-        resp[11] > '9')
+    range_int<0, 10> d0, d1, d2;
+    if (!d0.try_set((range_int{resp[9]} - range_constant<'0'>()).value()) ||
+        !d1.try_set((range_int{resp[10]} - range_constant<'0'>()).value()) ||
+        !d2.try_set((range_int{resp[11]} - range_constant<'0'>()).value()))
         return result;
-    u16 code = static_cast<u16>((resp[9] - '0') * 100 + (resp[10] - '0') * 10 + (resp[11] - '0'));
+    const u16 code = (d0.scaled_by<100>() + d1.scaled_by<10>() + d2).to<u16>();
 
     result.actual_status = code;
     result.status_match = (code == entry.resp_status);
@@ -232,7 +235,7 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
             u16 d = 10000;
             bool started = false;
             while (d > 0) {
-                char c = static_cast<char>('0' + (v / d) % 10);
+                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
                 if (c != '0' || started) {
                     tmp[n++] = c;
                     started = true;
@@ -251,7 +254,7 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
             u32 d = 1000000000;
             bool started = false;
             while (d > 0) {
-                char c = static_cast<char>('0' + (v / d) % 10);
+                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
                 if (c != '0' || started) {
                     tmp[n++] = c;
                     started = true;
@@ -327,7 +330,7 @@ inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
             u32 d = 1000000000;
             bool started = false;
             while (d > 0) {
-                char c = static_cast<char>('0' + (v / d) % 10);
+                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
                 if (c != '0' || started) {
                     tmp[n++] = c;
                     started = true;
@@ -346,7 +349,7 @@ inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
             u64 d = 10000000000000000000ULL;
             bool started = false;
             while (d > 0) {
-                char c = static_cast<char>('0' + (v / d) % 10);
+                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
                 if (c != '0' || started) {
                     tmp[n++] = c;
                     started = true;

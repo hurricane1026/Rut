@@ -4001,7 +4001,12 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot exceeds tuple arity"));
-        const u32 slot_index = static_cast<u32>(arg.int_value - 1);
+        range_int<1, kMaxTupleSlots + 1> bounded_slot;
+        if (!bounded_slot.try_set(arg.int_value))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  arg.span,
+                                  lit_str("placeholder slot out of range"));
+        const i64 slot_index = (bounded_slot - range_constant<1>()).index();
         if (pipe_lhs->args.len == pipe_lhs->tuple_len && pipe_lhs->args[slot_index] != nullptr &&
             (!pipe_lhs->checked_arithmetic || pipe_lhs->checked_arithmetic_folded) &&
             !hir_requires_ordered_evaluation(*pipe_lhs))
@@ -6695,7 +6700,12 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             if (!route->exprs.push(*pipe_placeholder_source))
                 return frontend_error(FrontendError::OutOfMemory, arg.span);
             HirExpr* source = &route->exprs[route->exprs.len - 1];
-            const u32 kSlotIndex = static_cast<u32>(kSlot - 1);
+            range_int<1, kMaxTupleSlots + 1> bounded_slot;
+            if (!bounded_slot.try_set(kSlot))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      arg.span,
+                                      lit_str("placeholder slot out of range"));
+            const i64 kSlotIndex = (bounded_slot - range_constant<1>()).index();
             if (source->args.len == source->tuple_len && source->args[kSlotIndex] != nullptr &&
                 (!source->checked_arithmetic || source->checked_arithmetic_folded))
                 return *source->args[kSlotIndex];
@@ -13136,12 +13146,16 @@ static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& m
                     if (i >= raw.len.value() || raw.ptr[i] == '}') break;
                     const char digit = raw.ptr[i];
                     u32 value;
-                    if (digit >= '0' && digit <= '9')
-                        value = static_cast<u32>(digit - '0');
-                    else if (digit >= 'a' && digit <= 'f')
-                        value = static_cast<u32>(digit - 'a' + 10);
-                    else if (digit >= 'A' && digit <= 'F')
-                        value = static_cast<u32>(digit - 'A' + 10);
+                    const auto digit_value = range_int{digit};
+                    range_int<'0', '9' + 1> decimal_digit;
+                    range_int<'a', 'f' + 1> lower_hex;
+                    range_int<'A', 'F' + 1> upper_hex;
+                    if (decimal_digit.try_set(digit_value.value()))
+                        value = (decimal_digit - range_constant<'0'>()).to<u8>();
+                    else if (lower_hex.try_set(digit_value.value()))
+                        value = (lower_hex - range_constant<'a'>() + range_constant<10>()).to<u8>();
+                    else if (upper_hex.try_set(digit_value.value()))
+                        value = (upper_hex - range_constant<'A'>() + range_constant<10>()).to<u8>();
                     else
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               span,
@@ -16207,7 +16221,12 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot exceeds tuple arity"));
-        const u32 slot_index = static_cast<u32>(arg.int_value - 1);
+        range_int<1, kMaxTupleSlots + 1> bounded_slot;
+        if (!bounded_slot.try_set(arg.int_value))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  arg.span,
+                                  lit_str("placeholder slot out of range"));
+        const i64 slot_index = (bounded_slot - range_constant<1>()).index();
         if (source->args.len == source->tuple_len && source->args[slot_index] != nullptr &&
             (!source->checked_arithmetic || source->checked_arithmetic_folded) &&
             !hir_requires_ordered_evaluation(*source))
@@ -17801,7 +17820,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         }
         if (slot > static_cast<i32>(source.tuple_len))
             return fail_call(span, "placeholder slot exceeds tuple arity", nullptr);
-        const u32 slot_index = static_cast<u32>(slot - 1);
+        range_int<1, kMaxTupleSlots + 1> bounded_slot;
+        if (!bounded_slot.try_set(slot))
+            return fail_call(span, "placeholder slot out of range", nullptr);
+        const i64 slot_index = (bounded_slot - range_constant<1>()).index();
         if (source.args.len == source.tuple_len && source.args[slot_index] != nullptr &&
             (!source.checked_arithmetic || source.checked_arithmetic_folded) &&
             !hir_requires_ordered_evaluation(source))

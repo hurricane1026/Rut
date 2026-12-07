@@ -446,12 +446,12 @@ static void put_str(char* buf, u32 buf_size, u32* pos, const char* s) {
 
 static void put_u32(char* buf, u32 buf_size, u32* pos, u32 value) {
     char tmp[11];
-    u32 n = 0;
+    i64 n = 0;
     if (value == 0) {
         tmp[n++] = '0';
     } else {
         while (value > 0) {
-            tmp[n++] = static_cast<char>('0' + value % 10);
+            tmp[n++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
             value /= 10;
         }
     }
@@ -461,12 +461,12 @@ static void put_u32(char* buf, u32 buf_size, u32* pos, u32 value) {
 
 static void put_u64(char* buf, u32 buf_size, u32* pos, u64 value) {
     char tmp[21];
-    u32 n = 0;
+    i64 n = 0;
     if (value == 0) {
         tmp[n++] = '0';
     } else {
         while (value > 0) {
-            tmp[n++] = static_cast<char>('0' + value % 10);
+            tmp[n++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
             value /= 10;
         }
     }
@@ -566,11 +566,16 @@ bool load_manifest(const char* path, Manifest& out) {
                 munmap(map, static_cast<u64>(st.st_size));
                 return false;
             }
+            const auto token_start = pos;
             tokens[tok_count].ptr = data + pos;
             while (pos < kSize && data[pos] != '\n' && data[pos] != ' ' && data[pos] != '\t' &&
                    data[pos] != '\r')
                 pos++;
-            tokens[tok_count].len = static_cast<u32>((data + pos) - tokens[tok_count].ptr);
+            range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
+            if (!token_len.try_set(pos - token_start) || !token_len.to(&tokens[tok_count].len)) {
+                munmap(map, kSize);
+                return false;
+            }
             tok_count++;
         }
         while (pos < kSize && data[pos] != '\n') pos++;
@@ -677,12 +682,12 @@ bool build_module_from_manifest(const Manifest& manifest, ModuleContext& ctx) {
         u32 pos = 6;
         u32 v = i;
         char tmp[10];
-        u32 tn = 0;
+        i64 tn = 0;
         if (v == 0) {
             tmp[tn++] = '0';
         } else {
             while (v > 0) {
-                tmp[tn++] = static_cast<char>('0' + v % 10);
+                tmp[tn++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
                 v /= 10;
             }
         }
@@ -771,13 +776,13 @@ static void copy_char_array(char (&dst)[N], const char (&src)[N]) {
     for (u32 i = 0; i < N; i++) dst[i] = src[i];
 }
 
-static Str copy_req_path_canon(const Connection& src, Connection& dst) {
+[[nodiscard]] static Str copy_req_path_canon(const Connection& src, Connection& dst) {
     const char* src_begin = src.req_path;
     const char* src_end = src.req_path + Connection::kMaxReqPathLen;
     if (src.req_path_canon.ptr >= src_begin && src.req_path_canon.ptr < src_end) {
-        const auto offset = static_cast<u32>(src.req_path_canon.ptr - src_begin);
-        if (offset < Connection::kMaxReqPathLen) {
-            return {dst.req_path + offset, src.req_path_canon.len.value()};
+        range_int<0, Connection::kMaxReqPathLen> offset;
+        if (offset.try_set(src.req_path_canon.ptr - src_begin)) {
+            return {dst.req_path + offset.index(), src.req_path_canon.len.value()};
         }
     }
     return src.req_path_canon;

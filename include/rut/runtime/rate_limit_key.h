@@ -43,8 +43,9 @@ namespace rl_detail {
     return true;
 }
 
-inline u8 lower(u8 c) {
-    return (c >= 'A' && c <= 'Z') ? u8(range_int{c}.template to<i64>() + 32) : c;
+[[nodiscard]] inline u8 lower(u8 c) {
+    range_int<'A', 'Z' + 1> upper;
+    return upper.try_set(c) ? (upper + range_constant<'a' - 'A'>()).to<u8>() : c;
 }
 
 [[nodiscard]] inline bool ci_eq(const char* a, i64 an, const char* b, i64 bn) {

@@ -241,7 +241,9 @@ struct Parser {
             const u64 kDigit = digit.to_u64();
             if (kDigit >= radix || kDigit > maximum || value > (maximum - kDigit) / radix)
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
-            value = value * radix + kDigit;
+            UInt next = 0;
+            if (mul_overflow(value, radix, &next) || add_overflow(next, kDigit, &value))
+                return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
         }
         return value;
     }

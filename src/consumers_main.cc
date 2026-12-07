@@ -131,12 +131,16 @@ const char* publish(const char* path, Str value) {
     const char* slash = strrchr(path, '/');
     const char* name = slash ? slash + 1 : path;
     if (!*name || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return "invalid output path\n";
-    const size_t kPrefix = slash ? (slash == path ? 1 : static_cast<size_t>(slash - path)) : 1;
+    range_int<1, sizeof(parent)> prefix = range_constant<1>();
+    if (slash && slash != path) {
+        const i64 diff = slash - path;
+        if (!prefix.try_set(diff)) return "invalid output path\n";
+    }
     if (slash)
-        __builtin_memcpy(parent, path, kPrefix);
+        __builtin_memcpy(parent, path, prefix.to_u64());
     else
         parent[0] = '.';
-    parent[kPrefix] = '\0';
+    parent[prefix.index()] = '\0';
     const int kDirectory = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (kDirectory < 0) return "cannot open output directory\n";
     struct stat st{};
@@ -173,9 +177,13 @@ bool output_target(const char* path, OutputTarget& target, struct stat& director
         strcmp(name, "..") == 0)
         return false;
     if (slash) {
-        const size_t prefix = slash == path ? 1 : static_cast<size_t>(slash - path);
-        __builtin_memcpy(parent, path, prefix);
-        parent[prefix] = '\0';
+        range_int<1, sizeof(parent)> prefix = range_constant<1>();
+        if (slash != path) {
+            const i64 diff = slash - path;
+            if (!prefix.try_set(diff)) return false;
+        }
+        __builtin_memcpy(parent, path, prefix.to_u64());
+        parent[prefix.index()] = '\0';
     } else {
         parent[0] = '.';
         parent[1] = '\0';
@@ -645,9 +653,10 @@ bool parse_positive_unix_seconds(const char* text, i64& cutoff) {
     if (!text || text[0] < '1' || text[0] > '9') return false;
     u64 value = 0;
     constexpr u64 kMax = ~u64{0} >> 1;
-    for (u32 i = 0; text[i]; ++i) {
-        if (text[i] < '0' || text[i] > '9') return false;
-        const u64 digit = static_cast<u64>(text[i] - '0');
+    for (i64 i = 0; text[i]; ++i) {
+        range_int<'0', '9' + 1> ch;
+        if (!ch.try_set(byte_value(text[i]))) return false;
+        const u64 digit = (ch - range_constant<'0'>()).to_u64();
         if (value > (kMax - digit) / 10) return false;
         value = value * 10 + digit;
     }

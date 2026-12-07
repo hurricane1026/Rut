@@ -71,7 +71,9 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     else
         *--cursor = last_decimal_digit(magnitude);
     if (kNegative) *--cursor = '-';
-    return {cursor, static_cast<u32>(buffer + sizeof(buffer) - cursor)};
+    StrLength length;
+    if (!length.try_set(buffer + sizeof(buffer) - cursor)) return {};
+    return {cursor, length};
 }
 
 }  // namespace rut

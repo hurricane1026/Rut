@@ -2534,9 +2534,12 @@ public:
     // metadata rollback snapshots and native serialization. Metadata population
     // never modifies them; route registration builds them afterward.
     HostScope host_scopes[kMaxHostScopes];
+    [[nodiscard]]
     u32 metadata_snapshot_size() const {
-        return static_cast<u32>(reinterpret_cast<const u8*>(&host_scopes) -
-                                reinterpret_cast<const u8*>(this));
+        const i64 diff =
+            reinterpret_cast<const u8*>(&host_scopes) - reinterpret_cast<const u8*>(this);
+        decltype(route_count) size = 0;
+        return range_int{diff}.to(&size) ? size : 0;
     }
 };
 

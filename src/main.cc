@@ -278,14 +278,16 @@ static bool has_cap_ipc_lock() {
             for (const char* p = buf + i + 7; *p; p++) {
                 const char c = *p;
                 if (c == ' ' || c == '\t') continue;
-                u32 d;
-                if (c >= '0' && c <= '9')
-                    d = static_cast<u32>(c - '0');
-                else if (c >= 'a' && c <= 'f')
-                    d = static_cast<u32>(c - 'a' + 10);
+                range_int<'0', '9' + 1> digit;
+                range_int<'a', 'f' + 1> hex;
+                u64 nibble = 0;
+                if (digit.try_set(byte_value(c)))
+                    nibble = (digit - range_constant<'0'>()).to_u64();
+                else if (hex.try_set(byte_value(c)))
+                    nibble = (hex - range_constant<'a'>() + range_constant<10>()).to_u64();
                 else
                     break;
-                caps = (caps << 4) | d;
+                caps = (caps << 4) | nibble;
             }
             return (caps >> 14) & 1;
         }
@@ -1242,14 +1244,15 @@ int main(int argc, char** argv) {
             }
             const char* value = argv[++i];
             const char* colon = strrchr(value, ':');
-            const size_t len = colon ? static_cast<size_t>(colon - value) : 0;
             char address[16]{};
-            if (len == 0 || len >= sizeof(address) ||
-                !parse_cli_port(colon + 1, upstream_dns_port) || upstream_dns_port == 0) {
+            range_int<1, sizeof(address)> len;
+            const i64 diff = colon ? colon - value : 0;
+            if (!colon || !len.try_set(diff) || !parse_cli_port(colon + 1, upstream_dns_port) ||
+                upstream_dns_port == 0) {
                 write_str("invalid --upstream-dns-resolver IPv4:port\n");
                 return 1;
             }
-            memcpy(address, value, len);
+            memcpy(address, value, len.to_u64());
             in_addr ip{};
             if (inet_pton(AF_INET, address, &ip) != 1 || ip.s_addr == 0) {
                 write_str("invalid --upstream-dns-resolver IPv4:port\n");
@@ -1331,27 +1334,42 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 i++;
-                shard_count = 0;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++)
-                    shard_count = shard_count * 10 + static_cast<u32>(*p - '0');
+                range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
+                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                    if (!append_cli_digit(parsed, *p)) {
+                        write_str("--shards value is out of range\n");
+                        return 1;
+                    }
+                }
+                if (!parsed.to(&shard_count)) return 1;
             } else if (str_eq(argv[i], "--drain")) {
                 if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
                     write_str("--drain requires a numeric argument\n");
                     return 1;
                 }
                 i++;
-                drain_secs = 0;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++)
-                    drain_secs = drain_secs * 10 + static_cast<u32>(*p - '0');
+                range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
+                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                    if (!append_cli_digit(parsed, *p)) {
+                        write_str("--drain value is out of range\n");
+                        return 1;
+                    }
+                }
+                if (!parsed.to(&drain_secs)) return 1;
             } else if (str_eq(argv[i], "--pool-prealloc")) {
                 if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
                     write_str("--pool-prealloc requires a numeric argument\n");
                     return 1;
                 }
                 i++;
-                pool_prealloc = 0;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++)
-                    pool_prealloc = pool_prealloc * 10 + static_cast<u32>(*p - '0');
+                range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
+                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                    if (!append_cli_digit(parsed, *p)) {
+                        write_str("--pool-prealloc value is out of range\n");
+                        return 1;
+                    }
+                }
+                if (!parsed.to(&pool_prealloc)) return 1;
             } else if (str_eq(argv[i], "--max-connections-per-shard")) {
                 if (i + 1 >= argc) {
                     write_str("--max-connections-per-shard capacity requires an argument\n");
@@ -1482,13 +1500,14 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 i++;
-                opt_level = 0;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++)
-                    opt_level = opt_level * 10 + static_cast<u32>(*p - '0');
-                if (opt_level > 3) {
-                    write_str("--opt must be between 0 and 3\n");
-                    return 1;
+                range_int<0, 4> parsed;
+                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                    if (!append_cli_digit(parsed, *p)) {
+                        write_str("--opt must be between 0 and 3\n");
+                        return 1;
+                    }
                 }
+                if (!parsed.to(&opt_level)) return 1;
             }
         }
         if (str_eq(argv[i], "--no-pin")) pin_cpus = false;

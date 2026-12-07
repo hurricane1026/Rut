@@ -1,6 +1,7 @@
 #include "rut/nginx/converter.h"
 
 #include "rut/common/access_log_sink.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/strict_local_response.h"
 
@@ -230,7 +231,8 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
             kHttpPrefix,
             sizeof(kHttpPrefix) - 1u))
         return false;
-    u32 pos = start + sizeof(kHttpPrefix) - 1u;
+    auto pos = start;
+    if (!(range_int{start} + range_constant<sizeof(kHttpPrefix) - 1u>()).to(&pos)) return false;
     for (u32 octet = 0; octet < 4u; octet++) {
         if (pos >= end) return false;
         range_int<0, 256> value;
@@ -1646,13 +1648,13 @@ public:
 
     bool put_u16(u16 value) {
         char digits[5];
-        u32 count = 0;
+        i64 count = 0;
         do {
-            digits[count++] = static_cast<char>('0' + (value % 10));
+            digits[count++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
             value = static_cast<u16>(value / 10);
         } while (value != 0);
         if (count >= RutSource::kCapacity - output_.len) return false;
-        for (u32 i = 0; i < count; i++) output_.data[output_.len + i] = digits[count - i - 1];
+        for (i64 i = 0; i < count; i++) output_.data[output_.len + i] = digits[count - i - 1];
         output_.len += count;
         return true;
     }
@@ -1678,13 +1680,13 @@ public:
 private:
     bool put_u8(u8 value) {
         char digits[3];
-        u32 count = 0;
+        i64 count = 0;
         do {
-            digits[count++] = static_cast<char>('0' + (value % 10));
+            digits[count++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
             value = static_cast<u8>(value / 10);
         } while (value != 0);
         if (count >= RutSource::kCapacity - output_.len) return false;
-        for (u32 i = 0; i < count; i++) output_.data[output_.len + i] = digits[count - i - 1];
+        for (i64 i = 0; i < count; i++) output_.data[output_.len + i] = digits[count - i - 1];
         output_.len += count;
         return true;
     }

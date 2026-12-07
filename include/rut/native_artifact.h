@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/byte_span.h"
+#include "rut/common/range_int.h"
 #include "rut/native_build_id.h"
 #include "rut/native_program.h"
 #include "rut/runtime/json.h"
@@ -74,12 +75,17 @@ struct Regex {
     u32 database_size;
 };
 inline u32 metadata_offset(const RouteConfig& c) {
-    return static_cast<u32>(reinterpret_cast<const u8*>(&c.upstreams) -
-                            reinterpret_cast<const u8*>(&c));
+    const i64 diff = reinterpret_cast<const u8*>(&c.upstreams) - reinterpret_cast<const u8*>(&c);
+    range_int<0, sizeof(RouteConfig) + 1> offset;
+    if (!offset.try_set(diff)) return 0;
+    return offset.to<ArtifactMetadataSize>();
 }
 inline u32 metadata_size(const RouteConfig& c) {
-    return static_cast<u32>(reinterpret_cast<const u8*>(&c.es256_configuration_bytes_used + 1) -
-                            reinterpret_cast<const u8*>(&c.upstreams));
+    const i64 diff = reinterpret_cast<const u8*>(&c.es256_configuration_bytes_used + 1) -
+                     reinterpret_cast<const u8*>(&c.upstreams);
+    range_int<0, sizeof(RouteConfig) + 1> size;
+    if (!size.try_set(diff)) return 0;
+    return size.to<ArtifactMetadataSize>();
 }
 
 // Enumerate every Str object in the serialized regions, including inactive

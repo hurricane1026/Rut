@@ -6,6 +6,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/chunked_parser.h"
+#include "rut/runtime/format_integer.h"
 
 #include <sys/socket.h>
 
@@ -171,9 +172,9 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     if (!kUpgraded && response.status_code >= 200 && response.status_code < 300) return false;
     c.resp_status = kUpgraded ? 200 : response.status_code;
     char* status = names;
-    status[0] = static_cast<char>('0' + c.resp_status / 100);
-    status[1] = static_cast<char>('0' + (c.resp_status / 10) % 10);
-    status[2] = static_cast<char>('0' + c.resp_status % 10);
+    status[0] = last_decimal_digit(range_int{c.resp_status}.divided_by<100>().to_u64());
+    status[1] = last_decimal_digit(range_int{c.resp_status}.divided_by<10>().to_u64());
+    status[2] = last_decimal_digit(range_int{c.resp_status}.to_u64());
     headers[0] = {{":status", 7}, {status, 3}};
     *count = 1;
     i64 used = 3;

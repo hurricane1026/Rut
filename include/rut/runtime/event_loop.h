@@ -98,13 +98,14 @@ public:
             weights[i] = 1;
         }
         u32 selected = 0;
-        if (spec.policy == LoadBalancePolicy::ConsistentHash)
-            selected = select_consistent_hash(spec,
-                                              addresses,
-                                              weights,
-                                              snapshot.count,
-                                              static_cast<u8>((1 << snapshot.count) - 1));
-        else if (snapshot.count > 1) {
+        if (spec.policy == LoadBalancePolicy::ConsistentHash) {
+            static constexpr u8 kMask[] = {0x00, 0x01, 0x03, 0x07, 0x0f, 0x1f, 0x3f, 0x7f, 0xff};
+            static_assert(sizeof(kMask) > UpstreamTarget::kMaxBackends);
+            range_int<1, 9> bounded_count;
+            if (!bounded_count.try_set(snapshot.count)) return false;
+            selected = select_consistent_hash(
+                spec, addresses, weights, snapshot.count, bounded_count.at(kMask));
+        } else if (snapshot.count > 1) {
             auto& cursor = live_dns_cursor[static_cast<i32>(spec.site) - 1];
             selected = cursor % snapshot.count;
             cursor = static_cast<u16>((static_cast<i32>(selected) + 1) %
