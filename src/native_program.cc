@@ -1,4 +1,5 @@
 #include "rut/common/byte_span.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/upstream_health.h"
@@ -56,12 +57,12 @@ void child_setup_failure(const char* stage, int error_number) {
     static constexpr char kErrno[] = " errno=";
     static constexpr char kNewline[] = "\n";
     char digits[10];
-    u32 digit_count = 0;
+    i64 digit_count = 0;
     unsigned int value = error_number < 0 ? 0u : static_cast<unsigned int>(error_number);
     do {
-        digits[digit_count++] = static_cast<char>('0' + value % 10u);
+        digits[digit_count++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
         value /= 10u;
-    } while (value && digit_count < sizeof(digits));
+    } while (value && digit_count < range_constant<sizeof(digits)>().value());
 
     u32 stage_length = 0;
     while (stage[stage_length]) ++stage_length;
@@ -73,6 +74,11 @@ void child_setup_failure(const char* stage, int error_number) {
         child_write_all(STDERR_FILENO, &kDigit, 1);
     }
     child_write_all(STDERR_FILENO, kNewline, sizeof(kNewline) - 1u);
+}
+
+[[nodiscard]] constexpr bool wait_status_signaled(int status) {
+    const int sig = status & 0x7f;
+    return sig != 0 && sig != 0x7f;
 }
 
 void format_producer_failure(char* message,
@@ -87,7 +93,7 @@ void format_producer_failure(char* message,
                  "rut-compile failed during %s: exit code %d",
                  stage,
                  WEXITSTATUS(status_before_cleanup));
-    } else if (status_observed_before_cleanup && WIFSIGNALED(status_before_cleanup)) {
+    } else if (status_observed_before_cleanup && wait_status_signaled(status_before_cleanup)) {
         snprintf(message,
                  message_size,
                  "rut-compile failed during %s: signal %d",
@@ -196,7 +202,12 @@ bool compiler_path(char* path, u32 cap) {
     return false;
 #endif
     char* slash = strrchr(path, '/');
-    if (!slash || static_cast<u32>(slash + 1 - path) + sizeof("rut-compile") > cap) return false;
+    if (!slash) return false;
+    const i64 prefix_len = (slash + 1) - path;
+    range_int<1, __int128_t{UINT32_MAX} + 1> checked_prefix;
+    if (!checked_prefix.try_set(prefix_len) ||
+        (checked_prefix + range_constant<sizeof("rut-compile")>()).to_u64() > cap)
+        return false;
     memcpy(slash + 1, "rut-compile", sizeof("rut-compile"));
     return true;
 }
@@ -250,7 +261,8 @@ bool load_native_program(const char* source,
 #if !RUT_ENABLE_EBPF
     if (request_ebpf_plan) return fail("eBPF plans require RUT_ENABLE_EBPF=ON");
 #endif
-    if (opt > 3) return fail("invalid optimization level");
+    range_int<0, 4> checked_opt;
+    if (!checked_opt.try_set(opt)) return fail("invalid optimization level");
     char compiler[4096];
     if (!compiler_path(compiler, sizeof(compiler)))
         return fail("cannot locate sibling rut-compile");
@@ -260,7 +272,7 @@ bool load_native_program(const char* source,
     // from accidentally keeping the consumer end open.
     fcntl(channel[0], F_SETFD, FD_CLOEXEC);
     fcntl(channel[1], F_SETFD, FD_CLOEXEC);
-    char level[] = {static_cast<char>('0' + opt), '\0'};
+    char level[] = {(range_constant<'0'>() + checked_opt).to<char>(), '\0'};
     const pid_t parent_pid = getpid();
     pid_t child = fork();
     if (child == 0) {
@@ -423,7 +435,7 @@ bool load_native_program(const char* source,
                      "rut-compile failed during header: no status before cleanup; status observed "
                      "during SIGKILL cleanup: exit code %d",
                      WEXITSTATUS(kCleanupStatus));
-        } else if (kCleanupStatusObserved && WIFSIGNALED(kCleanupStatus)) {
+        } else if (kCleanupStatusObserved && wait_status_signaled(kCleanupStatus)) {
             snprintf(message,
                      sizeof(message),
                      "rut-compile failed during header: no status before cleanup; status observed "

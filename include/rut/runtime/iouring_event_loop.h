@@ -5289,8 +5289,9 @@ public:
         const i64 length = header ? c.response_header_buf.len() : inflight;
         const auto* source = header ? c.response_header_buf.data() : c.buffered_response_data();
         const auto& send = backend.send_state[c.id];
-        return length > 0 && length <= UINT32_MAX &&
-               (header || c.buffered_response_send_range_is_valid(length)) && c.send_armed &&
+        range_int<1, __int128_t{UINT32_MAX} + 1> bounded_length;
+        if (!bounded_length.try_set(length)) return false;
+        return (header || c.buffered_response_send_range_is_valid(length)) && c.send_armed &&
                c.pending_ops != 0 && c.response_read_deadline_send_owner_active &&
                c.response_read_deadline_send_owner_generation != 0 &&
                c.response_read_deadline_send_deadline_generation ==
@@ -5311,9 +5312,7 @@ public:
                                                     range_int{inflight}.template to<i64>()) &&
                send.src == source && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
-               send.offset <= length &&
-               send.remaining == u32(range_int{length}.template to<i64>() -
-                                     range_int{send.offset}.template to<i64>());
+               send.offset <= length && (bounded_length - range_int{send.offset}) == send.remaining;
     }
 
     [[nodiscard]] bool promote_streaming_response_read_timer(Connection& c) {
@@ -5450,8 +5449,7 @@ public:
                 }
             return 0;
         }
-        // RUT_INTEGER_RANGE: multiplicative hash takes the low 32 bits.
-        const u32 hash = static_cast<u32>(__int128_t{cid} * 2654435761);
+        const auto hash = wrapping_mul(cid, 2654435761u);
         u32 slot = hash & kResponseReadOwnerIndexMask;
         for (u32 probes = 0; probes < kResponseReadOwnerIndexSize; ++probes) {
             const u16 index = response_read_batch_owner_index[slot];
@@ -5468,8 +5466,7 @@ public:
         if (response_read_batch_owner_index_active) {
             const u32 cid =
                 response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id;
-            // RUT_INTEGER_RANGE: multiplicative hash takes the low 32 bits.
-            const u32 hash = static_cast<u32>(__int128_t{cid} * 2654435761);
+            const auto hash = wrapping_mul(cid, 2654435761u);
             u32 slot = hash & kResponseReadOwnerIndexMask;
             while (response_read_batch_owner_index[slot] != 0)
                 slot = wrapping_add(slot, u32{1}) & kResponseReadOwnerIndexMask;

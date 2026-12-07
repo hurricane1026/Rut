@@ -29,12 +29,16 @@ bool coordinate(Str input, u8 (&output)[32]) {
     for (i64 i = 0; i < input.len.value(); ++i) {
         const char kC = input.ptr[i];
         u32 value;
-        if (kC >= 'A' && kC <= 'Z')
-            value = static_cast<u32>(kC - 'A');
-        else if (kC >= 'a' && kC <= 'z')
-            value = static_cast<u32>(kC - 'a' + 26);
-        else if (kC >= '0' && kC <= '9')
-            value = static_cast<u32>(kC - '0' + 52);
+        const i64 ch = range_int{kC}.value();
+        range_int<'A', 'Z' + 1> upper;
+        range_int<'a', 'z' + 1> lower;
+        range_int<'0', '9' + 1> digit;
+        if (upper.try_set(ch))
+            value = (upper - range_constant<'A'>()).to<u8>();
+        else if (lower.try_set(ch))
+            value = (lower - range_constant<'a'>() + range_constant<26>()).to<u8>();
+        else if (digit.try_set(ch))
+            value = (digit - range_constant<'0'>() + range_constant<52>()).to<u8>();
         else if (kC == '-')
             value = 62;
         else if (kC == '_')

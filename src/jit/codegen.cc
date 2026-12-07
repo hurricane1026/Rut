@@ -5161,12 +5161,14 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
              si < fn.yield_count;
              si++) {
             char ylabel[24];
-            u32 lpos = 0;
+            i64 lpos = 0;
             const char* prefix = "yield_";
-            while (*prefix && lpos < sizeof(ylabel) - 1) ylabel[lpos++] = *prefix++;
+            while (*prefix && lpos < range_constant<sizeof(ylabel) - 1>().value())
+                ylabel[lpos++] = *prefix++;
             // minimal itoa for single-digit state indices; slice 0 limits wait_count <= 4
-            if (si < 10) {
-                ylabel[lpos++] = static_cast<char>('0' + si);
+            range_int<0, 10> digit;
+            if (digit.try_set(si)) {
+                ylabel[lpos++] = (range_constant<'0'>() + digit).to<char>();
             } else {
                 ylabel[lpos++] = '?';
             }
@@ -5177,8 +5179,9 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             u8 yield_kind = fn.yield_kinds ? fn.yield_kinds[si] : static_cast<u8>(YieldKind::Timer);
             if (yield_kind == 0) yield_kind = static_cast<u8>(YieldKind::Timer);
             LLVMPositionBuilderAtEnd(c.builder, yield_bb);
-            LLVMValueRef result =
-                c.make_result_yield(static_cast<u16>(si + 1), yield_kind, payload);
+            range_int<0, 65536> next_state;
+            if (!next_state.try_set((range_int{si} + range_constant<1>()).value())) return false;
+            LLVMValueRef result = c.make_result_yield(next_state.to<u16>(), yield_kind, payload);
             // Clear the prime before suspending; the resume re-primes at entry.
             c.emit_parse_unprime();
             LLVMBuildRet(c.builder, result);
@@ -5643,22 +5646,25 @@ CodegenResult codegen_ws_body(const rir::Module& rir_mod, LLVMContextRef shared_
 u32 format_ws_handler_symbol(u32 id, char* out, u32 out_size) {
     if (!out || out_size == 0) return 0;
     static constexpr char kPrefix[] = "ws_handler_";
-    u32 pos = 0;
-    while (kPrefix[pos] && pos + 1 < out_size) {
+    const i64 kLimit = (range_int{out_size} - range_constant<1>()).value();
+    i64 pos = 0;
+    while (kPrefix[pos] && pos < kLimit) {
         out[pos] = kPrefix[pos];
         pos++;
     }
     // Append the decimal id (digits produced in reverse, then reversed into place).
     char digits[10];
-    u32 nd = 0;
+    i64 nd = 0;
     u32 v = id;
     do {
-        digits[nd++] = static_cast<char>('0' + (v % 10));
+        digits[nd++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
         v /= 10;
     } while (v != 0 && nd < 10);
-    for (u32 i = 0; i < nd && pos + 1 < out_size; i++) out[pos++] = digits[nd - 1 - i];
+    for (i64 i = 0; i < nd && pos < kLimit; i++) out[pos++] = digits[nd - 1 - i];
     out[pos] = '\0';
-    return pos;
+    decltype(out_size) written = 0;
+    if (!range_int{pos}.to(&written)) return 0;
+    return written;
 }
 
 u32 format_ws_callback_symbol(u32 id, WsCallbackPhase phase, char* out, u32 out_size) {
@@ -6053,7 +6059,11 @@ bool emit_ws_handler(LLVMModuleRef mod,
                     bytes_global(guards[i].value, guards[i].value_len, "json.string.expected");
                 args[5] = LLVMConstInt(i32_ty, guards[i].value_len, 0);
             }
-            if (match) args[6] = LLVMConstInt(i8_ty, guards[i].accessor - 13, 0);
+            if (match) {
+                range_int<14, 17> accessor;
+                if (!accessor.try_set(guards[i].accessor)) RUT_TRAP("invalid json guard accessor");
+                args[6] = LLVMConstInt(i8_ty, (accessor - range_constant<13>()).to_u64(), 0);
+            }
             LLVMValueRef valid = LLVMBuildCall2(
                 builder, json_ty, json_fn, args, match ? 7 : (equals ? 6 : 4), "json.string");
             cond = LLVMBuildICmp(
@@ -6203,7 +6213,9 @@ bool emit_ws_handler(LLVMModuleRef mod,
                 LLVMSetUnnamedAddress(expected_global, LLVMGlobalUnnamedAddr);
                 args[4] = expected_global;
                 args[5] = LLVMConstInt(i32_ty, guards[i].value_len, 0);
-                args[6] = LLVMConstInt(i8_ty, guards[i].accessor - 25, 0);
+                range_int<25, 29> accessor;
+                if (!accessor.try_set(guards[i].accessor)) RUT_TRAP("invalid json guard accessor");
+                args[6] = LLVMConstInt(i8_ty, (accessor - range_constant<25>()).to_u64(), 0);
             }
             LLVMValueRef result =
                 LLVMBuildCall2(builder, ty, fn, args, kValidOnly ? 4 : 7, "json.number_text");
@@ -6244,7 +6256,9 @@ bool emit_ws_handler(LLVMModuleRef mod,
                 LLVMSetUnnamedAddress(expected_global, LLVMGlobalUnnamedAddr);
                 args[4] = expected_global;
                 args[5] = LLVMConstInt(i32_ty, guards[i].value_len, 0);
-                args[6] = LLVMConstInt(i8_ty, guards[i].accessor - 30, 0);
+                range_int<30, 34> accessor;
+                if (!accessor.try_set(guards[i].accessor)) RUT_TRAP("invalid json guard accessor");
+                args[6] = LLVMConstInt(i8_ty, (accessor - range_constant<30>()).to_u64(), 0);
             }
             LLVMValueRef result =
                 LLVMBuildCall2(builder, ty, fn, args, kValidOnly ? 4 : 7, "json.stringify");

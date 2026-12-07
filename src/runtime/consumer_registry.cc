@@ -413,8 +413,9 @@ i32 field_hex(char byte) {
         if (byte == '%') {
             if (raw.len.value() - i < 3) return false;
             const i32 high = field_hex(raw.ptr[i + 1]), low = field_hex(raw.ptr[i + 2]);
-            if (high < 0 || low < 0) return false;
-            byte = static_cast<u32>(high * 16 + low);
+            range_int<0, 16> high_nibble, low_nibble;
+            if (!high_nibble.try_set(high) || !low_nibble.try_set(low)) return false;
+            byte = (high_nibble.scaled_by<16>() + low_nibble).to<u8>();
             i += 2;
         } else if (byte == '+')
             byte = ' ';

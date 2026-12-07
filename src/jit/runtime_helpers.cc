@@ -2242,11 +2242,13 @@ extern "C" void rut_helper_hash_publish(void* conn,
     *has_value = 0;
     *out_ptr = nullptr;
     *out_len = 0;
-    if (length <= 0 || computed <= 0 || length > kMaxHashHexBytes || !text) return;
+    range_int<1, kMaxHashHexBytes + 1> checked_length;
+    if (!checked_length.try_set(length) || computed <= 0 || !text) return;
     auto* storage = static_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
         storage = &static_cast<ConnectionBase*>(conn)->json_arena;
-    if (!storage || !storage->backend.pool || storage->space_used() > kHashRequestBudget - length ||
+    const auto remaining_budget = range_constant<kHashRequestBudget>() - checked_length;
+    if (!storage || !storage->backend.pool || storage->space_used() > remaining_budget.to_u64() ||
         (storage->current == nullptr && !storage->init(storage->backend.pool)))
         return;
     auto* result = static_cast<char*>(storage->alloc(length));
@@ -3393,7 +3395,9 @@ bool rut_helper_regex_serialize(void* db, char** bytes, u64* length) {
     auto* handle = static_cast<RegexHandle*>(db);
     if (handle->capture_program) {
         const Str pattern = capture_regex_pattern(handle->capture_program);
-        *length = kCaptureRegexMarkerLength + pattern.len.value();
+        range_int<0, 1025> pattern_len;
+        if (!pattern_len.try_set(pattern.len.value())) return false;
+        *length = (range_constant<kCaptureRegexMarkerLength>() + pattern_len).to_u64();
         void* region =
             mmap(nullptr, *length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (region == MAP_FAILED) {
@@ -3413,11 +3417,10 @@ bool rut_helper_regex_serialize(void* db, char** bytes, u64* length) {
 void* rut_helper_regex_deserialize(const char* bytes, u64 length) {
     if (bytes && length >= kCaptureRegexMarkerLength &&
         __builtin_memcmp(bytes, kCaptureRegexMarker, kCaptureRegexMarkerLength) == 0) {
-        if (length <= kCaptureRegexMarkerLength || length > kCaptureRegexMarkerLength + 1024)
-            return nullptr;
-        return rut_helper_regex_capture_compile(
-            bytes + kCaptureRegexMarkerLength,
-            static_cast<u32>(length - kCaptureRegexMarkerLength));
+        range_int<1, 1025> checked_len;
+        if (!checked_len.try_set(length - kCaptureRegexMarkerLength)) return nullptr;
+        return rut_helper_regex_capture_compile(bytes + kCaptureRegexMarkerLength,
+                                                checked_len.to<unsigned int>());
     }
     hs_database_t* db = nullptr;
     if (hs_deserialize_database(bytes, length, &db) != HS_SUCCESS) return nullptr;
@@ -3624,12 +3627,15 @@ namespace {
     for (i64 i = 0; i < in.len.value(); ++i) {
         const char c = in.ptr[i];
         u32 value = 0;
-        if (c >= 'A' && c <= 'Z')
-            value = static_cast<u32>(c - 'A');
-        else if (c >= 'a' && c <= 'z')
-            value = static_cast<u32>(c - 'a' + 26);
-        else if (c >= '0' && c <= '9')
-            value = static_cast<u32>(c - '0' + 52);
+        range_int<'A', 'Z' + 1> upper;
+        range_int<'a', 'z' + 1> lower;
+        range_int<'0', '9' + 1> digit;
+        if (upper.try_set(byte_value(c)))
+            value = (upper - range_constant<'A'>()).to<u8>();
+        else if (lower.try_set(byte_value(c)))
+            value = (lower - range_constant<'a'>() + range_constant<26>()).to<u8>();
+        else if (digit.try_set(byte_value(c)))
+            value = (digit - range_constant<'0'>() + range_constant<52>()).to<u8>();
         else if (c == '-')
             value = 62;
         else if (c == '_')
@@ -4525,7 +4531,11 @@ extern "C" [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
     if (delimiter_length > remaining) return -1;
     const auto* found =
         reinterpret_cast<const char*>(memmem(data + start, remaining, delimiter, delimiter_length));
-    return found ? static_cast<i32>(found - data) : -1;
+    if (!found) return -1;
+    const i64 offset = found - data;
+    range_int<0, __int128_t{INT32_MAX} + 1> checked;
+    if (!checked.try_set(offset)) return -1;
+    return checked.to<decltype(start)>();
 }
 
 extern "C" void* rut_helper_collect_new(void* conn,

@@ -813,9 +813,11 @@ def main():
                      if RANGE_COMMENT.search(entry)), None)
         rows.append(f'{path.relative_to(ROOT)}:{line}:{col}: {note or message}\n')
         first, last = (span[0], span[2]) if span else (line, line)
-        enforce_narrowing = message == NARROWING_MESSAGE and any(
-            interval and interval.start <= last and first < interval.stop
-            for interval in narrowing_changed.get(path, ())
+        enforce_narrowing = message == NARROWING_MESSAGE and (
+            not args.arithmetic_narrowing_base or any(
+                interval and interval.start <= last and first < interval.stop
+                for interval in narrowing_changed.get(path, ())
+            )
         )
         if enforce_narrowing or (args.require_arithmetic_proofs and not note and (
             not base or any(line in interval for interval in changed.get(path, ()))

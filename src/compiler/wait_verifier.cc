@@ -1,3 +1,4 @@
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/compiler/concurrency_verifier.h"
 
@@ -18,20 +19,25 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
         if (first_arms & (1u << bit)) ++counts[0];
         if (second_arms & (1u << bit)) ++counts[1];
     }
-    if (counts[0] > 2 || counts[1] > 2) return false;
+    range_int<0, 3> first_count;
+    range_int<0, 3> second_count;
+    if (!first_count.try_set(counts[0]) || !second_count.try_set(counts[1])) return false;
 
     constexpr u64 kClosed = u64{1} << 12;
     constexpr u64 kFinished = u64{1} << 13;
+    const auto op_count = first_count + second_count;
     const u32 kOperationCount = counts[0] + counts[1];
     const u64 kPending = (u64{1} << kOperationCount) - 1;
     const u64 kSlots = kPending << 4;
     const u64 kCancels = kPending << 20;
     const u64 kWaiting = (u64{1} << 8) | (u64{1} << 9);
     const u64 kResumed = (u64{1} << 10) | (u64{1} << 11);
-    const u16 kDraining = static_cast<u16>(kOperationCount + 4);
+    const auto draining = op_count + range_constant<4>();
+    const u16 kDraining = draining.to<u16>();
     Model& model = out.model;
-    model.actor_count = static_cast<u8>(kOperationCount + 1);
-    model.actors[0] = {static_cast<u16>(kDraining + 2), 0, static_cast<u16>(kDraining + 1)};
+    model.actor_count = (op_count + range_constant<1>()).to<u8>();
+    model.actors[0] = {
+        (draining + range_constant<2>()).to<u16>(), 0, (draining + range_constant<1>()).to<u16>()};
     model.actions = out.actions;
     model.invariants = out.invariants;
     model.terminal_clear = kPending | kSlots | kWaiting | kCancels;
@@ -42,25 +48,32 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
     for (u32 generation = 0; generation < 2; ++generation) {
         const u32 kArmCount = counts[generation];
         const u32 kOperationBase = generation == 0 ? 0 : counts[0];
-        const u16 kBase = generation == 0 ? 0 : static_cast<u16>(counts[0] + 2);
+        const auto arm_count = generation == 0 ? first_count : second_count;
+        const auto op_base = generation == 0 ? range_int<0, 3>{} : first_count;
+        const auto base = generation == 0 ? range_int<0, 5>{}
+                                          : range_int<0, 5>{first_count + range_constant<2>()};
         const u64 kWaitingBit = u64{1} << (8 + generation);
         const u64 kResumedBit = u64{1} << (10 + generation);
         const u64 kSeenBit = u64{1} << (14 + generation);
         const u64 kGenerationSlots = ((u64{1} << kArmCount) - 1) << (4 + kOperationBase);
         for (u32 arm = 0; arm < kArmCount; ++arm) {
+            range_int<0, 2> bounded_arm;
+            if (!bounded_arm.try_set(arm)) return false;
+            const auto operation = op_base + bounded_arm;
             const u32 kOperation = kOperationBase + arm;
             const u64 kPendingBit = u64{1} << kOperation;
             const u64 kSlotBit = kPendingBit << 4;
             const u64 kStartedBit = kPendingBit << 16;
             const u64 kCancelBit = kPendingBit << 20;
             const u64 kCancelIssuedBit = kPendingBit << 24;
-            const u8 kActor = static_cast<u8>(kOperation + 1);
+            const u8 kActor = (operation + range_constant<1>()).to<u8>();
             model.actors[kActor] = {2, 0, 1};
             out.invariants[model.invariant_count++] = {kSlotBit, 0, kPendingBit, 0};
 
             Action submit{};
-            submit.from = static_cast<u16>(kBase + arm);
-            submit.to = static_cast<u16>(submit.from + 1);
+            const auto submit_from = base + bounded_arm;
+            submit.from = submit_from.to<u16>();
+            submit.to = (submit_from + range_constant<1>()).to<u16>();
             submit.set = kPendingBit | kSlotBit | kStartedBit;
             submit.assert_clear = kPendingBit | kSlotBit | kWaiting | kClosed;
             kAdd(submit);
@@ -127,15 +140,17 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
             }
         }
         Action publish{};
-        publish.from = static_cast<u16>(kBase + kArmCount);
-        publish.to = static_cast<u16>(publish.from + 1);
+        const auto publish_from = base + arm_count;
+        const auto publish_to = publish_from + range_constant<1>();
+        publish.from = publish_from.to<u16>();
+        publish.to = publish_to.to<u16>();
         publish.set = kWaitingBit;
         publish.assert_clear = kWaiting | kResumed | kClosed;
         kAdd(publish);
 
         Action resume{};
         resume.from = publish.to;
-        resume.to = static_cast<u16>(resume.from + 1);
+        resume.to = (publish_to + range_constant<1>()).to<u16>();
         resume.guard_set = kResumedBit;
         resume.assert_clear = kGenerationSlots | kWaitingBit;
         resume.clear = kResumedBit;
@@ -154,7 +169,7 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
     }
     Action reclaim{};
     reclaim.from = kDraining;
-    reclaim.to = static_cast<u16>(kDraining + 1);
+    reclaim.to = (draining + range_constant<1>()).to<u16>();
     reclaim.guard_clear = kPending | kCancels;
     reclaim.assert_clear = kPending | kSlots | kWaiting | kCancels;
     out.reclaim_action = model.action_count;

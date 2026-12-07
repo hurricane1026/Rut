@@ -1,3 +1,4 @@
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/platform/write.h"
 #include "rut/runtime/crypto_c.h"
@@ -208,9 +209,13 @@ struct Directory {
         name = slash ? slash + 1 : path;
         if (name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
         if (slash) {
-            const size_t kPrefix = slash == path ? 1 : static_cast<size_t>(slash - path);
-            __builtin_memcpy(parent, path, kPrefix);
-            parent[kPrefix] = '\0';
+            range_int<1, sizeof(parent)> prefix = range_constant<1>();
+            if (slash != path) {
+                const i64 diff = slash - path;
+                if (!prefix.try_set(diff)) return false;
+            }
+            __builtin_memcpy(parent, path, prefix.to_u64());
+            parent[prefix.index()] = '\0';
         } else {
             parent[0] = '.';
             parent[1] = '\0';

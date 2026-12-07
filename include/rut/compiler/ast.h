@@ -5,6 +5,7 @@
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/listener_address.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/range_int.h"
 #include "rut/common/rate_limit_key_spec.h"
 #include "rut/common/redirect_policy.h"
 #include "rut/common/request_policy.h"
@@ -943,8 +944,9 @@ struct AstFile {
 
     u16 add_response_policy(const ForwardResponsePolicySpec& policy) {
         for (u32 i = 0; i < response_policies.len; i++) {
-            if (response_policy_spec_equal(response_policies[i], policy))
-                return static_cast<u16>(i + 1);
+            range_int<0, kMaxResponsePolicies> id;
+            if (response_policy_spec_equal(response_policies[i], policy) && id.try_set(i))
+                return (id + range_constant<1>()).to<u16>();
         }
         if (!response_policies.push(policy)) return 0;
         return static_cast<u16>(response_policies.len);
@@ -952,9 +954,11 @@ struct AstFile {
 
     u16 add_failure_policy(const ForwardFailurePolicySpec& policy) {
         if (!forward_failure_policy_table_spec_valid(policy)) return 0;
-        for (u32 i = 0; i < failure_policies.len; i++)
-            if (forward_failure_policy_spec_equal(failure_policies[i], policy))
-                return static_cast<u16>(i + 1);
+        for (i64 i = 0; i < failure_policies.len; i++) {
+            range_int<0, kMaxForwardFailurePolicies> id;
+            if (forward_failure_policy_spec_equal(failure_policies[i], policy) && id.try_set(i))
+                return (id + range_constant<1>()).to<u16>();
+        }
         if (!failure_policies.push(policy)) return 0;
         return static_cast<u16>(failure_policies.len);
     }
@@ -1068,8 +1072,9 @@ public:
     u16 add_redirect_policy(const RedirectPolicySpec& policy) {
         if (!redirect_policy_spec_valid(policy)) return 0;
         for (u32 i = 0; i < redirect_policies.len; i++) {
-            if (redirect_policy_spec_equal(redirect_policies[i], policy))
-                return static_cast<u16>(i + 1);
+            range_int<0, kMaxRedirectPolicies> id;
+            if (redirect_policy_spec_equal(redirect_policies[i], policy) && id.try_set(i))
+                return (id + range_constant<1>()).to<u16>();
         }
         i64 total = 0;
         for (u32 i = 0; i < redirect_policies.len; i++) {
@@ -1101,7 +1106,7 @@ private:
         const auto begin = &other.type_pool.data[0];
         const auto end = begin + other.type_pool.len;
         if (ptr < begin || ptr >= end) return;
-        const u32 index = static_cast<u32>(ptr - begin);
+        const i64 index = ptr - begin;
         ptr = &type_pool.data[index];
     }
 
@@ -1110,7 +1115,7 @@ private:
         const auto begin = &other.expr_pool.data[0];
         const auto end = begin + other.expr_pool.len;
         if (ptr < begin || ptr >= end) return;
-        const u32 index = static_cast<u32>(ptr - begin);
+        const i64 index = ptr - begin;
         ptr = &expr_pool.data[index];
     }
 
@@ -1119,7 +1124,7 @@ private:
         const auto begin = &other.stmt_pool.data[0];
         const auto end = begin + other.stmt_pool.len;
         if (ptr < begin || ptr >= end) return;
-        const u32 index = static_cast<u32>(ptr - begin);
+        const i64 index = ptr - begin;
         ptr = &stmt_pool.data[index];
     }
 
@@ -1130,7 +1135,7 @@ private:
         // Include the one-past-end pointer used by an owned empty literal so
         // copies never leave even a zero-length body pointing into `other`.
         if (policy.body.ptr < begin || policy.body.ptr > end) return;
-        const u32 index = static_cast<u32>(policy.body.ptr - begin);
+        const i64 index = policy.body.ptr - begin;
         policy.body.ptr = reinterpret_cast<const char*>(&failure_policy_body_pool.data[index]);
     }
 
@@ -1141,7 +1146,7 @@ private:
             reinterpret_cast<const char*>(&other.strict_local_response_body_pool.data[0]);
         const char* end = begin + other.strict_local_response_body_pool.len;
         if (policy.body.ptr < begin || policy.body.ptr > end) return;
-        const u32 index = static_cast<u32>(policy.body.ptr - begin);
+        const i64 index = policy.body.ptr - begin;
         policy.body.ptr =
             reinterpret_cast<const char*>(&strict_local_response_body_pool.data[index]);
     }
@@ -1151,7 +1156,7 @@ private:
         const char* begin = reinterpret_cast<const char*>(&other.redirect_policy_body_pool.data[0]);
         const char* end = begin + other.redirect_policy_body_pool.len;
         if (policy.body.ptr < begin || policy.body.ptr > end) return;
-        const u32 index = static_cast<u32>(policy.body.ptr - begin);
+        const i64 index = policy.body.ptr - begin;
         policy.body.ptr = reinterpret_cast<const char*>(&redirect_policy_body_pool.data[index]);
     }
 
@@ -1184,7 +1189,7 @@ private:
         const char* begin = reinterpret_cast<const char*>(&other.response_body_pool.data[0]);
         const char* end = begin + other.response_body_pool.len;
         if (body.ptr < begin || body.ptr > end) return;
-        const u32 index = static_cast<u32>(body.ptr - begin);
+        const i64 index = body.ptr - begin;
         body.ptr = reinterpret_cast<const char*>(&response_body_pool.data[index]);
     }
 

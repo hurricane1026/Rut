@@ -1,5 +1,7 @@
 #include "rut/native_artifact.h"
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/jit/codegen.h"
 #include "rut/jit/runtime_helpers.h"
 #include "rut/serve_loader.h"
@@ -124,7 +126,11 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         pos += kEbpfBytes;
     }
     auto field = [&](const void* ptr) {
-        return static_cast<u32>(reinterpret_cast<uintptr_t>(ptr) - begin);
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+        range_int<0, sizeof(c) + 1> checked;
+        if (addr < begin || !checked.try_set(addr - begin))
+            return range_constant<0>().to<decltype(relocs->field)>();
+        return checked.to<decltype(relocs->field)>();
     };
     auto clear_field = [&](u32 offset) {
         if (offset < sizeof(RouteEntry) * c.route_count)

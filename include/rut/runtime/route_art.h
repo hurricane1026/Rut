@@ -245,11 +245,12 @@ public:
 
     // Introspection (tests / bench). node_count returns the sum
     // across pools (root included).
+    [[nodiscard]]
     u32 node_count() const {
-        return u32(range_int{n4_pool_len_}.template to<i64>() +
-                   range_int{n16_pool_len_}.template to<i64>() +
-                   range_int{n48_pool_len_}.template to<i64>() +
-                   range_int{n256_pool_len_}.template to<i64>());
+        const auto total = range_int{n4_pool_len_} + range_int{n16_pool_len_} +
+                           range_int{n48_pool_len_} + range_int{n256_pool_len_};
+        decltype(n4_pool_len_) count = 0;
+        return total.to(&count) ? count : UINT32_MAX;
     }
     u32 n4_count() const { return n4_pool_len_; }
     u32 n16_count() const { return n16_pool_len_; }

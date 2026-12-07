@@ -101,11 +101,12 @@ constexpr u64 saturating_mul(u64 a, u64 b) {
 // CQE and SQ index arrays fill whole pages, so any header up to one page rounds
 // to the same result.
 static constexpr i64 kRingsHeaderBytes = 320;
-constexpr u64 round_up_page(u64 n, u64 page_bytes) {
+[[nodiscard]] constexpr u64 round_up_page(u64 n, u64 page_bytes) {
     if (page_bytes == 0) return 0;
     const u64 remainder = n % page_bytes;
     if (remainder == 0) return n;
-    const u64 increment = static_cast<u64>(__int128_t{page_bytes} - __int128_t{remainder});
+    u64 increment = 0;
+    if (sub_overflow(page_bytes, remainder, &increment)) return UINT64_MAX;
     return iouring_memlock_detail::saturating_add(n, increment);
 }
 }  // namespace iouring_memlock_detail

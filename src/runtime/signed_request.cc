@@ -153,11 +153,15 @@ bool parse_http_date(Str value, u64& seconds) {
     if (day == 0 || range_int{day}.template to<i64>() >
                         range_int{kDays[month]}.template to<i64>() + (month == 1 && kLeap ? 1 : 0))
         return false;
-    auto leap_years = [](u32 y) -> i64 {
-        return (range_int{y / 4} - range_int{y / 100} + range_int{y / 400}).template to<i64>();
+    auto leap_years = [](auto y) -> i64 {
+        return (y.template divided_by<4>() - y.template divided_by<100>() +
+                y.template divided_by<400>())
+            .value();
     };
-    i64 days = (range_int{year}.template to<i64>() - 1970) * 365 +
-               leap_years(u32(range_int{year}.template to<i64>() - 1)) - leap_years(1969);
+    range_int<1970, __int128_t{UINT32_MAX} + 1> bounded_year;
+    if (!bounded_year.try_set(year)) return false;
+    i64 days = (bounded_year - range_constant<1970>()).scaled_by<365>().value() +
+               leap_years(bounded_year - range_constant<1>()) - leap_years(range_constant<1969>());
     for (u32 i = 0; i < month; ++i)
         days += range_int{kDays[i]}.template to<i64>() + (i == 1 && kLeap ? 1 : 0);
     days += range_int{day}.template to<i64>() - 1;

@@ -168,6 +168,16 @@ def main():
         if baseline.returncode or f'0 prohibited casts (1 found): {MESSAGE}' not in baseline.stdout:
             raise RuntimeError('existing functional baseline or safe bench literal failed:\n' +
                                baseline.stdout + baseline.stderr)
+        global_narrowing_driver = [arg for idx, arg in enumerate(driver)
+                                   if arg != '--arithmetic-narrowing-base' and
+                                   (idx == 0 or driver[idx - 1] != '--arithmetic-narrowing-base')]
+        global_narrowing = run(global_narrowing_driver, root)
+        if global_narrowing.returncode != 1 or not any(
+            row.startswith('src/probe.cc:') and row.endswith(ARITHMETIC_MESSAGE)
+            for row in global_narrowing.stdout.splitlines()
+        ):
+            raise RuntimeError('global arithmetic narrowing enforcement did not fail on baseline:\n' +
+                               global_narrowing.stdout + global_narrowing.stderr)
         source.write_text(source.read_text() + 'U added(I value) { return U(value); }\n')
         changed = run(driver, root)
         if changed.returncode != 1 or f'1 prohibited casts (2 found): {MESSAGE}' not in changed.stdout:

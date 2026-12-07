@@ -1,3 +1,4 @@
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/compiler/concurrency_verifier.h"
 #include "rut/compiler/verifier.h"
@@ -188,9 +189,19 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
         return verify_fail(summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
     verify::Model model{};
     const u32 kDone = automaton.node_count + kBindingCount;
-    model.actor_count = peers ? static_cast<u8>(peers->actor_count + 1) : 1;
-    model.actors[0] = {
-        static_cast<u16>(kDone + 1), static_cast<u16>(root), static_cast<u16>(kDone)};
+    if (peers) {
+        range_int<0, verify::kMaxActors> peer_actors;
+        if (!peer_actors.try_set(peers->actor_count))
+            return verify_fail(summary, VerifyIssueCode::ConcurrentProtocolFailure, function_index);
+        model.actor_count = (peer_actors + range_constant<1>()).to<u8>();
+    } else {
+        model.actor_count = 1;
+    }
+    range_int<0, UINT16_MAX> done;
+    range_int<0, UINT16_MAX + 1> root_loc;
+    if (!done.try_set(kDone) || !root_loc.try_set(root))
+        return verify_fail(summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
+    model.actors[0] = {(done + range_constant<1>()).to<u16>(), root_loc.to<u16>(), done.to<u16>()};
     model.actions = actions;
     if (peers) {
         model.initial_bits = peers->initial_bits;
@@ -221,7 +232,12 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
         if (binding) {
             auto& submit = actions[model.action_count++];
             submit.from = static_cast<u16>(i);
-            submit.to = static_cast<u16>(automaton.node_count + binding_index);
+            range_int<0, UINT16_MAX + 1> wait_loc;
+            if (!wait_loc.try_set(
+                    (range_int{automaton.node_count} + range_int{binding_index}).value()))
+                return verify_fail(
+                    summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
+            submit.to = wait_loc.to<u16>();
             submit.set = binding->submit_set;
             submit.assert_set = binding->submit_require_set;
             submit.assert_clear = binding->submit_require_clear;

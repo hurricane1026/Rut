@@ -18,24 +18,27 @@ consteval bool removal_preserves_timers() {
             for (u32 i = 0; i < count; ++i) {
                 const bool kCancel = (mask & (1u << i)) != 0;
                 entries[i] = {
-                    kDue[i], i, kCancel ? 0u : u32(1 + range_int{i % 2}.template to<i64>())};
+                    kDue[i],
+                    i,
+                    kCancel ? 0u : (range_constant<1>() + bounded_remainder<2>(i)).to<u8>()};
                 if (!kCancel) expected_survivors |= u32{1u << i};
             }
             i64 size = count;
             const i64 kRemoved = remove_by_conn(entries, &size, 0);
-            if (size > count || kRemoved != u32(range_int{count}.template to<i64>() -
-                                                range_int{size}.template to<i64>()))
-                return false;
+            if (size > count || kRemoved != range_int{count}.value() - size) return false;
             for (u32 i = 0; i < size; ++i) {
                 const auto& entry = entries[i];
                 const u32 kGeneration = entry.handler_gen;
                 if (kGeneration >= count || !(expected_survivors & (1u << kGeneration)) ||
                     entry.deadline_ns != kDue[kGeneration] ||
-                    entry.conn_id != u32(1LL + range_int{kGeneration % 2}.template to<i64>()))
+                    entry.conn_id !=
+                        (range_constant<1>() + bounded_remainder<2>(kGeneration)).to<u8>())
                     return false;
                 expected_survivors &= ~(1u << kGeneration);
-                if (i && entries[(u32(range_int{i}.template to<i64>() - 1)) / 2].deadline_ns >
-                             entry.deadline_ns)
+                range_int<1, kCount> child_index;
+                if (child_index.try_set(i) &&
+                    (child_index - range_constant<1>()).divided_by<2>().at(entries).deadline_ns >
+                        entry.deadline_ns)
                     return false;
             }
             if (expected_survivors != 0) return false;

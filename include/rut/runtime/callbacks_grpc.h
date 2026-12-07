@@ -5,6 +5,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/callbacks_h2.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/receive_headroom.h"
 #include "rut/runtime/slice_pool.h"
@@ -148,7 +149,8 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
     return true;
 }
 [[nodiscard]] inline i64 grpc_error_headers(u8* out, i64 cap, u32 sid, u8 code, bool started) {
-    char status[2] = {static_cast<char>('0' + code / 10), static_cast<char>('0' + code % 10)};
+    char status[2] = {last_decimal_digit(range_int{code}.divided_by<10>().to_u64()),
+                      last_decimal_digit(range_int{code}.to_u64())};
     const Str value = code >= 10 ? Str{status, 2} : Str{status + 1, 1};
     const hpack::Header hs[] = {{{":status", 7}, {"200", 3}},
                                 {{"content-type", 12}, {"application/grpc", 16}},
@@ -357,7 +359,9 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
         u8* name_dst = x.response_mutation_storage + target.name_offset.index();
         for (i64 j = 0; j < name_len.value(); j++) {
             char c = source.name.ptr[j];
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+            range_int<'A', 'Z' + 1> upper;
+            if (upper.try_set(range_int{c}.value()))
+                c = (upper + range_constant<'a' - 'A'>()).to<char>();
             name_dst[j] = byte_value(c);
         }
         if (value_len != 0)
@@ -661,10 +665,16 @@ void grpc_response_headers(
         if (hs[i].name.eq({":status", 7})) {
             if (hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '1') return;
             status = hs[i].value.eq({"200", 3});
-            if (hs[i].value.len.value() == 3)
-                http_status =
-                    static_cast<u32>((hs[i].value.ptr[0] - '0') * 100 +
-                                     (hs[i].value.ptr[1] - '0') * 10 + hs[i].value.ptr[2] - '0');
+            if (hs[i].value.len.value() == 3) {
+                range_int<0, 10> d0;
+                range_int<0, 10> d1;
+                range_int<0, 10> d2;
+                if (d0.try_set((range_int{hs[i].value.ptr[0]} - range_constant<'0'>()).value()) &&
+                    d1.try_set((range_int{hs[i].value.ptr[1]} - range_constant<'0'>()).value()) &&
+                    d2.try_set((range_int{hs[i].value.ptr[2]} - range_constant<'0'>()).value()))
+                    http_status =
+                        (d0.scaled_by<100>() + d1.scaled_by<10>() + d2).to<decltype(http_status)>();
+            }
         }
         if (hs[i].name.eq({"content-type", 12})) content_type = grpc_content_type(hs[i].value);
         if (hs[i].name.eq({"content-length", 14})) {
@@ -1494,8 +1504,11 @@ template <typename Loop>
             }
             char* name = inspected_names + range_int{inspected_name_bytes}.template to<i64>();
             for (i64 j = 0; j < header.name.len.value(); ++j) {
-                const char kCh = header.name.ptr[j];
-                name[j] = kCh >= 'A' && kCh <= 'Z' ? static_cast<char>(kCh + 'a' - 'A') : kCh;
+                char ch = header.name.ptr[j];
+                range_int<'A', 'Z' + 1> upper;
+                if (upper.try_set(range_int{ch}.value()))
+                    ch = (upper + range_constant<'a' - 'A'>()).to<char>();
+                name[j] = ch;
             }
             inspected_name_bytes = name_end;
             const hpack::Header kNormalized{{name, header.name.len.value()}, header.value};

@@ -179,8 +179,9 @@ static FrontendResult<u16> intern_target_transform(rir::Module& mod,
         return frontend_error(FrontendError::UnsupportedSyntax, span);
 
     for (u32 i = 0; i < mod.target_transform_count; i++) {
-        if (forward_target_transform_spec_equal(mod.target_transforms[i], spec))
-            return static_cast<u16>(i + 1);
+        range_int<0, kMaxForwardTargetTransforms> id;
+        if (forward_target_transform_spec_equal(mod.target_transforms[i], spec) && id.try_set(i))
+            return (id + range_constant<1>()).to<u16>();
     }
     if (mod.target_transform_count >= kMaxForwardTargetTransforms)
         return frontend_error(FrontendError::TooManyItems, span);
@@ -218,7 +219,9 @@ static FrontendResult<u16> intern_target_transform(rir::Module& mod,
     const u32 index = mod.target_transform_count;
     mod.target_transforms[index] = {strip, replace, spec.mode};
     mod.target_transform_count++;
-    return static_cast<u16>(index + 1);
+    range_int<0, kMaxForwardTargetTransforms> id;
+    if (!id.try_set(index)) return frontend_error(FrontendError::TooManyItems, span);
+    return (id + range_constant<1>()).to<u16>();
 }
 
 static Str payload_field_name(MirTypeKind kind) {
@@ -4880,7 +4883,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                     existing.response_read_timeout_seconds ==
                         term.forward_response_read_timeout_seconds &&
                     existing.response_buffering == term.forward_response_buffering) {
-                    bundle_id = static_cast<u16>(i + 1);
+                    range_int<0, kMaxForwardFailurePolicies> id;
+                    if (id.try_set(i)) bundle_id = (id + range_constant<1>()).to<u16>();
                     break;
                 }
             }
@@ -6018,13 +6022,13 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             pos++;
         }
         char tmp[10];
-        u32 n = 0;
+        i64 n = 0;
         u32 v = vi;
         if (v == 0)
             tmp[n++] = '0';
         else
             while (v > 0) {
-                tmp[n++] = static_cast<char>('0' + (v % 10));
+                tmp[n++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
                 v /= 10;
             }
         while (n > 0) buf[pos++] = tmp[--n];

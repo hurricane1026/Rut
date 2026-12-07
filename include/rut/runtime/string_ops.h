@@ -106,9 +106,10 @@ inline bool transform_string(
             written += range_int{replacement_len}.template to<i64>();
             copied = start + range_int{needle_len}.template to<i64>();
         });
-        if (range_int{text_len}.template to<i64>() > copied)
-            __builtin_memcpy(
-                data + written, text.ptr + copied, range_int{text_len}.template to<i64>() - copied);
+        range_int<0, __int128_t{kStringInputLimit} + 1> copied_size;
+        range_int<1, __int128_t{kStringInputLimit} + 1> tail_size;
+        if (copied_size.try_set(copied) && tail_size.try_set((text_size - copied_size).value()))
+            __builtin_memcpy(data + written, text.ptr + copied, tail_size.to_u64());
     }
     *output = {data, size};
     return true;

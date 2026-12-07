@@ -49,12 +49,12 @@ struct RateLimitDecision {
 };
 
 namespace detail {
-constexpr u64 rate_limit_wait(u64 tat, u64 now, u64 tolerance) {
-    if (tat <= now) return 0;
-    // RUT_INTEGER_RANGE: timestamps span u64. The ordering proves the difference fits u64.
-    const u64 kDistance = static_cast<u64>(__int128_t{tat} - __int128_t{now});
-    if (kDistance <= tolerance) return 0;
-    return static_cast<u64>(__int128_t{kDistance} - __int128_t{tolerance});
+[[nodiscard]] constexpr u64 rate_limit_wait(u64 tat, u64 now, u64 tolerance) {
+    u64 distance = 0;
+    if (sub_overflow(tat, now, &distance)) return 0;
+    u64 wait = 0;
+    if (sub_overflow(distance, tolerance, &wait)) return 0;
+    return wait;
 }
 }  // namespace detail
 

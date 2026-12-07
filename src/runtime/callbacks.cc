@@ -897,9 +897,9 @@ static void write_response_headers(Connection& conn,
     const char* version = response_version == HttpVersion::Http10 ? "HTTP/1.0 " : "HTTP/1.1 ";
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(version), 9);
     char code_buf[3];
-    code_buf[0] = static_cast<char>('0' + (code / 100) % 10);
-    code_buf[1] = static_cast<char>('0' + (code / 10) % 10);
-    code_buf[2] = static_cast<char>('0' + code % 10);
+    code_buf[0] = last_decimal_digit(range_int{code}.divided_by<100>().to_u64());
+    code_buf[1] = last_decimal_digit(range_int{code}.divided_by<10>().to_u64());
+    code_buf[2] = last_decimal_digit(range_int{code}.to_u64());
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(code_buf), 3);
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(" "), 1);
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(reason), reason_len);
@@ -1176,9 +1176,9 @@ bool format_response_with_body_and_headers(Connection& conn,
     const char* version = response_version == HttpVersion::Http10 ? "HTTP/1.0 " : "HTTP/1.1 ";
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(version), 9);
     char code_buf[3];
-    code_buf[0] = static_cast<char>('0' + (code / 100) % 10);
-    code_buf[1] = static_cast<char>('0' + (code / 10) % 10);
-    code_buf[2] = static_cast<char>('0' + code % 10);
+    code_buf[0] = last_decimal_digit(range_int{code}.divided_by<100>().to_u64());
+    code_buf[1] = last_decimal_digit(range_int{code}.divided_by<10>().to_u64());
+    code_buf[2] = last_decimal_digit(range_int{code}.to_u64());
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(code_buf), 3);
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(" "), 1);
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(reason), reason_len);

@@ -37,24 +37,25 @@ concept WrappingInteger =
 }
 
 // Modular arithmetic for protocols and counters whose rollover is intentional.
-// The widened operation is exact. The conversion keeps the low bits of T.
 template <detail::WrappingInteger T>
 [[nodiscard, gnu::always_inline]] constexpr T wrapping_add(T left, T right) {
-    // RUT_INTEGER_RANGE: the conversion implements modulo arithmetic for T.
-    return static_cast<T>(__int128{left} + __int128{right});
+    T result{};
+    [[maybe_unused]] const bool wrapped = __builtin_add_overflow(left, right, &result);
+    return result;
 }
 
 template <detail::WrappingInteger T>
 [[nodiscard, gnu::always_inline]] constexpr T wrapping_sub(T left, T right) {
-    // RUT_INTEGER_RANGE: the conversion implements modulo arithmetic for T.
-    return static_cast<T>(__int128{left} - __int128{right});
+    T result{};
+    [[maybe_unused]] const bool wrapped = __builtin_sub_overflow(left, right, &result);
+    return result;
 }
 
 template <detail::WrappingInteger T>
 [[nodiscard, gnu::always_inline]] constexpr T wrapping_mul(T left, T right) {
-    // RUT_INTEGER_RANGE: the exact unsigned product fits in 128 bits.
-    return static_cast<T>(static_cast<unsigned __int128>(left) *
-                          static_cast<unsigned __int128>(right));
+    T result{};
+    [[maybe_unused]] const bool wrapped = __builtin_mul_overflow(left, right, &result);
+    return result;
 }
 
 }  // namespace rut

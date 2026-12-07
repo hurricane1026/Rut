@@ -276,7 +276,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
             return out;
         }
         routing_path = parsed_request.path;
-        routing_method = static_cast<u8>(parsed_request.method) + kRouteMethodGet;
+        routing_method = scenario.method;
     }
 
     ConnectionExecution connection{};
@@ -318,8 +318,15 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         connection.destroy();
         return out;
     }
+    const i64 route_diff = route - scenario.target->program.config.routes;
+    if (!range_int{route_diff}.to(&out.route_index)) {
+        out.harness.outcome = Outcome::Failed;
+        out.harness.cleanup = CleanupOutcome::Clean;
+        copy_detail(out.harness, "scenario route index out of range");
+        connection.destroy();
+        return out;
+    }
     out.route_selected = true;
-    out.route_index = static_cast<u32>(route - scenario.target->program.config.routes);
     if (!publish_route_selected(harness, out.harness, out.route_index, *route, scenario.now_us)) {
         connection.destroy();
         out.harness.cleanup = CleanupOutcome::Clean;

@@ -141,33 +141,36 @@ static u32 format_timestamp(char* buf, u64 timestamp_us) {
         return 0;
 
     i64 w = 0;
-    u32 year = static_cast<u32>(tm.tm_year + 1900);
-    buf[w++] = char('0' + range_int{year / 1000}.template to<i64>());
-    buf[w++] = last_decimal_digit(year / 100);
-    buf[w++] = last_decimal_digit(year / 10);
-    buf[w++] = last_decimal_digit(year);
+    range_int<0, __int128_t{UINT32_MAX} + 1> year;
+    range_int<0, __int128_t{UINT32_MAX} + 1> mon;
+    if (!year.try_set((range_int{tm.tm_year} + range_constant<1900>()).value()) ||
+        !mon.try_set((range_int{tm.tm_mon} + range_constant<1>()).value()))
+        return 0;
+    buf[w++] = last_decimal_digit(year.to_u64() / 1000);
+    buf[w++] = last_decimal_digit(year.to_u64() / 100);
+    buf[w++] = last_decimal_digit(year.to_u64() / 10);
+    buf[w++] = last_decimal_digit(year.to_u64());
     buf[w++] = '-';
-    u32 mon = static_cast<u32>(tm.tm_mon + 1);
-    buf[w++] = char('0' + range_int{mon / 10}.template to<i64>());
-    buf[w++] = last_decimal_digit(mon);
+    buf[w++] = last_decimal_digit(mon.to_u64() / 10);
+    buf[w++] = last_decimal_digit(mon.to_u64());
     buf[w++] = '-';
     u32 day = static_cast<u32>(tm.tm_mday);
-    buf[w++] = char('0' + range_int{day / 10}.template to<i64>());
+    buf[w++] = last_decimal_digit(day / 10);
     buf[w++] = last_decimal_digit(day);
     buf[w++] = 'T';
     u32 hour = static_cast<u32>(tm.tm_hour);
-    buf[w++] = char('0' + range_int{hour / 10}.template to<i64>());
+    buf[w++] = last_decimal_digit(hour / 10);
     buf[w++] = last_decimal_digit(hour);
     buf[w++] = ':';
     u32 min = static_cast<u32>(tm.tm_min);
-    buf[w++] = char('0' + range_int{min / 10}.template to<i64>());
+    buf[w++] = last_decimal_digit(min / 10);
     buf[w++] = last_decimal_digit(min);
     buf[w++] = ':';
     u32 sec = static_cast<u32>(tm.tm_sec);
-    buf[w++] = char('0' + range_int{sec / 10}.template to<i64>());
+    buf[w++] = last_decimal_digit(sec / 10);
     buf[w++] = last_decimal_digit(sec);
     buf[w++] = '.';
-    buf[w++] = char('0' + range_int{millis / 100}.template to<i64>());
+    buf[w++] = last_decimal_digit(millis / 100);
     buf[w++] = last_decimal_digit(millis / 10);
     buf[w++] = last_decimal_digit(millis);
     buf[w++] = 'Z';
@@ -183,9 +186,9 @@ static u32 format_ipv4(char* buf, u32 addr) {
     for (i64 i = 0; i < 4; i++) {
         if (i > 0) buf[w++] = '.';
         u8 octet = bytes[i];
-        if (octet >= 100) buf[w++] = static_cast<char>('0' + octet / 100);
-        if (octet >= 10) buf[w++] = static_cast<char>('0' + (octet / 10) % 10);
-        buf[w++] = static_cast<char>('0' + octet % 10);
+        if (octet >= 100) buf[w++] = last_decimal_digit(octet / 100);
+        if (octet >= 10) buf[w++] = last_decimal_digit(octet / 10);
+        buf[w++] = last_decimal_digit(octet);
     }
     return static_cast<u32>(w);
 }
@@ -278,11 +281,11 @@ static u32 format_ipv4(char* buf, u32 addr) {
 
     w += range_int{copy_str(line + w, " s=")}.template to<i64>();
     w += range_int{write_u64_dec(line + w, entry.shard_id)}.template to<i64>();
-    if (entry.grpc_status_plus_one != 0 && entry.grpc_status_plus_one <= 17) {
+    range_int<1, 18> grpc_status_plus_one;
+    if (grpc_status_plus_one.try_set(entry.grpc_status_plus_one)) {
         w += range_int{copy_str(line + w, " grpc_status=")}.template to<i64>();
-        w += range_int{write_u64_dec(
-                           line + w,
-                           u64(range_int{entry.grpc_status_plus_one}.template to<i64>() - 1))}
+        w += range_int{write_u64_dec(line + w,
+                                     (grpc_status_plus_one - range_constant<1>()).to_u64())}
                  .template to<i64>();
     }
     line[w++] = '\n';
@@ -479,15 +482,13 @@ bool AccessLogRing::push(const AccessLogEntry& entry) {
     u32 wp = write_pos.load(std::memory_order_relaxed);
     u32 rp = read_pos.load(std::memory_order_acquire);
 
-    const i64 distance =
-        range_int{u32(range_int{wp}.template to<i64>() - range_int{rp}.template to<i64>())}
-            .template to<i64>();
+    const i64 distance = range_int{wrapping_sub(wp, rp)}.value();
     if (distance >= range_int{kCapacity}.template to<i64>()) {
         return false;  // full — drop this entry
     }
 
     entries[wp & kMask] = entry;
-    write_pos.store(u32(range_int{wp}.template to<i64>() + 1), std::memory_order_release);
+    write_pos.store(wrapping_add(wp, 1u), std::memory_order_release);
     return true;
 }
 
@@ -498,14 +499,14 @@ bool AccessLogRing::pop(AccessLogEntry& out) {
     if (rp == wp) return false;  // empty
 
     out = entries[rp & kMask];
-    read_pos.store(u32(range_int{rp}.template to<i64>() + 1), std::memory_order_release);
+    read_pos.store(wrapping_add(rp, 1u), std::memory_order_release);
     return true;
 }
 
 u32 AccessLogRing::available() const {
     u32 wp = write_pos.load(std::memory_order_acquire);
     u32 rp = read_pos.load(std::memory_order_relaxed);
-    return u32(range_int{wp}.template to<i64>() - range_int{rp}.template to<i64>());
+    return wrapping_sub(wp, rp);
 }
 
 // Local receivers expect the traditional libc syslog envelope. Network

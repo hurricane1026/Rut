@@ -1,5 +1,6 @@
 #include "rut/serve_loader.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/analyze.h"
@@ -714,12 +715,12 @@ void append(char* buf, u32 buf_size, u32* pos, const char* s) {
 
 void append_u32(char* buf, u32 buf_size, u32* pos, u32 value) {
     char tmp[10];
-    u32 n = 0;
+    i64 n = 0;
     if (value == 0) {
         tmp[n++] = '0';
     } else {
         while (value > 0) {
-            tmp[n++] = static_cast<char>('0' + value % 10);
+            tmp[n++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
             value /= 10;
         }
     }

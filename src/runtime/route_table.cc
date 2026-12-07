@@ -170,10 +170,12 @@ u16 RouteConfig::add_validated_strict_local_response_policy(
         strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes)
         return 0;
     for (u32 i = 0; i < strict_local_response_policy_count; i++) {
-        if (!strict_local_response_policy_id_is_owned(u16(range_int{i}.template to<i64>() + 1)))
-            return 0;
+        range_int<0, UINT16_MAX> index;
+        if (!index.try_set(i)) return 0;
+        const auto policy_id = (index + range_constant<1>()).to<u16>();
+        if (!strict_local_response_policy_id_is_owned(policy_id)) return 0;
         if (strict_local_response_policy_spec_equal(strict_local_response_policies[i], policy))
-            return u16(range_int{i}.template to<i64>() + 1);
+            return policy_id;
     }
     if (strict_local_response_policy_count == kMaxStrictLocalResponsePolicies) return 0;
     i64 total = 0;
@@ -918,9 +920,11 @@ bool RouteConfig::add_jit_handler(const char* path,
     char* dst = body_pool + used.index();
     for (i64 i = 0; i < length.value(); i++) dst[i] = data[i];
     body_pool_used = end.to<NativeMetadataSize>();
-    const u32 idx = response_body_count++;
-    response_bodies[idx] = {dst, length.to<NativeMetadataSize>()};
-    return u16(range_int{idx}.template to<i64>() + 1);  // 1-based; 0 reserved
+    range_int<0, kMaxResponseBodies> idx;
+    if (!idx.try_set(response_body_count)) return 0;
+    response_body_count++;
+    idx.at(response_bodies) = {dst, length.to<NativeMetadataSize>()};
+    return (idx + range_constant<1>()).to<u16>();  // 1-based; 0 reserved
 }
 
 [[nodiscard]] u16 RouteConfig::add_response_body_view(const char* data, i64 len) {
@@ -928,9 +932,11 @@ bool RouteConfig::add_jit_handler(const char* path,
     if (response_body_count >= kMaxResponseBodies || !length.try_set(len) ||
         (len != 0 && data == nullptr))
         return 0;
-    const u32 idx = response_body_count++;
-    response_bodies[idx] = {data, length.to<NativeMetadataSize>()};
-    return u16(range_int{idx}.template to<i64>() + 1);
+    range_int<0, kMaxResponseBodies> idx;
+    if (!idx.try_set(response_body_count)) return 0;
+    response_body_count++;
+    idx.at(response_bodies) = {data, length.to<NativeMetadataSize>()};
+    return (idx + range_constant<1>()).to<u16>();
 }
 
 u16 RouteConfig::add_response_header_set(const char* const* keys,
@@ -991,8 +997,11 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
 u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
     if (!response_policy_spec_valid(policy)) return 0;
     for (u32 i = 0; i < response_policy_count; i++) {
-        if (response_policy_spec_equal(response_policies[i], policy))
-            return u16(range_int{i}.template to<i64>() + 1);
+        if (response_policy_spec_equal(response_policies[i], policy)) {
+            range_int<0, UINT16_MAX> index;
+            if (!index.try_set(i)) return 0;
+            return (index + range_constant<1>()).to<u16>();
+        }
     }
     if (response_policy_count >= kMaxResponsePolicies) return 0;
     i64 total = 0;
@@ -1040,8 +1049,11 @@ u16 RouteConfig::add_failure_policy(const ForwardFailurePolicySpec& policy) {
         failure_policy_bytes_used > kFailurePolicyBytesPoolBytes)
         return 0;
     for (u32 i = 0; i < failure_policy_count; i++)
-        if (forward_failure_policy_spec_equal(failure_policies[i], policy))
-            return u16(range_int{i}.template to<i64>() + 1);
+        if (forward_failure_policy_spec_equal(failure_policies[i], policy)) {
+            range_int<0, UINT16_MAX> index;
+            if (!index.try_set(i)) return 0;
+            return (index + range_constant<1>()).to<u16>();
+        }
     if (failure_policy_count >= kMaxForwardFailurePolicies) return 0;
     i64 total = 0;
     const i64 available = range_int{kFailurePolicyBytesPoolBytes}.to<i64>() -
@@ -1135,13 +1147,16 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
              failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1])))
         return 0;
     if (policy_bundle_count > kMaxForwardPolicyBundles) return 0;
-    for (u32 i = 0; i < policy_bundle_count; i++) {
+    for (i64 i = 0; i < policy_bundle_count; i++) {
         if (policy_bundles[i].response_policy_id == response_policy_id &&
             policy_bundles[i].failure_policy_id == failure_policy_id &&
             policy_bundles[i].timeout_failure_policy_id == timeout_failure_policy_id &&
             policy_bundles[i].response_read_timeout_seconds == response_read_timeout_seconds &&
-            policy_bundles[i].response_buffering == response_buffering)
-            return u16(range_int{i}.template to<i64>() + 1);
+            policy_bundles[i].response_buffering == response_buffering) {
+            range_int<0, UINT16_MAX> index;
+            if (!index.try_set(i)) return 0;
+            return (index + range_constant<1>()).to<u16>();
+        }
     }
     if (policy_bundle_count >= kMaxForwardPolicyBundles) return 0;
     policy_bundles[policy_bundle_count] = {response_policy_id,
@@ -1184,8 +1199,12 @@ bool RouteConfig::forward_policy_tables_valid() const {
     }
     // Every referenced spec is now fully valid, so the admitted checks in
     // policy_bundle_id_is_valid() decide exactly what the full ones would.
-    for (u32 i = 0; i < policy_bundle_count; i++)
-        if (!policy_bundle_id_is_valid(u16(range_int{i}.template to<i64>() + 1))) return false;
+    for (i64 i = 0; i < policy_bundle_count; i++) {
+        range_int<0, UINT16_MAX> index;
+        if (!index.try_set(i) ||
+            !policy_bundle_id_is_valid((index + range_constant<1>()).to<u16>()))
+            return false;
+    }
     return true;
 }
 
@@ -1195,8 +1214,11 @@ u16 RouteConfig::add_target_transform(const ForwardTargetTransformSpec& spec) {
         target_transform_bytes_used > kForwardTargetTransformBytes)
         return 0;
     for (u32 i = 0; i < target_transform_count; i++) {
-        if (forward_target_transform_spec_equal(target_transforms[i], spec))
-            return u16(range_int{i}.template to<i64>() + 1);
+        if (forward_target_transform_spec_equal(target_transforms[i], spec)) {
+            range_int<0, UINT16_MAX> index;
+            if (!index.try_set(i)) return 0;
+            return (index + range_constant<1>()).to<u16>();
+        }
     }
     if (target_transform_count >= kMaxForwardTargetTransforms) return 0;
     const i64 available = range_int{kForwardTargetTransformBytes}.to<i64>() -
@@ -1231,8 +1253,11 @@ u16 RouteConfig::add_redirect_policy(const RedirectPolicySpec& policy) {
     if (!redirect_policy_spec_valid(policy)) return 0;
     for (u32 i = 0; i < redirect_policy_count; i++) {
         if (!redirect_policy_strings_are_owned(redirect_policies[i])) return 0;
-        if (redirect_policy_spec_equal(redirect_policies[i], policy))
-            return u16(range_int{i}.template to<i64>() + 1);
+        if (redirect_policy_spec_equal(redirect_policies[i], policy)) {
+            range_int<0, UINT16_MAX> index;
+            if (!index.try_set(i)) return 0;
+            return (index + range_constant<1>()).to<u16>();
+        }
     }
     if (redirect_policy_count >= kMaxRedirectPolicies) return 0;
     const Str fields[] = {policy.reason,

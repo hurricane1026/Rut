@@ -278,7 +278,9 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
     for (u32 i = 0; i < mod.policy_bundle_count; i++) {
         const auto& expected = mod.policy_bundles[i];
         const auto& actual = cfg.policy_bundles[i];
-        if (!cfg.policy_bundle_id_is_valid(static_cast<u16>(i + 1)) ||
+        u16 bundle_id = 0;
+        if (!(range_int{i} + range_constant<1>()).to(&bundle_id) ||
+            !cfg.policy_bundle_id_is_valid(bundle_id) ||
             expected.response_policy_id != actual.response_policy_id ||
             expected.failure_policy_id != actual.failure_policy_id ||
             expected.timeout_failure_policy_id != actual.timeout_failure_policy_id ||
@@ -375,20 +377,23 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
     // APIs: RouteConfig is intentionally non-copyable because its dispatch
     // structures contain views into routes[].
     bool probe_policies_valid = true;
+    const auto expect_id = [](auto index, u16 actual) {
+        u16 expected = 0;
+        return (range_int{index} + range_constant<1>()).to(&expected) && actual == expected;
+    };
     for (u32 i = 0; probe_policies_valid && i < cfg.response_policy_count; i++)
-        probe_policies_valid =
-            probe->add_response_policy(cfg.response_policies[i]) == static_cast<u16>(i + 1);
+        probe_policies_valid = expect_id(i, probe->add_response_policy(cfg.response_policies[i]));
     for (u32 i = 0; probe_policies_valid && i < cfg.failure_policy_count; i++)
-        probe_policies_valid =
-            probe->add_failure_policy(cfg.failure_policies[i]) == static_cast<u16>(i + 1);
+        probe_policies_valid = expect_id(i, probe->add_failure_policy(cfg.failure_policies[i]));
     for (u32 i = 0; probe_policies_valid && i < cfg.policy_bundle_count; i++) {
         const auto& bundle = cfg.policy_bundles[i];
         probe_policies_valid =
-            probe->add_policy_bundle(bundle.response_policy_id,
-                                     bundle.failure_policy_id,
-                                     bundle.timeout_failure_policy_id,
-                                     bundle.response_read_timeout_seconds,
-                                     bundle.response_buffering) == static_cast<u16>(i + 1);
+            expect_id(i,
+                      probe->add_policy_bundle(bundle.response_policy_id,
+                                               bundle.failure_policy_id,
+                                               bundle.timeout_failure_policy_id,
+                                               bundle.response_read_timeout_seconds,
+                                               bundle.response_buffering));
     }
     if (!probe_policies_valid) {
         delete probe;

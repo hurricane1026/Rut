@@ -1,6 +1,7 @@
 #include "rut/compiler/mir_build.h"
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
@@ -5609,8 +5610,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                           body_if.else_kind == HirForLoopIf::BranchKind::Term;
                     if (all_term) {
                         block.term.then_block = terminal_index;
-                        block.term.else_block =
-                            terminal_index + if_branch_blocks(steps[si].then_body);
+                        range_int<0, MirFunction::kMaxBlocks + 1> branch_blocks;
+                        if (!branch_blocks.try_set(if_branch_blocks(steps[si].then_body)) ||
+                            !(range_int{terminal_index} + branch_blocks).to(&block.term.else_block))
+                            return frontend_error(FrontendError::TooManyItems, fn.span);
                     } else {
                         block.term.then_block =
                             (body_if.then_kind == HirForLoopIf::BranchKind::Term ||
