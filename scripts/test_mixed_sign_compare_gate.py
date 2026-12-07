@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -33,10 +34,12 @@ def main():
             for fixture in (ROOT / 'scripts' / 'clang').glob(pattern):
                 shutil.copy2(fixture, root / 'scripts' / 'clang')
         source = root / 'src' / 'probe.cc'
-        source.write_text(
+        baseline_prefix = (
             '#include "rut/common/range_int.h"\n'
+            'using WireLen = rut::u32;  // RUT_32BIT: PROTOCOL test fixture\n'
             '[[nodiscard]] bool legacy_compare(rut::i64 a, rut::u32 b) { return a < b; }\n'
         )
+        source.write_text(baseline_prefix)
         commands = [{
             'directory': str(root),
             'file': str(source),
@@ -62,15 +65,16 @@ def main():
             '--32bit-field-base', 'HEAD', '--mixed-sign-compare-base', 'HEAD',
         ]
         baseline = run(driver, cwd=root)
-        if baseline.returncode != 0 or '0 changed mixed signed/unsigned comparisons (1 in production)' not in baseline.stdout:
+        if (baseline.returncode != 0 or
+                '0 changed mixed signed/unsigned comparisons (1 in production)' not in baseline.stdout):
             raise RuntimeError('legacy mixed-sign baseline did not pass as expected:\n' +
                                baseline.stdout + baseline.stderr)
 
-        # Adding a new mixed i64 < u32 loop on a changed line must fail.
+        # Adding a new mixed i64 < WireLen loop on a changed line must fail strictly
+        # from the mixed-sign comparison gate without triggering parameter-width rejection.
         source.write_text(
-            '#include "rut/common/range_int.h"\n'
-            '[[nodiscard]] bool legacy_compare(rut::i64 a, rut::u32 b) { return a < b; }\n'
-            '[[nodiscard]] bool added_loop(const rut::u8* p, rut::u32 len) {\n'
+            baseline_prefix +
+            '[[nodiscard]] bool added_loop(const rut::u8* p, WireLen len) {\n'
             '    for (rut::i64 i = 0; i < len; i++) {\n'
             '        if (p[i] == \' \') return true;\n'
             '    }\n'
@@ -78,14 +82,35 @@ def main():
             '}\n'
         )
         added = run(driver, cwd=root)
-        if added.returncode != 1 or MESSAGE not in added.stdout:
+        failure_lines = [line for line in added.stdout.splitlines() if line.startswith('src/probe.cc:')]
+        if (added.returncode != 1 or
+                '1 changed mixed signed/unsigned comparisons (2 in production)' not in added.stdout or
+                '0 rejected and 0 changed type sources rejected' not in added.stdout or
+                len(failure_lines) != 1 or
+                not re.fullmatch(rf'src/probe\.cc:5:\d+: {re.escape(MESSAGE)}', failure_lines[0])):
             raise RuntimeError('changed mixed-sign loop did not fail as required:\n' +
                                added.stdout + added.stderr)
 
         # Widening via range_int{len}.value() aligns both operands to i64 and must pass.
         source.write_text(
-            '#include "rut/common/range_int.h"\n'
-            '[[nodiscard]] bool legacy_compare(rut::i64 a, rut::u32 b) { return a < b; }\n'
+            baseline_prefix +
+            '[[nodiscard]] bool added_loop(const rut::u8* p, WireLen len) {\n'
+            '    const rut::i64 bound = rut::range_int{len}.value();\n'
+            '    for (rut::i64 i = 0; i < bound; i++) {\n'
+            '        if (p[i] == \' \') return true;\n'
+            '    }\n'
+            '    return false;\n'
+            '}\n'
+        )
+        widened = run(driver, cwd=root)
+        if (widened.returncode != 0 or
+                '0 changed mixed signed/unsigned comparisons (1 in production)' not in widened.stdout):
+            raise RuntimeError('widened range_int loop fixture failed:\n' +
+                               widened.stdout + widened.stderr)
+
+        # Aligning the parameter directly to i64 must also pass.
+        source.write_text(
+            baseline_prefix +
             '[[nodiscard]] bool added_loop(const rut::u8* p, rut::i64 len) {\n'
             '    for (rut::i64 i = 0; i < len; i++) {\n'
             '        if (p[i] == \' \') return true;\n'
@@ -94,7 +119,8 @@ def main():
             '}\n'
         )
         fixed = run(driver, cwd=root)
-        if fixed.returncode != 0:
+        if (fixed.returncode != 0 or
+                '0 changed mixed signed/unsigned comparisons (1 in production)' not in fixed.stdout):
             raise RuntimeError('aligned i64 loop fixture failed:\n' + fixed.stdout + fixed.stderr)
     print('Driver selftest passed: mixed signed/unsigned comparison gate enforced on changed lines')
 
