@@ -1130,6 +1130,8 @@ struct HirGuard {
     static constexpr u32 kMaxFailMatchArms = 8;
     Span span{};
     HirExpr cond{};
+    i64 success_bind_expr_index = 0xffffffff;
+    i64 success_bind_ref_index = 0xffffffff;
     FailKind fail_kind = FailKind::Term;
     HirTerminator fail_term{};
     HirExpr fail_match_expr{};
@@ -1142,9 +1144,20 @@ struct HirMatchArm {
     enum class BodyKind : u8 {
         Direct,
         If,
+        Decision,
     };
 
     Span span{};
+    struct ScopedBind {
+        i64 expr_index = 0xffffffff;
+        i64 ref_index = 0xffffffff;
+        i64 phase = 0;
+        Span span{};
+    };
+    static constexpr i64 kMaxScopedBinds = 16;
+    FixedVec<ScopedBind, kMaxScopedBinds> scoped_binds;
+    i64 race_wait_index = 0xffffffff;
+    u8 race_logical_arm = 0;
     bool is_wildcard = false;
     HirExpr pattern{};
     bool bind_payload = false;
@@ -1156,6 +1169,8 @@ struct HirMatchArm {
     HirTypeKind bind_tuple_types[kMaxTupleSlots]{};
     u32 bind_tuple_variant_indices[kMaxTupleSlots]{};
     u32 bind_tuple_struct_indices[kMaxTupleSlots]{};
+    i64 bind_expr_index = 0xffffffff;
+    i64 bind_ref_index = 0xffffffff;
     bool has_arm_guard = false;
     HirExpr arm_guard{};
     BodyKind body_kind = BodyKind::Direct;
@@ -1170,6 +1185,30 @@ struct HirMatchArm {
     HirTerminator then_term{};
     HirTerminator else_term{};
     HirTerminator direct_term{};
+    i64 decision_index = 0xffffffff;
+};
+
+// Route-owned recursive terminal decision tree. Indices are local to the
+// owning HirRoute; no decision node may be shared between arms or routes.
+struct HirTerminalDecision {
+    enum class Kind : u8 { If, Match };
+    static constexpr i64 kMaxArms = 8;
+    Span span{};
+    Kind kind = Kind::Match;
+    bool bind_value = false;
+    HirExpr subject{};
+    i64 subject_expr_index = 0xffffffff;
+    // Stable LocalRef carrier for payload expressions.  The raw subject is
+    // evaluated once at subject_expr_index; payload reads must use this
+    // pooled LocalRef so they cannot rematerialize the subject.
+    i64 subject_local_expr_index = 0xffffffff;
+    i64 subject_ref_index = 0xffffffff;
+    FixedVec<HirMatchArm, kMaxArms> arms;
+    i64 owner_wait_index = 0xffffffff;
+    u8 owner_arm = 0;
+    u8 depth = 0;
+    u8 nested_arm_count = 0;
+    bool complete = false;
 };
 
 enum class HirControlKind : u8 {
@@ -1549,12 +1588,23 @@ struct HirRoute {
         u32 function_index = 0xffffffffu;  // resolved in analyze; 0xffffffffu = unresolved
     };
     struct Wait {
+        struct Arm {
+            WaitArmKind kind = WaitArmKind::Timer;
+            i64 payload = 0;
+            i64 policy_expr_index = 0xffffffff;
+            i64 request_expr_index = 0xffffffff;
+            i64 timeout_expr_index = 0xffffffff;
+            i64 bind_ref_index = 0xffffffff;
+        };
         Span span{};
+        WaitKind kind = WaitKind::Event;
         WaitEventKind event_kind = WaitEventKind::Timer;
         u32 ms = 0;  // duration in milliseconds; packed into the u32 yield
                      // payload (status_code + upstream_id) at codegen time.
                      // Parser caps at UINT32_MAX (~49 days).
         u8 arm_mask = kWaitEventArmTimer;
+        u8 arm_count = 0;
+        Arm arms[2]{};
     };
 
     Span span{};
@@ -1581,6 +1631,8 @@ struct HirRoute {
     u32 decorator_guard_count = 0;
     FixedVec<Wait, kMaxWaits> waits;
     FixedVec<HirForLoop, kMaxForLoops> for_loops;
+    static constexpr i64 kMaxTerminalDecisions = 8;
+    NodePool<HirTerminalDecision, 1> terminal_decisions;
     HirControl control{};
     bool allow_respond_effects = false;
     u32 error_variant_index = 0xffffffffu;
@@ -1630,6 +1682,7 @@ struct HirRoute {
           decorator_guard_count(other.decorator_guard_count),
           waits(other.waits),
           for_loops(other.for_loops),
+          terminal_decisions(other.terminal_decisions),
           control(other.control),
           allow_respond_effects(other.allow_respond_effects),
           error_variant_index(other.error_variant_index),
@@ -1664,6 +1717,7 @@ struct HirRoute {
         decorator_guard_count = other.decorator_guard_count;
         waits = other.waits;
         for_loops = other.for_loops;
+        terminal_decisions = other.terminal_decisions;
         control = other.control;
         allow_respond_effects = other.allow_respond_effects;
         error_variant_index = other.error_variant_index;
@@ -1698,6 +1752,7 @@ struct HirRoute {
           decorator_guard_count(other.decorator_guard_count),
           waits(other.waits),
           for_loops(other.for_loops),
+          terminal_decisions(other.terminal_decisions),
           control(other.control),
           allow_respond_effects(other.allow_respond_effects),
           error_variant_index(other.error_variant_index),
@@ -1732,6 +1787,7 @@ struct HirRoute {
         decorator_guard_count = other.decorator_guard_count;
         waits = other.waits;
         for_loops = other.for_loops;
+        terminal_decisions = other.terminal_decisions;
         control = other.control;
         allow_respond_effects = other.allow_respond_effects;
         error_variant_index = other.error_variant_index;
@@ -1782,6 +1838,13 @@ private:
         rebase_expr(guard.fail_body.cond, other);
     }
 
+    void rebase_match_arm(HirMatchArm& arm, const HirRoute& other) {
+        rebase_expr(arm.pattern, other);
+        rebase_expr(arm.arm_guard, other);
+        for (i64 gi = 0; gi < arm.guards.len; ++gi) rebase_guard(arm.guards[gi], other);
+        rebase_expr(arm.cond, other);
+    }
+
     void rebase_from(const HirRoute& other) {
         for (u32 i = 0; i < exprs.len; i++) rebase_expr(exprs[i], other);
         for (u32 i = 0; i < locals.len; i++) rebase_expr(locals[i].init, other);
@@ -1827,12 +1890,12 @@ private:
         rebase_expr(control.cond, other);
         rebase_expr(control.match_expr, other);
         for (u32 i = 0; i < control.match_arms.len; i++) {
-            rebase_expr(control.match_arms[i].pattern, other);
-            rebase_expr(control.match_arms[i].arm_guard, other);
-            for (u32 gi = 0; gi < control.match_arms[i].guards.len; gi++) {
-                rebase_guard(control.match_arms[i].guards[gi], other);
-            }
-            rebase_expr(control.match_arms[i].cond, other);
+            rebase_match_arm(control.match_arms[i], other);
+        }
+        for (i64 di = 0; di < terminal_decisions.len; ++di) {
+            rebase_expr(terminal_decisions[di].subject, other);
+            for (i64 ai = 0; ai < terminal_decisions[di].arms.len; ++ai)
+                rebase_match_arm(terminal_decisions[di].arms[ai], other);
         }
     }
 };

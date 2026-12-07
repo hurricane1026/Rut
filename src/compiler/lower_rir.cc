@@ -13,6 +13,10 @@ namespace rut {
 
 namespace {
 
+[[nodiscard]] static bool is_mir_yield(MirTerminatorKind kind) {
+    return kind == MirTerminatorKind::YieldTimer || kind == MirTerminatorKind::YieldHttpRace;
+}
+
 static bool response_read_deadline_request_policy_is_admitted_for_term(const MirModule& module,
                                                                        u8 route_method,
                                                                        const MirTerminator& term) {
@@ -1371,6 +1375,25 @@ static FrontendResult<rir::ValueId> emit_ord_for_flat_shape(
                               less_than);
 }
 
+struct RaceLowered {
+    rir::ValueId aggregate = rir::kNoValue;
+    rir::ValueId outcome = rir::kNoValue;
+    rir::ValueId winner = rir::kNoValue;
+    rir::ValueId reply = rir::kNoValue;
+    rir::BlockId resume_gate = rir::kNoBlock;
+    rir::BlockId continuation = rir::kNoBlock;
+};
+
+struct RaceLoweringContext {
+    struct Entry : RaceLowered {
+        bool emitted = false;
+        bool projected = false;
+    };
+    const MirFunction* function = nullptr;
+    const rir::Type** result_type = nullptr;
+    Entry waits[MirFunction::kMaxWaits]{};
+};
+
 [[nodiscard]]
 static FrontendResult<rir::ValueId> materialize_local_init(
     const MirLocal& local,
@@ -1387,7 +1410,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
     const rir::ValueId* locals,
     i64 local_count,
     Str func_name,
-    Str source_name);
+    Str source_name,
+    RaceLoweringContext* race_ctx);
 
 [[nodiscard]]
 static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
@@ -1402,7 +1426,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                       rir::Builder& b,
                                                       const rir::ValueId* locals,
                                                       i64 local_count,
-                                                      Span span) {
+                                                      Span span,
+                                                      RaceLoweringContext* race_ctx) {
     if (local_count < 0 || local_count > MirFunction::kMaxLocals)
         return frontend_error(FrontendError::UnsupportedSyntax, span);
     auto make_inner_type = [&](const FlatMirShape& shape) -> FrontendResult<const rir::Type*> {
@@ -1426,7 +1451,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         };
         const rir::SourceLoc location{span.line, span.col};
         auto input = kMaterialize(*value.lhs);
@@ -1583,7 +1609,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                           locals,
                                           local_count,
                                           b.cur_func->name,
-                                          b.mod->name);
+                                          b.mod->name,
+                                          race_ctx);
         };
         auto evaluated = kInitialize(*value.lhs);
         if (!evaluated) return core::make_unexpected(evaluated.error());
@@ -1603,7 +1630,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                               b,
                                               locals,
                                               local_count,
-                                              span);
+                                              span,
+                                              race_ctx);
         b.value_bindings = kBinding.parent;
         return result;
     }
@@ -1654,7 +1682,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         };
         auto lhs = kOperand(*value.lhs);
         if (!lhs) return core::make_unexpected(lhs.error());
@@ -1689,7 +1718,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                       b,
                                       locals,
                                       local_count,
-                                      span);
+                                      span,
+                                      race_ctx);
         if (!text) return core::make_unexpected(text.error());
         auto result = value.kind == MirValueKind::Fnv64
                           ? b.emit_fnv64(text.value(), {span.line, span.col})
@@ -1714,7 +1744,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                       b,
                                       locals,
                                       local_count,
-                                      span);
+                                      span,
+                                      race_ctx);
         if (!text) return core::make_unexpected(text.error());
         auto result = b.emit_ip_parse(text.value(), {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
@@ -1737,7 +1768,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                        b,
                                        locals,
                                        local_count,
-                                       span);
+                                       span,
+                                       race_ctx);
         if (!count) return core::make_unexpected(count.error());
         auto result = b.emit_random_bytes(count.value(), {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
@@ -1756,7 +1788,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto v = value.kind == MirValueKind::RegexCapture
                      ? b.emit_str_regex_capture(lhs.value(),
@@ -1799,7 +1832,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                 b,
                                                 locals,
                                                 local_count,
-                                                span);
+                                                span,
+                                                race_ctx);
                 if (!scalar) return core::make_unexpected(scalar.error());
                 if (operand.type != MirTypeKind::Tuple || !operand.checked_arithmetic)
                     return scalar.value();
@@ -1861,7 +1895,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                     b,
                                                     locals,
                                                     local_count,
-                                                    span);
+                                                    span,
+                                                    race_ctx);
                     if (!scalar) return core::make_unexpected(scalar.error());
                     auto no_failure = b.emit_const_bool(false, {span.line, span.col});
                     if (!no_failure) return frontend_error(FrontendError::OutOfMemory, span);
@@ -1879,7 +1914,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                b,
                                                locals,
                                                local_count,
-                                               span);
+                                               span,
+                                               race_ctx);
                 if (!tuple) return core::make_unexpected(tuple.error());
                 const auto emit_slot = [&](i64 slot) -> FrontendResult<rir::ValueId> {
                     Str field_name{};
@@ -1953,7 +1989,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                           b,
                                           locals,
                                           local_count,
-                                          span);
+                                          span,
+                                          race_ctx);
             if (!elem) return core::make_unexpected(elem.error());
             field_vals[i] = elem.value();
         }
@@ -1978,7 +2015,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                             b,
                                             locals,
                                             local_count,
-                                            span);
+                                            span,
+                                            race_ctx);
             if (!object) return core::make_unexpected(object.error());
             auto absent = b.emit_opt_is_nil(object.value(), {span.line, span.col});
             if (!absent) return frontend_error(FrontendError::OutOfMemory, span);
@@ -2005,7 +2043,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                  b,
                                                  locals,
                                                  local_count,
-                                                 span);
+                                                 span,
+                                                 race_ctx);
             if (!field_value) return core::make_unexpected(field_value.error());
             field_init_vals[ii] = field_value.value();
         }
@@ -2125,7 +2164,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                  b,
                                                  locals,
                                                  local_count,
-                                                 span);
+                                                 span,
+                                                 race_ctx);
             if (!payload_val) return core::make_unexpected(payload_val.error());
             auto wrapped = b.emit_opt_wrap(payload_val.value(), {span.line, span.col});
             if (!wrapped) return frontend_error(FrontendError::OutOfMemory, span);
@@ -2167,7 +2207,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                          b,
                                          locals,
                                          local_count,
-                                         span);
+                                         span,
+                                         race_ctx);
         if (!subject) return core::make_unexpected(subject.error());
         Str field_name{};
         if (!build_tuple_field_name(*b.mod->arena, static_cast<u32>(value.int_value), &field_name))
@@ -2203,7 +2244,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                           b,
                                           locals,
                                           local_count,
-                                          span);
+                                          span,
+                                          race_ctx);
             if (!item) return core::make_unexpected(item.error());
             parts[i] = item.value();
         }
@@ -2236,7 +2278,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                       b,
                                       locals,
                                       local_count,
-                                      span);
+                                      span,
+                                      race_ctx);
         if (!text) return core::make_unexpected(text.error());
         auto separator = materialize_value(*value.rhs,
                                            mir,
@@ -2250,7 +2293,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                            b,
                                            locals,
                                            local_count,
-                                           span);
+                                           span,
+                                           race_ctx);
         if (!separator) return core::make_unexpected(separator.error());
         auto result = b.emit_str_split(text.value(), separator.value(), {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
@@ -2284,7 +2328,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                        b,
                                        locals,
                                        local_count,
-                                       span);
+                                       span,
+                                       race_ctx);
         if (!index) return core::make_unexpected(index.error());
         auto v = value.kind == MirValueKind::ReqQueryAt
                      ? b.emit_req_query_at(value.str_value, index.value(), {span.line, span.col})
@@ -2369,7 +2414,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         };
         auto lhs = materialize(*value.lhs);
         if (!lhs) return core::make_unexpected(lhs.error());
@@ -2490,7 +2536,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                            b,
                                            locals,
                                            local_count,
-                                           span);
+                                           span,
+                                           race_ctx);
             if (!child) return core::make_unexpected(child.error());
             args[i] = child.value();
         }
@@ -2536,7 +2583,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                        b,
                                        locals,
                                        local_count,
-                                       span);
+                                       span,
+                                       race_ctx);
         if (!token) return core::make_unexpected(token.error());
         const rir::SourceLoc location{span.line, span.col};
         if (value.kind == MirValueKind::TimerScheduled) {
@@ -2584,7 +2632,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         };
         if (value.lhs) {
             auto result = materialize(*value.lhs);
@@ -2647,6 +2696,38 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         WaitIndex wait_index;
         if (!wait_index.try_set(value.wait_index))
             return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+        if (race_ctx && race_ctx->function) {
+            if (value.wait_index >= race_ctx->function->waits.len)
+                return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+        }
+        if (race_ctx && race_ctx->function &&
+            race_ctx->function->waits[value.wait_index].kind == WaitKind::HttpRace) {
+            const auto& race = race_ctx->waits[value.wait_index];
+            if (!race.projected)
+                return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+            if (value.str_value.eq({"outcome", 7})) {
+                if (value.type != MirTypeKind::I32 || value.may_nil || value.may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                if (race.outcome == rir::kNoValue)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                return race.outcome;
+            }
+            if (value.str_value.eq({"winner", 6})) {
+                if (value.type != MirTypeKind::I32 || value.may_nil || value.may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                if (race.winner == rir::kNoValue)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                return race.winner;
+            }
+            if (value.str_value.eq({"reply", 5})) {
+                if (value.type != MirTypeKind::Str || !value.may_nil || value.may_error)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                if (race.reply == rir::kNoValue)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+                return race.reply;
+            }
+            return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
+        }
         if (value.str_value.eq({"kind", 4})) {
             auto v = b.emit_ctx_load_slot_i32(
                 wait_kind_slot(wait_index).to<decltype(value.wait_index)>(), {span.line, span.col});
@@ -2749,7 +2830,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                            b,
                                            locals,
                                            local_count,
-                                           span);
+                                           span,
+                                           race_ctx);
             if (!field) return core::make_unexpected(field.error());
         }
         auto v = b.emit_const_i32(static_cast<i32>(value.int_value), {span.line, span.col});
@@ -2769,7 +2851,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         const auto lhs_shape = resolved_shape(mir, *value.lhs);
         auto* err_info = error_info_for(lhs_shape,
@@ -2879,7 +2962,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto rhs = materialize_value(*value.rhs,
                                      mir,
@@ -2893,7 +2977,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!rhs) return core::make_unexpected(rhs.error());
         if (value.lhs->kind == MirValueKind::Nil || value.lhs->kind == MirValueKind::Error)
             return rhs.value();
@@ -2972,7 +3057,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                       b,
                                       locals,
                                       local_count,
-                                      span);
+                                      span,
+                                      race_ctx);
         if (!cond) return core::make_unexpected(cond.error());
         auto success = b.create_block(b.cur_func, {"respond.guard.success", 20});
         auto failure = b.create_block(b.cur_func, {"respond.guard.failure", 20});
@@ -3011,7 +3097,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                  b,
                                  locals,
                                  local_count,
-                                 span);
+                                 span,
+                                 race_ctx);
     }
     if (value.kind == MirValueKind::IfElse) {
         if (value.lhs == nullptr || value.rhs == nullptr || value.args.len != 1 ||
@@ -3029,7 +3116,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                       b,
                                       locals,
                                       local_count,
-                                      span);
+                                      span,
+                                      race_ctx);
         if (!cond) return core::make_unexpected(cond.error());
         const auto kValueShape = resolved_shape(mir, value);
         auto adapt_branch = [&](const MirValue& branch,
@@ -3140,7 +3228,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                              b,
                                              locals,
                                              local_count,
-                                             span);
+                                             span,
+                                             race_ctx);
                 if (!raw) return core::make_unexpected(raw.error());
                 return adapt_branch(branch, raw.value());
             };
@@ -3175,7 +3264,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                         b,
                                         locals,
                                         local_count,
-                                        span);
+                                        span,
+                                        race_ctx);
         if (!then_v) return core::make_unexpected(then_v.error());
         auto else_v = materialize_value(*value.args[0],
                                         mir,
@@ -3189,7 +3279,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                         b,
                                         locals,
                                         local_count,
-                                        span);
+                                        span,
+                                        race_ctx);
         if (!else_v) return core::make_unexpected(else_v.error());
         if (value.may_error) {
             auto* err_info = error_info_for(kValueShape,
@@ -3268,7 +3359,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         const auto lhs_shape = resolved_shape(mir, *value.lhs);
         auto* err_info = error_info_for(lhs_shape,
@@ -3297,7 +3389,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         if (value.lhs->may_error) {
             const auto lhs_shape = resolved_shape(mir, *value.lhs);
@@ -3352,7 +3445,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         if (value.lhs->may_error) {
             const auto value_shape = resolved_shape(mir, value);
@@ -3393,7 +3487,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto inner = make_inner_type(resolved_shape(mir, value));
         if (!inner) return core::make_unexpected(inner.error());
@@ -3443,7 +3538,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                          b,
                                          locals,
                                          local_count,
-                                         span);
+                                         span,
+                                         race_ctx);
         if (!subject) return core::make_unexpected(subject.error());
         const auto subject_shape = resolved_shape(mir, *value.lhs);
         const u32 subject_variant_index = subject_shape.variant_index;
@@ -3493,7 +3589,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                          b,
                                          locals,
                                          local_count,
-                                         span);
+                                         span,
+                                         race_ctx);
         if (!subject) return core::make_unexpected(subject.error());
         const auto subject_shape = resolved_shape(mir, *value.lhs);
         if (subject_shape.type != MirTypeKind::Variant ||
@@ -3526,7 +3623,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto rhs = materialize_value(*value.rhs,
                                      mir,
@@ -3540,7 +3638,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!rhs) return core::make_unexpected(rhs.error());
         rir::Opcode op = rir::Opcode::BitAnd;
         if (value.kind == MirValueKind::BitOr)
@@ -3596,7 +3695,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                               b,
                                               locals,
                                               local_count,
-                                              span);
+                                              span,
+                                              race_ctx);
             if (!selector) return core::make_unexpected(selector.error());
             target_shard = selector.value();
             if (target.type == MirTypeKind::I32) {
@@ -3617,7 +3717,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!key) return core::make_unexpected(key.error());
         if (value.kind == MirValueKind::CacheGet) {
             auto out = b.emit_cache_get(value.cache_index, key.value(), {span.line, span.col});
@@ -3636,7 +3737,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!val) return core::make_unexpected(val.error());
         auto out = value.kind == MirValueKind::CacheNotify
                        ? b.emit_cache_notify(value.cache_index,
@@ -3664,7 +3766,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!val) return core::make_unexpected(val.error());
         bool emitted = false;
         const auto loc = rir::SourceLoc{span.line, span.col};
@@ -3709,7 +3812,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                          b,
                                          locals,
                                          local_count,
-                                         span);
+                                         span,
+                                         race_ctx);
             if (!raw) return core::make_unexpected(raw.error());
             auto wrapped = b.emit_opt_wrap(raw.value(), {span.line, span.col});
             if (!wrapped) return frontend_error(FrontendError::OutOfMemory, span);
@@ -3733,7 +3837,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!val) return core::make_unexpected(val.error());
         const bool emitted = value.kind == MirValueKind::RespAddHeader
                                  ? static_cast<bool>(b.emit_resp_add_header(
@@ -3771,7 +3876,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                          b,
                                          locals,
                                          local_count,
-                                         span);
+                                         span,
+                                         race_ctx);
         if (!operand) return core::make_unexpected(operand.error());
         auto out = value.kind == MirValueKind::BytesCount
                        ? b.emit_str_length(operand.value(), {span.line, span.col})
@@ -3807,7 +3913,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         auto rhs = materialize_value(*value.rhs,
                                      mir,
@@ -3821,7 +3928,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      b,
                                      locals,
                                      local_count,
-                                     span);
+                                     span,
+                                     race_ctx);
         if (!rhs) return core::make_unexpected(rhs.error());
         if (value.kind == MirValueKind::HttpTokenListAllows ||
             value.kind == MirValueKind::HttpOriginListAllows) {
@@ -3837,7 +3945,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                b,
                                                locals,
                                                local_count,
-                                               span);
+                                               span,
+                                               race_ctx);
             if (!sensitive) return core::make_unexpected(sensitive.error());
             auto result =
                 value.kind == MirValueKind::HttpOriginListAllows
@@ -3863,7 +3972,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                              b,
                                              locals,
                                              local_count,
-                                             span);
+                                             span,
+                                             race_ctx);
                 if (!arg) return core::make_unexpected(arg.error());
                 extra[i] = arg.value();
             }
@@ -3887,7 +3997,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                              b,
                                              locals,
                                              local_count,
-                                             span);
+                                             span,
+                                             race_ctx);
                 if (!arg) return core::make_unexpected(arg.error());
                 extra[i] = arg.value();
             }
@@ -3911,7 +4022,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                              b,
                                              locals,
                                              local_count,
-                                             span);
+                                             span,
+                                             race_ctx);
                 if (!arg) return core::make_unexpected(arg.error());
                 extra[i] = arg.value();
             }
@@ -3942,7 +4054,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                              b,
                                              locals,
                                              local_count,
-                                             span);
+                                             span,
+                                             race_ctx);
                 if (!arg) return core::make_unexpected(arg.error());
                 extra[i] = arg.value();
             }
@@ -4015,7 +4128,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
     const rir::ValueId* locals,
     i64 local_count,
     Str func_name,
-    Str source_name) {
+    Str source_name,
+    RaceLoweringContext* race_ctx) {
     if (local_count < 0 || local_count > MirFunction::kMaxLocals)
         return frontend_error(FrontendError::UnsupportedSyntax, local.span);
     const auto local_shape = resolved_shape(mir, local);
@@ -4088,7 +4202,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                                           b,
                                           locals,
                                           local_count,
-                                          local.span);
+                                          local.span,
+                                          race_ctx);
             if (!init) return core::make_unexpected(init.error());
             return init.value();
         }
@@ -4171,7 +4286,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                                                          b,
                                                          locals,
                                                          local_count,
-                                                         local.span);
+                                                         local.span,
+                                                         race_ctx);
                     if (!field_value) return core::make_unexpected(field_value.error());
                     custom_fields[field_index] = field_value.value();
                     field_set[field_index] = true;
@@ -4229,7 +4345,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                                               b,
                                               locals,
                                               local_count,
-                                              local.span);
+                                              local.span,
+                                              race_ctx);
                 if (!init) return core::make_unexpected(init.error());
                 if (local.init.may_nil) {
                     payload = init.value();
@@ -4260,7 +4377,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                                  b,
                                  locals,
                                  local_count,
-                                 local.span);
+                                 local.span,
+                                 race_ctx);
 
     if (local_shape.type != MirTypeKind::Bool && !integer_bits(local_shape.type) &&
         local_shape.type != MirTypeKind::Str && local_shape.type != MirTypeKind::Variant &&
@@ -4288,7 +4406,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                                   b,
                                   locals,
                                   local_count,
-                                  local.span);
+                                  local.span,
+                                  race_ctx);
     if (!init) return core::make_unexpected(init.error());
     if (local.init.may_nil) return init.value();
 
@@ -4299,6 +4418,7 @@ static FrontendResult<rir::ValueId> materialize_local_init(
 
 [[nodiscard]]
 static FrontendResult<void> emit_term(const MirTerminator& term,
+                                      const MirFunction& function,
                                       const MirModule& mir,
                                       const VariantLoweringInfo* variant_infos,
                                       TupleLoweringInfo* tuple_infos,
@@ -4311,7 +4431,9 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                       rir::Function* fn,
                                       const rir::BlockId* block_ids,
                                       const rir::ValueId* locals,
-                                      i64 local_count) {
+                                      i64 local_count,
+                                      RaceLoweringContext* race_ctx,
+                                      rir::ValueId* race_aggregate_out) {
     if (local_count < 0 || local_count > MirFunction::kMaxLocals)
         return frontend_error(FrontendError::UnsupportedSyntax, term.span);
     if (term.kind == MirTerminatorKind::Jump) {
@@ -4338,7 +4460,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                          b,
                                          locals,
                                          local_count,
-                                         term.span);
+                                         term.span,
+                                         race_ctx);
             if (!lhs) return core::make_unexpected(lhs.error());
             auto rhs = materialize_value(term.rhs,
                                          mir,
@@ -4352,7 +4475,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                          b,
                                          locals,
                                          local_count,
-                                         term.span);
+                                         term.span,
+                                         race_ctx);
             if (!rhs) return core::make_unexpected(rhs.error());
             if (term.lhs.kind == MirValueKind::Error &&
                 term.lhs.error_variant_index != 0xffffffffu) {
@@ -4460,7 +4584,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                           b,
                                           locals,
                                           local_count,
-                                          term.span);
+                                          term.span,
+                                          race_ctx);
             if (!cond) return core::make_unexpected(cond.error());
             if (term.cond.may_error) {
                 const auto cond_shape = resolved_shape(mir, term.cond);
@@ -4641,7 +4766,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                          b,
                                          locals,
                                          local_count,
-                                         term.span);
+                                         term.span,
+                                         race_ctx);
             auto seed = b.emit_const_str(term.forward_hash_seed, {term.span.line, term.span.col});
             if (!key) return core::make_unexpected(key.error());
             if (!seed ||
@@ -4668,7 +4794,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                           b,
                                           locals,
                                           local_count,
-                                          term.span);
+                                          term.span,
+                                          race_ctx);
             if (!path) return core::make_unexpected(path.error());
             if (!b.emit_req_set_path(path.value(), {term.span.line, term.span.col}, true))
                 return frontend_error(FrontendError::OutOfMemory, term.span);
@@ -4703,7 +4830,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                           b,
                                           locals,
                                           local_count,
-                                          term.span);
+                                          term.span,
+                                          race_ctx);
             if (!body) return core::make_unexpected(body.error());
             if (!b.emit_req_set_body(body.value(), {term.span.line, term.span.col}, true))
                 return frontend_error(FrontendError::OutOfMemory, term.span);
@@ -4845,6 +4973,80 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                 term.yield_next_state,
                                 {term.span.line, term.span.col}))
             return frontend_error(FrontendError::OutOfMemory, term.span);
+        return {};
+    }
+    if (term.kind == MirTerminatorKind::YieldHttpRace) {
+        if (term.yield_wait_index >= function.waits.len)
+            return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+        const auto& wait = function.waits[term.yield_wait_index];
+        if (wait.kind != WaitKind::HttpRace || wait.arm_count != 2)
+            return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+        const rir::Type* race_result_type =
+            race_ctx && race_ctx->result_type ? *race_ctx->result_type : nullptr;
+        if (!race_result_type) {
+            auto outcome_type = b.make_type(rir::TypeKind::I32);
+            auto str_type = b.make_type(rir::TypeKind::Str);
+            if (!outcome_type || !str_type)
+                return frontend_error(FrontendError::OutOfMemory, term.span);
+            auto reply_type = b.make_type(rir::TypeKind::Optional, str_type.value());
+            if (!reply_type) return frontend_error(FrontendError::OutOfMemory, term.span);
+            const rir::FieldDef fields[3] = {{lit_str("outcome"), outcome_type.value()},
+                                             {lit_str("winner"), outcome_type.value()},
+                                             {lit_str("reply"), reply_type.value()}};
+            auto result_def = b.create_struct(lit_str("HttpRaceResult"), fields, 3);
+            if (!result_def) return frontend_error(FrontendError::OutOfMemory, term.span);
+            auto made_type = b.make_type(rir::TypeKind::Struct, nullptr, result_def.value());
+            if (!made_type) return frontend_error(FrontendError::OutOfMemory, term.span);
+            race_result_type = made_type.value();
+            if (race_ctx && race_ctx->result_type) *race_ctx->result_type = race_result_type;
+        }
+        rir::ValueId operands[6]{};
+        i64 operand_count = 0;
+        for (i64 arm = 0; arm < 2; arm++) {
+            if (wait.arms[arm].kind == WaitArmKind::Timer) continue;
+            const i64 ids[3] = {wait.arms[arm].policy_value_index,
+                                wait.arms[arm].request_value_index,
+                                wait.arms[arm].timeout_value_index};
+            for (i64 value = 0; value < 3; value++) {
+                if (ids[value] >= function.values.len)
+                    return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+                auto materialized = materialize_value(function.values[ids[value]],
+                                                      mir,
+                                                      variant_infos,
+                                                      tuple_infos,
+                                                      tuple_info_count,
+                                                      error_scalar_infos,
+                                                      error_variant_infos,
+                                                      error_struct_infos,
+                                                      user_struct_defs,
+                                                      b,
+                                                      locals,
+                                                      local_count,
+                                                      term.span,
+                                                      race_ctx);
+                if (!materialized) return core::make_unexpected(materialized.error());
+                operands[operand_count++] = materialized.value();
+            }
+        }
+        if (operand_count != 6 && operand_count != 3)
+            return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+        u8 timer_arm = 0xff;
+        i64 timer_ms = 0;
+        for (i64 arm = 0; arm < 2; arm++)
+            if (wait.arms[arm].kind == WaitArmKind::Timer) {
+                if (!range_int{arm}.to(&timer_arm))
+                    return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+                timer_ms = wait.arms[arm].payload;
+            }
+        auto race_result = b.emit_yield_http_race(race_result_type,
+                                                  operands,
+                                                  operand_count,
+                                                  timer_arm,
+                                                  timer_ms,
+                                                  term.yield_next_state,
+                                                  {term.span.line, term.span.col});
+        if (!race_result) return frontend_error(FrontendError::OutOfMemory, term.span);
+        if (race_aggregate_out) *race_aggregate_out = race_result.value();
         return {};
     }
     return frontend_error(FrontendError::UnsupportedSyntax, term.span);
@@ -5850,6 +6052,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         error_struct_infos[si] = err_struct.value();
     }
 
+    const rir::Type* http_race_result_type = nullptr;
     for (u32 i = 0; i < mir.functions.len; i++) {
         if (mir.functions[i].is_ws_callback &&
             (mir.functions[i].blocks.len != 1 || mir.functions[i].waits.len != 0 ||
@@ -5896,10 +6099,12 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             u32 ms_list[MirFunction::kMaxWaits]{};
             u8 kind_list[MirFunction::kMaxWaits]{};
             u8 arm_mask_list[MirFunction::kMaxWaits]{};
-            for (u32 wi = 0; wi < mir.functions[i].waits.len; wi++) {
-                ms_list[wi] = mir.functions[i].waits[wi].ms;
-                kind_list[wi] = yield_kind_abi(mir.functions[i].waits[wi].event_kind);
-                arm_mask_list[wi] = mir.functions[i].waits[wi].arm_mask;
+            for (i64 wi = 0; wi < mir.functions[i].waits.len; wi++) {
+                const auto& wait = mir.functions[i].waits[wi];
+                ms_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.ms;
+                kind_list[wi] = wait.kind == WaitKind::HttpRace ? rir::kUnloweredHttpRaceYieldKind
+                                                                : yield_kind_abi(wait.event_kind);
+                arm_mask_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.arm_mask;
             }
             if (!b.set_yield_payload(
                     fn.value(), ms_list, mir.functions[i].waits.len, kind_list, arm_mask_list)) {
@@ -6319,8 +6524,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 const auto& term = mir.functions[i].blocks[cur].term;
                 u32 next = 0;
                 bool has_next = false;
-                if (term.kind == MirTerminatorKind::YieldTimer &&
-                    mir.functions[i].has_explicit_resume_blocks &&
+                if (is_mir_yield(term.kind) && mir.functions[i].has_explicit_resume_blocks &&
                     term.yield_next_state <= mir.functions[i].waits.len) {
                     // A `wait` yields, then resumes unconditionally at the
                     // recorded continuation block — a linear transfer.
@@ -6433,7 +6637,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         covered = true;
                     else
                         covered = self(self, term.then_block) && self(self, term.else_block);
-                } else if (!covered && term.kind == MirTerminatorKind::YieldTimer &&
+                } else if (!covered && is_mir_yield(term.kind) &&
                            mir.functions[i].has_explicit_resume_blocks &&
                            term.yield_next_state <= mir.functions[i].waits.len) {
                     covered = self(self, mir.functions[i].resume_blocks[term.yield_next_state]);
@@ -6543,7 +6747,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         }
                         if (err_then) succ[succ_count++] = term.then_block;
                         if (err_else) succ[succ_count++] = term.else_block;
-                    } else if (term.kind == MirTerminatorKind::YieldTimer) {
+                    } else if (is_mir_yield(term.kind)) {
                         if (mir.functions[i].has_explicit_resume_blocks &&
                             term.yield_next_state <= mir.functions[i].waits.len) {
                             succ[succ_count++] =
@@ -6768,6 +6972,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             frame_failure = failure.value();
         }
         rir::BlockId block_ids[MirFunction::kMaxBlocks]{};
+        RaceLoweringContext race_ctx{};
+        race_ctx.function = &mir.functions[i];
+        race_ctx.result_type = &http_race_result_type;
         for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
             auto block = b.create_block(fn.value(), mir.functions[i].blocks[bi].label);
             if (!block) {
@@ -6775,6 +6982,17 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
             block_ids[bi] = block.value();
+        }
+        for (i64 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
+            if (mir.functions[i].waits[wi].kind != WaitKind::HttpRace) continue;
+            if (mir.functions[i].resume_blocks[wi + 1] >= mir.functions[i].blocks.len)
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+            auto gate = b.create_block(fn.value(), lit("http.race.resume"));
+            if (!gate) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+            race_ctx.waits[wi].resume_gate = gate.value();
+            race_ctx.waits[wi].continuation =
+                persistent_frame_locals ? frame_gate[wi + 1]
+                                        : block_ids[mir.functions[i].resume_blocks[wi + 1]];
         }
         if (mir.functions[i].blocks.len == 0) {
             out.destroy();
@@ -6791,9 +7009,12 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
                 }
-                resume_blocks[ri] = persistent_frame_locals
-                                        ? frame_gate[ri]
-                                        : block_ids[mir.functions[i].resume_blocks[ri]];
+                resume_blocks[ri] =
+                    ri > 0 && ri - 1 < mir.functions[i].waits.len &&
+                            mir.functions[i].waits[ri - 1].kind == WaitKind::HttpRace
+                        ? race_ctx.waits[ri - 1].resume_gate
+                        : (persistent_frame_locals ? frame_gate[ri]
+                                                   : block_ids[mir.functions[i].resume_blocks[ri]]);
             }
             if (has_error_prelude) resume_blocks[0] = prelude_block;
             if (!b.set_explicit_resume_blocks(
@@ -6878,7 +7099,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                               local_vals,
                                               MirFunction::kMaxLocals,
                                               mir.functions[i].name,
-                                              out.module.name);
+                                              out.module.name,
+                                              &race_ctx);
             if (!val) {
                 out.destroy();
                 return core::make_unexpected(val.error());
@@ -7227,6 +7449,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     if (mir.functions[i]
                             .resume_blocks[(wait_index + range_constant<1>()).index()] != bi)
                         continue;
+                    if (mir.functions[i].waits[wi].kind == WaitKind::HttpRace) continue;
                     // Slot persistence is optional at runtime: some callers run
                     // handlers without frame slots by leaving ctx.slot_count==0.
                     // Codegen defends against this by guarding slot writes with
@@ -7323,7 +7546,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                           local_vals,
                                                           MirFunction::kMaxLocals,
                                                           mir.functions[i].name,
-                                                          out.module.name);
+                                                          out.module.name,
+                                                          &race_ctx);
                         if (!val) return core::make_unexpected(val.error());
                         local_vals[mir.functions[i].locals[li].ref_index] = val.value();
                     }
@@ -7359,7 +7583,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                       local_vals,
                                                       MirFunction::kMaxLocals,
                                                       mir.functions[i].name,
-                                                      out.module.name);
+                                                      out.module.name,
+                                                      &race_ctx);
                     if (!val) {
                         out.destroy();
                         return core::make_unexpected(val.error());
@@ -7636,7 +7861,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                  b,
                                                  local_vals,
                                                  MirFunction::kMaxLocals,
-                                                 span);
+                                                 span,
+                                                 &race_ctx);
                     MirLocal assignment_local = *target;
                     assignment_local.init = rhs;
                     assignment_local.span = span;
@@ -7654,7 +7880,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                   local_vals,
                                                   MirFunction::kMaxLocals,
                                                   mir.functions[i].name,
-                                                  out.module.name);
+                                                  out.module.name,
+                                                  &race_ctx);
                 }();
                 if (!emitted) return core::make_unexpected(emitted.error());
                 local_vals[local_ref] = emitted.value();
@@ -7682,35 +7909,55 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     return frontend_error(FrontendError::UnsupportedSyntax, action.span);
                 }
                 if (action.kind == MirBlock::Action::Kind::Bind) {
+                    MirLocal race_local{};
+                    const MirLocal* init_local = target;
+                    if (!init_local) {
+                        const auto& init = mir.functions[i].values[action.value_index];
+                        race_local.span = action.span;
+                        if (!range_int{action.local_ref_index}.to(&race_local.ref_index)) {
+                            out.destroy();
+                            return frontend_error(FrontendError::UnsupportedSyntax, action.span);
+                        }
+                        race_local.type = init.type;
+                        race_local.shape_index = init.shape_index;
+                        race_local.may_nil = init.may_nil;
+                        race_local.may_error = init.may_error;
+                        race_local.variant_index = init.variant_index;
+                        race_local.struct_index = init.struct_index;
+                        race_local.tuple_len = init.tuple_len;
+                        for (i64 ti = 0; ti < init.tuple_len; ++ti) {
+                            race_local.tuple_types[ti] = init.tuple_types[ti];
+                            race_local.tuple_variant_indices[ti] = init.tuple_variant_indices[ti];
+                            race_local.tuple_struct_indices[ti] = init.tuple_struct_indices[ti];
+                        }
+                        race_local.error_struct_index = init.error_struct_index;
+                        race_local.error_variant_index = init.error_variant_index;
+                        race_local.is_wait_result = init.is_wait_result;
+                        race_local.is_mutable = init.is_mutable;
+                        race_local.wait_event_kind = init.wait_event_kind;
+                        race_local.wait_payload = init.wait_payload;
+                        race_local.wait_arm_mask = init.wait_arm_mask;
+                        race_local.wait_index = init.wait_index;
+                        race_local.init = init;
+                        init_local = &race_local;
+                    }
                     FrontendResult<rir::ValueId> result =
-                        target ? materialize_local_init(*target,
-                                                        mir,
-                                                        variant_infos,
-                                                        tuple_infos,
-                                                        &tuple_info_count,
-                                                        error_scalar_infos,
-                                                        error_variant_infos,
-                                                        error_struct_infos,
-                                                        error_struct_def.value(),
-                                                        user_struct_defs,
-                                                        b,
-                                                        local_vals,
-                                                        MirFunction::kMaxLocals,
-                                                        mir.functions[i].name,
-                                                        out.module.name)
-                               : materialize_value(mir.functions[i].values[action.value_index],
-                                                   mir,
-                                                   variant_infos,
-                                                   tuple_infos,
-                                                   &tuple_info_count,
-                                                   error_scalar_infos,
-                                                   error_variant_infos,
-                                                   error_struct_infos,
-                                                   user_struct_defs,
-                                                   b,
-                                                   local_vals,
-                                                   MirFunction::kMaxLocals,
-                                                   action.span);
+                        materialize_local_init(*init_local,
+                                               mir,
+                                               variant_infos,
+                                               tuple_infos,
+                                               &tuple_info_count,
+                                               error_scalar_infos,
+                                               error_variant_infos,
+                                               error_struct_infos,
+                                               error_struct_def.value(),
+                                               user_struct_defs,
+                                               b,
+                                               local_vals,
+                                               MirFunction::kMaxLocals,
+                                               mir.functions[i].name,
+                                               out.module.name,
+                                               &race_ctx);
                     if (!result) {
                         out.destroy();
                         return core::make_unexpected(result.error());
@@ -7760,7 +8007,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                  b,
                                                  local_vals,
                                                  MirFunction::kMaxLocals,
-                                                 assign.span);
+                                                 assign.span,
+                                                 &race_ctx);
                     MirLocal assignment_local = *target;
                     assignment_local.init = rhs;
                     assignment_local.span = assign.span;
@@ -7778,7 +8026,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                   local_vals,
                                                   MirFunction::kMaxLocals,
                                                   mir.functions[i].name,
-                                                  out.module.name);
+                                                  out.module.name,
+                                                  &race_ctx);
                 }();
                 if (!emitted) {
                     out.destroy();
@@ -7806,7 +8055,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                  b,
                                                  local_vals,
                                                  MirFunction::kMaxLocals,
-                                                 effect.span);
+                                                 effect.span,
+                                                 &race_ctx);
                 if (!emitted) {
                     out.destroy();
                     return core::make_unexpected(emitted.error());
@@ -7845,7 +8095,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                    b,
                                                    local_vals,
                                                    MirFunction::kMaxLocals,
-                                                   loop.span);
+                                                   loop.span,
+                                                   &race_ctx);
                     auto end = materialize_value(loop.rhs,
                                                  mir,
                                                  variant_infos,
@@ -7858,7 +8109,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                  b,
                                                  local_vals,
                                                  MirFunction::kMaxLocals,
-                                                 loop.span);
+                                                 loop.span,
+                                                 &race_ctx);
                     if (!start || !end) {
                         out.destroy();
                         return frontend_error(FrontendError::OutOfMemory, loop.span);
@@ -7909,27 +8161,71 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     continue;
                 }
             }
-            auto emitted = emit_term(mir.functions[i].blocks[bi].term,
-                                     mir,
-                                     variant_infos,
-                                     tuple_infos,
-                                     &tuple_info_count,
-                                     error_scalar_infos,
-                                     error_variant_infos,
-                                     error_struct_infos,
-                                     user_struct_defs,
-                                     b,
-                                     fn.value(),
-                                     has_cfg_state ? edge_target[bi] : block_ids,
-                                     local_vals,
-                                     MirFunction::kMaxLocals);
+            auto emitted = emit_term(
+                mir.functions[i].blocks[bi].term,
+                mir.functions[i],
+                mir,
+                variant_infos,
+                tuple_infos,
+                &tuple_info_count,
+                error_scalar_infos,
+                error_variant_infos,
+                error_struct_infos,
+                user_struct_defs,
+                b,
+                fn.value(),
+                has_cfg_state ? edge_target[bi] : block_ids,
+                local_vals,
+                MirFunction::kMaxLocals,
+                &race_ctx,
+                mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::YieldHttpRace &&
+                        mir.functions[i].blocks[bi].term.yield_wait_index < MirFunction::kMaxWaits
+                    ? &race_ctx.waits[mir.functions[i].blocks[bi].term.yield_wait_index].aggregate
+                    : nullptr);
             if (!emitted) {
                 out.destroy();
                 return core::make_unexpected(emitted.error());
             }
+            const auto& lowered_term = mir.functions[i].blocks[bi].term;
+            if (lowered_term.kind == MirTerminatorKind::YieldHttpRace &&
+                lowered_term.yield_wait_index < mir.functions[i].waits.len &&
+                race_ctx.waits[lowered_term.yield_wait_index].resume_gate != rir::kNoBlock) {
+                auto& race = race_ctx.waits[lowered_term.yield_wait_index];
+                if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock) {
+                    out.destroy();
+                    return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+                }
+                const rir::BlockId source_block = b.cur_block_id;
+                b.set_insert_point(fn.value(), race.resume_gate);
+                const auto* race_def = fn.value()->values[race.aggregate.id].type->struct_def;
+                auto outcome = b.emit_struct_field(
+                    race.aggregate, lit_str("outcome"), race_def->fields()[0].type);
+                auto winner = b.emit_struct_field(
+                    race.aggregate, lit_str("winner"), race_def->fields()[1].type);
+                auto reply = b.emit_struct_field(
+                    race.aggregate, lit_str("reply"), race_def->fields()[2].type);
+                if (!outcome || !winner || !reply || !b.emit_jmp(race.continuation)) {
+                    out.destroy();
+                    return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
+                }
+                race.outcome = outcome.value();
+                race.winner = winner.value();
+                race.reply = reply.value();
+                race.projected = true;
+                b.set_insert_point(fn.value(), source_block);
+            }
             if (mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Branch ||
                 mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Jump)
                 record_rir_exit_block(bi);
+        }
+        for (i64 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
+            auto& race = race_ctx.waits[wi];
+            if (race.resume_gate == rir::kNoBlock) continue;
+            if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock ||
+                !race.projected) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+            }
         }
         b.value_bindings = nullptr;
     }

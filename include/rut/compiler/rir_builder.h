@@ -2027,6 +2027,36 @@ struct Builder {
         return vid;
     }
 
+    // Emit the independent two-arm HTTP race operation. The caller supplies
+    // an aggregate result type and already-materialized SSA operands; no
+    // hidden frame or function-level side table is involved.
+    [[nodiscard]] Result<ValueId> emit_yield_http_race(const Type* result_type,
+                                                       const ValueId* operands,
+                                                       i64 operand_count,
+                                                       u8 timer_arm,
+                                                       i64 timer_ms,
+                                                       u16 next_state,
+                                                       SourceLoc loc = {}) {
+        if (!cur_func || !result_type || !operands || (operand_count != 6 && operand_count != 3) ||
+            (operand_count == 3 && timer_arm > 1) || next_state == 0 ||
+            next_state > cur_func->yield_count ||
+            (operand_count == 6 ? (timer_arm != 0xff || timer_ms != 0)
+                                : (timer_arm > 1 || timer_ms == 0 || timer_ms > 60000)))
+            return err(RirError::InvalidState);
+        for (i64 i = 0; i < operand_count; ++i)
+            if (!valid_val(operands[i])) return err(RirError::InvalidState);
+        auto [inst, vid] = TRY(emit(Opcode::YieldHttpRace, result_type, loc));
+        auto set = set_operands(inst, operands, operand_count == 6 ? 6u : 3u);
+        if (!set) {
+            rollback_emit({inst, vid});
+            return core::make_unexpected(set.error());
+        }
+        inst->imm.i64_val = range_int{next_state}.scaled_by<(1LL << 32)>().to<i64>() +
+                            range_int{timer_arm}.scaled_by<(1LL << 24)>().to<i64>() +
+                            range_int{timer_ms}.to<i64>();
+        return vid;
+    }
+
     VoidResult emit_yield_timer(u32 ms, u16 next_state, SourceLoc loc = {}) {
         return emit_yield_event(kDefaultYieldKind, ms, next_state, loc);
     }

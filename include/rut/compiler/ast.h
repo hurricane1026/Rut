@@ -118,6 +118,11 @@ enum class WaitEventKind : u8 {
     UpstreamSend,
 };
 
+// Descriptor kind for a future bounded wait-race arm. This is data-model
+// metadata only; Analyzer does not admit HTTP arms until lowering/codegen exist.
+enum class WaitArmKind : u8 { Event, Timer, HttpCall };
+enum class WaitKind : u8 { Event, HttpRace };
+
 enum WaitEventArmMask : u8 {
     kWaitEventArmNone = 0,
     kWaitEventArmTimer = 1u << 0,

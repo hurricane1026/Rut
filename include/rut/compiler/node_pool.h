@@ -9,14 +9,15 @@ namespace rut {
 // as the directory grows; no request-path allocations or C++ library containers.
 // Copies own their nodes; the IR owner rebases internal pointers via index_of().
 // A failed copy is explicitly invalid and must be rejected before lowering.
-template <typename T>
+template <typename T, i64 ChunkSize = 16>
 class NodePool {
+    static_assert(ChunkSize > 0);
 #if defined(__clang__)
     static_assert(__is_trivially_destructible(T));
 #else
     static_assert(__has_trivial_destructor(T));
 #endif
-    static constexpr u32 kChunkSize = 16;
+    static constexpr i64 kChunkSize = ChunkSize;
     MmapArena arena_{};
     T** chunks_ = nullptr;
     u32* address_order_ = nullptr;
@@ -104,6 +105,71 @@ public:
         return true;
     }
 
+    // Return a stable, default-initialized slot without placing a large T on
+    // the caller's stack. Arena::alloc_array value-initializes the chunk, so
+    // resetting the slot preserves T's sentinel defaults without memset.
+    [[nodiscard]] T* emplace() {
+        if (failed_) return nullptr;
+        if (len == 0xffffffffu) {
+            failed_ = true;
+            return nullptr;
+        }
+        if (len / kChunkSize == chunk_count_) {
+            if (!arena_.current && !arena_.init(4096)) {
+                failed_ = true;
+                return nullptr;
+            }
+            if (chunk_count_ == directory_capacity_) {
+                const i64 next = directory_capacity_ == 0
+                                     ? 8
+                                     : range_int{directory_capacity_}.scaled_by<2>().to<i64>();
+                auto** directory = arena_.template alloc_array<T*>(next);
+                auto* order = arena_.template alloc_array<decltype(*address_order_ + 0)>(next);
+                if (!directory || !order) {
+                    failed_ = true;
+                    return nullptr;
+                }
+                for (i64 i = 0; i < chunk_count_; ++i) {
+                    directory[i] = chunks_[i];
+                    order[i] = address_order_[i];
+                }
+                chunks_ = directory;
+                address_order_ = order;
+                if (!range_int{next}.to(&directory_capacity_)) {
+                    failed_ = true;
+                    return nullptr;
+                }
+            }
+            auto* chunk = arena_.template alloc_array<T>(kChunkSize);
+            if (!chunk) {
+                failed_ = true;
+                return nullptr;
+            }
+            chunks_[chunk_count_] = chunk;
+            i64 low = 0, high = chunk_count_;
+            const auto address = reinterpret_cast<uintptr_t>(chunk);
+            while (low < high) {
+                const i64 middle = low + (high - low) / 2;
+                if (reinterpret_cast<uintptr_t>(chunks_[address_order_[middle]]) < address)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            range_int<0, __int128_t{1} << 32> remaining{};
+            if (!remaining.try_set(range_int{chunk_count_}.value() - low)) {
+                failed_ = true;
+                return nullptr;
+            }
+            __builtin_memmove(address_order_ + low + 1,
+                              address_order_ + low,
+                              remaining.template scaled_by<sizeof(*address_order_)>().to_u64());
+            address_order_[low] = chunk_count_++;
+        }
+        T* slot = &(*this)[len++];
+        ::new (slot) T{};
+        return slot;
+    }
+
     [[nodiscard]] T& operator[](i64 i) { return chunks_[i / kChunkSize][i % kChunkSize]; }
     [[nodiscard]] const T& operator[](i64 i) const {
         return chunks_[i / kChunkSize][i % kChunkSize];
@@ -132,7 +198,7 @@ public:
         if (offset % sizeof(T) != 0 || !entry.try_set(offset / sizeof(T)) ||
             entry.value() >= len - chunk_start)
             return 0xffffffffu;
-        return chunk_start + entry.to<u32>();
+        return chunk_start + entry.template to<decltype(chunk_start + 0)>();
     }
 };
 

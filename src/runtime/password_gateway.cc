@@ -223,6 +223,172 @@ HttpCallReply http_call_for_request(void* connection,
     if (reply.status == NetReply::kPending) current_pending = true;
     return reply;
 }
+[[nodiscard]] static bool try_remaining_budget_ms(u64 now_ms,
+                                                  u64 started_ms,
+                                                  HttpCallWorker::TimeoutMs budget,
+                                                  i64* remaining_ms) {
+    u64 elapsed = 0;
+    if (sub_overflow(now_ms, started_ms, &elapsed)) return false;
+    range_int<0, HttpCallWorker::kMaxTimeoutMs + 1> elapsed_ms;
+    if (!elapsed_ms.try_set(elapsed) || elapsed_ms.value() >= budget.value()) return false;
+    *remaining_ms = (budget - elapsed_ms).value();
+    return true;
+}
+[[nodiscard]] HttpRaceReply http_race_two_for_request(ConnectionBase* connection,
+                                                      HttpCallFrameHeader& frame,
+                                                      const HttpsEndpoint endpoints[2],
+                                                      const Str requests[2],
+                                                      const i64 timeouts_ms[2]) {
+    HttpRaceReply out{};
+    const auto generation = auth_request_generation(connection);
+    if (!generation) {
+        out.outcome = 2;
+        out.reply.status = -1;
+        return out;
+    }
+    const auto& conn = *connection;
+    HttpCallWorker::ConnectionId connection_id;
+    HttpCallWorker::TimeoutMs timeouts[2];
+    if (!connection_id.try_set(conn.id) || !timeouts[0].try_set(timeouts_ms[0]) ||
+        !timeouts[1].try_set(timeouts_ms[1])) {
+        out.outcome = 2;
+        out.reply.status = -4;
+        return out;
+    }
+    const u64 now_ms = jwt_monotonic_ms();
+    if (!frame.race_active()) {
+        u64 epoch = current_gateway->next_race_epoch++;
+        if (epoch == 0) epoch = current_gateway->next_race_epoch++;
+        auto reservation =
+            current_gateway->http_calls.reserve_batch(connection_id, generation, epoch);
+        if (!reservation.valid()) {
+            out.outcome = 2;
+            out.reply.status = -3;
+            return out;
+        }
+        if (!current_gateway->http_calls.publish_batch(
+                reservation, endpoints, requests, now_ms, timeouts)) {
+            out.outcome = 2;
+            out.reply.status = -4;
+            return out;
+        }
+        frame.race_epoch = epoch;
+        frame.race_started_ms = now_ms;
+        frame.set_race_active(reservation.slots[0], reservation.slots[1]);
+    }
+    HttpCallWorker::BatchReservation reservation{};
+    reservation.owner = &current_gateway->http_calls;
+    reservation.connection_id = connection_id;
+    reservation.generation = generation;
+    reservation.race_epoch = frame.race_epoch;
+    reservation.count = 2;
+    reservation.slots[0] = frame.race_slot0();
+    reservation.slots[1] = frame.race_slot1();
+    u8 winner = 0xff;
+    HttpCallReply reply{};
+    const auto poll = current_gateway->http_calls.poll_race(reservation, now_ms, &winner, reply);
+    if (poll == HttpCallWorker::BatchPoll::Pending) {
+        const auto min_timeout = timeouts[0].min(timeouts[1]);
+        i64 remaining = 0;
+        i64 retry_ms = 1;
+        if (try_remaining_budget_ms(now_ms, frame.race_started_ms, min_timeout, &remaining))
+            retry_ms = remaining < 10 ? (remaining == 0 ? 1 : remaining) : 10;
+        out.pending = true;
+        out.retry_ms = retry_ms;
+        current_pending = true;
+        return out;
+    }
+    frame.clear_race();
+    if (poll == HttpCallWorker::BatchPoll::Ready) {
+        out.outcome = 0;
+        out.winner = winner;
+        out.reply = reply;
+        return out;
+    }
+    if (poll == HttpCallWorker::BatchPoll::TimedOut) {
+        out.outcome = 1;
+        out.winner = winner <= 1 ? winner : 0;
+        out.reply = reply;
+        out.reply.status = -2;
+        return out;
+    }
+    out.outcome = 2;
+    out.winner = 0;
+    out.reply.status = -1;
+    return out;
+}
+[[nodiscard]] HttpRaceReply http_race_timer_for_request(ConnectionBase* connection,
+                                                        HttpCallFrameHeader& frame,
+                                                        const HttpsEndpoint& endpoint,
+                                                        Str request,
+                                                        i64 timeout_ms,
+                                                        u8 timer_arm,
+                                                        i64 timer_ms) {
+    HttpRaceReply out{};
+    HttpCallWorker::TimeoutMs timer_budget;
+    if (timer_arm > 1 || !timer_budget.try_set(timer_ms)) {
+        out.outcome = 2;
+        out.reply.status = -4;
+        return out;
+    }
+    const i64 http_arm = timer_arm == 0 ? 1 : 0;
+    const auto generation = auth_request_generation(connection);
+    if (!generation) {
+        out.outcome = 2;
+        out.winner = http_arm;
+        out.reply.status = -1;
+        return out;
+    }
+    const auto& conn = *connection;
+    HttpCallWorker::ConnectionId connection_id;
+    HttpCallWorker::TimeoutMs timeout;
+    if (!connection_id.try_set(conn.id) || !timeout.try_set(timeout_ms)) {
+        out.outcome = 2;
+        out.winner = http_arm;
+        out.reply.status = -4;
+        return out;
+    }
+    const u64 now_ms = jwt_monotonic_ms();
+    if (!frame.race_active()) {
+        frame.race_started_ms = now_ms;
+        frame.set_race_active(0, 0);
+    }
+    i64 rem_timer = 0;
+    const bool timer_expired =
+        !try_remaining_budget_ms(now_ms, frame.race_started_ms, timer_budget, &rem_timer);
+    if (timer_arm == 0 && timer_expired) {
+        current_gateway->http_calls.cancel(connection_id, generation);
+        frame.clear_race();
+        out.outcome = 0;
+        out.winner = 0;
+        out.timer_won = true;
+        return out;
+    }
+    auto reply = current_gateway->http_calls.call(
+        connection_id, generation, endpoint, request, now_ms, timeout);
+    if (reply.status != NetReply::kPending) {
+        frame.clear_race();
+        out.outcome = reply.status == -2 ? 1 : 0;
+        out.winner = http_arm;
+        out.reply = reply;
+        return out;
+    }
+    if (timer_expired) {
+        current_gateway->http_calls.cancel(connection_id, generation);
+        frame.clear_race();
+        out.outcome = 0;
+        out.winner = timer_arm;
+        out.timer_won = true;
+        return out;
+    }
+    i64 retry = reply.retry_ms == 0 ? 1 : reply.retry_ms;
+    if (rem_timer < retry) retry = rem_timer == 0 ? 1 : rem_timer;
+    if (retry > 10) retry = 10;
+    out.pending = true;
+    out.retry_ms = retry;
+    current_pending = true;
+    return out;
+}
 NetReply net_call_for_request(void* connection,
                               NetOp operation,
                               u32 handle,

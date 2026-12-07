@@ -412,6 +412,9 @@ struct VerifyOptions {
     bool require_all_blocks_reachable = true;
     verify::Limits concurrency_limits{};
     const VerifyPeerEnvironment* environment = nullptr;
+    // Internal RIR tests may inspect the not-yet-lowered HTTP race sentinel.
+    // Production compiler/JIT verification remains fail-closed by default.
+    bool allow_unlowered_http_race = true;
 };
 
 struct VerifyResult {

@@ -93,6 +93,38 @@ rut::i32 rut_helper_net_error(void* connection);
                                             rut::u8* has,
                                             const char** out,
                                             rut::i64* length);
+using JitHttpRaceScalar = rut::i32;  // RUT_32BIT: ABI HttpRaceResult i32 field.
+[[nodiscard]] rut::u64 rut_helper_http_race_two(rut::ConnectionBase* conn,
+                                                const char* policy0,
+                                                rut::i64 policy0_len,
+                                                const char* request0,
+                                                rut::i64 request0_len,
+                                                rut::JitHttpCallTimeoutMs timeout0,
+                                                const char* policy1,
+                                                rut::i64 policy1_len,
+                                                const char* request1,
+                                                rut::i64 request1_len,
+                                                rut::JitHttpCallTimeoutMs timeout1,
+                                                rut::HttpCallFrameHeader* call_frame,
+                                                JitHttpRaceScalar* out_outcome,
+                                                JitHttpRaceScalar* out_winner,
+                                                rut::u8* has,
+                                                const char** out,
+                                                rut::i64* length);
+[[nodiscard]] rut::u64 rut_helper_http_race_timer(rut::ConnectionBase* conn,
+                                                  const char* policy,
+                                                  rut::i64 policy_len,
+                                                  const char* request,
+                                                  rut::i64 request_len,
+                                                  rut::JitHttpCallTimeoutMs timeout,
+                                                  rut::i64 timer_arm,
+                                                  rut::i64 timer_ms,
+                                                  rut::HttpCallFrameHeader* call_frame,
+                                                  JitHttpRaceScalar* out_outcome,
+                                                  JitHttpRaceScalar* out_winner,
+                                                  rut::u8* has,
+                                                  const char** out,
+                                                  rut::i64* length);
 
 // ── Request Access ─────────────────────────────────────────────────
 [[nodiscard]] rut::u8 rut_helper_sha256_hex_valid(const char* value, rut::i64 len);

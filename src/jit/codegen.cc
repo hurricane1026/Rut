@@ -1,5 +1,6 @@
 #include "rut/jit/codegen.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_control_flow.h"
@@ -1024,6 +1025,13 @@ struct Ctx {
         packed |= static_cast<u64>(HandlerAction::Forward);  // action
         packed |= u64{upstream} << 24;                       // upstream_id
         return LLVMConstInt(i64_ty, packed, 0);
+    }
+
+    [[nodiscard]] static u8 yield_kind_u8(YieldKind kind) {
+        static_assert(sizeof(kind) == sizeof(u8));
+        u8 code = 0;
+        __builtin_memcpy(&code, &kind, sizeof(code));
+        return code;
     }
 
     // Build packed HandlerResult for a Yield. Payload spans bytes 1-4
@@ -3485,7 +3493,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMPositionBuilderAtEnd(c.builder, pending);
                 auto pc =
                     LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "net.pc");
-                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state, 0), pc);
+                const u64 state_u64 = state;
+                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state_u64, 0), pc);
                 auto ms =
                     LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "net.retry");
                 auto packed =
@@ -3582,7 +3591,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMPositionBuilderAtEnd(c.builder, pending);
                 auto pc =
                     LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "call.pc");
-                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state, 0), pc);
+                const u64 state_u64 = state;
+                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state_u64, 0), pc);
                 auto ms =
                     LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "call.retry");
                 auto packed = LLVMBuildOr(
@@ -4699,6 +4709,180 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildRet(c.builder, c.make_result_yield(next_state, yield_kind, payload));
             break;
         }
+        case rir::Opcode::YieldHttpRace: {
+            range_int<0, kI64ExclusiveEnd> checked_packed;
+            if (!checked_packed.try_set(inst.imm.i64_val)) {
+                c.failed = true;
+                break;
+            }
+            const u64 packed = checked_packed.to_u64();
+            const u64 timer_ms = packed & 0xffffffu;
+            const u64 timer_arm = (packed >> 24) & 0xffu;
+            const u16 next_state = bounded_remainder<0x10000u>(packed >> 32).to<u16>();
+            if (!c.call_frame || !c.call_dispatch || !c.cur_fn->has_explicit_resume_blocks ||
+                next_state == 0 || next_state > c.cur_fn->yield_count ||
+                next_state >= rir::Function::kMaxResumeBlocks ||
+                (inst.operand_count != 6 && inst.operand_count != 3)) {
+                c.failed = true;
+                break;
+            }
+            auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
+            auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.poll");
+            auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.pending");
+            auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.ready");
+            const u64 state_u64 = ++c.call_state;
+            LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state_u64, 0), poll);
+            LLVMBuildBr(c.builder, poll);
+            LLVMPositionBuilderAtEnd(c.builder, poll);
+            auto outcome_ptr = LLVMBuildAlloca(c.builder, c.i32_ty, "race.outcome.ptr");
+            auto winner_ptr = LLVMBuildAlloca(c.builder, c.i32_ty, "race.winner.ptr");
+            auto has_ptr = LLVMBuildAlloca(c.builder, c.i8_ty, "race.has.ptr");
+            auto out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "race.out.ptr");
+            auto len_ptr = LLVMBuildAlloca(c.builder, c.i64_ty, "race.len.ptr");
+            LLVMValueRef reply = nullptr;
+            if (inst.operand_count == 6) {
+                auto p0 = c.get_value(inst.operand(0));
+                auto r0 = c.get_value(inst.operand(1));
+                auto t0 = c.get_value(inst.operand(2));
+                auto p1 = c.get_value(inst.operand(3));
+                auto r1 = c.get_value(inst.operand(4));
+                auto t1 = c.get_value(inst.operand(5));
+                LLVMTypeRef params[] = {c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.i32_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.i32_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty};
+                auto type = LLVMFunctionType(c.i64_ty, params, 17, 0);
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_race_two");
+                if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_race_two", type);
+                LLVMValueRef args[] = {c.param_conn,
+                                       LLVMBuildExtractValue(c.builder, p0, 0, "race.p0.ptr"),
+                                       LLVMBuildExtractValue(c.builder, p0, 1, "race.p0.len"),
+                                       LLVMBuildExtractValue(c.builder, r0, 0, "race.r0.ptr"),
+                                       LLVMBuildExtractValue(c.builder, r0, 1, "race.r0.len"),
+                                       t0,
+                                       LLVMBuildExtractValue(c.builder, p1, 0, "race.p1.ptr"),
+                                       LLVMBuildExtractValue(c.builder, p1, 1, "race.p1.len"),
+                                       LLVMBuildExtractValue(c.builder, r1, 0, "race.r1.ptr"),
+                                       LLVMBuildExtractValue(c.builder, r1, 1, "race.r1.len"),
+                                       t1,
+                                       c.call_frame,
+                                       outcome_ptr,
+                                       winner_ptr,
+                                       has_ptr,
+                                       out_ptr,
+                                       len_ptr};
+                reply = LLVMBuildCall2(c.builder, type, helper, args, 17, "race.reply");
+            } else {
+                auto p0 = c.get_value(inst.operand(0));
+                auto r0 = c.get_value(inst.operand(1));
+                auto t0 = c.get_value(inst.operand(2));
+                LLVMTypeRef params[] = {c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.i32_ty,
+                                        c.i64_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty};
+                auto type = LLVMFunctionType(c.i64_ty, params, 14, 0);
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_race_timer");
+                if (!helper)
+                    helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_race_timer", type);
+                LLVMValueRef args[] = {c.param_conn,
+                                       LLVMBuildExtractValue(c.builder, p0, 0, "race.p0.ptr"),
+                                       LLVMBuildExtractValue(c.builder, p0, 1, "race.p0.len"),
+                                       LLVMBuildExtractValue(c.builder, r0, 0, "race.r0.ptr"),
+                                       LLVMBuildExtractValue(c.builder, r0, 1, "race.r0.len"),
+                                       t0,
+                                       LLVMConstInt(c.i64_ty, timer_arm, 0),
+                                       LLVMConstInt(c.i64_ty, timer_ms, 0),
+                                       c.call_frame,
+                                       outcome_ptr,
+                                       winner_ptr,
+                                       has_ptr,
+                                       out_ptr,
+                                       len_ptr};
+                reply = LLVMBuildCall2(c.builder, type, helper, args, 14, "race.reply");
+            }
+            auto status = LLVMBuildTrunc(c.builder, reply, c.i32_ty, "race.status");
+            auto waiting = LLVMBuildICmp(c.builder,
+                                         LLVMIntEQ,
+                                         status,
+                                         LLVMConstInt(c.i32_ty, 0x80000000u, 0),
+                                         "race.waiting");
+            LLVMBuildCondBr(c.builder, waiting, pending, ready);
+            LLVMPositionBuilderAtEnd(c.builder, pending);
+            auto pc = LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "race.pc");
+            LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state_u64, 0), pc);
+            auto ms = LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "race.retry");
+            auto yield_packed =
+                LLVMBuildOr(c.builder,
+                            LLVMBuildShl(c.builder, ms, LLVMConstInt(c.i64_ty, 8, 0), "race.ms"),
+                            c.make_result_yield(0, c.yield_kind_u8(YieldKind::Timer), 0),
+                            "race.yield");
+            c.emit_parse_unprime();
+            c.emit_time_unlatch();
+            LLVMBuildRet(c.builder, yield_packed);
+            LLVMPositionBuilderAtEnd(c.builder, ready);
+            auto opt_reply = LLVMGetUndef(c.opt_str_ty);
+            opt_reply =
+                LLVMBuildInsertValue(c.builder,
+                                     opt_reply,
+                                     LLVMBuildLoad2(c.builder, c.i8_ty, has_ptr, "race.has.val"),
+                                     0,
+                                     "race.opt");
+            opt_reply =
+                LLVMBuildInsertValue(c.builder,
+                                     opt_reply,
+                                     LLVMBuildLoad2(c.builder, c.ptr_ty, out_ptr, "race.out.val"),
+                                     1,
+                                     "race.opt");
+            opt_reply =
+                LLVMBuildInsertValue(c.builder,
+                                     opt_reply,
+                                     LLVMBuildLoad2(c.builder, c.i64_ty, len_ptr, "race.len.val"),
+                                     2,
+                                     "race.opt");
+            LLVMTypeRef agg_ty = c.map_type(c.cur_fn->values[inst.result.id].type);
+            auto agg = LLVMGetUndef(agg_ty);
+            agg = LLVMBuildInsertValue(
+                c.builder,
+                agg,
+                LLVMBuildLoad2(c.builder, c.i32_ty, outcome_ptr, "race.outcome.val"),
+                0,
+                "race.agg");
+            agg = LLVMBuildInsertValue(
+                c.builder,
+                agg,
+                LLVMBuildLoad2(c.builder, c.i32_ty, winner_ptr, "race.winner.val"),
+                1,
+                "race.agg");
+            agg = LLVMBuildInsertValue(c.builder, agg, opt_reply, 2, "race.agg");
+            c.set_value(inst.result, agg);
+            const rir::BlockId resume_target{c.cur_fn->resume_blocks[next_state]};
+            c.call_edge_values(resume_target);
+            LLVMBuildBr(c.builder, c.get_block(resume_target));
+            break;
+        }
 
         default:
             // Unhandled opcode in Phase 1 — emit unreachable as a placeholder.
@@ -4817,7 +5001,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         MmapArena arena;
         ~MapStorage() { arena.destroy(); }
     } maps;
-    const bool kHasCalls = rir::function_uses_http_call(fn);
+    const bool kHasCalls = rir::function_uses_http_call(fn) || rir::function_uses_http_race(fn);
     if ((fn.value_cap > 512 || fn.block_cap > 64 || kHasCalls) && !maps.arena.init(4096))
         return false;
     c.value_map =
@@ -4880,18 +5064,21 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         if (!c.call_frame_fields || !c.call_phi_incoming ||
             !rir::call_live_values(fn, maps.arena, c.call_frame_fields))
             return false;
-        auto* fields = maps.arena.alloc_array<LLVMTypeRef>(1027);
+        auto* fields = maps.arena.alloc_array<LLVMTypeRef>(1030);
         if (!fields) return false;
         fields[0] = c.i32_ty;
         fields[1] = c.ptr_ty;
         fields[2] = c.i32_ty;
         fields[3] = c.i64_ty;
         fields[4] = c.i64_ty;
+        fields[5] = c.i64_ty;
+        fields[6] = c.i64_ty;
+        fields[7] = c.i64_ty;
         using CallFrameFieldIndex = u32;  // RUT_32BIT: ABI generated frame-field index.
-        CallFrameFieldIndex field_count = 5;
+        CallFrameFieldIndex field_count = 8;
         for (u32 vi = 0; vi < fn.value_count; ++vi) {
             if (c.call_frame_fields[vi] == 0) continue;
-            if (field_count == 1027) return false;
+            if (field_count == 1030) return false;
             c.call_frame_fields[vi] = field_count;
             fields[field_count++] = c.map_type(fn.values[vi].type);
         }
@@ -5127,7 +5314,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     for (u32 fi = 0; fi < rir_mod.func_count; ++fi) {
         const rir::Function& fn = rir_mod.functions[fi];
         if (ws_body_mode && (fn.yield_count != 0 || fn.is_timer || rir_function_uses_parse(fn) ||
-                             rir::function_uses_http_call(fn)))
+                             rir::function_uses_http_call(fn) || rir::function_uses_http_race(fn)))
             return {nullptr, nullptr, false};
         if (fn.block_count > 0 && fn.blocks == nullptr) return {nullptr, nullptr, false};
         for (u32 bi = 0; bi < fn.block_count; ++bi) {

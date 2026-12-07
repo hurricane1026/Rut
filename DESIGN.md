@@ -4659,8 +4659,10 @@ refinement or arbitrary external service progress.
 
 Implementation boundary: the handle-based `submit`, `wait`/`all`/`any` forms
 below remain target design syntax. Shipped waits support timers/events and the
-bounded downstream-recv/timer `wait any` statement. `notify` and
-`consistent: true` owner routing are also pending, not implementation claims.
+bounded two-arm `wait any` statement (`downstream.recv()`/`timer(ms)`,
+two `httpCall(...)` arms, or one `httpCall(...)` arm with a non-zero
+`timer(ms)` arm). `notify` and `consistent: true` owner routing are also
+pending, not implementation claims.
 
 `spec/synchronization.tla` checks bounded submit/collect and owner apply/ack
 contracts, with required negative examples for self-wait, wait-before-submit,
@@ -11340,13 +11342,34 @@ not rerun the route prelude. Compiler lowering retains lexical guard order for
 locals and lowers selected callout branches as control flow. Phi inputs are
 stored at incoming edges. This preserves request views across H2's initial
 stack-built request and subsequent synthesized-buffer parking. Bounded runtime
-range loops may make sequential calls with current loop-carried values; each
-request has at most 16 semantic dynamic HTTP invocations, while pending repolls
-do not consume another invocation. The seventeenth invocation returns the
-existing capacity result without starting a worker operation. Explicit event
-waits, specialized authentication prefixes and non-HTTP callbacks remain
-outside this first profile. Separate verifier and codegen checks enforce that
-boundary.
+range loops may make sequential calls with current loop-carried values, and a
+terminal two-arm `wait any` statement may race either two `httpCall` arms or one
+`httpCall` arm against a positive integer literal `timer(ms)` arm (`1..60000`).
+Admission restricts `wait any` HTTP races to two arms without `where` arm
+guards, forbids bindings on `timer` arms, requires HTTP `timeoutMs` in `1..60000`,
+exposes an optional-Json binding on HTTP arms, caps arm decision trees at
+depth 4 / 16 leaf arms per subtree / 8 route decisions ending in terminal
+`return`/`forward`/`redirect`, and excludes `wait`/loop/sequential-callout,
+cache/time/req-mutation-wait, helper, callback, and specialized auth prefixes.
+
+Each request has at most 16 semantic dynamic HTTP invocations: sequential calls
+and HTTP/`timer` races require 1 remaining invocation, two-HTTP `wait any` races
+require and consume 2 before worker submission, and pending repolls consume 0.
+Exceeding the remaining budget returns `capacity` on arm 0 without starting any
+worker operation. Separate verifier and codegen checks enforce the resume-frame
+and control-flow boundaries.
+
+Two-HTTP races reserve 2 of the shard's 8 worker slots atomically and validate
+both requests before publishing either; insufficient capacity (`< 2` free slots)
+or `invalidRequest` fails on arm 0 without starting either call. Polls inspect
+arms in source order (arm 0 wins same-poll ties), consume the winning HTTP
+reply once or enter the winning timer arm, and immediately cancel the losing
+HTTP arm while discarding any concurrent loser reply. Completed 2xx-5xx exchanges
+and `transport` errors make an HTTP arm eligible to win; in two-HTTP races,
+per-arm `timeoutMs` expiry cancels both arms and dispatches the timed-out arm
+(arm 0 on a tie) with `{"ok":false,"status":0,"error":"timeout"}`. In HTTP/`timer`
+races, an expired timer cancels the HTTP call and enters the timer arm, while an
+HTTP arm finishing or timing out first enters that arm with its `Json?` envelope.
 
 Each requiring shard owns a fixed-capacity HTTPS worker through the existing
 asynchronous-service lifecycle host. Cold worker storage is allocated from the

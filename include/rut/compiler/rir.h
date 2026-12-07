@@ -19,6 +19,10 @@
 namespace rut {
 namespace rir {
 
+// Reserved compiler-only marker for a YieldHttpRace before runtime ABI
+// lowering. It is never a valid JIT YieldKind and must not escape verification.
+static constexpr u8 kUnloweredHttpRaceYieldKind = 0xff;
+
 inline constexpr i64 kMaxVerifiedLoopBound = 1024;
 
 // ── Builder Error ───────────────────────────────────────────────────
@@ -403,6 +407,9 @@ enum class Opcode : u8 {
     YieldHttpGet,   // %r = yield.http_get url, headers
     YieldHttpPost,  // %r = yield.http_post url, headers, body
     YieldForward,   // %r = yield.forward upstream
+    // %r = yield.http_race (policy, request, timeout) x2, or one HTTP arm
+    // plus an immediate timer arm. Result is an explicit race aggregate.
+    YieldHttpRace,
     JsonOp,
     RespBody,
     // %r = auth.signed_request_valid(method, target, authorization, date,
@@ -483,7 +490,8 @@ struct Instruction {
     // IR uses an explicit `OptIsNil` opcode for uniformity.
     bool is_yield() const {
         return op == Opcode::YieldHttpGet || op == Opcode::YieldHttpPost ||
-               op == Opcode::YieldForward || op == Opcode::YieldTimer;
+               op == Opcode::YieldForward || op == Opcode::YieldHttpRace ||
+               op == Opcode::YieldTimer;
     }
 
     // Is this a block-ending instruction? Uses explicit switch rather

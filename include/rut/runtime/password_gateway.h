@@ -7,6 +7,7 @@
 #include "rut/runtime/password_request.h"
 
 namespace rut {
+struct ConnectionBase;
 class PasswordGateway;
 constexpr u64 password_h2_generation(u32 stream_id) {
     return (u64{1} << 32) | stream_id;
@@ -37,6 +38,7 @@ public:
     ForwardAuthWorker forward_auth;
     HttpCallWorker http_calls;
     NetClientWorker net_clients;
+    u64 next_race_epoch = 1;
     void stop();
     [[nodiscard]] PasswordGatewayReply verify(u32 connection,
                                               u64 generation,
@@ -98,6 +100,18 @@ HttpCallReply http_call_for_request(void* connection,
                                     const HttpsEndpoint& endpoint,
                                     Str request,
                                     u32 timeout_ms);
+[[nodiscard]] HttpRaceReply http_race_two_for_request(ConnectionBase* connection,
+                                                      HttpCallFrameHeader& frame,
+                                                      const HttpsEndpoint endpoints[2],
+                                                      const Str requests[2],
+                                                      const i64 timeouts_ms[2]);
+[[nodiscard]] HttpRaceReply http_race_timer_for_request(ConnectionBase* connection,
+                                                        HttpCallFrameHeader& frame,
+                                                        const HttpsEndpoint& endpoint,
+                                                        Str request,
+                                                        i64 timeout_ms,
+                                                        u8 timer_arm,
+                                                        i64 timer_ms);
 
 NetReply net_call_for_request(void* connection,
                               NetOp operation,
