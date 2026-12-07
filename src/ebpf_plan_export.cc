@@ -48,10 +48,10 @@ struct Writer {
         }
         bytes(data + position, length.to_u64());
     }
-    void string(const char* data, u32 length) {
+    void string(const char* data, i64 length) {
         text("\"");
         constexpr char kHex[] = "0123456789abcdef";
-        for (u32 i = 0; i < length; ++i) {
+        for (i64 i = 0; i < length; ++i) {
             const u8 kByte = static_cast<u8>(data[i]);
             if (kByte == '"' || kByte == '\\') {
                 text("\\");

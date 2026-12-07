@@ -158,7 +158,7 @@ inline bool valid_active_health_check(ActiveHealthType type,
     if (type != ActiveHealthType::Http || !path || !path_len || path[0] != '/' ||
         (statuses.empty() ? (status < 100 || status > 599) : status != 0))
         return false;
-    for (u32 i = 0; i < path_len; ++i) {
+    for (i64 i = 0; i < path_len; ++i) {
         const auto kCh = static_cast<unsigned char>(path[i]);
         if (kCh <= 0x20 || kCh == 0x7f) return false;
     }

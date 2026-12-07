@@ -22,7 +22,7 @@ static constexpr char kTraceBody[] =
 
 constexpr bool eq(Str a, const char* b, u32 n) {
     if (a.ptr == nullptr || a.len.value() != n) return false;
-    for (u32 i = 0; i < n; i++) {
+    for (i64 i = 0; i < a.len.value(); i++) {
         if (a.ptr[i] != b[i]) return false;
     }
     return true;
@@ -233,7 +233,7 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
         return false;
     auto pos = start;
     if (!(range_int{start} + range_constant<sizeof(kHttpPrefix) - 1u>()).to(&pos)) return false;
-    for (u32 octet = 0; octet < 4u; octet++) {
+    for (i64 octet = 0; octet < 4; octet++) {
         if (pos >= end) return false;
         range_int<0, 256> value;
         u32 digits = 0;
@@ -248,7 +248,7 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
             if (++digits > 3u || !value.try_set(next.value())) return false;
         }
         if (digits == 0u || value.value() != proxy.address[octet]) return false;
-        if (octet != 3u) {
+        if (octet != 3) {
             if (pos >= end || *trusted_source_at(source_base, pos) != '.') return false;
             pos++;
         }
@@ -305,8 +305,8 @@ FrontendResult<bool> validate_proxy_buffering(const Server& server) {
         !span_position_is_coherent(server.span, location.path_span))
         return unsupported(model_span(server), lit_str("invalid proxy_buffering source bounds"));
 
-    const u32 source_len = server.span.end - server.span.start;
-    const Str server_source{trusted_source_at(source_base, server.span.start), source_len};
+    const auto source_len = range_int{server.span.end} - range_int{server.span.start};
+    const Str server_source{trusted_source_at(source_base, server.span.start), source_len.value()};
     auto reparsed = parse(server_source);
     if (!reparsed)
         return unsupported(server.span, lit_str("invalid proxy_buffering source inventory"));
@@ -1648,19 +1648,17 @@ public:
 
     bool put_u16(u16 value) {
         char digits[5];
-        i64 count = 0;
+        range_int<0, 6> pos = range_constant<5>();
         do {
-            digits[count++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
-            value = static_cast<u16>(value / 10);
+            if (!pos.try_set((pos - range_constant<1>()).value())) return false;
+            digits[pos.index()] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
+            value = range_int{value}.divided_by<10>().to<u16>();
         } while (value != 0);
-        if (count >= RutSource::kCapacity - output_.len) return false;
-        for (i64 i = 0; i < count; i++) output_.data[output_.len + i] = digits[count - i - 1];
-        output_.len += count;
-        return true;
+        return put(Str{digits + pos.index(), (range_constant<5>() - pos).value()});
     }
 
     bool put_ipv4(const u8 address[4]) {
-        for (u32 i = 0; i < 4; i++) {
+        for (i64 i = 0; i < 4; i++) {
             if (!put_u8(address[i])) return false;
             if (i != 3 && !put_lit(".", 1)) return false;
         }
@@ -1680,15 +1678,13 @@ public:
 private:
     bool put_u8(u8 value) {
         char digits[3];
-        i64 count = 0;
+        range_int<0, 4> pos = range_constant<3>();
         do {
-            digits[count++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
-            value = static_cast<u8>(value / 10);
+            if (!pos.try_set((pos - range_constant<1>()).value())) return false;
+            digits[pos.index()] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
+            value = range_int{value}.divided_by<10>().to<u8>();
         } while (value != 0);
-        if (count >= RutSource::kCapacity - output_.len) return false;
-        for (i64 i = 0; i < count; i++) output_.data[output_.len + i] = digits[count - i - 1];
-        output_.len += count;
-        return true;
+        return put(Str{digits + pos.index(), (range_constant<3>() - pos).value()});
     }
 
     RutSource& output_;
@@ -2076,7 +2072,7 @@ bool compare_proxy_pass(const ProxyPass& supplied,
                         const ProxyPass& fresh,
                         HttpProfileComparison& comparison,
                         Span fallback) {
-    for (u32 i = 0u; i < 4u; i++)
+    for (i64 i = 0; i < 4; i++)
         if (supplied.address[i] != fresh.address[i])
             return comparison.reject(is_valid_span(fresh.span) ? fresh.span : fallback);
     if (supplied.port != fresh.port || supplied.has_uri != fresh.has_uri ||

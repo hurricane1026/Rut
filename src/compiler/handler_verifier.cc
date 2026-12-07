@@ -70,7 +70,7 @@ VerifyResult failure(const verify::Result& checked,
                               static_cast<u32>(checked.issue));
     result.issue.trace_truncated = checked.trace_truncated;
     result.issue.trace_has_actors = model.actor_count > 1;
-    for (u32 i = 0; i < checked.trace_count; ++i) {
+    for (i64 i = 0; i < checked.trace_count; ++i) {
         if (i == VerifyIssue::kMaxTrace) {
             result.issue.trace_truncated = true;
             break;

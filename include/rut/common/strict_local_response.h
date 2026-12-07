@@ -62,9 +62,9 @@ inline bool exact_strict_local_response_binding_shape_valid(
          binding.path_view != ExactPathView::SlashNormalized) ||
         binding.policy_id == 0 || binding.reserved1 != 0)
         return false;
-    for (u32 i = 0; i < binding.path_len; i++)
+    for (i64 i = 0; i < binding.path_len; i++)
         if (!exact_strict_local_response_path_byte_valid(binding.path[i])) return false;
-    for (u32 i = binding.path_len; i < sizeof(binding.path); i++)
+    for (i64 i = binding.path_len; i <= ExactStrictLocalResponseBinding::kMaxPathLength; i++)
         if (binding.path[i] != 0) return false;
     if (binding.path_view == ExactPathView::SlashNormalized) {
         if (binding.path_len == 1) return false;
@@ -77,7 +77,7 @@ inline bool exact_strict_local_response_binding_shape_valid(
                 ExactPathNormalizationResult::Success ||
             normalized_len != binding.path_len)
             return false;
-        for (u32 i = 0; i < normalized_len; i++)
+        for (i64 i = 0; i < normalized_len; i++)
             if (normalized[i] != binding.path[i]) return false;
     }
     return true;

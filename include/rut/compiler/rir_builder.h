@@ -105,7 +105,7 @@ struct Builder {
         if (!sd) return err(RirError::OutOfMemory);
         sd->name = name;
         sd->field_count = count;
-        for (u32 i = 0; i < count; i++) {
+        for (i64 i = 0; i < count; i++) {
             sd->fields()[i] = fields[i];
         }
         mod->struct_defs[mod->struct_count++] = sd;
@@ -195,7 +195,7 @@ struct Builder {
         auto* kinds = mod->arena->alloc_array<u8>(count);
         auto* arm_masks = mod->arena->alloc_array<u8>(count);
         if (!buf || !kinds || !arm_masks) return err(RirError::OutOfMemory);
-        for (u32 i = 0; i < count; i++) {
+        for (i64 i = 0; i < count; i++) {
             buf[i] = ms_list[i];
             kinds[i] = kind_list ? kind_list[i] : kDefaultYieldKind;
             arm_masks[i] =
@@ -221,7 +221,7 @@ struct Builder {
 
     VoidResult set_explicit_resume_blocks(Function* fn, const BlockId* blocks, u32 count) {
         if (!fn || count > Function::kMaxResumeBlocks) return err(RirError::InvalidState);
-        for (u32 i = 0; i < count; i++) {
+        for (i64 i = 0; i < count; i++) {
             if (blocks[i].id >= fn->block_count) return err(RirError::InvalidState);
             fn->resume_blocks[i] = blocks[i].id;
         }
@@ -376,7 +376,8 @@ struct Builder {
         inst->loc = loc;
         inst->operand_count = 0;
         inst->extra_operands = nullptr;
-        for (u32 i = 0; i < sizeof(inst->imm); i++) {
+        constexpr i64 kImmBytes = sizeof(inst->imm);
+        for (i64 i = 0; i < kImmBytes; i++) {
             reinterpret_cast<u8*>(&inst->imm)[i] = 0;
         }
         return EmitResult{inst, vid};
@@ -393,7 +394,7 @@ struct Builder {
 
     VoidResult set_operands(Instruction* inst, const ValueId* ops, u32 count) {
         if (count > 0 && !ops) return err(RirError::InvalidState);
-        for (u32 i = 0; i < count; i++) {
+        for (i64 i = 0; i < count; i++) {
             if (!valid_val(ops[i])) return err(RirError::InvalidState);
         }
         if (count <= kMaxInlineOperands) {
@@ -1677,7 +1678,7 @@ struct Builder {
                                        SourceLoc loc = {}) {
         if (!sd || (!values && count != 0)) return err(RirError::InvalidState);
         if (count != sd->field_count) return err(RirError::InvalidState);
-        for (u32 i = 0; i < count; i++) {
+        for (i64 i = 0; i < count; i++) {
             if (!valid_val(values[i])) return err(RirError::InvalidState);
             auto* got = cur_func->values[values[i].id].type;
             if (!types_equal(got, sd->fields()[i].type)) return err(RirError::InvalidState);
@@ -1691,7 +1692,7 @@ struct Builder {
             inst->extra_operands = static_cast<ValueId*>(
                 mod->arena->alloc(sizeof(ValueId) * (count - kMaxInlineOperands)));
             if (!inst->extra_operands) return err(RirError::OutOfMemory);
-            for (u32 i = 0; i < count; i++) {
+            for (i64 i = 0; i < count; i++) {
                 if (i < kMaxInlineOperands)
                     inst->operands[i] = values[i];
                 else

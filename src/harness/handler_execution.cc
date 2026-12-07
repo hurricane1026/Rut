@@ -9,7 +9,7 @@ namespace {
 
 void copy_detail(char* dst, u32 cap, const char* src) {
     if (cap == 0) return;
-    u32 i = 0;
+    i64 i = 0;
     while (src[i] != '\0' && i + 1 < cap) {
         dst[i] = src[i];
         i++;

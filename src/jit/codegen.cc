@@ -32,20 +32,23 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
     if (!out || out_size == 0) return 0;
 
     static constexpr char kPrefix[] = "handler_";
-    u32 pos = 0;
-    while (kPrefix[pos] && pos + 1 < out_size) {
+    const i64 kOutSize = range_int{out_size}.value();
+    i64 pos = 0;
+    while (kPrefix[pos] && pos + 1 < kOutSize) {
         out[pos] = kPrefix[pos];
         pos++;
     }
 
-    u32 max_pos = 0;
-    if (out_size > 1) max_pos = out_size - 2;
+    i64 max_pos = 0;
+    if (kOutSize > 1) max_pos = kOutSize - 2;
     if (max_pos > 254) max_pos = 254;
     for (i64 i = 0; i < name.len.value() && pos < max_pos; i++) {
         out[pos++] = name.ptr[i];
     }
     out[pos] = '\0';
-    return pos;
+    decltype(out_size) written = 0;
+    if (!range_int{pos}.to(&written)) return 0;
+    return written;
 }
 
 // ── Codegen Context ────────────────────────────────────────────────
@@ -5156,8 +5159,9 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             LLVMAddCase(sw, LLVMConstInt(c.i16_ty, 0, 0), c.block_map[fn.state_zero_entry_block]);
         }
 
-        const u32 first_prologue_yield = fn.state_zero_enters_entry ? 1 : 0;
-        for (u32 si = fn.has_explicit_resume_blocks ? fn.yield_count : first_prologue_yield;
+        const i64 first_prologue_yield = fn.state_zero_enters_entry ? 1 : 0;
+        for (i64 si = fn.has_explicit_resume_blocks ? range_int{fn.yield_count}.value()
+                                                    : first_prologue_yield;
              si < fn.yield_count;
              si++) {
             char ylabel[24];
@@ -5179,13 +5183,14 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             u8 yield_kind = fn.yield_kinds ? fn.yield_kinds[si] : static_cast<u8>(YieldKind::Timer);
             if (yield_kind == 0) yield_kind = static_cast<u8>(YieldKind::Timer);
             LLVMPositionBuilderAtEnd(c.builder, yield_bb);
-            range_int<0, 65536> next_state;
-            if (!next_state.try_set((range_int{si} + range_constant<1>()).value())) return false;
+            range_int<0, 65535> current_state;
+            if (!current_state.try_set(si)) return false;
+            const auto next_state = current_state + range_constant<1>();
             LLVMValueRef result = c.make_result_yield(next_state.to<u16>(), yield_kind, payload);
             // Clear the prime before suspending; the resume re-primes at entry.
             c.emit_parse_unprime();
             LLVMBuildRet(c.builder, result);
-            LLVMAddCase(sw, LLVMConstInt(c.i16_ty, si, 0), yield_bb);
+            LLVMAddCase(sw, LLVMConstInt(c.i16_ty, current_state.to_u64(), 0), yield_bb);
         }
     } else {
         LLVMPositionBuilderAtEnd(c.builder, c.block_map[fn.blocks[0].id.id]);
@@ -5206,7 +5211,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     u32 emitted_count = 0;
     while (emitted_count < fn.block_count) {
         bool progress = false;
-        for (u32 i = 0; i < fn.block_count; ++i) {
+        for (i64 i = 0; i < fn.block_count; ++i) {
             if (emitted[i]) continue;
             const auto& blk = fn.blocks[i];
             bool ready = true;
@@ -5669,16 +5674,21 @@ u32 format_ws_handler_symbol(u32 id, char* out, u32 out_size) {
 
 u32 format_ws_callback_symbol(u32 id, WsCallbackPhase phase, char* out, u32 out_size) {
     char message[64];
-    const u32 kLength = format_ws_handler_symbol(id, message, sizeof(message));
+    const auto kLength = range_int{format_ws_handler_symbol(id, message, sizeof(message))};
     const char* suffix = phase == WsCallbackPhase::Open    ? "_open"
                          : phase == WsCallbackPhase::Close ? "_close"
                                                            : "";
-    u32 extra = 0;
+    i64 extra = 0;
     while (suffix[extra]) ++extra;
-    if (!out || out_size <= kLength + extra) return 0;
-    __builtin_memcpy(out, message, kLength);
-    __builtin_memcpy(out + kLength, suffix, extra + 1);
-    return kLength + extra;
+    range_int<0, 8> extra_len;
+    if (!extra_len.try_set(extra)) return 0;
+    const auto kTotal = kLength + extra_len;
+    if (!out || range_int{out_size}.value() <= kTotal.value()) return 0;
+    __builtin_memcpy(out, message, kLength.to_u64());
+    __builtin_memcpy(out + kLength.index(), suffix, (extra_len + range_constant<1>()).to_u64());
+    decltype(out_size) written = 0;
+    if (!kTotal.to(&written)) return 0;
+    return written;
 }
 
 bool emit_ws_body(LLVMModuleRef module,
@@ -5690,14 +5700,15 @@ bool emit_ws_body(LLVMModuleRef module,
         body.func_count != 1 || body.functions == nullptr)
         return false;
     char wrapper_name[64];
-    const u32 kNameLen =
-        format_ws_callback_symbol(handler_id, phase, wrapper_name, sizeof(wrapper_name));
-    if (kNameLen == 0 || LLVMGetNamedFunction(module, wrapper_name) != nullptr) return false;
+    const auto kNameLen =
+        range_int{format_ws_callback_symbol(handler_id, phase, wrapper_name, sizeof(wrapper_name))};
+    if (kNameLen.value() == 0 || LLVMGetNamedFunction(module, wrapper_name) != nullptr)
+        return false;
     char body_name[80];
-    __builtin_memcpy(body_name, wrapper_name, kNameLen);
+    __builtin_memcpy(body_name, wrapper_name, kNameLen.to_u64());
     static constexpr char kSuffix[] = "_body";
-    __builtin_memcpy(body_name + kNameLen, kSuffix, sizeof(kSuffix));
-    const Str kBodyName{body_name, kNameLen + u32{sizeof(kSuffix) - 1}};
+    __builtin_memcpy(body_name + kNameLen.index(), kSuffix, sizeof(kSuffix));
+    const Str kBodyName{body_name, (kNameLen + range_constant<sizeof(kSuffix) - 1>()).value()};
     char body_symbol[256];
     if (format_handler_symbol(kBodyName, body_symbol, sizeof(body_symbol)) == 0 ||
         LLVMGetNamedFunction(module, body_symbol) != nullptr)
@@ -5886,7 +5897,7 @@ bool emit_ws_handler(LLVMModuleRef mod,
             ++sequential_roots > WsLenGuardSpec::kMaxGuards)
             return false;
     }
-    for (u32 i = 0; i < guard_count; i++) {
+    for (i64 i = 0; i < guard_count; i++) {
         if (guards[i].is_operand && parents[i] != 1) return false;
         const u32 kTargets[2] = {guards[i].pass_target, guards[i].fail_target};
         for (const u32 kTargetValue : kTargets) {

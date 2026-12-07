@@ -10,8 +10,9 @@ namespace rut::harness {
 namespace {
 
 void copy_detail(HarnessResult& result, const char* detail) {
-    u32 i = 0;
-    while (detail[i] != '\0' && i + 1 < sizeof(result.detail)) {
+    constexpr i64 kDetailCap = range_int<0>::constant<sizeof(result.detail)>().value();
+    i64 i = 0;
+    while (detail[i] != '\0' && i + 1 < kDetailCap) {
         result.detail[i] = detail[i];
         i++;
     }
@@ -42,9 +43,12 @@ bool expectation_matches(const ScenarioExpectation& expected, const jit::Handler
 
 u32 request_header_end(const u8* data, u32 len) {
     if (data == nullptr) return 0;
-    for (u32 i = 0; i + 3 < len; i++) {
-        if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n')
-            return i + 4;
+    for (i64 i = 0; i + 3 < len; i++) {
+        if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n') {
+            decltype(len) end = 0;
+            if (range_int{i + 4}.to(&end)) return end;
+            return len;
+        }
     }
     return len;
 }
@@ -143,7 +147,9 @@ bool account_terminal_output(const HarnessSpec& spec,
             body_len = body.len;
         } else if (terminal.upstream_id != 0 || !has_header_set) {
             body_data = status_reason(terminal.status_code);
-            while (body_data[body_len] != '\0') body_len++;
+            i64 reason_len = 0;
+            while (body_data[reason_len] != '\0') reason_len++;
+            if (!range_int{reason_len}.to(&body_len)) body_len = 0;
             fallback_body = true;
         }
         format_response_with_body_and_headers(connection,

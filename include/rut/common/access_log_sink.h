@@ -87,7 +87,7 @@ inline bool access_log_sink_spec_valid(const AccessLogSinkSpec& spec) {
         return false;
     if (!access_log_sink_path_valid({spec.path, spec.path_len})) return false;
     const auto kTail = range_int(spec.path_len) + range_int<1, 2>{};
-    for (u32 i = kTail.to<u32>(); i < sizeof(spec.path); i++)
+    for (i64 i = kTail.value(); i <= AccessLogSinkSpec::kMaxPathLength; i++)
         if (spec.path[i] != '\0') return false;
     return true;
 }

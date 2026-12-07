@@ -88,18 +88,23 @@ public:
                 return false;
             }
             chunks_[chunk_count_] = chunk;
-            u32 low = 0, high = chunk_count_;
+            i64 low = 0, high = chunk_count_;
             const auto address = reinterpret_cast<uintptr_t>(chunk);
             while (low < high) {
-                const u32 middle = low + (high - low) / 2;
+                const i64 middle = low + (high - low) / 2;
                 if (reinterpret_cast<uintptr_t>(chunks_[address_order_[middle]]) < address)
                     low = middle + 1;
                 else
                     high = middle;
             }
+            range_int<0, __int128_t{1} << 32> remaining{};
+            if (!remaining.try_set(range_int{chunk_count_}.value() - low)) {
+                failed_ = true;
+                return false;
+            }
             __builtin_memmove(address_order_ + low + 1,
                               address_order_ + low,
-                              range_int{chunk_count_ - low}.scaled_by<sizeof(u32)>().to_u64());
+                              remaining.template scaled_by<sizeof(*address_order_)>().to_u64());
             address_order_[low] = chunk_count_++;
         }
         (*this)[len++] = value;

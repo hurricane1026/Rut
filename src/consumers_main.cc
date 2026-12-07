@@ -25,8 +25,8 @@ using namespace rut;
 
 struct Buffer {
     char data[json::kMaxBytes + 1]{};
-    u32 len = 0;
-    Str view() const { return {data, len}; }
+    i64 len = 0;
+    [[nodiscard]] Str view() const { return {data, len}; }
     ~Buffer() { rut_crypto_clear_v1(data, sizeof(data)); }
 };
 struct SensitiveDocument : json::Document {
@@ -48,10 +48,12 @@ struct GeneratedSecret {
         if (getentropy(random, sizeof(random)) != 0) return false;
 #endif
         constexpr char kDigits[] = "0123456789abcdef";
-        for (u32 i = 0; i < sizeof(random); ++i) {
-            const size_t kOffset = size_t{i} * 2;
-            hex[kOffset] = kDigits[random[i] >> 4];
-            hex[kOffset + 1] = kDigits[random[i] & 0x0f];
+        range_int<0, sizeof(random)> index;
+        for (i64 i = 0; i < range_constant<sizeof(random)>().value(); ++i) {
+            if (!index.try_set(i)) return false;
+            const auto kOffset = index.scaled_by<2>();
+            kOffset.at(hex) = kDigits[random[i] >> 4];
+            (kOffset + range_constant<1>()).at(hex) = kDigits[random[i] & 0x0f];
         }
         return true;
     }
@@ -96,16 +98,24 @@ bool read_private(const char* path, Buffer& result) {
     struct stat st{};
     bool ok = fstat(kFd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
               (st.st_mode & 0077) == 0 && st.st_size > 0 && st.st_size <= json::kMaxBytes;
-    while (ok && result.len < sizeof(result.data)) {
-        const auto kN = read(kFd, result.data + result.len, sizeof(result.data) - result.len);
+    constexpr auto kCapacity = range_constant<sizeof(result.data)>();
+    range_int<0, sizeof(result.data) + 1> len;
+    while (ok && len.value() < kCapacity.value()) {
+        const auto kRemaining = kCapacity - len;
+        const auto kN = read(kFd, result.data + len.index(), kRemaining.to_u64());
         if (kN < 0 && errno == EINTR) continue;
         if (kN < 0) {
             ok = false;
             break;
         }
         if (kN == 0) break;
-        result.len += static_cast<u32>(kN);
+        range_int<0, sizeof(result.data) + 1> chunk;
+        if (!chunk.try_set(kN) || !len.try_set((len + chunk).value())) {
+            ok = false;
+            break;
+        }
     }
+    result.len = len.value();
     if (close(kFd) != 0) ok = false;
     return ok && result.len > 0 && result.len <= json::kMaxBytes;
 }
@@ -265,10 +275,11 @@ bool provision_id_valid(Str value) {
     json::Writer value{bytes, sizeof(bytes)};
     return doc.string(node, value) && value.ok && Str{bytes, value.len}.eq(expected);
 }
-u32 bounded_argument(const char* value, u32 capacity) {
-    u32 length = 0;
-    while (length < capacity && value[length]) ++length;
-    return length < capacity ? length : 0;
+[[nodiscard]] i64 bounded_argument(const char* value, i64 capacity) {
+    for (i64 length = 0; length < capacity; ++length) {
+        if (!value[length]) return length;
+    }
+    return 0;
 }
 [[nodiscard]] bool contains_id(json::Document& doc, i64 array, Str id, bool records) {
     if (array < 0 || array >= doc.count || doc.nodes[array].kind != json::Kind::Array) return false;

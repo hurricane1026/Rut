@@ -15,9 +15,16 @@ void PrintBuf::flush() {
     // When fd < 0 (in-memory mode), don't discard buffered data.
     if (fd < 0) return;
     if (len == 0) return;
-    u32 written = 0;
-    while (written < len) {
-        auto n = ::write(fd, data + written, len - written);
+    const auto total = range_int{len};
+    range_int<0, __int128_t{1} << 32> written{};
+    while (written.value() < total.value()) {
+        range_int<0, __int128_t{1} << 32> remaining{};
+        if (!remaining.try_set((total - written).value())) {
+            overflow = true;
+            len = 0;
+            return;
+        }
+        auto n = ::write(fd, data + written.index(), remaining.to_u64());
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
             // Hard error (EPIPE, EBADF, etc.) — mark overflow, drop buffer
@@ -26,7 +33,12 @@ void PrintBuf::flush() {
             len = 0;
             return;
         }
-        written += static_cast<u32>(n);
+        range_int<0, __int128_t{1} << 32> advanced{};
+        if (!advanced.try_set(n) || !written.try_set((written + advanced).value())) {
+            overflow = true;
+            len = 0;
+            return;
+        }
     }
     len = 0;
 }
@@ -43,7 +55,12 @@ void PrintBuf::put(char c) {
             return;
         }
     }
-    data[len++] = c;
+    const auto index = range_int{len};
+    if (!(index + range_constant<1>()).to(&len)) {
+        overflow = true;
+        return;
+    }
+    data[index.index()] = c;
 }
 
 void PrintBuf::put_str(const char* s, i64 n) {

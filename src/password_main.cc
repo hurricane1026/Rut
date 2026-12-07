@@ -44,23 +44,28 @@ struct Signals {
 
 struct Secret {
     char data[kPasswordMaxBytes + 1]{};
-    u32 length = 0;
+    i64 length = 0;
     ~Secret() { rut_crypto_clear_v1(data, sizeof(data)); }
 };
 
-bool write_all(int fd, const char* data, u32 length) {
-    while (length && !interrupted) {
-        const auto kN = write(fd, data, length);
+[[nodiscard]] bool write_all(int fd, const char* data, i64 length) {
+    if (length < 0) return false;
+    range_int<0> remaining;
+    if (!remaining.try_set(length)) return false;
+    while (remaining.value() > 0 && !interrupted) {
+        const auto kN = write(fd, data, remaining.to_u64());
         if (kN > 0) {
-            data += kN;
-            length -= static_cast<u32>(kN);
+            range_int<0> written;
+            if (!written.try_set(kN) || written.value() > remaining.value()) return false;
+            data += written.index();
+            if (!remaining.try_set((remaining - written).value())) return false;
         } else if (kN < 0 && errno == EINTR) {
             continue;
         } else {
             return false;
         }
     }
-    return length == 0;
+    return remaining.value() == 0;
 }
 bool message(const char* text) {
     return write_all(STDERR_FILENO, text, static_cast<u32>(strlen(text)));
@@ -109,6 +114,7 @@ bool read_password(Secret& password) {
     const bool kInteractive = isatty(STDIN_FILENO) == 1;
     if (kInteractive && (!terminal.init() || !message("Password: "))) return false;
     bool ok = false;
+    range_int<0, sizeof(password.data) + 1> length;
     if (kInteractive) {
         char input[128];
         bool too_long = false;
@@ -120,47 +126,54 @@ bool read_password(Secret& password) {
                 ok = true;
                 break;
             }
-            for (u32 i = 0; i < static_cast<u32>(kN); ++i) {
-                const auto kByte = static_cast<unsigned char>(input[i]);
+            for (i64 i = 0; i < kN; ++i) {
+                const auto kByte = byte_value(input[i]);
                 if (kByte == '\n' || terminal_control_key(terminal, VEOF, kByte)) {
                     ok = true;
                     break;
                 }
                 if (too_long) continue;
                 if (terminal_control_key(terminal, VERASE, kByte)) {
-                    if (password.length != 0) {
-                        password.data[--password.length] = '\0';
+                    if (length.value() != 0) {
+                        if (!length.try_set((length - range_constant<1>()).value())) break;
+                        password.data[length.index()] = '\0';
                     }
                     continue;
                 }
                 if (terminal_control_key(terminal, VKILL, kByte)) {
-                    rut_crypto_clear_v1(password.data, password.length);
-                    password.length = 0;
+                    rut_crypto_clear_v1(password.data, length.to_u64());
+                    length = {};
                     continue;
                 }
-                if (password.length == kPasswordMaxBytes) {
+                if (length.value() == kPasswordMaxBytes) {
                     too_long = true;
                     continue;
                 }
-                password.data[password.length++] = static_cast<char>(kByte);
+                password.data[length.index()] = input[i];
+                if (!length.try_set((length + range_constant<1>()).value())) {
+                    too_long = true;
+                    break;
+                }
             }
             rut_crypto_clear_v1(input, sizeof(input));
         }
         ok = ok && !too_long;
     } else {
-        while (!interrupted && password.length < sizeof(password.data)) {
-            const auto kN = read(STDIN_FILENO,
-                                 password.data + password.length,
-                                 sizeof(password.data) - password.length);
+        constexpr auto kCapacity = range_constant<sizeof(password.data)>();
+        while (!interrupted && length.value() < kCapacity.value()) {
+            const auto kRemaining = kCapacity - length;
+            const auto kN = read(STDIN_FILENO, password.data + length.index(), kRemaining.to_u64());
             if (kN < 0 && errno == EINTR) continue;
             if (kN < 0) break;
             if (kN == 0) {
                 ok = true;
                 break;
             }
-            password.length += static_cast<u32>(kN);
+            range_int<0, sizeof(password.data) + 1> chunk;
+            if (!chunk.try_set(kN) || !length.try_set((length + chunk).value())) break;
         }
     }
+    password.length = length.value();
     if (!terminal.restore()) ok = false;
     if (kInteractive && !message("\n")) ok = false;
     return ok && !interrupted && password.length > 0 && password.length <= kPasswordMaxBytes;
@@ -172,21 +185,27 @@ bool read_record(const char* path, char (&record)[kPasswordRecordBytes + 2]) {
     struct stat st{};
     bool ok = fstat(kFd, &st) == 0 && S_ISREG(st.st_mode) &&
               (st.st_size == kPasswordRecordBytes || st.st_size == kPasswordRecordBytes + 1);
-    u32 used = 0;
-    while (ok && used < sizeof(record) && !interrupted) {
-        const auto kN = read(kFd, record + used, sizeof(record) - used);
+    constexpr auto kCapacity = range_constant<sizeof(record)>();
+    range_int<0, sizeof(record) + 1> used;
+    while (ok && used.value() < kCapacity.value() && !interrupted) {
+        const auto kRemaining = kCapacity - used;
+        const auto kN = read(kFd, record + used.index(), kRemaining.to_u64());
         if (kN < 0 && errno == EINTR) continue;
         if (kN < 0) {
             ok = false;
             break;
         }
         if (kN == 0) break;
-        used += static_cast<u32>(kN);
+        range_int<0, sizeof(record) + 1> chunk;
+        if (!chunk.try_set(kN) || !used.try_set((used + chunk).value())) {
+            ok = false;
+            break;
+        }
     }
     if (close(kFd) != 0) ok = false;
     return ok && !interrupted &&
-           (used == kPasswordRecordBytes ||
-            (used == kPasswordRecordBytes + 1 && record[kPasswordRecordBytes] == '\n')) &&
+           (used.value() == kPasswordRecordBytes ||
+            (used.value() == kPasswordRecordBytes + 1 && record[kPasswordRecordBytes] == '\n')) &&
            password_record_valid({record, kPasswordRecordBytes});
 }
 
@@ -278,7 +297,8 @@ int main(int argc, char** argv) {
     Signals signals;
     if (!signals.init()) return failure("cannot install input cancellation handlers\n");
     if (argc == 2 && strcmp(argv[1], "--help") == 0)
-        return write_all(STDOUT_FILENO, kUsage, sizeof(kUsage) - 1) ? 0 : 2;
+        return write_all(STDOUT_FILENO, kUsage, range_constant<sizeof(kUsage) - 1>().value()) ? 0
+                                                                                              : 2;
     const bool kHash = argc >= 2 && strcmp(argv[1], "hash") == 0;
     const bool kVerify = argc == 3 && strcmp(argv[1], "verify") == 0;
     const char* output = nullptr;
@@ -303,10 +323,11 @@ int main(int argc, char** argv) {
     if (!password_hash({password.data, password.length}, record, kPasswordRecordBytes, length) ||
         length != kPasswordRecordBytes || interrupted)
         return failure("password hashing failed or was interrupted\n");
-    record[length++] = '\n';
+    record[kPasswordRecordBytes] = '\n';
     if (output) {
         if (const char* error = directory.publish(record)) return failure(error);
-    } else if (!write_all(STDOUT_FILENO, record, length)) {
+    } else if (!write_all(
+                   STDOUT_FILENO, record, range_constant<kPasswordRecordBytes + 1>().value())) {
         return failure("cannot write the password record\n");
     }
     return 0;

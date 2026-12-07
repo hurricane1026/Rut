@@ -24,7 +24,7 @@ struct RutSource {
     char data[kCapacity]{};
     u32 len = 0;
 
-    [[nodiscard]] Str view() const { return {data, len}; }
+    [[nodiscard]] Str view() const { return {data, range_int{len}}; }
 };
 
 // Owned output for the bounded request-length http profile. The accessLog
@@ -39,7 +39,7 @@ struct HttpProfileRutSource {
     char data[kCapacity]{};
     u32 len = 0;
 
-    [[nodiscard]] Str view() const { return {data, len}; }
+    [[nodiscard]] Str view() const { return {data, range_int{len}}; }
 };
 
 static_assert(HttpProfileRutSource::kMaxAccessLogDeclarationLen == 19u + 255u + 55u);
