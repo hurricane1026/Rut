@@ -969,7 +969,8 @@ struct AstFile {
             len > kFailurePolicyBodyPoolBytes - failure_policy_body_pool.len)
             return false;
         const i64 start = failure_policy_body_pool.len;
-        for (i64 i = 0; i < len; i++) {
+        const i64 byte_len = range_int{len}.value();
+        for (i64 i = 0; i < byte_len; i++) {
             if (!failure_policy_body_pool.push(bytes[i])) return false;
         }
         out = {reinterpret_cast<const char*>(&failure_policy_body_pool.data[start]), len};
@@ -982,7 +983,8 @@ struct AstFile {
             len > kStrictLocalResponseBodyPoolBytes - strict_local_response_body_pool.len)
             return false;
         const i64 start = strict_local_response_body_pool.len;
-        for (i64 i = 0; i < len; i++) {
+        const i64 byte_len = range_int{len}.value();
+        for (i64 i = 0; i < byte_len; i++) {
             if (!strict_local_response_body_pool.push(bytes[i])) return false;
         }
         out = {reinterpret_cast<const char*>(&strict_local_response_body_pool.data[start]), len};
@@ -991,13 +993,14 @@ struct AstFile {
 
     bool add_response_body(const u8* bytes, u32 len, Str& out) {
         if ((bytes == nullptr && len != 0) || len > kMaxStrictLocalResponseBodyLen) return false;
+        const i64 byte_len = range_int{len}.value();
         // Reuse an identical previously decoded body so repeated literals share
         // one pool entry.
         for (u32 i = 0; i < response_body_entries.len; i++) {
             const ResponseBodyEntry& entry = response_body_entries[i];
             if (entry.len != len) continue;
             bool same = true;
-            for (i64 j = 0; j < len; j++) {
+            for (i64 j = 0; j < byte_len; j++) {
                 if (response_body_pool.data[range_int{entry.offset}.index() + j] != bytes[j]) {
                     same = false;
                     break;
@@ -1013,7 +1016,7 @@ struct AstFile {
             len > kResponseBodyPoolBytes - response_body_pool.len)
             return false;
         const auto start = range_int{response_body_pool.len};
-        for (i64 i = 0; i < len; i++) {
+        for (i64 i = 0; i < byte_len; i++) {
             if (!response_body_pool.push(bytes[i])) return false;
         }
         if (!response_body_entries.push({start.to<decltype(ResponseBodyEntry::offset)>(), len}))
@@ -1061,7 +1064,8 @@ public:
             len > kRedirectPolicyBodyPoolBytes - redirect_policy_body_pool.len)
             return false;
         const i64 start = redirect_policy_body_pool.len;
-        for (i64 i = 0; i < len; i++) {
+        const i64 byte_len = range_int{len}.value();
+        for (i64 i = 0; i < byte_len; i++) {
             if (!redirect_policy_body_pool.push(bytes[i])) return false;
         }
         // An empty literal still receives a non-null pointer into the owned

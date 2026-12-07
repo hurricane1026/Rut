@@ -60,7 +60,9 @@ public:
     void construct_to(u32 n) {
         if (n > count_) n = count_;
         if (constructed_ >= n) return;
-        for (i64 i = constructed_; i < n; ++i) new (&ptr_[i]) T{};
+        const i64 first = range_int{constructed_}.value();
+        const i64 limit = range_int{n}.value();
+        for (i64 i = first; i < limit; ++i) new (&ptr_[i]) T{};
         constructed_ = n;
     }
     u32 constructed() const { return constructed_; }

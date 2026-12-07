@@ -4423,7 +4423,8 @@ struct Parser {
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*name.value()),
                                                           hc_key);
-                                for (i64 i = 0; i < entry.name_len; ++i)
+                                const i64 name_len = range_int{entry.name_len}.value();
+                                for (i64 i = 0; i < name_len; ++i)
                                     entry.name[i] = name.value()->text.ptr[i];
                                 if (!headers.valid())
                                     return frontend_error(FrontendError::UnsupportedSyntax,
@@ -6762,7 +6763,7 @@ struct Parser {
             return frontend_error(
                 FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
         binding.path_len = path_len.to<u8>();
-        for (i64 i = 0; i < binding.path_len; i++) {
+        for (i64 i = 0; i < path_len.value(); i++) {
             if (!exact_strict_local_response_path_byte_valid(path.value()->text.ptr[i]))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
@@ -6783,7 +6784,8 @@ struct Parser {
                 normalized_len != binding.path_len)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
-            for (i64 i = 0; i < normalized_len; i++) {
+            const i64 normalized_count = range_int{normalized_len}.value();
+            for (i64 i = 0; i < normalized_count; i++) {
                 if (normalized[i] != binding.path[i])
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span_from(*path.value()),
@@ -6796,7 +6798,7 @@ struct Parser {
                 existing.path_len != binding.path_len)
                 continue;
             bool same = true;
-            for (i64 k = 0; k < binding.path_len; k++)
+            for (i64 k = 0; k < path_len.value(); k++)
                 if (existing.path[k] != binding.path[k]) same = false;
             if (same)
                 return frontend_error(FrontendError::UnsupportedSyntax,

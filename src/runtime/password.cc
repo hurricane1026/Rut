@@ -58,7 +58,8 @@ bool derive(Str password, Str salt, u8 (&result)[32]) {
     return ok;
 }
 
-void hex(const u8* bytes, u32 count, char* output) {
+void hex(const u8* bytes, i64 count, char* output) {
+    if (count < 0 || (count > 0 && (!bytes || !output))) return;
     for (i64 i = 0; i < count; ++i) {
         const i64 offset = i * 2;
         output[offset] = kHex[bytes[i] >> 4];
@@ -72,7 +73,8 @@ int nibble(char c) {
     return -1;
 }
 
-bool unhex(const char* input, u32 count, u8* output) {
+[[nodiscard]] bool unhex(const char* input, i64 count, u8* output) {
+    if (count < 0 || (count > 0 && (!input || !output))) return false;
     for (i64 i = 0; i < count; ++i) {
         const i64 offset = i * 2;
         const int kA = nibble(input[offset]);
@@ -100,7 +102,8 @@ bool password_hash(Str password, Str salt, char* output, u32 capacity, u32& outp
             record + kPrefixBytes.index());
         record[(kPrefixBytes + range_int<32, 33>{}).index()] = '$';
         hex(key, 32, record + (kPrefixBytes + range_int<33, 34>{}).index());
-        for (i64 i = 0; i < kPasswordRecordBytes; ++i) output[i] = record[i];
+        constexpr i64 kRecordBytes = range_constant<kPasswordRecordBytes>().value();
+        for (i64 i = 0; i < kRecordBytes; ++i) output[i] = record[i];
         output_len = kPasswordRecordBytes;
     }
     OPENSSL_cleanse(key, sizeof(key));

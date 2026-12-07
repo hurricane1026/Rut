@@ -1071,9 +1071,9 @@ public:
         reset_backend_health();
         if (cfg != nullptr) {
             const u64 now = monotonic_ns();
-            const u32 m = cfg->upstream_count < RouteConfig::kMaxUpstreams
-                              ? cfg->upstream_count
-                              : RouteConfig::kMaxUpstreams;
+            const i64 m = range_int{cfg->upstream_count}
+                              .min(range_constant<RouteConfig::kMaxUpstreams>())
+                              .value();
             for (i64 u = 0; u < m; u++) {
                 health_probe_deadline_ns[u] = deadline_after(now, cfg->upstreams[u].hc_interval_ms);
                 health_probe_backend_cursor[u] = 0;

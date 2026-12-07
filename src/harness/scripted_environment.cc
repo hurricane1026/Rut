@@ -36,8 +36,9 @@ bool ScriptedEnvironment::add_completion(jit::YieldKind kind,
 bool ScriptedEnvironment::add_upstream_recv(u32 upstream_id, const u8* bytes, u32 len, u64 at_us) {
     if ((len != 0 && bytes == nullptr) || len > kMaxDataBytes - data_len) return false;
     const i64 offset = range_int{data_len}.value();
+    const i64 byte_len = range_int{len}.value();
     i64 write_pos = offset;
-    for (i64 i = 0; i < len; i++) data[write_pos++] = bytes[i];
+    for (i64 i = 0; i < byte_len; i++) data[write_pos++] = bytes[i];
     decltype(data_len) next_data_len = 0;
     if (!range_int{write_pos}.to(&next_data_len)) return false;
     if (!add_upstream(jit::YieldKind::UpstreamRecv, upstream_id, static_cast<i32>(len), at_us)) {

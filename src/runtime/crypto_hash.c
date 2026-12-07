@@ -112,6 +112,8 @@ uint32_t rut_crypto_digest_unbounded_internal(uint32_t algorithm,
         hash_finish(&ctx, algorithm, result);
     } else {
         const uint32_t block_size = algorithm >= RUT_CRYPTO_SHA384_V1 ? 128 : 64;
+        const int64_t block_bytes = block_size;
+        const int64_t key_bytes = key_len;
         uint8_t block[128] = {0};
         uint8_t inner[64] = {0};
         if (key_len > block_size) {
@@ -119,15 +121,15 @@ uint32_t rut_crypto_digest_unbounded_internal(uint32_t algorithm,
             hash_update(&ctx, algorithm, key, key_len);
             hash_finish(&ctx, algorithm, block);
         } else {
-            for (int64_t i = 0; i < key_len; ++i) block[i] = key[i];
+            for (int64_t i = 0; i < key_bytes; ++i) block[i] = key[i];
         }
-        for (int64_t i = 0; i < block_size; ++i) block[i] ^= 0x36;
+        for (int64_t i = 0; i < block_bytes; ++i) block[i] ^= 0x36;
         hash_init(&ctx, algorithm);
         hash_update(&ctx, algorithm, block, block_size);
         for (uint32_t i = 0; i < count; ++i)
             hash_update(&ctx, algorithm, parts[i].data, parts[i].len);
         hash_finish(&ctx, algorithm, inner);
-        for (int64_t i = 0; i < block_size; ++i) block[i] ^= 0x36 ^ 0x5c;
+        for (int64_t i = 0; i < block_bytes; ++i) block[i] ^= 0x36 ^ 0x5c;
         hash_init(&ctx, algorithm);
         hash_update(&ctx, algorithm, block, block_size);
         hash_update(&ctx, algorithm, inner, size);
@@ -135,7 +137,8 @@ uint32_t rut_crypto_digest_unbounded_internal(uint32_t algorithm,
         OPENSSL_cleanse(block, sizeof(block));
         OPENSSL_cleanse(inner, sizeof(inner));
     }
-    for (int64_t i = 0; i < size; ++i) output[i] = result[i];
+    const int64_t digest_bytes = size;
+    for (int64_t i = 0; i < digest_bytes; ++i) output[i] = result[i];
     *output_len = size;
     OPENSSL_cleanse(result, sizeof(result));
     OPENSSL_cleanse(&ctx, sizeof(ctx));

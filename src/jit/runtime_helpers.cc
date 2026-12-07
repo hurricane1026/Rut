@@ -508,7 +508,8 @@ void rut_helper_req_header_at(const u8* req_data,
                                                          const char* name,
                                                          JitLookupNameLength name_len) {
     if (!req_data || !name || name_len == 0) return -1;
-    for (i64 i = 0; i < name_len; ++i)
+    const i64 kNameLen = range_int{name_len}.value();
+    for (i64 i = 0; i < kNameLen; ++i)
         if (!is_http_tchar(byte_value(name[i]))) return -1;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return -1;
@@ -528,7 +529,8 @@ void rut_helper_req_header_at(const u8* req_data,
                                               const char* name,
                                               JitLookupNameLength name_len) {
     if (!req_data || !name || !name_len) return nullptr;
-    for (i64 i = 0; i < name_len; ++i)
+    const i64 kNameLen = range_int{name_len}.value();
+    for (i64 i = 0; i < kNameLen; ++i)
         if (!is_http_tchar(byte_value(name[i]))) return nullptr;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return nullptr;

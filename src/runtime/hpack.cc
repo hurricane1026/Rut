@@ -140,7 +140,8 @@ struct HuffFsm {
 
 [[nodiscard]] constexpr HuffFsm build_fsm() {
     HuffFsm f{};
-    for (i64 n = 0; n < kMaxNodes; n++) {
+    constexpr i64 kNodeCap = range_constant<kMaxNodes>().value();
+    for (i64 n = 0; n < kNodeCap; n++) {
         f.pad_ok[n] = 0;
         for (i64 v = 0; v < 16; v++) {
             f.next[n][v] = 0;
@@ -424,8 +425,9 @@ constexpr StaticEntry kStatic[] = {
 constexpr u32 kStaticCount = sizeof(kStatic) / sizeof(kStatic[0]);  // 61
 
 [[nodiscard]] bool str_eq(Str a, const char* b, u16 blen) {
-    if (a.len.value() != blen) return false;
-    for (i64 i = 0; i < blen; i++)
+    const i64 len = range_int{blen}.value();
+    if (a.len.value() != len) return false;
+    for (i64 i = 0; i < len; i++)
         if (a.ptr[i] != b[i]) return false;
     return true;
 }

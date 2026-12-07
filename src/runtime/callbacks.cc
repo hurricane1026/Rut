@@ -280,15 +280,16 @@ void capture_request_metadata(Connection& conn) {
     // extension or malformed method can make HttpParser return before it
     // reaches the target, but a fragment is still invalid request-target
     // input and must never reach an any-method route or upstream.
+    const i64 header_len = range_int{kLen}.value();
     i64 target_start = 0;
-    while (target_start < kLen && data[target_start] != ' ' && data[target_start] != '\r' &&
+    while (target_start < header_len && data[target_start] != ' ' && data[target_start] != '\r' &&
            data[target_start] != '\n')
         target_start++;
-    if (target_start < kLen && data[target_start] == ' ') {
+    if (target_start < header_len && data[target_start] == ' ') {
         target_start++;
         i64 target_end = target_start;
         bool target_has_slash = false;
-        while (target_end < kLen && data[target_end] != ' ' && data[target_end] != '\r' &&
+        while (target_end < header_len && data[target_end] != ' ' && data[target_end] != '\r' &&
                data[target_end] != '\n') {
             conn.req_target_has_fragment |= data[target_end] == '#';
             target_has_slash |= data[target_end] == '/';

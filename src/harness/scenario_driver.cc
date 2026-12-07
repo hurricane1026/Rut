@@ -43,7 +43,8 @@ bool expectation_matches(const ScenarioExpectation& expected, const jit::Handler
 
 u32 request_header_end(const u8* data, u32 len) {
     if (data == nullptr) return 0;
-    for (i64 i = 0; i + 3 < len; i++) {
+    const i64 total_len = range_int{len}.value();
+    for (i64 i = 0; i + 3 < total_len; i++) {
         if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n') {
             decltype(len) end = 0;
             if (range_int{i + 4}.to(&end)) return end;

@@ -5160,9 +5160,9 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         }
 
         const i64 first_prologue_yield = fn.state_zero_enters_entry ? 1 : 0;
-        for (i64 si = fn.has_explicit_resume_blocks ? range_int{fn.yield_count}.value()
-                                                    : first_prologue_yield;
-             si < fn.yield_count;
+        const i64 yield_count = range_int{fn.yield_count}.value();
+        for (i64 si = fn.has_explicit_resume_blocks ? yield_count : first_prologue_yield;
+             si < yield_count;
              si++) {
             char ylabel[24];
             i64 lpos = 0;
@@ -5209,9 +5209,10 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     auto* emitted = fn.block_cap <= 64 ? small_emitted : maps.arena.alloc_array<u8>(fn.block_count);
     if (!emitted) return false;
     u32 emitted_count = 0;
+    const i64 block_count = range_int{fn.block_count}.value();
     while (emitted_count < fn.block_count) {
         bool progress = false;
-        for (i64 i = 0; i < fn.block_count; ++i) {
+        for (i64 i = 0; i < block_count; ++i) {
             if (emitted[i]) continue;
             const auto& blk = fn.blocks[i];
             bool ready = true;
@@ -5897,7 +5898,8 @@ bool emit_ws_handler(LLVMModuleRef mod,
             ++sequential_roots > WsLenGuardSpec::kMaxGuards)
             return false;
     }
-    for (i64 i = 0; i < guard_count; i++) {
+    const i64 total_guards = range_int{guard_count}.value();
+    for (i64 i = 0; i < total_guards; i++) {
         if (guards[i].is_operand && parents[i] != 1) return false;
         const u32 kTargets[2] = {guards[i].pass_target, guards[i].fail_target};
         for (const u32 kTargetValue : kTargets) {

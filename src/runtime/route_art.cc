@@ -18,7 +18,8 @@ namespace {
 
 // Per-type find_child. Inlined into the descent loop below.
 ArtChildRef find_in_n4(const ArtNode4& n, u8 b) {
-    for (i64 i = 0; i < n.child_count; i++) {
+    const i64 child_count = range_int{n.child_count}.value();
+    for (i64 i = 0; i < child_count; i++) {
         if (n.keys[i] == b) return n.children[i];
     }
     return kArtInvalidChildRef;
@@ -28,7 +29,8 @@ ArtChildRef find_in_n16(const ArtNode16& n, u8 b) {
     // Linear scan — at ≤16 entries this is competitive with the
     // SIMD-accelerated standard-ART approach and stays portable.
     // Switch to PCMPEQB if a bench ever shows this loop on top.
-    for (i64 i = 0; i < n.child_count; i++) {
+    const i64 child_count = range_int{n.child_count}.value();
+    for (i64 i = 0; i < child_count; i++) {
         if (n.keys[i] == b) return n.children[i];
     }
     return kArtInvalidChildRef;
@@ -326,7 +328,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             switch (art_type(cur)) {
                 case kArtN4: {
                     ArtNode4& n = n4_pool_[ci];
-                    for (i64 j = 0; j < n.child_count; j++) {
+                    const i64 child_count = range_int{n.child_count}.value();
+                    for (i64 j = 0; j < child_count; j++) {
                         if (n.keys[j] == b) {
                             site = &n.children[j];
                             break;
@@ -336,7 +339,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 }
                 case kArtN16: {
                     ArtNode16& n = n16_pool_[ci];
-                    for (i64 j = 0; j < n.child_count; j++) {
+                    const i64 child_count = range_int{n.child_count}.value();
+                    for (i64 j = 0; j < child_count; j++) {
                         if (n.keys[j] == b) {
                             site = &n.children[j];
                             break;
@@ -392,7 +396,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         switch (art_type(child)) {
             case kArtN4: {
                 ArtNode4& n = n4_pool_[chi];
-                for (i64 j = 0; j < n.child_count; j++) {
+                const i64 child_count = range_int{n.child_count}.value();
+                for (i64 j = 0; j < child_count; j++) {
                     tail_ref = add_child(tail_ref, n.keys[j], n.children[j]);
                     if (tail_ref == kArtInvalidChildRef) {
                         rollback();
@@ -403,7 +408,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             }
             case kArtN16: {
                 ArtNode16& n = n16_pool_[chi];
-                for (i64 j = 0; j < n.child_count; j++) {
+                const i64 child_count = range_int{n.child_count}.value();
+                for (i64 j = 0; j < child_count; j++) {
                     tail_ref = add_child(tail_ref, n.keys[j], n.children[j]);
                     if (tail_ref == kArtInvalidChildRef) {
                         rollback();
@@ -542,7 +548,8 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             const u8 b = byte_value(p.ptr[i]);
             const ArtNode4& parent = n4_pool_[cur_idx];
             ArtChildRef child = kArtInvalidChildRef;
-            for (i64 j = 0; j < parent.child_count; j++) {
+            const i64 child_count = range_int{parent.child_count}.value();
+            for (i64 j = 0; j < child_count; j++) {
                 if (parent.keys[j] == b) {
                     child = parent.children[j];
                     break;
@@ -592,7 +599,8 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
         const u16 ci = art_idx(cur);
         if (art_type(cur) == kArtN4) [[likely]] {
             const ArtNode4& n = n4_pool_[ci];
-            for (i64 j = 0; j < n.child_count; j++) {
+            const i64 child_count = range_int{n.child_count}.value();
+            for (i64 j = 0; j < child_count; j++) {
                 if (n.keys[j] == b) {
                     child = n.children[j];
                     break;
@@ -604,7 +612,8 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
                     __builtin_unreachable();
                 case kArtN16: {
                     const ArtNode16& n = n16_pool_[ci];
-                    for (i64 j = 0; j < n.child_count; j++) {
+                    const i64 child_count = range_int{n.child_count}.value();
+                    for (i64 j = 0; j < child_count; j++) {
                         if (n.keys[j] == b) {
                             child = n.children[j];
                             break;

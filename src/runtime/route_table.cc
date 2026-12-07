@@ -114,7 +114,8 @@ bool RouteConfig::refresh_timer_generation() {
 
 bool RouteConfig::is_routable_path(const char* path) {
     if (path == nullptr || path[0] != '/') return false;
-    for (i64 i = 0; i < RouteEntry::kMaxPathLen; i++) {
+    constexpr i64 kMaxPathLen = range_constant<RouteEntry::kMaxPathLen>().value();
+    for (i64 i = 0; i < kMaxPathLen; i++) {
         const char ch = path[i];
         if (ch == '\0') return true;
         if (ch == '?' || ch == '#') return false;
@@ -536,9 +537,11 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     if (route.action != RouteAction::JitHandler || route.fn == nullptr ||
         route.method != method_key || route.ws_terminate || route.ws_frame_handler != nullptr)
         return false;
+    constexpr i64 kMaxPathLen = range_constant<RouteEntry::kMaxPathLen>().value();
     i64 path_len = 0;
-    while (path_len < RouteEntry::kMaxPathLen && path[path_len]) path_len++;
-    if (path_len >= RouteEntry::kMaxPathLen || path_len != route.path_len || path[path_len] != '\0')
+    while (path_len < kMaxPathLen && path[path_len]) path_len++;
+    if (path_len >= kMaxPathLen || path_len != range_int{route.path_len}.value() ||
+        path[path_len] != '\0')
         return false;
     for (i64 i = 0; i < path_len; i++)
         if (route.path[i] != path[i]) return false;
@@ -707,8 +710,9 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
     for (i64 i = 0; i < host.len.value(); ++i) up.hc_host[i] = host.ptr[i];
     up.hc_host[host.len.index()] = '\0';
     up.hc_host_len = physical_host_len;
-    for (i64 i = 0; i < path_len; i++) up.hc_path[i] = path[i];
-    up.hc_path[path_len] = '\0';
+    const auto kPathLen = range_int{path_len};
+    for (i64 i = 0; i < kPathLen.value(); i++) up.hc_path[i] = path[i];
+    up.hc_path[kPathLen.index()] = '\0';
     up.hc_path_len = path_len;
     up.hc_interval_ms = interval_ms;
     up.hc_unhealthy_interval_ms = unhealthy_interval_ms;

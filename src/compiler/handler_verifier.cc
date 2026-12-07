@@ -70,8 +70,11 @@ VerifyResult failure(const verify::Result& checked,
                               static_cast<u32>(checked.issue));
     result.issue.trace_truncated = checked.trace_truncated;
     result.issue.trace_has_actors = model.actor_count > 1;
-    for (i64 i = 0; i < checked.trace_count; ++i) {
-        if (i == VerifyIssue::kMaxTrace) {
+    const i64 trace_count = range_int{checked.trace_count}.value();
+    constexpr i64 kMaxTrace = range_constant<VerifyIssue::kMaxTrace>().value();
+    const i64 cycle_start = range_int{checked.cycle_start}.value();
+    for (i64 i = 0; i < trace_count; ++i) {
+        if (i == kMaxTrace) {
             result.issue.trace_truncated = true;
             break;
         }
@@ -79,7 +82,8 @@ VerifyResult failure(const verify::Result& checked,
         const u8 kActor = kAction == verify::kNoIndex ? 0 : model.actions[kAction].actor;
         result.issue.trace_actors[i] = kActor;
         result.issue.trace[result.issue.trace_count++] = checked.trace[i].state.locations[kActor];
-        if (i == checked.cycle_start) result.issue.cycle_start = static_cast<u8>(i);
+        if (i == cycle_start && !range_int{i}.to(&result.issue.cycle_start))
+            result.issue.cycle_start = 255;
     }
     return result;
 }

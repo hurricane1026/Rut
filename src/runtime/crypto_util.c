@@ -25,7 +25,8 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
         return 0;
     }
     static const char hex[] = "0123456789abcdef";
-    for (int64_t i = 0; i < length; ++i) {
+    const int64_t digest_length = length;
+    for (int64_t i = 0; i < digest_length; ++i) {
         *output++ = hex[digest[i] >> 4];
         *output++ = hex[digest[i] & 15];
     }
