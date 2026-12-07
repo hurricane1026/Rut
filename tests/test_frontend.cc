@@ -50898,6 +50898,64 @@ route GET "/race" {
     rir.destroy();
 }
 
+TEST(frontend, http_race_reuses_single_module_result_struct_across_many_routes) {
+    std::string source;
+    for (i64 i = 0; i < 80; ++i) {
+        source += "route POST \"/r" + std::to_string(i) +
+                  "\" {\n"
+                  "  guard let request = json.parse(req.body) else { return 400 }\n"
+                  "  wait any {\n"
+                  "    a = "
+                  "httpCall(\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"serverName\\\":"
+                  "\\\"localhost\\\",\\\"caFile\\\":\\\"/ca.pem\\\",\\\"path\\\":\\\"/a\\\"}\", "
+                  "request, 100) => { return 200 }\n"
+                  "    timer(50) => { return 504 }\n"
+                  "  }\n"
+                  "}\n";
+    }
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    REQUIRE_EQ(rir.module.func_count, 80);
+    i64 race_struct_defs = 0;
+    const rir::StructDef* shared_def = nullptr;
+    for (i64 si = 0; si < rir.module.struct_count; ++si) {
+        if (rir.module.struct_defs[si] &&
+            rir.module.struct_defs[si]->name.eq(lit_str("HttpRaceResult"))) {
+            ++race_struct_defs;
+            shared_def = rir.module.struct_defs[si];
+        }
+    }
+    CHECK_EQ(race_struct_defs, 1);
+    REQUIRE(shared_def != nullptr);
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
+        const auto& fn = rir.module.functions[fi];
+        bool saw_race_yield = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
+                const auto& inst = fn.blocks[bi].insts[ii];
+                if (inst.op != rir::Opcode::YieldHttpRace) continue;
+                saw_race_yield = true;
+                REQUIRE(inst.result != rir::kNoValue);
+                REQUIRE(inst.result.id < fn.value_count);
+                CHECK_EQ(fn.values[inst.result.id].type->struct_def, shared_def);
+            }
+        }
+        CHECK(saw_race_yield);
+    }
+    rir.destroy();
+}
+
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {
     const std::string call =
         R"rut(httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100))rut";

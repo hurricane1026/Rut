@@ -1390,6 +1390,7 @@ struct RaceLoweringContext {
         bool projected = false;
     };
     const MirFunction* function = nullptr;
+    const rir::Type** result_type = nullptr;
     Entry waits[MirFunction::kMaxWaits]{};
 };
 
@@ -4980,19 +4981,25 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         const auto& wait = function.waits[term.yield_wait_index];
         if (wait.kind != WaitKind::HttpRace || wait.arm_count != 2)
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
-        auto outcome_type = b.make_type(rir::TypeKind::I32);
-        auto str_type = b.make_type(rir::TypeKind::Str);
-        if (!outcome_type || !str_type)
-            return frontend_error(FrontendError::OutOfMemory, term.span);
-        auto reply_type = b.make_type(rir::TypeKind::Optional, str_type.value());
-        if (!reply_type) return frontend_error(FrontendError::OutOfMemory, term.span);
-        const rir::FieldDef fields[3] = {{lit_str("outcome"), outcome_type.value()},
-                                         {lit_str("winner"), outcome_type.value()},
-                                         {lit_str("reply"), reply_type.value()}};
-        auto result_def = b.create_struct(lit_str("HttpRaceResult"), fields, 3);
-        if (!result_def) return frontend_error(FrontendError::OutOfMemory, term.span);
-        auto result_type = b.make_type(rir::TypeKind::Struct, nullptr, result_def.value());
-        if (!result_type) return frontend_error(FrontendError::OutOfMemory, term.span);
+        const rir::Type* race_result_type =
+            race_ctx && race_ctx->result_type ? *race_ctx->result_type : nullptr;
+        if (!race_result_type) {
+            auto outcome_type = b.make_type(rir::TypeKind::I32);
+            auto str_type = b.make_type(rir::TypeKind::Str);
+            if (!outcome_type || !str_type)
+                return frontend_error(FrontendError::OutOfMemory, term.span);
+            auto reply_type = b.make_type(rir::TypeKind::Optional, str_type.value());
+            if (!reply_type) return frontend_error(FrontendError::OutOfMemory, term.span);
+            const rir::FieldDef fields[3] = {{lit_str("outcome"), outcome_type.value()},
+                                             {lit_str("winner"), outcome_type.value()},
+                                             {lit_str("reply"), reply_type.value()}};
+            auto result_def = b.create_struct(lit_str("HttpRaceResult"), fields, 3);
+            if (!result_def) return frontend_error(FrontendError::OutOfMemory, term.span);
+            auto made_type = b.make_type(rir::TypeKind::Struct, nullptr, result_def.value());
+            if (!made_type) return frontend_error(FrontendError::OutOfMemory, term.span);
+            race_result_type = made_type.value();
+            if (race_ctx && race_ctx->result_type) *race_ctx->result_type = race_result_type;
+        }
         rir::ValueId operands[6]{};
         i64 operand_count = 0;
         for (i64 arm = 0; arm < 2; arm++) {
@@ -5031,7 +5038,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                     return frontend_error(FrontendError::UnsupportedSyntax, term.span);
                 timer_ms = wait.arms[arm].payload;
             }
-        auto race_result = b.emit_yield_http_race(result_type.value(),
+        auto race_result = b.emit_yield_http_race(race_result_type,
                                                   operands,
                                                   operand_count,
                                                   timer_arm,
@@ -6045,6 +6052,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         error_struct_infos[si] = err_struct.value();
     }
 
+    const rir::Type* http_race_result_type = nullptr;
     for (u32 i = 0; i < mir.functions.len; i++) {
         if (mir.functions[i].is_ws_callback &&
             (mir.functions[i].blocks.len != 1 || mir.functions[i].waits.len != 0 ||
@@ -6966,6 +6974,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         rir::BlockId block_ids[MirFunction::kMaxBlocks]{};
         RaceLoweringContext race_ctx{};
         race_ctx.function = &mir.functions[i];
+        race_ctx.result_type = &http_race_result_type;
         for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
             auto block = b.create_block(fn.value(), mir.functions[i].blocks[bi].label);
             if (!block) {
