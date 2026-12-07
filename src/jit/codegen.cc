@@ -1,5 +1,6 @@
 #include "rut/jit/codegen.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_control_flow.h"
@@ -1024,6 +1025,13 @@ struct Ctx {
         packed |= static_cast<u64>(HandlerAction::Forward);  // action
         packed |= u64{upstream} << 24;                       // upstream_id
         return LLVMConstInt(i64_ty, packed, 0);
+    }
+
+    [[nodiscard]] static u8 yield_kind_u8(YieldKind kind) {
+        static_assert(sizeof(kind) == sizeof(u8));
+        u8 code = 0;
+        __builtin_memcpy(&code, &kind, sizeof(code));
+        return code;
     }
 
     // Build packed HandlerResult for a Yield. Payload spans bytes 1-4
@@ -3485,7 +3493,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMPositionBuilderAtEnd(c.builder, pending);
                 auto pc =
                     LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "net.pc");
-                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, static_cast<u64>(state), 0), pc);
+                const u64 state_u64 = state;
+                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state_u64, 0), pc);
                 auto ms =
                     LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "net.retry");
                 auto packed =
@@ -3582,7 +3591,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMPositionBuilderAtEnd(c.builder, pending);
                 auto pc =
                     LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "call.pc");
-                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, static_cast<u64>(state), 0), pc);
+                const u64 state_u64 = state;
+                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state_u64, 0), pc);
                 auto ms =
                     LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "call.retry");
                 auto packed = LLVMBuildOr(
@@ -4700,10 +4710,15 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
         case rir::Opcode::YieldHttpRace: {
-            const u64 packed = static_cast<u64>(inst.imm.i64_val);
+            range_int<0, kI64ExclusiveEnd> checked_packed;
+            if (!checked_packed.try_set(inst.imm.i64_val)) {
+                c.failed = true;
+                break;
+            }
+            const u64 packed = checked_packed.to_u64();
             const u64 timer_ms = packed & 0xffffffu;
             const u64 timer_arm = (packed >> 24) & 0xffu;
-            const u16 next_state = static_cast<u16>((packed >> 32) & 0xffffu);
+            const u16 next_state = bounded_remainder<0x10000u>(packed >> 32).to<u16>();
             if (!c.call_frame || !c.call_dispatch || !c.cur_fn->has_explicit_resume_blocks ||
                 next_state == 0 || next_state > c.cur_fn->yield_count ||
                 next_state >= rir::Function::kMaxResumeBlocks ||
@@ -4715,8 +4730,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.poll");
             auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.pending");
             auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.ready");
-            const i64 state = ++c.call_state;
-            LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, static_cast<u64>(state), 0), poll);
+            const u64 state_u64 = ++c.call_state;
+            LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state_u64, 0), poll);
             LLVMBuildBr(c.builder, poll);
             LLVMPositionBuilderAtEnd(c.builder, poll);
             auto outcome_ptr = LLVMBuildAlloca(c.builder, c.i32_ty, "race.outcome.ptr");
@@ -4817,12 +4832,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildCondBr(c.builder, waiting, pending, ready);
             LLVMPositionBuilderAtEnd(c.builder, pending);
             auto pc = LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "race.pc");
-            LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, static_cast<u64>(state), 0), pc);
+            LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state_u64, 0), pc);
             auto ms = LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "race.retry");
             auto yield_packed =
                 LLVMBuildOr(c.builder,
                             LLVMBuildShl(c.builder, ms, LLVMConstInt(c.i64_ty, 8, 0), "race.ms"),
-                            c.make_result_yield(0, static_cast<u8>(YieldKind::Timer), 0),
+                            c.make_result_yield(0, c.yield_kind_u8(YieldKind::Timer), 0),
                             "race.yield");
             c.emit_parse_unprime();
             c.emit_time_unlatch();

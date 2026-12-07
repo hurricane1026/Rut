@@ -19580,22 +19580,25 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                           kGuardBoolDetail);
 }
 
-static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
-                                                   HirMatchArm* arm,
-                                                   HirRoute* route,
-                                                   const HirModule& mod,
-                                                   const HirLocal* locals,
-                                                   u32 local_count,
-                                                   const MatchPayloadBinding* binding,
-                                                   u8 decision_depth = 0) {
+[[nodiscard]] static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
+                                                                 HirMatchArm* arm,
+                                                                 HirRoute* route,
+                                                                 const HirModule& mod,
+                                                                 const HirLocal* locals,
+                                                                 i64 local_count,
+                                                                 const MatchPayloadBinding* binding,
+                                                                 i64 decision_depth = 0) {
+    decltype(route->locals.len) legacy_local_count = 0;
+    if (!range_int{local_count}.to(&legacy_local_count))
+        return frontend_error(FrontendError::TooManyItems, stmt.span);
     if (stmt.kind == AstStmtKind::Match && stmt.is_const) {
-        auto subject = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+        auto subject = analyze_expr(stmt.expr, route, mod, locals, legacy_local_count, binding);
         if (!subject) return core::make_unexpected(subject.error());
         if (subject->type == HirTypeKind::I64)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.expr.span, kMatchI64Detail);
         ConstValue subject_value{};
-        if (!const_eval_expr(subject.value(), locals, local_count, &subject_value, 0))
+        if (!const_eval_expr(subject.value(), locals, legacy_local_count, &subject_value, 0))
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
         if (!route->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.span);
@@ -19615,7 +19618,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 continue;
             }
             auto pattern = analyze_match_pattern(
-                *inner_arm.pattern, subject.value(), route, mod, locals, local_count);
+                *inner_arm.pattern, subject.value(), route, mod, locals, legacy_local_count);
             if (!pattern) return core::make_unexpected(pattern.error());
             bool matched = false;
             if ((pattern->kind == HirExprKind::ConstWsCase && pattern->type == subject_value.type &&
@@ -19662,15 +19665,15 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                       decision_depth);
     }
     if (stmt.kind == AstStmtKind::Match) {
-        if (arm->race_wait_index == 0xffffffff || decision_depth >= 4 ||
+        if (arm->race_wait_index == 0xffffffff || decision_depth < 0 || decision_depth >= 4 ||
             route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-        auto subject = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+        auto subject = analyze_expr(stmt.expr, route, mod, locals, legacy_local_count, binding);
         if (!subject) return core::make_unexpected(subject.error());
         if (!route->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
         const i64 subject_index = route->exprs.len - 1;
-        const auto subject_ref = next_local_ref_index(route, locals, local_count);
+        const auto subject_ref = next_local_ref_index(route, locals, legacy_local_count);
         if (subject_ref >= HirRoute::kMaxLocals)
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         FixedVec<HirLocal, HirRoute::kMaxLocals> decision_locals;
@@ -19727,7 +19730,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
         decision->subject_local_expr_index = subject_local_index;
         decision->owner_wait_index = arm->race_wait_index;
         decision->owner_arm = arm->race_logical_arm;
-        decision->depth = decision_depth;
+        if (!range_int{decision_depth}.to(&decision->depth))
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         bool seen_wildcard = false;
         bool seen_unguarded_bool_case[2]{};
         bool seen_unguarded_variant_case[HirVariant::kMaxCases]{};
@@ -19749,7 +19753,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             const MatchPayloadBinding* child_binding_ptr = binding;
             if (!ast_arm.is_wildcard) {
                 auto pattern = analyze_match_pattern(
-                    *ast_arm.pattern, subject.value(), route, mod, locals, local_count);
+                    *ast_arm.pattern, subject.value(), route, mod, locals, legacy_local_count);
                 if (!pattern || !is_match_pattern(pattern.value()))
                     return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
                 child->pattern = pattern.value();
@@ -19846,8 +19850,9 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                                child_binding_ptr,
                                                decision_depth + 1);
             if (!body) return core::make_unexpected(body.error());
-            if (decision->nested_arm_count == 0xff || ++decision->nested_arm_count > 16)
+            if (decision->nested_arm_count >= 16)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
+            ++decision->nested_arm_count;
         }
         if (!seen_wildcard) {
             bool exhaustive = false;
@@ -19869,8 +19874,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 return frontend_error(FrontendError::UnsupportedSyntax, child.span);
             subtree_arms += nested.nested_arm_count;
         }
-        if (subtree_arms > 16) return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-        decision->nested_arm_count = static_cast<u8>(subtree_arms);
+        if (subtree_arms > 16 || !range_int{subtree_arms}.to(&decision->nested_arm_count))
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         decision->complete = true;
         arm->body_kind = HirMatchArm::BodyKind::Decision;
         arm->decision_index = decision_index;
@@ -20195,27 +20200,29 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             stmt.else_stmt != nullptr &&
             !(is_ast_hir_terminator(*stmt.then_stmt) && is_ast_hir_terminator(*stmt.else_stmt));
         if (compound_race_if) {
-            if (decision_depth >= 4 ||
+            if (decision_depth < 0 || decision_depth >= 4 ||
                 route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
             HirExpr cond_expr{};
             HirExpr bound_expr{};
             if (stmt.bind_value) {
-                auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+                auto bound =
+                    analyze_expr(stmt.expr, route, mod, locals, legacy_local_count, binding);
                 if (!bound) return core::make_unexpected(bound.error());
                 bound_expr = bound.value();
                 auto cond = build_guard_cond_from_analyzed(bound_expr,
                                                            stmt.expr.span,
                                                            route,
                                                            locals,
-                                                           local_count,
+                                                           legacy_local_count,
                                                            true,
                                                            false,
                                                            kGuardBoolDetail);
                 if (!cond) return core::make_unexpected(cond.error());
                 cond_expr = cond.value();
             } else {
-                auto cond = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+                auto cond =
+                    analyze_expr(stmt.expr, route, mod, locals, legacy_local_count, binding);
                 if (!cond || cond->type != HirTypeKind::Bool || cond->may_nil || cond->may_error)
                     return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
                 cond_expr = cond.value();
@@ -20223,7 +20230,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             if (!route->exprs.push(stmt.bind_value ? bound_expr : cond_expr))
                 return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
             const i64 subject_index = route->exprs.len - 1;
-            const auto subject_ref = next_local_ref_index(route, locals, local_count);
+            const auto subject_ref = next_local_ref_index(route, locals, legacy_local_count);
             if (subject_ref >= HirRoute::kMaxLocals)
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
             const i64 decision_index = route->terminal_decisions.len;
@@ -20237,7 +20244,8 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
             decision->subject_ref_index = subject_ref;
             decision->owner_wait_index = arm->race_wait_index;
             decision->owner_arm = arm->race_logical_arm;
-            decision->depth = decision_depth;
+            if (!range_int{decision_depth}.to(&decision->depth))
+                return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
             FixedVec<HirLocal, HirRoute::kMaxLocals> decision_locals;
             for (i64 li = 0; li < local_count; ++li)
                 if (!decision_locals.push(locals[li]))
@@ -20319,6 +20327,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                 install_arithmetic_facts(cond_expr, true, then_locals.data, then_locals.len);
                 install_arithmetic_facts(cond_expr, false, else_locals.data, else_locals.len);
             }
+            i64 nested_arm_total = 0;
             for (i64 branch = 0; branch < 2; ++branch) {
                 if (decision->arms.len >= HirTerminalDecision::kMaxArms)
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -20342,19 +20351,20 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                                    branch_locals,
                                                    branch_local_count,
                                                    binding,
-                                                   static_cast<u8>(decision_depth + 1));
+                                                   decision_depth + 1);
                 if (!body) return core::make_unexpected(body.error());
                 if (child->body_kind == HirMatchArm::BodyKind::Decision) {
                     if (child->decision_index >= route->terminal_decisions.len)
                         return frontend_error(FrontendError::UnsupportedSyntax, child->span);
-                    decision->nested_arm_count = static_cast<u8>(
-                        decision->nested_arm_count +
-                        route->terminal_decisions[child->decision_index].nested_arm_count);
+                    const auto& nested = route->terminal_decisions[child->decision_index];
+                    if (nested.nested_arm_count > 16 - nested_arm_total)
+                        return frontend_error(FrontendError::UnsupportedSyntax, child->span);
+                    nested_arm_total += nested.nested_arm_count;
                 }
             }
-            decision->nested_arm_count =
-                static_cast<u8>(decision->nested_arm_count + decision->arms.len);
-            if (decision->nested_arm_count > 16)
+            nested_arm_total += decision->arms.len;
+            if (nested_arm_total > 16 ||
+                !range_int{nested_arm_total}.to(&decision->nested_arm_count))
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
             decision->complete = true;
             arm->body_kind = HirMatchArm::BodyKind::Decision;
@@ -20373,23 +20383,25 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                            route,
                                            mod,
                                            locals,
-                                           local_count,
+                                           legacy_local_count,
                                            binding,
                                            /*binds_value=*/true,
                                            /*is_match_guard=*/false);
             if (!cond) return core::make_unexpected(cond.error());
             cond_expr = cond.value();
         } else {
-            auto cond = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+            auto cond = analyze_expr(stmt.expr, route, mod, locals, legacy_local_count, binding);
             if (!cond) return core::make_unexpected(cond.error());
             if (cond->type != HirTypeKind::Bool)
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
             cond_expr = cond.value();
         }
         arm->cond = cond_expr;
-        auto then_term = analyze_term(*stmt.then_stmt, mod, route, locals, local_count, binding);
+        auto then_term =
+            analyze_term(*stmt.then_stmt, mod, route, locals, legacy_local_count, binding);
         if (!then_term) return core::make_unexpected(then_term.error());
-        auto else_term = analyze_term(*stmt.else_stmt, mod, route, locals, local_count, binding);
+        auto else_term =
+            analyze_term(*stmt.else_stmt, mod, route, locals, legacy_local_count, binding);
         if (!else_term) return core::make_unexpected(else_term.error());
         arm->then_term = then_term.value();
         arm->else_term = else_term.value();
@@ -20397,7 +20409,7 @@ static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
     }
 
     arm->body_kind = HirMatchArm::BodyKind::Direct;
-    auto term = analyze_term(stmt, mod, route, locals, local_count, binding);
+    auto term = analyze_term(stmt, mod, route, locals, legacy_local_count, binding);
     if (!term) return core::make_unexpected(term.error());
     arm->direct_term = term.value();
     return {};
@@ -23421,7 +23433,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             if (ast_arm.has_guard)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
             if (ast_arm.pattern && wait_timer_call_ms(*ast_arm.pattern, &timer_value)) {
-                if (has_http_arm && timer_value == 0)
+                if (timer_value == 0)
                     return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
                 is_timer[ai] = true;
                 wait.arms[ai].kind = WaitArmKind::Timer;
@@ -23501,7 +23513,8 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             HirMatchArm arm{};
             arm.span = ast_arm.span;
             arm.race_wait_index = wait_index;
-            arm.race_logical_arm = static_cast<u8>(ai);
+            if (!range_int{ai}.to(&arm.race_logical_arm))
+                return frontend_error(FrontendError::TooManyItems, ast_arm.span);
             arm.pattern.kind = HirExprKind::IntLit;
             arm.pattern.type = HirTypeKind::I32;
             arm.pattern.span = ast_arm.pattern->span;

@@ -14,10 +14,10 @@ inline bool is_http_call(const Instruction& inst) {
     return inst.op == Opcode::JsonOp &&
            (inst.imm.i32_val == static_cast<i32>(json::Op::HttpCall) || is_net_call(inst));
 }
-inline bool is_http_race(const Instruction& inst) {
+[[nodiscard]] inline bool is_http_race(const Instruction& inst) {
     return inst.op == Opcode::YieldHttpRace;
 }
-inline bool function_uses_http_race(const Function& fn) {
+[[nodiscard]] inline bool function_uses_http_race(const Function& fn) {
     if (!fn.blocks) return false;
     for (i64 b = 0; b < fn.block_count; ++b) {
         if (!fn.blocks[b].insts) continue;

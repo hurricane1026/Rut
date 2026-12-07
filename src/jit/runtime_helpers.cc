@@ -748,6 +748,21 @@ static void copy_http_reply_to_arena(ConnectionBase* connection,
     *length = result.len.value();
 }
 
+static void store_http_race_scalars(const HttpRaceReply& race,
+                                    JitHttpRaceScalar* out_outcome,
+                                    JitHttpRaceScalar* out_winner) {
+    range_int<0, 3> outcome;
+    range_int<0, 2> winner;
+    *out_outcome = outcome.try_set(race.outcome) ? outcome.to<JitHttpRaceScalar>() : 2;
+    *out_winner = winner.try_set(race.winner) ? winner.to<JitHttpRaceScalar>() : 0;
+}
+
+[[nodiscard]] static u64 pack_http_race_pending_retry(i64 retry_ms) {
+    range_int<1, HttpCallWorker::kMaxTimeoutMs + 1> bounded;
+    if (!bounded.try_set(retry_ms)) bounded = range_constant<1>();
+    return bounded.scaled_by<(1LL << 32)>().to_u64() | 0x80000000u;
+}
+
 extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection,
                                                       const char* policy0,
                                                       i64 policy0_len,
@@ -780,8 +795,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection
             race.outcome = 2;
             race.winner = 0;
             race.reply.status = -3;
-            *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
-            *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+            store_http_race_scalars(race, out_outcome, out_winner);
             copy_http_reply_to_arena(connection, race.reply, has, out, length);
             return 0;
         }
@@ -794,17 +808,15 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection
         race.outcome = 2;
         race.winner = 0;
         race.reply.status = -4;
-        *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
-        *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+        store_http_race_scalars(race, out_outcome, out_winner);
         copy_http_reply_to_arena(connection, race.reply, has, out, length);
         return 0;
     }
     const Str requests[2] = {{request0, request0_len}, {request1, request1_len}};
     const i64 timeouts[2] = {timeout0, timeout1};
     race = http_race_two_for_request(connection, *frame, endpoints, requests, timeouts);
-    if (race.pending) return (static_cast<u64>(race.retry_ms) << 32) | 0x80000000u;
-    *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
-    *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+    if (race.pending) return pack_http_race_pending_retry(race.retry_ms);
+    store_http_race_scalars(race, out_outcome, out_winner);
     copy_http_reply_to_arena(connection, race.reply, has, out, length);
     return 0;
 }
@@ -828,7 +840,8 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
     *has = 0;
     *out = nullptr;
     *length = 0;
-    if (!connection || !frame || timer_arm < 0 || timer_arm > 1 || timer_ms <= 0 ||
+    range_int<0, 2> checked_timer_arm;
+    if (!connection || !frame || !checked_timer_arm.try_set(timer_arm) || timer_ms <= 0 ||
         timer_ms > 60000 || policy_len < 0 || request_len < 0 || (policy_len != 0 && !policy) ||
         (request_len != 0 && !request))
         return 0;
@@ -838,8 +851,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
             race.outcome = 2;
             race.winner = timer_arm == 0 ? 1 : 0;
             race.reply.status = -3;
-            *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
-            *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+            store_http_race_scalars(race, out_outcome, out_winner);
             copy_http_reply_to_arena(connection, race.reply, has, out, length);
             return 0;
         }
@@ -851,8 +863,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
         race.outcome = 2;
         race.winner = timer_arm == 0 ? 1 : 0;
         race.reply.status = -4;
-        *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
-        *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+        store_http_race_scalars(race, out_outcome, out_winner);
         copy_http_reply_to_arena(connection, race.reply, has, out, length);
         return 0;
     }
@@ -861,11 +872,10 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
                                        endpoint,
                                        {request, request_len},
                                        timeout,
-                                       static_cast<u8>(timer_arm),
+                                       checked_timer_arm.to<u8>(),
                                        timer_ms);
-    if (race.pending) return (static_cast<u64>(race.retry_ms) << 32) | 0x80000000u;
-    *out_outcome = static_cast<JitHttpRaceScalar>(race.outcome);
-    *out_winner = static_cast<JitHttpRaceScalar>(race.winner);
+    if (race.pending) return pack_http_race_pending_retry(race.retry_ms);
+    store_http_race_scalars(race, out_outcome, out_winner);
     if (!race.timer_won) copy_http_reply_to_arena(connection, race.reply, has, out, length);
     return 0;
 }

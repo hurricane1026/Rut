@@ -2030,13 +2030,13 @@ struct Builder {
     // Emit the independent two-arm HTTP race operation. The caller supplies
     // an aggregate result type and already-materialized SSA operands; no
     // hidden frame or function-level side table is involved.
-    Result<ValueId> emit_yield_http_race(const Type* result_type,
-                                         const ValueId* operands,
-                                         i64 operand_count,
-                                         u8 timer_arm,
-                                         i64 timer_ms,
-                                         u16 next_state,
-                                         SourceLoc loc = {}) {
+    [[nodiscard]] Result<ValueId> emit_yield_http_race(const Type* result_type,
+                                                       const ValueId* operands,
+                                                       i64 operand_count,
+                                                       u8 timer_arm,
+                                                       i64 timer_ms,
+                                                       u16 next_state,
+                                                       SourceLoc loc = {}) {
         if (!cur_func || !result_type || !operands || (operand_count != 6 && operand_count != 3) ||
             (operand_count == 3 && timer_arm > 1) || next_state == 0 ||
             next_state > cur_func->yield_count ||

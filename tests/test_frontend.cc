@@ -23377,7 +23377,7 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
                         REQUIRE(target.id < race_fn.block_count);
                         const auto* terminal = race_fn.blocks[target.id].terminator();
                         if (!terminal || terminal->op != rir::Opcode::RetStatus) continue;
-                        const u16 status = static_cast<u16>(terminal->imm.i64_val & 0xffff);
+                        const i64 status = terminal->imm.i64_val & 0xffff;
                         saw_204 |= status == 204;
                         saw_503 |= status == 503;
                     }
@@ -23423,8 +23423,15 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
         r.waits[0].arms[1].kind = WaitArmKind::Timer;
         r.waits[0].arms[1].payload = 100;
     });
-    expect_bad([&](HirRoute& r) { r.waits[0].arms[0].kind = static_cast<WaitArmKind>(99); });
-    expect_bad([&](HirRoute& r) { r.waits[0].kind = static_cast<WaitKind>(99); });
+    static_assert(sizeof(WaitArmKind) == 1 && sizeof(WaitKind) == 1);
+    expect_bad([&](HirRoute& r) {
+        const u8 bad_arm_kind = 99;
+        __builtin_memcpy(&r.waits[0].arms[0].kind, &bad_arm_kind, sizeof(r.waits[0].arms[0].kind));
+    });
+    expect_bad([&](HirRoute& r) {
+        const u8 bad_wait_kind = 99;
+        __builtin_memcpy(&r.waits[0].kind, &bad_wait_kind, sizeof(r.waits[0].kind));
+    });
     expect_bad(
         [&](HirRoute& r) { r.exprs[r.waits[0].arms[0].policy_expr_index].str_value = lit("{}"); });
     expect_bad([&](HirRoute& r) {
@@ -49770,6 +49777,15 @@ route POST "/" {
     rir.destroy();
 }
 
+[[nodiscard]] static bool is_json_stringify_op(const rir::Instruction& inst) {
+    if (inst.op != rir::Opcode::JsonOp) return false;
+    static_assert(sizeof(json::Op) == sizeof(u8));
+    u8 code = 0;
+    const auto stringify = json::Op::Stringify;
+    __builtin_memcpy(&code, &stringify, sizeof(code));
+    return inst.imm.i32_val == code;
+}
+
 TEST(frontend, analyze_http_race_scoped_bind_phases_consume_reply_once) {
     const char* source = R"rut(
 route POST "/" {
@@ -49838,18 +49854,15 @@ route POST "/" {
         const auto& branch = mir->functions[0].blocks[branch_index];
         REQUIRE(branch.term.cond.lhs != nullptr);
         CHECK_EQ(branch.term.cond.kind, MirValueKind::HasValue);
-        CHECK_EQ(reachable_bind_count(branch.term.else_block,
-                                      static_cast<i64>(guard.success_bind_ref_index)),
-                 0u);
-        CHECK_EQ(reachable_bind_count(branch.term.then_block,
-                                      static_cast<i64>(guard.success_bind_ref_index)),
-                 1u);
+        const i64 success_bind_ref = guard.success_bind_ref_index;
+        CHECK_EQ(reachable_bind_count(branch.term.else_block, success_bind_ref), 0u);
+        CHECK_EQ(reachable_bind_count(branch.term.then_block, success_bind_ref), 1u);
         bool saw_success = false;
         for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi)
             for (i64 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
                 const auto& action = mir->functions[0].blocks[bi].actions[ai];
                 if (action.kind != MirBlock::Action::Kind::Bind ||
-                    action.local_ref_index != static_cast<i64>(guard.success_bind_ref_index))
+                    action.local_ref_index != success_bind_ref)
                     continue;
                 REQUIRE(action.value_index >= 0);
                 REQUIRE(action.value_index < mir->functions[0].values.len);
@@ -49868,9 +49881,7 @@ route POST "/" {
     for (i64 bi = 0; bi < rir_module->module.functions[0].block_count; ++bi)
         for (i64 ii = 0; ii < rir_module->module.functions[0].blocks[bi].inst_count; ++ii) {
             const auto& inst = rir_module->module.functions[0].blocks[bi].insts[ii];
-            if (inst.op == rir::Opcode::JsonOp &&
-                inst.imm.i32_val == static_cast<decltype(inst.imm.i32_val)>(json::Op::Stringify))
-                stringify_count++;
+            if (is_json_stringify_op(inst)) stringify_count++;
         }
     CHECK_EQ(stringify_count, 1u);
     CHECK(rir::verify_function(&rir_module->module.functions[0]).ok);
@@ -50166,11 +50177,11 @@ route POST "/" {
         for (i64 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
             const auto& action = mir->functions[0].blocks[bi].actions[ai];
             if (action.kind != MirBlock::Action::Kind::Bind) continue;
-            if (action.local_ref_index == static_cast<i64>(parent_bind_ref)) {
+            if (action.local_ref_index == parent_bind_ref) {
                 parent_action = ai;
                 ++parent_bind_count;
             }
-            if (action.local_ref_index == static_cast<i64>(child_subject_ref)) {
+            if (action.local_ref_index == child_subject_ref) {
                 child_action = ai;
                 ++child_bind_count;
             }
@@ -50296,11 +50307,11 @@ route POST "/" {
         saw_variant_tag |= mir->functions[0].values[vi].kind == MirValueKind::VariantTag;
     CHECK(saw_variant_tag);
     i64 subject_bind_count = 0;
+    const i64 decision_subject_ref = decision.subject_ref_index;
     for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi)
         for (i64 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai)
             if (mir->functions[0].blocks[bi].actions[ai].kind == MirBlock::Action::Kind::Bind &&
-                mir->functions[0].blocks[bi].actions[ai].local_ref_index ==
-                    static_cast<i64>(decision.subject_ref_index))
+                mir->functions[0].blocks[bi].actions[ai].local_ref_index == decision_subject_ref)
                 ++subject_bind_count;
     CHECK_EQ(subject_bind_count, 1u);
     FrontendRirModule rir{};
@@ -50343,11 +50354,8 @@ route POST "/" {
     i64 stringify_count = 0;
     for (i64 bi = 0; bi < rir.module.functions[0].block_count; ++bi)
         for (i64 ii = 0; ii < rir.module.functions[0].blocks[bi].inst_count; ++ii)
-            stringify_count +=
-                rir.module.functions[0].blocks[bi].insts[ii].op == rir::Opcode::JsonOp &&
-                rir.module.functions[0].blocks[bi].insts[ii].imm.i32_val ==
-                    static_cast<decltype(rir.module.functions[0].blocks[bi].insts[ii].imm.i32_val)>(
-                        json::Op::Stringify);
+            if (is_json_stringify_op(rir.module.functions[0].blocks[bi].insts[ii]))
+                ++stringify_count;
     CHECK_EQ(stringify_count, 1u);
     rir::VerifyOptions internal{};
     internal.allow_unlowered_http_race = true;
@@ -50696,6 +50704,197 @@ route GET "/race" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, http_race_phase_zero_bindings_and_effects_emit_once_before_compound_control) {
+    const char* source = R"rut(
+timer tick, after: 60s { return 204 }
+route GET "/race" {
+  guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 100) => {
+      let top_h = tick.schedule(after: 100ms)
+      top_h.reschedule(after: 50ms)
+      if req.http11 {
+        let nested_h = tick.schedule(after: 25ms)
+        nested_h.cancel()
+        match req.path {
+          "/ok" => { return 200 }
+          _ => { return 204 }
+        }
+      } else {
+        return 404
+      }
+    }
+    timer(50) => {
+      let guarded_h = tick.schedule(after: 60ms)
+      guard guarded_h.scheduled else { return 503 }
+      let post_h = tick.schedule(after: 75ms)
+      post_h.cancel()
+      if req.http11 {
+        let ok_status = 201
+        return 201
+      } else {
+        return 202
+      }
+    }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    i64 race_route_index = -1;
+    for (i64 ri = 0; ri < hir->routes.len; ++ri) {
+        if (hir->routes[ri].waits.len != 0) race_route_index = ri;
+    }
+    REQUIRE_GE(race_route_index, 0);
+    const auto& route = hir->routes[race_route_index];
+    REQUIRE_EQ(route.control.match_arms.len, 2);
+    const auto& arm0 = route.control.match_arms[0];
+    const auto& arm1 = route.control.match_arms[1];
+    REQUIRE_EQ(arm0.guards.len, 0);
+    REQUIRE_EQ(arm0.body_kind, HirMatchArm::BodyKind::Decision);
+    REQUIRE_GE(arm0.scoped_binds.len, 2);  // reply + top_h
+    REQUIRE_EQ(arm0.effect_expr_indices.len, 1);
+    REQUIRE_EQ(arm1.guards.len, 1);
+    REQUIRE_EQ(arm1.body_kind, HirMatchArm::BodyKind::Decision);
+    REQUIRE_EQ(arm1.scoped_binds.len,
+               3);  // guarded_h (phase 0), guard cond synthetic (phase 0), post_h (phase 1)
+    REQUIRE_EQ(arm1.effect_expr_indices.len, 1);
+    const auto& child_then = route.terminal_decisions[arm0.decision_index].arms[0];
+    REQUIRE_EQ(child_then.guards.len, 0);
+    REQUIRE_EQ(child_then.body_kind, HirMatchArm::BodyKind::Decision);
+    REQUIRE_EQ(child_then.scoped_binds.len, 1);  // nested_h
+    REQUIRE_EQ(child_then.effect_expr_indices.len, 1);
+
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    i64 race_mir_index = -1;
+    for (i64 fi = 0; fi < mir->functions.len; ++fi) {
+        if (mir->functions[fi].waits.len != 0) race_mir_index = fi;
+    }
+    REQUIRE_GE(race_mir_index, 0);
+    const auto& fn = mir->functions[race_mir_index];
+    i64 winner_branch = -1;
+    for (i64 bi = 0; bi < fn.blocks.len; ++bi) {
+        if (fn.blocks[bi].term.kind == MirTerminatorKind::Branch && fn.blocks[bi].term.use_cmp) {
+            winner_branch = bi;
+            break;
+        }
+    }
+    REQUIRE_GE(winner_branch, 0);
+    const auto count_ref_binds_from = [&](i64 start_block, i64 ref_index) -> i64 {
+        bool seen[MirFunction::kMaxBlocks]{};
+        i64 work[MirFunction::kMaxBlocks]{};
+        i64 work_len = 0;
+        if (start_block >= 0 && start_block < fn.blocks.len) work[work_len++] = start_block;
+        i64 count = 0;
+        while (work_len != 0) {
+            const i64 index = work[--work_len];
+            if (index < 0 || index >= fn.blocks.len || seen[index]) continue;
+            seen[index] = true;
+            const auto& block = fn.blocks[index];
+            for (i64 ai = 0; ai < block.actions.len; ++ai) {
+                const auto& action = block.actions[ai];
+                if (action.kind == MirBlock::Action::Kind::Bind &&
+                    action.local_ref_index == ref_index)
+                    ++count;
+            }
+            if (block.term.kind == MirTerminatorKind::Branch) {
+                if (work_len + 2 <= MirFunction::kMaxBlocks) {
+                    work[work_len++] = block.term.then_block;
+                    work[work_len++] = block.term.else_block;
+                }
+            } else if (block.term.kind == MirTerminatorKind::Jump &&
+                       work_len < MirFunction::kMaxBlocks) {
+                work[work_len++] = block.term.then_block;
+            }
+        }
+        return count;
+    };
+    const i64 arm0_entry = fn.blocks[winner_branch].term.then_block;
+    const i64 arm1_entry = fn.blocks[winner_branch].term.else_block;
+    CHECK_EQ(count_ref_binds_from(arm0_entry, arm0.bind_ref_index), 1);
+    CHECK_EQ(count_ref_binds_from(arm0_entry, arm0.scoped_binds[1].ref_index), 1);
+    CHECK_EQ(count_ref_binds_from(arm0_entry, child_then.scoped_binds[0].ref_index), 1);
+    CHECK_EQ(count_ref_binds_from(arm1_entry, arm1.scoped_binds[0].ref_index), 1);
+    CHECK_EQ(count_ref_binds_from(arm1_entry, arm1.scoped_binds[1].ref_index), 1);
+    CHECK_EQ(count_ref_binds_from(arm1_entry, arm1.scoped_binds[2].ref_index), 1);
+
+    i64 mir_schedules = 0;
+    i64 mir_reschedules = 0;
+    i64 mir_cancels = 0;
+    for (i64 bi = 0; bi < fn.blocks.len; ++bi) {
+        for (i64 ai = 0; ai < fn.blocks[bi].actions.len; ++ai) {
+            const auto& action = fn.blocks[bi].actions[ai];
+            if (action.kind != MirBlock::Action::Kind::Bind || action.value_index < 0) continue;
+            if (fn.values[action.value_index].kind == MirValueKind::TimerSchedule) ++mir_schedules;
+        }
+        for (i64 ei = 0; ei < fn.blocks[bi].effects.len; ++ei) {
+            const auto& eff = fn.values[fn.blocks[bi].effects[ei].value_index];
+            if (eff.kind == MirValueKind::TimerHandleReschedule) ++mir_reschedules;
+            if (eff.kind == MirValueKind::TimerHandleCancel) ++mir_cancels;
+        }
+    }
+    CHECK_EQ(mir_schedules, 4);
+    CHECK_EQ(mir_reschedules, 1);
+    CHECK_EQ(mir_cancels, 2);
+
+    const char* rir_source = R"rut(
+route GET "/race" {
+  guard let request = json.parse("{\"method\":\"GET\"}") else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 100) => {
+      let top_s = json.stringify(request)
+      if req.http11 {
+        let nested_s = json.stringify(request)
+        match req.path {
+          "/ok" => { return 200 }
+          _ => { return 204 }
+        }
+      } else {
+        return 404
+      }
+    }
+    timer(50) => {
+      guard let reply_text = json.stringify(request) else { return 503 }
+      let post_s = json.stringify(request)
+      if req.http11 {
+        let ok_status = 201
+        return 201
+      } else {
+        return 202
+      }
+    }
+  }
+}
+)rut";
+    auto rir_tokens = lex(lit(rir_source));
+    REQUIRE(rir_tokens);
+    auto rir_ast = parse_file_heap(rir_tokens.value());
+    REQUIRE(rir_ast);
+    auto rir_hir = analyze_file_heap(rir_ast.value());
+    REQUIRE(rir_hir);
+    auto rir_mir = build_mir_heap(rir_hir.value());
+    REQUIRE(rir_mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(rir_mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    REQUIRE_EQ(rir.module.func_count, 1);
+    const auto& rir_fn = rir.module.functions[0];
+    i64 rir_stringifies = 0;
+    for (i64 bi = 0; bi < rir_fn.block_count; ++bi) {
+        for (i64 ii = 0; ii < rir_fn.blocks[bi].inst_count; ++ii) {
+            const auto& inst = rir_fn.blocks[bi].insts[ii];
+            if (is_json_stringify_op(inst)) ++rir_stringifies;
+        }
+    }
+    CHECK_EQ(rir_stringifies, 4);
     rir.destroy();
 }
 

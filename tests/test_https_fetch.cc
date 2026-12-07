@@ -1337,12 +1337,12 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     auto race_state = HttpCallWorker::BatchPoll::Pending;
     for (i64 attempt = 0; attempt < 5000 && race_state == HttpCallWorker::BatchPoll::Pending;
          ++attempt) {
-        race_state = worker.poll_race(reservation, jwt_monotonic_ms(), winner, reply);
+        race_state = worker.poll_race(reservation, jwt_monotonic_ms(), &winner, reply);
         if (race_state == HttpCallWorker::BatchPoll::Pending) usleep(1000);
     }
     CHECK(race_state == HttpCallWorker::BatchPoll::Ready);
     CHECK_EQ(reply.status, 0);
-    (void)worker.cancel_batch(reservation);
+    [[maybe_unused]] const bool kCancelledLeftover = worker.cancel_batch(reservation);
     bool initial_retired = false;
     for (i64 attempt = 0; attempt < 5000 && !initial_retired; ++attempt) {
         initial_retired = worker.retire_batch(reservation);
@@ -1364,7 +1364,7 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     CHECK(cancelled_state == HttpCallWorker::BatchPoll::Invalid);
     u8 cancelled_winner = 0xff;
     HttpCallReply cancelled_reply;
-    CHECK(worker.poll_race(cancelled, jwt_monotonic_ms(), cancelled_winner, cancelled_reply) ==
+    CHECK(worker.poll_race(cancelled, jwt_monotonic_ms(), &cancelled_winner, cancelled_reply) ==
           HttpCallWorker::BatchPoll::Cancelled);
     bool retired = false;
     for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
@@ -1426,7 +1426,7 @@ TEST(https_fetch, callout_worker_batch_timeout_uses_original_start_deadline) {
         worker.publish_batch(reservation, endpoints, requests, started, TimeoutMs::constant<1>()));
     HttpCallReply reply;
     u8 winner = 0xff;
-    CHECK(worker.poll_race(reservation, started + 1, winner, reply) ==
+    CHECK(worker.poll_race(reservation, started + 1, &winner, reply) ==
           HttpCallWorker::BatchPoll::TimedOut);
     CHECK_EQ(reply.status, -2);
     bool retired = false;
@@ -1477,7 +1477,7 @@ TEST(https_fetch, callout_worker_batch_reaches_two_origins_before_reply) {
     }
     u8 winner = 0xff;
     HttpCallReply reply;
-    const auto state = worker.poll_race(reservation, started, winner, reply);
+    const auto state = worker.poll_race(reservation, started, &winner, reply);
     CHECK_EQ(__atomic_load_n(&arrivals, __ATOMIC_ACQUIRE), 2);
     CHECK(state == HttpCallWorker::BatchPoll::Ready);
     CHECK_EQ(winner, 0);
@@ -1511,9 +1511,9 @@ TEST(https_fetch, callout_worker_batch_poll_race_orders_timeout) {
     REQUIRE(worker.publish_batch(reservation, endpoints, requests, started, timeouts));
     u8 winner = 0xff;
     HttpCallReply reply;
-    CHECK(worker.poll_race(reservation, started, winner, reply) ==
+    CHECK(worker.poll_race(reservation, started, &winner, reply) ==
           HttpCallWorker::BatchPoll::Pending);
-    CHECK(worker.poll_race(reservation, started + 1, winner, reply) ==
+    CHECK(worker.poll_race(reservation, started + 1, &winner, reply) ==
           HttpCallWorker::BatchPoll::TimedOut);
     CHECK_EQ(winner, 1);
     CHECK_EQ(reply.status, -2);

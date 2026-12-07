@@ -108,7 +108,7 @@ public:
     // Return a stable, default-initialized slot without placing a large T on
     // the caller's stack. Arena::alloc_array value-initializes the chunk, so
     // resetting the slot preserves T's sentinel defaults without memset.
-    T* emplace() {
+    [[nodiscard]] T* emplace() {
         if (failed_) return nullptr;
         if (len == 0xffffffffu) {
             failed_ = true;
@@ -166,7 +166,7 @@ public:
             address_order_[low] = chunk_count_++;
         }
         T* slot = &(*this)[len++];
-        ::new (static_cast<void*>(slot)) T{};
+        ::new (slot) T{};
         return slot;
     }
 

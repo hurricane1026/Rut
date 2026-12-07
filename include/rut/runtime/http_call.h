@@ -76,16 +76,22 @@ public:
                                               u64 now_ms = 0);
     [[nodiscard]] BatchPoll poll_race(BatchReservation reservation,
                                       u64 now_ms,
-                                      u8& winner,
+                                      u8* winner,
                                       HttpCallReply& reply);
     [[nodiscard]] bool cancel_batch_arm(BatchReservation reservation, u8 arm);
     [[nodiscard]] bool cancel_batch(BatchReservation reservation);
     [[nodiscard]] bool retire_batch(BatchReservation reservation);
 
 private:
-    enum State : u8 { Empty, Reserved, Queued, Running, Done, Cancelled, Consuming };
+    static constexpr i64 kEmpty = 0;
+    static constexpr i64 kReserved = 1;
+    static constexpr i64 kQueued = 2;
+    static constexpr i64 kRunning = 3;
+    static constexpr i64 kDone = 4;
+    static constexpr i64 kCancelled = 5;
+    static constexpr i64 kConsuming = 6;
     struct Slot {
-        i64 state = Empty;
+        i64 state = kEmpty;
         ConnectionId connection_id;
         u64 generation = 0;
         u64 race_epoch = 0;
@@ -120,10 +126,11 @@ struct HttpCallFrameHeader {
     u64 race_meta = 0;  // bit 0: active, bits 8..15: slot0, bits 16..23: slot1
 
     [[nodiscard]] bool race_active() const { return (race_meta & 1u) != 0; }
-    [[nodiscard]] u8 race_slot0() const { return static_cast<u8>((race_meta >> 8) & 0xffu); }
-    [[nodiscard]] u8 race_slot1() const { return static_cast<u8>((race_meta >> 16) & 0xffu); }
+    [[nodiscard]] u8 race_slot0() const { return bounded_remainder<256>(race_meta >> 8).to<u8>(); }
+    [[nodiscard]] u8 race_slot1() const { return bounded_remainder<256>(race_meta >> 16).to<u8>(); }
     void set_race_active(u8 slot0, u8 slot1) {
-        race_meta = 1u | (u64{slot0} << 8) | (u64{slot1} << 16);
+        race_meta = 1u | range_int{slot0}.scaled_by<(1LL << 8)>().to_u64() |
+                    range_int{slot1}.scaled_by<(1LL << 16)>().to_u64();
     }
     void clear_race() {
         race_epoch = 0;

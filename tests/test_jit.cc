@@ -39156,7 +39156,8 @@ TEST(jit, http_race_compound_if_let_and_error_carrier_execute_expected_arms) {
                                                         reinterpret_cast<const u8*>(request.ptr),
                                                         request.len.value(),
                                                         nullptr));
-            CHECK_EQ(static_cast<i64>(result.status_code), test_case.expected_status);
+            const i64 status_code = result.status_code;
+            CHECK_EQ(status_code, test_case.expected_status);
             conn->json_arena.destroy();
             pool.destroy();
             engine.shutdown();

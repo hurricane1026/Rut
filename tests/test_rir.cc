@@ -121,7 +121,6 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     auto arm1 = V(b.create_block(fn, lit("arm1")));
     auto* str = V(b.make_type(TypeKind::Str));
     auto* i32_ty = V(b.make_type(TypeKind::I32));
-    auto* i64_ty = V(b.make_type(TypeKind::I64));
     auto* opt_str = V(b.make_type(TypeKind::Optional, str));
     FieldDef fields[3] = {
         {lit("outcome"), i32_ty}, {lit("winner"), i32_ty}, {lit("reply"), opt_str}};
@@ -129,7 +128,6 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     auto* aggregate = V(b.make_type(TypeKind::Struct, nullptr, sd));
     fn->yield_count = 1;
     fn->yield_payload = ctx.arena.alloc_array<decltype(+*fn->yield_payload)>(1);
-    (void)i64_ty;
     fn->yield_kinds = ctx.arena.alloc_array<u8>(1);
     fn->yield_arm_masks = ctx.arena.alloc_array<u8>(1);
     REQUIRE(fn->yield_payload && fn->yield_kinds && fn->yield_arm_masks);
@@ -209,22 +207,22 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     resume_block.insts[0].imm.struct_ref.type = nullptr;
     expect_internal(VerifyIssueCode::YieldMetadataMismatch);
     resume_block.insts[0].imm.struct_ref.type = saved_field_type;
-    race_inst.imm.i64_val = static_cast<decltype(race_inst.imm.i64_val)>(1ull << 48);
+    race_inst.imm.i64_val = 1LL << 48;
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     race_inst = saved_race;
     race_inst.operand_count = 3;
-    race_inst.imm.i64_val = static_cast<decltype(race_inst.imm.i64_val)>(60001u | (1ull << 32));
+    race_inst.imm.i64_val = 60001LL | (1LL << 32);
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     race_inst = saved_race;
-    race_inst.imm.i64_val =
-        static_cast<decltype(race_inst.imm.i64_val)>(1u | (2ull << 24) | (1ull << 32));
+    race_inst.imm.i64_val = 1LL | (2LL << 24) | (1LL << 32);
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     race_inst = saved_race;
-    fn->yield_kinds[0] = static_cast<u8>(jit::YieldKind::Timer);
+    const auto timer_kind = jit::YieldKind::Timer;
+    static_assert(sizeof(timer_kind) == sizeof(fn->yield_kinds[0]));
+    __builtin_memcpy(&fn->yield_kinds[0], &timer_kind, sizeof(fn->yield_kinds[0]));
     expect_internal(VerifyIssueCode::YieldMetadataMismatch);
     fn->yield_kinds[0] = 0xff;
-    race_inst.imm.i64_val =
-        static_cast<decltype(race_inst.imm.i64_val)>((0xffull << 24) | (2ull << 32));
+    race_inst.imm.i64_val = (0xffLL << 24) | (2LL << 32);
     expect_internal(VerifyIssueCode::InvalidYieldNextState);
     race_inst = saved_race;
     const auto saved_resume = fn->resume_blocks[1];

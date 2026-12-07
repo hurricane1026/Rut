@@ -2524,6 +2524,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (arm.has_arm_guard) return {};
             return append_phase_binds(block, arm, 0, ctx, validate_race);
         };
+        auto append_body_final_binds = [&](MirBlock& block,
+                                           const HirMatchArm& arm,
+                                           ForLoopCtx* ctx = nullptr,
+                                           bool validate_race = true) -> FrontendResult<void> {
+            // Non-arm-guarded arms with zero prelude guards already emitted
+            // phase-zero bindings into case_block via append_case_phase0.
+            if (arm.guards.len == 0 && !arm.has_arm_guard) return {};
+            return append_phase_binds(block, arm, arm.guards.len, ctx, validate_race);
+        };
         auto set_route_return_effects = [&](MirBlock& block) -> FrontendResult<void> {
             for (i64 li = 0; li < source_route.locals.len; li++) {
                 const auto& local = source_route.locals[li];
@@ -3144,7 +3153,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     // body entry.  A nested Decision evaluates its subject
                     // at that entry, so these actions must precede the child
                     // subject bind rather than being appended afterwards.
-                    auto binding = append_phase_binds(body, arm, arm.guards.len, &arm_ctx, false);
+                    auto binding = append_body_final_binds(body, arm, &arm_ctx, false);
                     if (!binding) return core::make_unexpected(binding.error());
                     auto effects = set_arm_effects(&body, arm, &arm_ctx);
                     if (!effects) return core::make_unexpected(effects.error());
@@ -3309,12 +3318,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     auto validate_node = [&](i64 index,
                                              i64 owner_wait,
                                              u8 owner_arm,
-                                             u8 depth,
+                                             i64 depth,
                                              const DecisionDefs& inherited_defs,
                                              auto&& self) -> bool {
                         if (index < 0 || index >= source_route.terminal_decisions.len ||
                             index >= range_int{HirRoute::kMaxTerminalDecisions}.value() ||
-                            depth >= 4)
+                            depth < 0 || depth >= 4)
                             return false;
                         if (colors[index] == 1) return false;
                         if (colors[index] == 2) return false;
@@ -3623,7 +3632,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 if (!self(child.decision_index,
                                           owner_wait,
                                           owner_arm,
-                                          static_cast<u8>(depth + 1),
+                                          depth + 1,
                                           child_defs,
                                           self))
                                     return false;
@@ -3951,9 +3960,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         } else {
                             set_term_from_hir(&case_block.term, arm.direct_term);
                         }
+                        const bool has_body = arm.guards.len != 0 || arm.has_arm_guard ||
+                                              arm.body_kind == HirMatchArm::BodyKind::Decision;
                         auto case_binding = append_case_phase0(case_block, arm);
                         if (!case_binding) return core::make_unexpected(case_binding.error());
-                        if (!arm.has_arm_guard && arm.guards.len == 0) {
+                        if (!has_body && !arm.has_arm_guard) {
                             auto effects = set_arm_effects(&case_block, arm);
                             if (!effects) return core::make_unexpected(effects.error());
                         }
@@ -3966,8 +3977,6 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                             match_arm_guard_fail_index,
                                                             match_arm_body_index);
                         if (!guard_blocks) return core::make_unexpected(guard_blocks.error());
-                        const bool has_body = arm.guards.len != 0 || arm.has_arm_guard ||
-                                              arm.body_kind == HirMatchArm::BodyKind::Decision;
                         if (has_body) {
                             MirBlock body_block{};
                             body_block.label = cont_label();
@@ -3985,7 +3994,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             } else {
                                 set_term_from_hir(&body_block.term, arm.direct_term);
                             }
-                            auto binding = append_phase_binds(body_block, arm, arm.guards.len);
+                            auto binding = append_body_final_binds(body_block, arm);
                             if (!binding) return core::make_unexpected(binding.error());
                             auto effects = set_arm_effects(&body_block, arm);
                             if (!effects) return core::make_unexpected(effects.error());

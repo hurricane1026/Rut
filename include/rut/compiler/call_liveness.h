@@ -124,11 +124,14 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 successors = 1;
             } else if (term->op == Opcode::YieldHttpRace) {
                 if (!fn.has_explicit_resume_blocks) return false;
-                const u64 next_state = (static_cast<u64>(term->imm.i64_val) >> 32) & 0xffffu;
-                if (next_state == 0 || next_state > fn.yield_count ||
-                    next_state >= Function::kMaxResumeBlocks)
+                range_int<0, kI64ExclusiveEnd> checked_imm;
+                if (!checked_imm.try_set(term->imm.i64_val)) return false;
+                const auto next_state =
+                    bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
+                if (next_state.value() == 0 || next_state.value() > fn.yield_count ||
+                    next_state.value() >= Function::kMaxResumeBlocks)
                     return false;
-                targets[0] = fn.resume_blocks[next_state];
+                targets[0] = fn.resume_blocks[next_state.index()];
                 successors = 1;
             }
             for (i64 edge = 0; edge < successors; ++edge) {

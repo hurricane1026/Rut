@@ -223,11 +223,22 @@ HttpCallReply http_call_for_request(void* connection,
     if (reply.status == NetReply::kPending) current_pending = true;
     return reply;
 }
-HttpRaceReply http_race_two_for_request(void* connection,
-                                        HttpCallFrameHeader& frame,
-                                        const HttpsEndpoint endpoints[2],
-                                        const Str requests[2],
-                                        const i64 timeouts_ms[2]) {
+[[nodiscard]] static bool try_remaining_budget_ms(u64 now_ms,
+                                                  u64 started_ms,
+                                                  HttpCallWorker::TimeoutMs budget,
+                                                  i64* remaining_ms) {
+    u64 elapsed = 0;
+    if (sub_overflow(now_ms, started_ms, &elapsed)) return false;
+    range_int<0, HttpCallWorker::kMaxTimeoutMs + 1> elapsed_ms;
+    if (!elapsed_ms.try_set(elapsed) || elapsed_ms.value() >= budget.value()) return false;
+    *remaining_ms = (budget - elapsed_ms).value();
+    return true;
+}
+[[nodiscard]] HttpRaceReply http_race_two_for_request(ConnectionBase* connection,
+                                                      HttpCallFrameHeader& frame,
+                                                      const HttpsEndpoint endpoints[2],
+                                                      const Str requests[2],
+                                                      const i64 timeouts_ms[2]) {
     HttpRaceReply out{};
     const auto generation = auth_request_generation(connection);
     if (!generation) {
@@ -235,7 +246,7 @@ HttpRaceReply http_race_two_for_request(void* connection,
         out.reply.status = -1;
         return out;
     }
-    const auto& conn = *static_cast<ConnectionBase*>(connection);
+    const auto& conn = *connection;
     HttpCallWorker::ConnectionId connection_id;
     HttpCallWorker::TimeoutMs timeouts[2];
     if (!connection_id.try_set(conn.id) || !timeouts[0].try_set(timeouts_ms[0]) ||
@@ -275,17 +286,13 @@ HttpRaceReply http_race_two_for_request(void* connection,
     reservation.slots[1] = frame.race_slot1();
     u8 winner = 0xff;
     HttpCallReply reply{};
-    const auto poll = current_gateway->http_calls.poll_race(reservation, now_ms, winner, reply);
+    const auto poll = current_gateway->http_calls.poll_race(reservation, now_ms, &winner, reply);
     if (poll == HttpCallWorker::BatchPoll::Pending) {
         const auto min_timeout = timeouts[0].min(timeouts[1]);
-        u64 elapsed = 0;
-        range_int<0, HttpCallWorker::kMaxTimeoutMs + 1> elapsed_ms;
+        i64 remaining = 0;
         i64 retry_ms = 1;
-        if (!sub_overflow(now_ms, frame.race_started_ms, &elapsed) && elapsed_ms.try_set(elapsed) &&
-            elapsed_ms.value() < min_timeout.value()) {
-            const i64 remaining = (min_timeout - elapsed_ms).value();
+        if (try_remaining_budget_ms(now_ms, frame.race_started_ms, min_timeout, &remaining))
             retry_ms = remaining < 10 ? (remaining == 0 ? 1 : remaining) : 10;
-        }
         out.pending = true;
         out.retry_ms = retry_ms;
         current_pending = true;
@@ -310,13 +317,13 @@ HttpRaceReply http_race_two_for_request(void* connection,
     out.reply.status = -1;
     return out;
 }
-HttpRaceReply http_race_timer_for_request(void* connection,
-                                          HttpCallFrameHeader& frame,
-                                          const HttpsEndpoint& endpoint,
-                                          Str request,
-                                          i64 timeout_ms,
-                                          u8 timer_arm,
-                                          i64 timer_ms) {
+[[nodiscard]] HttpRaceReply http_race_timer_for_request(ConnectionBase* connection,
+                                                        HttpCallFrameHeader& frame,
+                                                        const HttpsEndpoint& endpoint,
+                                                        Str request,
+                                                        i64 timeout_ms,
+                                                        u8 timer_arm,
+                                                        i64 timer_ms) {
     HttpRaceReply out{};
     HttpCallWorker::TimeoutMs timer_budget;
     if (timer_arm > 1 || !timer_budget.try_set(timer_ms)) {
@@ -332,7 +339,7 @@ HttpRaceReply http_race_timer_for_request(void* connection,
         out.reply.status = -1;
         return out;
     }
-    const auto& conn = *static_cast<ConnectionBase*>(connection);
+    const auto& conn = *connection;
     HttpCallWorker::ConnectionId connection_id;
     HttpCallWorker::TimeoutMs timeout;
     if (!connection_id.try_set(conn.id) || !timeout.try_set(timeout_ms)) {
@@ -346,11 +353,9 @@ HttpRaceReply http_race_timer_for_request(void* connection,
         frame.race_started_ms = now_ms;
         frame.set_race_active(0, 0);
     }
-    u64 elapsed = 0;
-    range_int<0, HttpCallWorker::kMaxTimeoutMs + 1> elapsed_ms;
-    const bool timer_expired = sub_overflow(now_ms, frame.race_started_ms, &elapsed) ||
-                               !elapsed_ms.try_set(elapsed) ||
-                               elapsed_ms.value() >= timer_budget.value();
+    i64 rem_timer = 0;
+    const bool timer_expired =
+        !try_remaining_budget_ms(now_ms, frame.race_started_ms, timer_budget, &rem_timer);
     if (timer_arm == 0 && timer_expired) {
         current_gateway->http_calls.cancel(connection_id, generation);
         frame.clear_race();
@@ -376,7 +381,6 @@ HttpRaceReply http_race_timer_for_request(void* connection,
         out.timer_won = true;
         return out;
     }
-    const i64 rem_timer = (timer_budget - elapsed_ms).value();
     i64 retry = reply.retry_ms == 0 ? 1 : reply.retry_ms;
     if (rem_timer < retry) retry = rem_timer == 0 ? 1 : rem_timer;
     if (retry > 10) retry = 10;

@@ -4,6 +4,7 @@
 #include "rut/common/forward_policy_head_mode.h"
 #include "rut/common/forward_preflight.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/range_int.h"
 #include "rut/common/redirect_policy.h"
 #include "rut/common/request_policy.h"
 #include "rut/common/response_policy.h"
@@ -17,7 +18,7 @@
 
 namespace rut::rir {
 
-static bool valid_http_race_result(const Function& fn, const Instruction& inst) {
+[[nodiscard]] static bool valid_http_race_result(const Function& fn, const Instruction& inst) {
     if (inst.result == kNoValue || inst.result.id >= fn.value_count || !fn.values) return false;
     const Type* type = fn.values[inst.result.id].type;
     if (!type || type->kind != TypeKind::Struct || !type->struct_def ||
@@ -40,7 +41,7 @@ static bool valid_http_race_result(const Function& fn, const Instruction& inst) 
     return true;
 }
 
-static bool valid_http_race_instruction(const Function& fn, const Instruction& inst) {
+[[nodiscard]] static bool valid_http_race_instruction(const Function& fn, const Instruction& inst) {
     if (inst.op != Opcode::YieldHttpRace || !valid_http_race_result(fn, inst) ||
         (inst.operand_count != 3 && inst.operand_count != 6) ||
         (inst.operand_count > kMaxInlineOperands && !inst.extra_operands))
@@ -50,11 +51,21 @@ static bool valid_http_race_instruction(const Function& fn, const Instruction& i
         const Type* type = fn.values[id.id].type;
         return type && type->kind == kind && type->inner == nullptr && type->struct_def == nullptr;
     };
-    for (i64 i = 0; i < inst.operand_count; ++i)
-        if (!exact(inst.operand(i), i % 3 == 2 ? TypeKind::I32 : TypeKind::Str)) return false;
+    for (i64 i = 0; i < inst.operand_count; ++i) {
+        decltype(inst.operand_count) op_index = 0;
+        if (!range_int{i}.to(&op_index) ||
+            !exact(inst.operand(op_index), i % 3 == 2 ? TypeKind::I32 : TypeKind::Str))
+            return false;
+    }
     for (i64 arm = 0; arm < inst.operand_count / 3; ++arm) {
-        const Value& policy_value = fn.values[inst.operand(arm * 3).id];
-        const Value& timeout_value = fn.values[inst.operand(arm * 3 + 2).id];
+        decltype(inst.operand_count) policy_op = 0;
+        decltype(inst.operand_count) timeout_op = 0;
+        if (!range_int{arm * 3}.to(&policy_op) || !range_int{arm * 3 + 2}.to(&timeout_op))
+            return false;
+        const ValueId policy_id = inst.operand(policy_op);
+        const ValueId timeout_id = inst.operand(timeout_op);
+        const Value& policy_value = fn.values[policy_id.id];
+        const Value& timeout_value = fn.values[timeout_id.id];
         if (policy_value.def_block.id >= fn.block_count ||
             timeout_value.def_block.id >= fn.block_count)
             return false;
@@ -67,23 +78,25 @@ static bool valid_http_race_instruction(const Function& fn, const Instruction& i
         const Instruction& policy = policy_block.insts[policy_value.def_inst];
         const Instruction& timeout = timeout_block.insts[timeout_value.def_inst];
         HttpsEndpoint endpoint;
-        if (policy.op != Opcode::ConstStr || policy.result != inst.operand(arm * 3) ||
+        if (policy.op != Opcode::ConstStr || policy.result != policy_id ||
             !http_call_policy(policy.imm.str_val, endpoint) || timeout.op != Opcode::ConstI32 ||
-            timeout.result != inst.operand(arm * 3 + 2) || timeout.imm.i32_val < 1 ||
-            timeout.imm.i32_val > 60000)
+            timeout.result != timeout_id || timeout.imm.i32_val < 1 || timeout.imm.i32_val > 60000)
             return false;
     }
-    const u64 bits = static_cast<u64>(inst.imm.i64_val);
-    if (inst.imm.i64_val < 0 || (bits >> 48) != 0) return false;
-    range_int<0, 0x1000000> checked_timer_ms;
-    if (!checked_timer_ms.try_set(bits & 0xffffffu)) return false;
-    const i64 timer_ms = checked_timer_ms.value();
-    const u8 timer_arm = static_cast<u8>((bits >> 24) & 0xffu);
+    range_int<0, kI64ExclusiveEnd> checked_bits;
+    if (!checked_bits.try_set(inst.imm.i64_val)) return false;
+    if (checked_bits.divided_by<(1LL << 48)>().value() != 0) return false;
+    const u64 bits = checked_bits.to_u64();
+    const i64 timer_ms = bounded_remainder<0x1000000u>(bits).value();
+    const i64 timer_arm =
+        bounded_remainder<0x100u>(checked_bits.divided_by<(1LL << 24)>().to_u64()).value();
     if (inst.operand_count == 6) return timer_ms == 0 && timer_arm == 0xff;
     return timer_ms >= 1 && timer_ms <= 60000 && timer_arm <= 1;
 }
 
-static bool valid_http_race_resume(const Function& fn, const Instruction& race, u16 next_state) {
+[[nodiscard]] static bool valid_http_race_resume(const Function& fn,
+                                                 const Instruction& race,
+                                                 u16 next_state) {
     if (!fn.has_explicit_resume_blocks || next_state == 0 || next_state > fn.yield_count ||
         next_state >= Function::kMaxResumeBlocks || !fn.blocks)
         return false;
@@ -120,7 +133,7 @@ static bool valid_http_race_resume(const Function& fn, const Instruction& race, 
     return terminal.is_terminator() && !terminal.is_yield();
 }
 
-static bool valid_http_race_ssa(
+[[nodiscard]] static bool valid_http_race_ssa(
     const Function& fn, const Instruction& race, i64 race_block, i64 race_inst, u16 next_state) {
     if (race.result == kNoValue || race.result.id >= fn.value_count || !fn.values ||
         race_block < 0 || race_block >= fn.block_count || !fn.blocks)
@@ -154,13 +167,14 @@ static bool valid_http_race_ssa(
             } else if (term->op == Opcode::YieldHttpRace) {
                 if (!fn.has_explicit_resume_blocks || !fn.resume_blocks || fn.yield_count == 0)
                     return true;
-                range_int<0, 0x10000> checked_state;
-                if (!checked_state.try_set((static_cast<u64>(term->imm.i64_val) >> 32) & 0xffffu))
+                range_int<0, kI64ExclusiveEnd> checked_imm;
+                if (!checked_imm.try_set(term->imm.i64_val)) return true;
+                const auto state =
+                    bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
+                if (state.value() == 0 || state.value() > fn.yield_count ||
+                    state.value() >= Function::kMaxResumeBlocks)
                     return true;
-                const i64 state = checked_state.value();
-                if (state == 0 || state > fn.yield_count || state >= Function::kMaxResumeBlocks)
-                    return true;
-                successors[successor_count++] = fn.resume_blocks[state];
+                successors[successor_count++] = fn.resume_blocks[state.index()];
             } else if (term->op == Opcode::YieldTimer) {
                 if (!fn.has_explicit_resume_blocks || !fn.resume_blocks || fn.yield_count == 0)
                     return true;
@@ -204,7 +218,7 @@ static bool valid_http_race_ssa(
     if (!fn.has_explicit_resume_blocks || next_state >= Function::kMaxResumeBlocks) return false;
     const i64 resume_id = fn.resume_blocks[next_state];
     if (resume_id >= fn.block_count || !fn.blocks[resume_id].insts) return false;
-    u8 seen_fields = 0;
+    i64 seen_fields = 0;
     for (i64 bi = 0; bi < fn.block_count; ++bi) {
         const Block& block = fn.blocks[bi];
         if (!block.insts) continue;
@@ -215,17 +229,17 @@ static bool valid_http_race_ssa(
                 if (inst.operand(oi) != race.result) continue;
                 if (bi != resume_id || ii >= 3 || inst.op != Opcode::StructField || oi != 0)
                     return false;
-                u8 bit = 0;
+                i64 bit = 0;
                 if (inst.imm.struct_ref.name.eq(lit_str("outcome")))
-                    bit = 1u;
+                    bit = 1;
                 else if (inst.imm.struct_ref.name.eq(lit_str("winner")))
-                    bit = 2u;
+                    bit = 2;
                 else if (inst.imm.struct_ref.name.eq(lit_str("reply")))
-                    bit = 4u;
+                    bit = 4;
                 else
                     return false;
                 if (seen_fields & bit) return false;
-                seen_fields = static_cast<u8>(seen_fields | bit);
+                seen_fields |= bit;
             }
         }
     }
@@ -233,7 +247,7 @@ static bool valid_http_race_ssa(
     return seen_fields == 7;
 }
 
-static bool internal_http_race_cfg_acyclic(const Function& fn) {
+[[nodiscard]] static bool internal_http_race_cfg_acyclic(const Function& fn) {
     u8 color[4096]{};
     u8 next_edge[4096]{};
     i64 stack[4096]{};
@@ -262,9 +276,14 @@ static bool internal_http_race_cfg_acyclic(const Function& fn) {
             else if (term.op == Opcode::Jmp)
                 target = term.imm.block_targets[0].id;
             else {
-                const u16 state = static_cast<u16>((term.imm.i64_val >> 32) & 0xffffu);
-                if (!state || state > fn.yield_count) return false;
-                target = fn.resume_blocks[state];
+                range_int<0, kI64ExclusiveEnd> checked_imm;
+                if (!checked_imm.try_set(term.imm.i64_val)) return false;
+                const auto state =
+                    bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
+                if (state.value() == 0 || state.value() > fn.yield_count ||
+                    state.value() >= Function::kMaxResumeBlocks)
+                    return false;
+                target = fn.resume_blocks[state.index()];
             }
             if (target < 0 || target >= fn.block_count || color[target] == 1) return false;
             if (!color[target]) {
@@ -501,7 +520,17 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        function_index,
                                        bi,
                                        block.inst_count - 1);
-                const u16 next_state = static_cast<u16>((term.imm.i64_val >> 32) & 0xffff);
+                range_int<0, kI64ExclusiveEnd> checked_imm;
+                if (!checked_imm.try_set(term.imm.i64_val))
+                    return verify_fail(summary,
+                                       VerifyIssueCode::InvalidYieldNextState,
+                                       function_index,
+                                       bi,
+                                       block.inst_count - 1,
+                                       0);
+                const u16 next_state =
+                    bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64())
+                        .to<u16>();
                 if (next_state == 0 || next_state > fn->yield_count ||
                     seen_yield_next_state[next_state])
                     return verify_fail(summary,
@@ -510,10 +539,18 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        bi,
                                        block.inst_count - 1,
                                        next_state);
-                const i64 yi = range_int{next_state}.value() - 1;
+                range_int<1, Function::kMaxResumeBlocks> state_range;
+                if (!state_range.try_set(next_state))
+                    return verify_fail(summary,
+                                       VerifyIssueCode::InvalidYieldNextState,
+                                       function_index,
+                                       bi,
+                                       block.inst_count - 1,
+                                       next_state);
+                const auto yi = state_range - range_constant<1>();
                 if (!fn->yield_kinds || !fn->yield_payload || !fn->yield_arm_masks ||
-                    fn->yield_kinds[yi] != kUnloweredHttpRaceYieldKind ||
-                    fn->yield_payload[yi] != 0 || fn->yield_arm_masks[yi] != 0 ||
+                    fn->yield_kinds[yi.index()] != kUnloweredHttpRaceYieldKind ||
+                    fn->yield_payload[yi.index()] != 0 || fn->yield_arm_masks[yi.index()] != 0 ||
                     !valid_http_race_ssa(*fn, term, bi, block.inst_count - 1, next_state) ||
                     !valid_http_race_resume(*fn, term, next_state))
                     return verify_fail(summary,
@@ -526,7 +563,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                 if (++unlowered_http_race_count != 1)
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidHttpCallProfile, function_index);
-                seen_unlowered_http_race_state[yi] = true;
+                seen_unlowered_http_race_state[yi.index()] = true;
                 seen_yield_next_state[next_state] = true;
             } else if (term.op == Opcode::YieldTimer) {
                 const u8 kind = verify_yield_timer_kind(term);
@@ -556,7 +593,16 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        block.inst_count - 1,
                                        next_state);
                 }
-                const i64 yi = range_int{next_state}.value() - 1;
+                range_int<1, Function::kMaxResumeBlocks> state_range;
+                if (!state_range.try_set(next_state)) {
+                    return verify_fail(summary,
+                                       VerifyIssueCode::InvalidYieldNextState,
+                                       function_index,
+                                       bi,
+                                       block.inst_count - 1,
+                                       next_state);
+                }
+                const auto yi = state_range - range_constant<1>();
                 const u32 payload = static_cast<u32>(static_cast<u64>(term.imm.i64_val));
                 const VerifyRuntimeProtocolCheck runtime_check =
                     VerifyRuntimeProtocolModel::check_yield(kind, payload);
@@ -569,7 +615,8 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        kind,
                                        payload);
                 }
-                if (fn->yield_kinds[yi] != kind || fn->yield_payload[yi] != payload) {
+                if (fn->yield_kinds[yi.index()] != kind ||
+                    fn->yield_payload[yi.index()] != payload) {
                     return verify_fail(summary,
                                        VerifyIssueCode::YieldMetadataMismatch,
                                        function_index,
@@ -599,16 +646,19 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                 summary, VerifyIssueCode::MissingYieldNextState, function_index, 0, yi, yi);
         }
     }
-    for (u32 yi = 0; yi < fn->yield_count; yi++) {
+    for (i64 yi = 0; yi < fn->yield_count; yi++) {
         if (!verify_valid_yield_kind(fn->yield_kinds[yi])) {
             if (options.allow_unlowered_http_race && seen_unlowered_http_race_state[yi] &&
                 fn->yield_kinds[yi] == kUnloweredHttpRaceYieldKind)
                 continue;
+            decltype(fn->yield_count) yield_index = 0;
+            if (!range_int{yi}.to(&yield_index))
+                return verify_fail(summary, VerifyIssueCode::TooManyYieldStates, function_index);
             return verify_fail(summary,
                                VerifyIssueCode::InvalidYieldKind,
                                function_index,
                                0,
-                               yi,
+                               yield_index,
                                fn->yield_kinds[yi]);
         }
     }

@@ -13,7 +13,7 @@ namespace rut {
 
 namespace {
 
-static bool is_mir_yield(MirTerminatorKind kind) {
+[[nodiscard]] static bool is_mir_yield(MirTerminatorKind kind) {
     return kind == MirTerminatorKind::YieldTimer || kind == MirTerminatorKind::YieldHttpRace;
 }
 
@@ -5027,7 +5027,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         i64 timer_ms = 0;
         for (i64 arm = 0; arm < 2; arm++)
             if (wait.arms[arm].kind == WaitArmKind::Timer) {
-                timer_arm = static_cast<u8>(arm);
+                if (!range_int{arm}.to(&timer_arm))
+                    return frontend_error(FrontendError::UnsupportedSyntax, term.span);
                 timer_ms = wait.arms[arm].payload;
             }
         auto race_result = b.emit_yield_http_race(result_type.value(),
@@ -6090,7 +6091,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             u32 ms_list[MirFunction::kMaxWaits]{};
             u8 kind_list[MirFunction::kMaxWaits]{};
             u8 arm_mask_list[MirFunction::kMaxWaits]{};
-            for (u32 wi = 0; wi < mir.functions[i].waits.len; wi++) {
+            for (i64 wi = 0; wi < mir.functions[i].waits.len; wi++) {
                 const auto& wait = mir.functions[i].waits[wi];
                 ms_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.ms;
                 kind_list[wi] = wait.kind == WaitKind::HttpRace ? rir::kUnloweredHttpRaceYieldKind

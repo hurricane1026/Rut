@@ -1264,20 +1264,29 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::YieldHttpRace: {
             for (i64 i = 0; i < inst.operand_count; i++) {
                 buf.put_cstr(i == 0 ? " " : ", ");
-                print_value_ref(buf, inst.operand(static_cast<u64>(i)));
+                decltype(inst.operand_count) operand_idx = 0;
+                if (range_int{i}.to(&operand_idx)) print_value_ref(buf, inst.operand(operand_idx));
             }
-            const u64 packed = static_cast<u64>(inst.imm.i64_val);
-            const u64 timer_ms = packed & 0xffffffu;
-            const u64 timer_arm = (packed >> 24) & 0xffu;
-            const u64 next_state = (packed >> 32) & 0xffffu;
-            if (timer_arm <= 1) {
-                buf.put_cstr(", timer_arm ");
-                buf.put_i64(static_cast<i64>(timer_arm));
-                buf.put_cstr(", timer_ms ");
-                buf.put_i64(static_cast<i64>(timer_ms));
+            range_int<0, kI64ExclusiveEnd> checked;
+            if (checked.try_set(inst.imm.i64_val)) {
+                const u64 packed = checked.to_u64();
+                const i64 timer_ms = bounded_remainder<0x1000000u>(packed).value();
+                const i64 timer_arm =
+                    bounded_remainder<0x100u>(checked.divided_by<(1LL << 24)>().to_u64()).value();
+                const i64 next_state =
+                    bounded_remainder<0x10000u>(checked.divided_by<(1LL << 32)>().to_u64()).value();
+                if (timer_arm <= 1) {
+                    buf.put_cstr(", timer_arm ");
+                    buf.put_i64(timer_arm);
+                    buf.put_cstr(", timer_ms ");
+                    buf.put_i64(timer_ms);
+                }
+                buf.put_cstr(", state ");
+                buf.put_i64(next_state);
+            } else {
+                buf.put_cstr(", state ");
+                buf.put_i64(0);
             }
-            buf.put_cstr(", state ");
-            buf.put_i64(static_cast<i64>(next_state));
             break;
         }
 
