@@ -129,7 +129,7 @@ struct ShardMetrics {
         rate_limit_attempts_total = 0;
         rate_limit_rejected_total = 0;
         for (auto& count : rate_limit_rejected_by_reason) count = 0;
-        for (u32 scope = 0; scope < kRateLimitScopeCount; scope++) {
+        for (i64 scope = 0; scope < kRateLimitScopeCount; scope++) {
             rate_limit_rules_evaluated_by_scope[scope] = 0;
             for (u32 reason = 0; reason < kRateLimitRuleReasonCount; reason++)
                 rate_limit_rules_rejected_by_scope_reason[scope][reason] = 0;
@@ -175,11 +175,11 @@ struct ShardMetrics {
 
     void on_rate_limit(const RateLimitDecision& decision) {
         rate_limit_attempts_total++;
-        for (u32 scope = 0; scope < kRateLimitScopeCount; scope++) {
+        for (i64 scope = 0; scope < kRateLimitScopeCount; scope++) {
             rate_limit_rules_evaluated_by_scope[scope] =
                 wrapping_add(rate_limit_rules_evaluated_by_scope[scope],
                              u64{decision.rules_evaluated_by_scope[scope]});
-            for (u32 i = 0; i < kRateLimitRuleReasonCount; i++)
+            for (i64 i = 0; i < kRateLimitRuleReasonCount; i++)
                 rate_limit_rules_rejected_by_scope_reason[scope][i] =
                     wrapping_add(rate_limit_rules_rejected_by_scope_reason[scope][i],
                                  u64{decision.rules_rejected_by_scope_reason[scope][i]});

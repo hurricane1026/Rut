@@ -140,21 +140,21 @@ struct HuffFsm {
 
 [[nodiscard]] constexpr HuffFsm build_fsm() {
     HuffFsm f{};
-    for (u32 n = 0; n < kMaxNodes; n++) {
+    for (i64 n = 0; n < kMaxNodes; n++) {
         f.pad_ok[n] = 0;
-        for (u32 v = 0; v < 16; v++) {
+        for (i64 v = 0; v < 16; v++) {
             f.next[n][v] = 0;
             f.sym[n][v] = kNoHuffmanByte;
             f.fail[n][v] = 0;
         }
     }
     for (i16 n = 0; n < kTrie.node_count; n++) {
-        for (u32 v = 0; v < 16; v++) {
+        for (i64 v = 0; v < 16; v++) {
             i16 cur = n;
             u16 emitted = kNoHuffmanByte;
             u8 failed = 0;
             for (i32 b = 3; b >= 0; b--) {
-                const u32 kBit = (v >> b) & 1u;
+                const i64 kBit = (v >> b) & 1;
                 cur = kTrie.child[cur][kBit];
                 if (cur < 0) break;  // unreachable: code is complete
                 if (kTrie.sym[cur] >= 0) {
@@ -425,7 +425,7 @@ constexpr u32 kStaticCount = sizeof(kStatic) / sizeof(kStatic[0]);  // 61
 
 [[nodiscard]] bool str_eq(Str a, const char* b, u16 blen) {
     if (a.len.value() != blen) return false;
-    for (u32 i = 0; i < blen; i++)
+    for (i64 i = 0; i < blen; i++)
         if (a.ptr[i] != b[i]) return false;
     return true;
 }
@@ -448,9 +448,10 @@ void dyn_clear(DynamicTable& d) {
     const auto& oldest = d.ents[0];
     const auto payload = range_int(oldest.nlen) + range_int(oldest.vlen);
     const auto cost = payload + range_int<32, 33>{};
-    u32 next_used;
+    constexpr i64 kByteCap = DynamicTable::kByteCap;
+    range_int<0, kByteCap + 1> next_used;
     u32 next_size;
-    if (!(range_int(d.byte_used) - payload).to(&next_used) ||
+    if (!next_used.try_set((range_int(d.byte_used) - payload).value()) ||
         !(range_int(d.table_size) - cost).to(&next_size))
         return false;
     u32 destination = 0;
@@ -464,8 +465,8 @@ void dyn_clear(DynamicTable& d) {
         }
         d.ents[destination++] = entry;
     }
-    __builtin_memmove(d.buf, d.buf + payload.index(), next_used);
-    d.byte_used = next_used;
+    __builtin_memmove(d.buf, d.buf + payload.index(), next_used.to_u64());
+    d.byte_used = next_used.to<decltype(d.byte_used)>();
     d.table_size = next_size;
     --d.nent;
     return true;

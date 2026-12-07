@@ -27,7 +27,7 @@ EVP_PKEY* rut_crypto_ec_load_der_internal(const uint8_t* der, uint32_t length) {
     uint8_t canonical[8192];
     uint8_t* output = canonical;
     if (i2d_PUBKEY(candidate, &output) != kSize) goto fail;
-    for (uint32_t i = 0; i < length; ++i)
+    for (int64_t i = 0; i < der_length; ++i)
         if (canonical[i] != der[i]) goto fail;
     return candidate;
 fail:
@@ -43,7 +43,8 @@ EVP_PKEY* rut_crypto_ec_from_coordinates_internal(const uint8_t x[32], const uin
                                       0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48,
                                       0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04};
     uint8_t der[91];
-    for (uint32_t i = 0; i < sizeof(kPrefix); ++i) der[i] = kPrefix[i];
+    const int64_t prefix_len = sizeof(kPrefix);
+    for (int64_t i = 0; i < prefix_len; ++i) der[i] = kPrefix[i];
     const int coordinate_start = sizeof(kPrefix);
     for (int i = 0; i < 32; ++i) {
         der[coordinate_start + i] = x[i];

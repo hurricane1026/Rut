@@ -149,12 +149,14 @@ struct UpstreamTarget {
     }
 
     void set_name(const char* n) {
-        name_len = 0;
-        while (n[name_len] && name_len < sizeof(name) - 1) {
-            name[name_len] = n[name_len];
-            name_len++;
+        i64 len = 0;
+        constexpr i64 kCapacity = kMaxUpstreamNameLen;
+        while (n[len] && len < kCapacity - 1) {
+            name[len] = n[len];
+            len++;
         }
-        name[name_len] = '\0';
+        name[len] = '\0';
+        if (!range_int{len}.to(&name_len)) name_len = 0;
     }
 
     // Append a backend endpoint from IP (host order) + port (host order).

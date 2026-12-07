@@ -1742,14 +1742,14 @@ private:
                 if (prefix == 0 || prefix != c.req_initial_send_len || prefix > c.recv_buf.len() ||
                     c.retry_req_send_len != 0 || c.pipeline_stash_len != 0)
                     return false;
-                const u32 late = wrapping_sub(range_int{c.recv_buf.len()}.template to<u32>(),
-                                              range_int{prefix}.template to<u32>());
-                if (late != 0)
-                    __builtin_memmove(c.recv_slice,
-                                      c.recv_buf.data() + range_int{prefix}.template to<i64>(),
-                                      late);
+                range_int<0> late;
+                if (!late.try_set((range_int{c.recv_buf.len()} - range_int{prefix}).value()))
+                    return false;
+                if (late.value() != 0)
+                    __builtin_memmove(
+                        c.recv_slice, c.recv_buf.data() + range_int{prefix}.index(), late.to_u64());
                 c.clear_raw_request_target_witness();
-                c.recv_buf.set_len(late);
+                c.recv_buf.set_len(late.value());
                 return true;
             }
             case Http1RequestBufferDisposition::RetrySendBuf:
@@ -4896,12 +4896,14 @@ public:
     bool submit_recv_upstream_impl(Connection& c) {
         if (c.is_health_probe) {
             if (c.upstream_recv_armed) return true;
-            const u32 available = c.upstream_recv_buf.write_avail();
-            if (available == 0 || !backend.add_recv_upstream_direct(c.upstream_fd,
-                                                                    c.id,
-                                                                    c.upstream_episode,
-                                                                    c.upstream_recv_buf.write_ptr(),
-                                                                    available))
+            const auto available = range_int{c.upstream_recv_buf.write_avail()};
+            if (available.value() == 0 ||
+                !backend.add_recv_upstream_direct(
+                    c.upstream_fd,
+                    c.id,
+                    c.upstream_episode,
+                    c.upstream_recv_buf.write_ptr(),
+                    available.to<decltype(c.upstream_recv_buf.write_avail())>()))
                 return false;
             c.upstream_recv_direct_armed = true;
             ++c.pending_ops;
@@ -4937,23 +4939,27 @@ public:
         bool submitted = false;
         bool direct = false;
         if (one_shot) {
-            const u32 available = c.upstream_recv_buf.write_avail();
-            if (available == 0) return false;
+            const auto available = range_int{c.upstream_recv_buf.write_avail()};
+            if (available.value() == 0) return false;
             if (pool.is_bulk(c.upstream_recv_slice)) {
                 // The destination is a bulk relay buffer: recv straight into
                 // it (Part A/B) instead of through a provided-buffer ring, so
                 // a 256 KiB chunk costs one CQE and no ring-to-buffer copy.
                 direct = true;
-                submitted = backend.add_recv_upstream_direct(c.upstream_fd,
-                                                             c.id,
-                                                             c.upstream_episode,
-                                                             c.upstream_recv_buf.write_ptr(),
-                                                             available);
+                submitted = backend.add_recv_upstream_direct(
+                    c.upstream_fd,
+                    c.id,
+                    c.upstream_episode,
+                    c.upstream_recv_buf.write_ptr(),
+                    available.to<decltype(c.upstream_recv_buf.write_avail())>());
             } else {
-                const u32 max_len = backend.upstream_once_max_len();
-                const u32 recv_len = available < max_len ? available : max_len;
+                const auto max_len = range_int{backend.upstream_once_max_len()};
+                const auto recv_len = available.min(max_len);
                 submitted = backend.add_recv_upstream_once(
-                    c.upstream_fd, c.id, c.upstream_episode, recv_len);
+                    c.upstream_fd,
+                    c.id,
+                    c.upstream_episode,
+                    recv_len.to<decltype(backend.upstream_once_max_len())>());
             }
         } else {
             submitted = backend.add_recv_upstream(c.upstream_fd, c.id, c.upstream_episode);

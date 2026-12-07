@@ -25,7 +25,7 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
         return 0;
     }
     static const char hex[] = "0123456789abcdef";
-    for (uint32_t i = 0; i < length; ++i) {
+    for (int64_t i = 0; i < length; ++i) {
         *output++ = hex[digest[i] >> 4];
         *output++ = hex[digest[i] & 15];
     }
@@ -63,7 +63,7 @@ rut_crypto_flag_v1 rut_crypto_hmac_sha256_matches_v1(const uint8_t* message,
         key_len > 4096 || !signature || prefix_size > 64 || (!prefix && prefix_size) ||
         signature_len != prefix_size + 64)
         return 0;
-    for (uint32_t i = 0; i < prefix_len; ++i)
+    for (int64_t i = 0; i < prefix_size; ++i)
         if (signature[i] != prefix[i]) return 0;
     uint8_t encoded[128];
     uint32_t length = 0;

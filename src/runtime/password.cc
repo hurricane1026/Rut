@@ -37,7 +37,7 @@ bool derive(Str password, Str salt, u8 (&result)[32]) {
     u32 length = 0;
     bool ok = hash_digest_parts(HashAlgorithm::Sha256, kParts, 2, password, true, u, 32, length);
     if (ok) {
-        for (u32 j = 0; j < 32; ++j) result[j] = u[j];
+        for (i64 j = 0; j < 32; ++j) result[j] = u[j];
         for (u32 i = 1; i < kPasswordIterations; ++i) {
             // hash_digest stages its result before writing output, allowing the
             // previous U value to be consumed before replacement.
@@ -51,7 +51,7 @@ bool derive(Str password, Str salt, u8 (&result)[32]) {
                 ok = false;
                 break;
             }
-            for (u32 j = 0; j < 32; ++j) result[j] ^= u[j];
+            for (i64 j = 0; j < 32; ++j) result[j] ^= u[j];
         }
     }
     OPENSSL_cleanse(u, sizeof(u));
@@ -59,8 +59,8 @@ bool derive(Str password, Str salt, u8 (&result)[32]) {
 }
 
 void hex(const u8* bytes, u32 count, char* output) {
-    for (u32 i = 0; i < count; ++i) {
-        const i64 offset = range_int{i}.template to<i64>() * 2;
+    for (i64 i = 0; i < count; ++i) {
+        const i64 offset = i * 2;
         output[offset] = kHex[bytes[i] >> 4];
         output[offset + 1] = kHex[bytes[i] & 15];
     }
@@ -73,8 +73,8 @@ int nibble(char c) {
 }
 
 bool unhex(const char* input, u32 count, u8* output) {
-    for (u32 i = 0; i < count; ++i) {
-        const i64 offset = range_int{i}.template to<i64>() * 2;
+    for (i64 i = 0; i < count; ++i) {
+        const i64 offset = i * 2;
         const int kA = nibble(input[offset]);
         const int kB = nibble(input[offset + 1]);
         if (kA < 0 || kB < 0) return false;
@@ -100,7 +100,7 @@ bool password_hash(Str password, Str salt, char* output, u32 capacity, u32& outp
             record + kPrefixBytes.index());
         record[(kPrefixBytes + range_int<32, 33>{}).index()] = '$';
         hex(key, 32, record + (kPrefixBytes + range_int<33, 34>{}).index());
-        for (u32 i = 0; i < kPasswordRecordBytes; ++i) output[i] = record[i];
+        for (i64 i = 0; i < kPasswordRecordBytes; ++i) output[i] = record[i];
         output_len = kPasswordRecordBytes;
     }
     OPENSSL_cleanse(key, sizeof(key));

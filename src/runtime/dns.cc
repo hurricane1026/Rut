@@ -104,11 +104,11 @@ bool dns_hostname(char* name) {
     bool alphabetic = false;
     u32 label = 0;
     auto* bytes = reinterpret_cast<u8*>(name);
-    for (u32 i = 0; i <= len; ++i) {
+    for (i64 i = 0; i <= len; ++i) {
         const u8 kC = lower(bytes[i]);
         bytes[i] = kC;
         if (!kC || kC == '.') {
-            if (!label || label > 63 || *(bytes + range_int{i}.index() - 1) == '-') return false;
+            if (!label || label > 63 || bytes[i - 1] == '-') return false;
             label = 0;
         } else {
             if (((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') ||

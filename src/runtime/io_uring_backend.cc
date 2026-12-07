@@ -1836,7 +1836,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                 (conns == nullptr || conn_id >= max_conns || conns[conn_id].fd < 0);
             if (cqe->res > 0 && conn_id < max_conns && !stale_upstream && !stale_downstream &&
                 valid_buffer_id) {
-                u32 nbytes = static_cast<u32>(cqe->res);
+                const i64 nbytes = cqe->res;
                 // TLS client connections receive ciphertext: land it in
                 // tls_in_buf so the event-loop TLS layer can decrypt into
                 // recv_buf (plaintext). Upstream + plaintext use their buffers.
@@ -1845,7 +1845,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                                    : conns[conn_id].tls_active ? conns[conn_id].tls_in_buf
                                                                : conns[conn_id].recv_buf;
                 const u8* src = provided_buffer_data(buf_id);
-                u32 avail = target_buf.write_avail();
+                const i64 avail = target_buf.write_avail();
                 auto& conn = conns[conn_id];
                 const bool buffered_overflow =
                     deadline_owner && response_pool != nullptr &&
@@ -1861,21 +1861,20 @@ u32 IoUringBackend::wait(IoEvent* events,
                      response_deadline_copy_owner(conn, upstream_episode, aux));
                 const i64 copy_begin =
                     deadline_owner ? conn.buffered_response_len() : target_buf.len();
-                u32 prefix_copy = 0;
+                i64 prefix_copy = 0;
                 if (deadline_copy_eligible && buffered_overflow) {
                     // Keep the receive buffer's contiguous prefix visible to the
                     // header parser. Reserve the overflow first so a failed
                     // allocation leaves both buffers and the witness unchanged.
                     prefix_copy =
                         conn.response_body_tail.size == 0 ? (nbytes < avail ? nbytes : avail) : 0;
-                    const u32 overflow = wrapping_sub(range_int{nbytes}.template to<u32>(),
-                                                      range_int{prefix_copy}.template to<u32>());
+                    const i64 overflow = nbytes - prefix_copy;
                     deadline_copy_eligible =
-                        overflow == 0 || conn.response_body_tail.append(
-                                             *response_pool,
-                                             src + range_int{prefix_copy}.template to<i64>(),
-                                             overflow,
-                                             conn.buffered_response_bulk_after());
+                        overflow == 0 ||
+                        conn.response_body_tail.append(*response_pool,
+                                                       src + prefix_copy,
+                                                       overflow,
+                                                       conn.buffered_response_bulk_after());
                     if (deadline_copy_eligible && prefix_copy != 0) {
                         __builtin_memcpy(target_buf.write_ptr(), src, prefix_copy);
                         target_buf.commit(prefix_copy);
@@ -1884,8 +1883,8 @@ u32 IoUringBackend::wait(IoEvent* events,
                 // A matching explicit-deadline owner never enters the legacy
                 // partial-copy path.  Its provided-buffer payload is one
                 // indivisible witness: exact and fully eligible, or zero bytes.
-                u32 to_copy = deadline_owner ? (deadline_copy_eligible ? nbytes : 0)
-                                             : (nbytes < avail ? nbytes : avail);
+                const i64 to_copy = deadline_owner ? (deadline_copy_eligible ? nbytes : 0)
+                                                   : (nbytes < avail ? nbytes : avail);
                 if (to_copy > 0 && !buffered_overflow) {
                     __builtin_memcpy(target_buf.write_ptr(), src, to_copy);
                     target_buf.commit(to_copy);
@@ -1904,7 +1903,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                     last_read_owner_head = head;
                 }
                 // Report actual bytes copied, not kernel bytes (may differ if buf full)
-                buf_result = (to_copy < nbytes) ? -ENOBUFS : static_cast<i32>(to_copy);
+                buf_result = (to_copy < nbytes) ? -ENOBUFS : cqe->res;
                 if (deadline_owner) {
                     events[count].copy_witness = deadline_copy_eligible && to_copy == nbytes
                                                      ? IoEventCopyWitness::Full
@@ -2119,7 +2118,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             i32 direct_result = cqe->res;
             if (cqe->res > 0 && !stale_direct) {
                 const u32 nbytes = static_cast<u32>(cqe->res);
-                const u32 target_avail = conn.upstream_recv_buf.write_avail();
+                const i64 target_avail = conn.upstream_recv_buf.write_avail();
                 if (nbytes > target_avail) {
                     // A direct recv's destination length was set from write_avail()
                     // at arm time and is pinned until this CQE; the kernel can never

@@ -25,7 +25,9 @@ struct ErrorScope {
 // RFC 7518 6.2.1.2/3 uses base64url, not RSA's minimal Base64urlUInt profile.
 bool coordinate(Str input, u8 (&output)[32]) {
     if (!input.ptr || input.len.value() != 43) return false;
-    u32 accumulator = 0, bits = 0, length = 0;
+    u64 accumulator = 0;
+    i64 bits = 0;
+    i64 length = 0;
     for (i64 i = 0; i < input.len.value(); ++i) {
         const char kC = input.ptr[i];
         u32 value;
@@ -46,14 +48,14 @@ bool coordinate(Str input, u8 (&output)[32]) {
         else
             return false;
         accumulator = (accumulator << 6) | value;
-        bits = wrapping_add(range_int{bits}.template to<u32>(), u32{6});
+        bits += 6;
         if (bits >= 8) {
-            bits = wrapping_sub(range_int{bits}.template to<u32>(), u32{8});
-            if (length == sizeof(output)) return false;
-            output[length++] = static_cast<u8>((accumulator >> bits) & 255);
+            bits -= 8;
+            if (length == range_constant<sizeof(output)>().value()) return false;
+            output[length++] = bounded_remainder<256>(accumulator >> bits).to<u8>();
         }
     }
-    return length == sizeof(output) && (accumulator & 3u) == 0;
+    return length == range_constant<sizeof(output)>().value() && (accumulator & 3u) == 0;
 }
 }  // namespace
 

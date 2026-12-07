@@ -353,7 +353,7 @@ struct ResponseInfo {
     if (add_overflow(entry.initial_age_us, elapsed, &age_total)) return false;
     const u64 kAge = age_total / 1000000;
     char digits[20];
-    u32 count = 0;
+    i64 count = 0;
     u64 value = kAge;
     do {
         digits[count++] = last_decimal_digit(value);
@@ -362,7 +362,7 @@ struct ResponseInfo {
     if (!add("Age: ", 5)) return false;
     while (count > 0) {
         --count;
-        if (!add(digits + range_int{count}.index(), 1)) return false;
+        if (!add(digits + count, 1)) return false;
     }
     const Str connection = keep_alive ? lit_str("\r\nConnection: keep-alive\r\n\r\n")
                                       : lit_str("\r\nConnection: close\r\n\r\n");

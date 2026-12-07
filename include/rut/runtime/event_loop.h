@@ -1074,7 +1074,7 @@ public:
             const u32 m = cfg->upstream_count < RouteConfig::kMaxUpstreams
                               ? cfg->upstream_count
                               : RouteConfig::kMaxUpstreams;
-            for (u32 u = 0; u < m; u++) {
+            for (i64 u = 0; u < m; u++) {
                 health_probe_deadline_ns[u] = deadline_after(now, cfg->upstreams[u].hc_interval_ms);
                 health_probe_backend_cursor[u] = 0;
                 for (u32 b = 0; b < UpstreamTarget::kMaxBackends; b++) {

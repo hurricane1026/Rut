@@ -1778,7 +1778,7 @@ struct ConnectionBase {
                 wrapping_add(range_int{method_length}.template to<u32>(), u32{1}) ||
             method_length >= req_header_end || base[method_length] != ' ')
             return invalid;
-        for (u32 i = 0; i < method_length; i++) {
+        for (i64 i = 0; i < method_length; i++) {
             if (base[i] != static_cast<u8>(method[i])) return invalid;
         }
 

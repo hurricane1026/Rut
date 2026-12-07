@@ -863,7 +863,7 @@ inline bool h2_finalize_synth_body(Http2Conn& h2) {
         bounded_len.value() > cap || body_start < 4 || body_start > *len || !buf)
         return false;
     char digits[10];
-    u32 nd = 0;
+    i64 nd = 0;
     if (body_len == 0) {
         digits[nd++] = '0';
     } else {
@@ -873,19 +873,18 @@ inline bool h2_finalize_synth_body(Http2Conn& h2) {
         while (t > 0) digits[nd++] = tmp[--t];
     }
     static const char kKey[] = "content-length: ";
-    const u32 kKeyLen = 16;  // strlen("content-length: ")
-    const u32 kIns = wrapping_add(
-        wrapping_add(range_int{kKeyLen}.template to<u32>(), range_int{nd}.template to<u32>()),
-        u32{2});
-    const auto new_len = bounded_len + range_int{kIns};
+    constexpr i64 kKeyLen = 16;  // strlen("content-length: ")
+    range_int<0, 32> ins;
+    if (!ins.try_set(kKeyLen + nd + 2)) return false;
+    const auto new_len = bounded_len + ins;
     if (new_len.value() > cap) return false;
     const i64 kAt = body_start - 2;
     range_int<0, __int128_t{UINT32_MAX} + 1> tail_len;
     if (!tail_len.try_set(*len - kAt)) return false;
-    __builtin_memmove(buf + kAt + range_int{kIns}.value(), buf + kAt, tail_len.to_u64());
+    __builtin_memmove(buf + kAt + ins.index(), buf + kAt, tail_len.to_u64());
     i64 o = kAt;
-    for (u32 i = 0; i < kKeyLen; i++) buf[o++] = static_cast<u8>(kKey[i]);
-    for (u32 i = 0; i < nd; i++) buf[o++] = static_cast<u8>(digits[i]);
+    for (i64 i = 0; i < kKeyLen; i++) buf[o++] = byte_value(kKey[i]);
+    for (i64 i = 0; i < nd; i++) buf[o++] = byte_value(digits[i]);
     buf[o++] = '\r';
     buf[o++] = '\n';
     *len = new_len.value();

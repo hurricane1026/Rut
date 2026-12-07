@@ -563,30 +563,31 @@ bool NetClientWorker::read(Slot& s) {
         return success(s, 0);
     }
     const auto buffered = s.buffered;
-    const u32 count = buffered.to<u32>();
-    u32 wanted = requested.to<u32>();
+    const i64 count = buffered.value();
+    i64 wanted = requested.value();
     if (s.operation == NetOp::ReadLine) {
         wanted = 0;
-        for (u32 i = 0; i < count && i < requested.to<u32>(); ++i)
+        for (i64 i = 0; i < count && i < requested.value(); ++i)
             if (s.buffer[i] == '\n') {
-                if (!(range_int{i} + range_int<1, 2>{}).to(&wanted)) return failed(s);
+                wanted = i + 1;
                 break;
             }
-        if (!wanted && count >= requested.to<u32>()) return failed(s);
+        if (!wanted && count >= requested.value()) return failed(s);
     }
     const bool ready = s.operation == NetOp::Receive    ? count != 0 || s.eof
                        : s.operation == NetOp::ReadLine ? wanted != 0
                                                         : count >= wanted;
     if (ready) {
         if (s.operation == NetOp::Receive && wanted > count) wanted = count;
-        const auto delivered = range_int{wanted};
+        IoCount delivered;
+        if (!delivered.try_set(wanted)) return failed(s);
         IoCount remaining;
         const i64 remaining_value = (buffered - delivered).value();
         if (remaining_value < 0 || remaining_value > buffered ||
             !remaining.try_set(remaining_value))
             return failed(s);
-        if (wanted) __builtin_memcpy(s.reply.bytes, s.buffer, wanted);
-        s.reply.length = wanted;
+        if (delivered.value() != 0) __builtin_memcpy(s.reply.bytes, s.buffer, delivered.to_u64());
+        s.reply.length = delivered.to<decltype(s.reply.length)>();
         s.buffered = remaining;
         if (remaining.value() != 0)
             __builtin_memmove(s.buffer, s.buffer + delivered.index(), remaining.to_u64());

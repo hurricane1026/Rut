@@ -34,17 +34,17 @@ static void reset_module(rir::Module& module) {
     std::construct_at(&module);
 }
 
-static u32 cstr_len(const char* s) {
-    u32 n = 0;
+[[nodiscard]] static i64 cstr_len(const char* s) {
+    i64 n = 0;
     while (s[n]) n++;
     return n;
 }
 
-static void copy_cstr(char* dst, u32 dst_size, const char* src) {
-    if (dst_size == 0) return;
-    const auto kLimit = range_int(dst_size) - range_int<1, 2>{};
-    u32 i = 0;
-    while (i < kLimit.value() && src[i]) {
+static void copy_cstr(char* dst, i64 dst_size, const char* src) {
+    if (dst_size <= 0) return;
+    const i64 kLimit = dst_size - 1;
+    i64 i = 0;
+    while (i < kLimit && src[i]) {
         dst[i] = src[i];
         i++;
     }
@@ -52,7 +52,7 @@ static void copy_cstr(char* dst, u32 dst_size, const char* src) {
 }
 
 static bool streq(const char* a, const char* b) {
-    u32 i = 0;
+    i64 i = 0;
     while (a[i] && b[i]) {
         if (a[i] != b[i]) return false;
         i++;
@@ -62,8 +62,9 @@ static bool streq(const char* a, const char* b) {
 
 static bool parse_u32_token(const char* s, u32 len, u32* out) {
     if (len == 0) return false;
+    const i64 n = len;
     range_int<0, __int128_t{UINT32_MAX} + 1> v;
-    for (u32 i = 0; i < len; i++) {
+    for (i64 i = 0; i < n; i++) {
         if (s[i] < '0' || s[i] > '9') return false;
         range_int<0, 10> digit;
         if (!digit.try_set((range_int{byte_value(s[i])} - range_int<'0', '0' + 1>{}).value()) ||
@@ -188,14 +189,16 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
     return false;
 }
 
-static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str* out) {
-    // The array count includes a terminator and must fit the Arena's u32 API.
-    const auto kCount = range_int(len) + range_int<1, 2>{};
-    u32 count;
-    if (!kCount.to(&count)) return false;
-    char* mem = arena.alloc_array<char>(count);
+[[nodiscard]] static bool copy_str_into_arena(MmapArena& arena,
+                                              const char* src,
+                                              i64 len,
+                                              Str* out) {
+    if (len < 0) return false;
+    range_int<0, INT64_MAX> checked_len;
+    if (!checked_len.try_set(len)) return false;
+    char* mem = arena.alloc_array<char>(checked_len + range_constant<1>());
     if (!mem) return false;
-    for (u32 i = 0; i < len; i++) mem[i] = src[i];
+    for (i64 i = 0; i < len; i++) mem[i] = src[i];
     mem[len] = '\0';
     out->ptr = mem;
     return out->try_set_len(len);
@@ -211,31 +214,36 @@ static bool copy_str_into_arena(MmapArena& arena, const char* src, u32 len, Str*
                                         i64* out_static_segments = nullptr,
                                         u64* out_static_mask = nullptr) {
     i64 pi = 0;
-    u32 ri = 0;
+    i64 ri = 0;
+    const i64 pattern_len = route.pattern_len;
     i64 param_count = 0;
     i64 stored_param_count = 0;
     i64 depth = 0;
     i64 static_segments = 0;
     u64 static_mask = 0;
-    while (ri < route.pattern_len) {
+    while (ri < pattern_len) {
         const bool kParamSegment =
             route.pattern[ri] == ':' && (ri == 0 || route.pattern[ri - 1] == '/');
         if (kParamSegment) {
             depth++;
-            const u32 name_start = ri + 1;
+            const i64 name_start = ri + 1;
             ri = name_start;
-            while (ri < route.pattern_len && route.pattern[ri] != '/') ri++;
-            const u32 name_len = ri - name_start;
+            while (ri < pattern_len && route.pattern[ri] != '/') ri++;
+            const i64 name_len = ri - name_start;
             const i64 param_start = pi;
             while (pi < path_len && path[pi] != '/' && path[pi] != '?' && path[pi] != '#') pi++;
             if (pi == param_start) return false;
             if (out_params && stored_param_count < out_param_cap) {
+                decltype(RouteParam::name_len) checked_name_len = 0;
+                if (!range_int{name_len}.to(&checked_name_len)) return false;
                 decltype(RouteParam::value_len) value_len = 0;
                 if (!range_int{pi - param_start}.to(&value_len)) return false;
+                range_int<0, kI64ExclusiveEnd> checked_name_start;
+                if (!checked_name_start.try_set(name_start)) return false;
                 range_int<0, kI64ExclusiveEnd> checked_param_start;
                 if (!checked_param_start.try_set(param_start)) return false;
-                out_params[stored_param_count++] = {route.pattern + range_int{name_start}.index(),
-                                                    name_len,
+                out_params[stored_param_count++] = {route.pattern + checked_name_start.index(),
+                                                    checked_name_len,
                                                     path + checked_param_start.index(),
                                                     value_len};
             }
@@ -439,27 +447,12 @@ static const char* action_str(jit::HandlerAction action) {
     return "status";
 }
 
-static void put_str(char* buf, u32 buf_size, u32* pos, const char* s) {
-    const auto kLimit = range_int(buf_size) - range_int<1, 2>{};
-    while (*s && *pos < kLimit.value()) buf[(*pos)++] = *s++;
+static void put_str(char* buf, i64 buf_size, i64* pos, const char* s) {
+    const i64 kLimit = buf_size > 0 ? buf_size - 1 : 0;
+    while (*s && *pos < kLimit) buf[(*pos)++] = *s++;
 }
 
-static void put_u32(char* buf, u32 buf_size, u32* pos, u32 value) {
-    char tmp[11];
-    i64 n = 0;
-    if (value == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (value > 0) {
-            tmp[n++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
-            value /= 10;
-        }
-    }
-    const auto kLimit = range_int(buf_size) - range_int<1, 2>{};
-    while (n > 0 && *pos < kLimit.value()) buf[(*pos)++] = tmp[--n];
-}
-
-static void put_u64(char* buf, u32 buf_size, u32* pos, u64 value) {
+static void put_u64(char* buf, i64 buf_size, i64* pos, u64 value) {
     char tmp[21];
     i64 n = 0;
     if (value == 0) {
@@ -470,11 +463,13 @@ static void put_u64(char* buf, u32 buf_size, u32* pos, u64 value) {
             value /= 10;
         }
     }
-    while (n > 0 && *pos + 1 < buf_size) buf[(*pos)++] = tmp[--n];
+    const i64 kLimit = buf_size > 0 ? buf_size - 1 : 0;
+    while (n > 0 && *pos < kLimit) buf[(*pos)++] = tmp[--n];
 }
 
-static void put_name(char* buf, u32 buf_size, u32* pos, const char* s) {
-    for (u32 i = 0; s[i] && *pos + 1 < buf_size; i++) buf[(*pos)++] = s[i];
+static void put_name(char* buf, i64 buf_size, i64* pos, const char* s) {
+    const i64 kLimit = buf_size > 0 ? buf_size - 1 : 0;
+    for (i64 i = 0; s[i] && *pos < kLimit; i++) buf[(*pos)++] = s[i];
 }
 
 }  // namespace
@@ -527,18 +522,19 @@ bool load_manifest(const char* path, Manifest& out) {
         ::close(kFd);
         return true;
     }
-    if (static_cast<u64>(st.st_size) > static_cast<u64>(static_cast<u32>(-1))) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> map_size;
+    if (!map_size.try_set(st.st_size)) {
         ::close(kFd);
         return false;
     }
 
-    void* map = mmap(nullptr, static_cast<u64>(st.st_size), PROT_READ, MAP_PRIVATE, kFd, 0);
+    void* map = mmap(nullptr, map_size.to_u64(), PROT_READ, MAP_PRIVATE, kFd, 0);
     ::close(kFd);
     if (map == MAP_FAILED) return false;
 
     const char* data = static_cast<const char*>(map);
-    const u32 kSize = static_cast<u32>(st.st_size);
-    u32 pos = 0;
+    const i64 kSize = map_size.value();
+    i64 pos = 0;
 
     while (pos < kSize) {
         while (pos < kSize && (data[pos] == ' ' || data[pos] == '\t' || data[pos] == '\r')) pos++;
@@ -573,7 +569,7 @@ bool load_manifest(const char* path, Manifest& out) {
                 pos++;
             range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
             if (!token_len.try_set(pos - token_start) || !token_len.to(&tokens[tok_count].len)) {
-                munmap(map, kSize);
+                munmap(map, map_size.to_u64());
                 return false;
             }
             tok_count++;
@@ -599,8 +595,8 @@ bool load_manifest(const char* path, Manifest& out) {
             }
             parsed.upstream_count++;
             up.id = static_cast<u16>(id);
-            u32 copy_len = tokens[2].len;
-            for (u32 i = 0; i < copy_len; i++) up.name[i] = tokens[2].ptr[i];
+            const i64 copy_len = tokens[2].len;
+            for (i64 i = 0; i < copy_len; i++) up.name[i] = tokens[2].ptr[i];
             up.name[copy_len] = '\0';
             continue;
         }
@@ -622,8 +618,8 @@ bool load_manifest(const char* path, Manifest& out) {
                 munmap(map, static_cast<u64>(st.st_size));
                 return false;
             }
-            const u32 kPatternLen = tokens[2].len;
-            for (u32 i = 0; i < kPatternLen; i++) route.pattern[i] = tokens[2].ptr[i];
+            const i64 kPatternLen = tokens[2].len;
+            for (i64 i = 0; i < kPatternLen; i++) route.pattern[i] = tokens[2].ptr[i];
             route.pattern[kPatternLen] = '\0';
 
             if (tokens[3].len == 6 && __builtin_memcmp(tokens[3].ptr, "status", 6) == 0) {
@@ -679,7 +675,7 @@ bool build_module_from_manifest(const Manifest& manifest, ModuleContext& ctx) {
         name_buf[3] = 't';
         name_buf[4] = 'e';
         name_buf[5] = '_';
-        u32 pos = 6;
+        i64 pos = 6;
         u32 v = i;
         char tmp[10];
         i64 tn = 0;
@@ -691,7 +687,8 @@ bool build_module_from_manifest(const Manifest& manifest, ModuleContext& ctx) {
                 v /= 10;
             }
         }
-        while (tn > 0 && pos + 1 < sizeof(name_buf)) name_buf[pos++] = tmp[--tn];
+        constexpr i64 kNameBufCap = sizeof(name_buf);
+        while (tn > 0 && pos + 1 < kNameBufCap) name_buf[pos++] = tmp[--tn];
         name_buf[pos] = '\0';
 
         Str name;
@@ -773,7 +770,8 @@ static SimulateResult drive_handler_to_completion(const Engine& engine,
 
 template <u32 N>
 static void copy_char_array(char (&dst)[N], const char (&src)[N]) {
-    for (u32 i = 0; i < N; i++) dst[i] = src[i];
+    constexpr i64 kLen = N;
+    for (i64 i = 0; i < kLen; i++) dst[i] = src[i];
 }
 
 [[nodiscard]] static Str copy_req_path_canon(const Connection& src, Connection& dst) {
@@ -997,12 +995,14 @@ bool Engine::init(const rir::Module& module,
 
         auto& route = next_routes[next_route_count++];
         route.method = route_method_key_from_legacy_char(fn.http_method);
+        const i64 pattern_len = fn.route_pattern.len.index();
         if (!fn.route_pattern.len.to(&route.pattern_len)) return fail();
-        for (u32 j = 0; j < route.pattern_len; j++) route.pattern[j] = fn.route_pattern.ptr[j];
-        route.pattern[route.pattern_len] = '\0';
+        for (i64 j = 0; j < pattern_len; j++) route.pattern[j] = fn.route_pattern.ptr[j];
+        route.pattern[fn.route_pattern.len.index()] = '\0';
+        const i64 host_len = fn.route_host.len.index();
         if (!fn.route_host.len.to(&route.host_len)) return fail();
-        for (u32 j = 0; j < route.host_len; j++) route.host[j] = fn.route_host.ptr[j];
-        route.host[route.host_len] = '\0';
+        for (i64 j = 0; j < host_len; j++) route.host[j] = fn.route_host.ptr[j];
+        route.host[fn.route_host.len.index()] = '\0';
         route.fn = reinterpret_cast<jit::HandlerFn>(addr);
         route.needs_req_body = rir_function_needs_req_body(fn);
         route.needs_uncaptured_transport_metadata =
@@ -1166,56 +1166,62 @@ void finalize_summary(SimulateSummary& summary, const ReplayReader& reader) {
 }
 
 u32 format_result(const SimulateResult& result, char* buf, u32 buf_size) {
-    u32 pos = 0;
-    put_str(buf, buf_size, &pos, verdict_str(result.verdict));
-    put_str(buf, buf_size, &pos, " ");
+    const i64 kBufSize = buf_size;
+    i64 pos = 0;
+    put_str(buf, kBufSize, &pos, verdict_str(result.verdict));
+    put_str(buf, kBufSize, &pos, " ");
 
     static const char* const kMethodNames[] = {
         "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE", "OTHER"};
     const u8 kMethodIdx = result.method < 10 ? result.method : 9;
-    put_str(buf, buf_size, &pos, kMethodNames[kMethodIdx]);
-    put_str(buf, buf_size, &pos, " ");
-    put_str(buf, buf_size, &pos, result.path[0] ? result.path : "/");
-    put_str(buf, buf_size, &pos, " ");
-    put_str(buf, buf_size, &pos, action_str(result.action));
-    put_str(buf, buf_size, &pos, " ");
+    put_str(buf, kBufSize, &pos, kMethodNames[kMethodIdx]);
+    put_str(buf, kBufSize, &pos, " ");
+    put_str(buf, kBufSize, &pos, result.path[0] ? result.path : "/");
+    put_str(buf, kBufSize, &pos, " ");
+    put_str(buf, kBufSize, &pos, action_str(result.action));
+    put_str(buf, kBufSize, &pos, " ");
 
     if (result.action == jit::HandlerAction::Forward) {
-        put_name(buf, buf_size, &pos, result.expected_upstream[0] ? result.expected_upstream : "-");
-        put_str(buf, buf_size, &pos, " -> ");
-        put_name(buf, buf_size, &pos, result.actual_upstream[0] ? result.actual_upstream : "-");
+        put_name(buf, kBufSize, &pos, result.expected_upstream[0] ? result.expected_upstream : "-");
+        put_str(buf, kBufSize, &pos, " -> ");
+        put_name(buf, kBufSize, &pos, result.actual_upstream[0] ? result.actual_upstream : "-");
     } else if (result.action == jit::HandlerAction::Yield) {
-        put_str(buf, buf_size, &pos, "- -> -");
+        put_str(buf, kBufSize, &pos, "- -> -");
     } else if (result.verdict == Verdict::Failed || result.verdict == Verdict::Unsupported) {
-        put_u32(buf, buf_size, &pos, result.expected_status);
-        put_str(buf, buf_size, &pos, " -> -");
+        put_u64(buf, kBufSize, &pos, result.expected_status);
+        put_str(buf, kBufSize, &pos, " -> -");
     } else {
-        put_u32(buf, buf_size, &pos, result.expected_status);
-        put_str(buf, buf_size, &pos, " -> ");
-        put_u32(buf, buf_size, &pos, result.actual_status);
+        put_u64(buf, kBufSize, &pos, result.expected_status);
+        put_str(buf, kBufSize, &pos, " -> ");
+        put_u64(buf, kBufSize, &pos, result.actual_status);
     }
 
-    if (pos + 1 < buf_size) buf[pos++] = '\n';
-    if (pos < buf_size) buf[pos] = '\0';
-    return pos;
+    if (pos + 1 < kBufSize) buf[pos++] = '\n';
+    if (pos < kBufSize) buf[pos] = '\0';
+    decltype(buf_size) out_pos = 0;
+    if (!range_int{pos}.to(&out_pos)) return 0;
+    return out_pos;
 }
 
 u32 format_summary(const SimulateSummary& summary, char* buf, u32 buf_size) {
-    u32 pos = 0;
-    put_str(buf, buf_size, &pos, "--- Simulate Summary ---\n");
-    put_str(buf, buf_size, &pos, "Total: ");
-    put_u64(buf, buf_size, &pos, summary.total);
-    put_str(buf, buf_size, &pos, "\nMatched: ");
-    put_u64(buf, buf_size, &pos, summary.matched);
-    put_str(buf, buf_size, &pos, "\nMismatched: ");
-    put_u64(buf, buf_size, &pos, summary.mismatched);
-    put_str(buf, buf_size, &pos, "\nFailed: ");
-    put_u64(buf, buf_size, &pos, summary.failed);
-    put_str(buf, buf_size, &pos, "\nUnsupported: ");
-    put_u64(buf, buf_size, &pos, summary.unsupported);
-    if (pos + 1 < buf_size) buf[pos++] = '\n';
-    if (pos < buf_size) buf[pos] = '\0';
-    return pos;
+    const i64 kBufSize = buf_size;
+    i64 pos = 0;
+    put_str(buf, kBufSize, &pos, "--- Simulate Summary ---\n");
+    put_str(buf, kBufSize, &pos, "Total: ");
+    put_u64(buf, kBufSize, &pos, summary.total);
+    put_str(buf, kBufSize, &pos, "\nMatched: ");
+    put_u64(buf, kBufSize, &pos, summary.matched);
+    put_str(buf, kBufSize, &pos, "\nMismatched: ");
+    put_u64(buf, kBufSize, &pos, summary.mismatched);
+    put_str(buf, kBufSize, &pos, "\nFailed: ");
+    put_u64(buf, kBufSize, &pos, summary.failed);
+    put_str(buf, kBufSize, &pos, "\nUnsupported: ");
+    put_u64(buf, kBufSize, &pos, summary.unsupported);
+    if (pos + 1 < kBufSize) buf[pos++] = '\n';
+    if (pos < kBufSize) buf[pos] = '\0';
+    decltype(buf_size) out_pos = 0;
+    if (!range_int{pos}.to(&out_pos)) return 0;
+    return out_pos;
 }
 
 }  // namespace rut::sim

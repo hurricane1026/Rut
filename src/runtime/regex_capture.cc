@@ -93,47 +93,51 @@ u8 capture_regex_match(void* raw, SliceArena& arena, Str subject, u32 group, Str
 }
 u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacement, Str* output) {
     *output = {};
-    u32 subject_len = 0;
-    u32 replacement_len = 0;
-    if (!raw || !arena.backend.pool || !range_int(subject.len.value()).to(&subject_len) ||
-        !range_int(replacement.len.value()).to(&replacement_len) ||
-        subject_len > kStringInputLimit || replacement_len > kStringInputLimit ||
-        (subject_len && !subject.ptr) || (replacement_len && !replacement.ptr))
+    range_int<0, __int128_t{kStringInputLimit} + 1> subject_len;
+    range_int<0, __int128_t{kStringInputLimit} + 1> replacement_len;
+    if (!raw || !arena.backend.pool || !subject_len.try_set(subject.len.value()) ||
+        !replacement_len.try_set(replacement.len.value()) ||
+        (subject_len.value() && !subject.ptr) || (replacement_len.value() && !replacement.ptr))
         return 0;
     const auto& regex = static_cast<CaptureProgram*>(raw)->regex;
-    const Str text{subject.ptr ? subject.ptr : "", subject_len};
+    const Str text{subject.ptr ? subject.ptr : "", subject_len.value()};
     struct Match {
-        u32 start;
-        u32 end;
+        i64 start;
+        i64 end;
     };
     Match matches[64]{};
-    u32 count = 0;
-    u32 search = 0;
+    i64 count = 0;
+    range_int<0, __int128_t{kStringInputLimit} + 1> search;
     range_int<0, 1LL << 31> size;
-    if (!size.try_set(subject_len)) return 0;
-    while (search <= subject_len) {
+    if (!size.try_set(subject_len.value())) return 0;
+    while (search.value() <= subject_len.value()) {
         re2::StringView found;
-        if (!regex.Match(
-                CaptureProgram::view(text), search, subject_len, re2::RE2::UNANCHORED, &found, 1))
+        if (!regex.Match(CaptureProgram::view(text),
+                         search.to_u64(),
+                         subject_len.to_u64(),
+                         re2::RE2::UNANCHORED,
+                         &found,
+                         1))
             break;
         if (count == 64 || !found.data()) return 0;
         const i64 start_offset = found.data() - text.ptr;
-        if (start_offset < search || start_offset > subject_len) return 0;
-        u32 start;
-        if (!range_int(start_offset).to(&start)) return 0;
-        const auto available = (range_int(subject_len) - range_int(start)).max(range_int<0, 1>{});
+        if (start_offset < search.value() || start_offset > subject_len.value()) return 0;
+        range_int<0, __int128_t{kStringInputLimit} + 1> start;
+        if (!start.try_set(start_offset)) return 0;
+        const auto available = (subject_len - start).max(range_int<0, 1>{});
         if (found.size() > available.to_u64()) return 0;
-        range_int<0, __int128_t{UINT32_MAX} + 1> length;
+        range_int<0, __int128_t{kStringInputLimit} + 1> length;
         if (!length.try_set(found.size())) return 0;
-        const u32 end = (range_int(start) + length).min(range_int(subject_len)).to<u32>();
-        matches[count++] = {start, end};
-        const auto kNextSize = size + range_int(replacement_len) - length;
+        const auto end = (start + length).min(subject_len);
+        matches[count++] = {start.value(), end.value()};
+        const auto kNextSize = size + replacement_len - length;
         if (!size.try_set(kNextSize.value())) return 0;
-        if (end == start) {
-            if (end == subject_len) break;
-            if (!(range_int{end} + range_constant<1>()).to(&search)) return 0;
-        } else
-            search = end;
+        if (end.value() == start.value()) {
+            if (end.value() == subject_len.value()) break;
+            if (!search.try_set((end + range_constant<1>()).value())) return 0;
+        } else if (!search.try_set(end.value())) {
+            return 0;
+        }
     }
     const auto kBudget = range_int<kStringArenaBudget, __int128_t{kStringArenaBudget} + 1>{} -
                          size.max(range_int<1, 2>{});
@@ -145,18 +149,18 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
     if (!data) return 0;
     i64 copied = 0;
     i64 written = 0;
-    for (u32 i = 0; i < count; ++i) {
+    for (i64 i = 0; i < count; ++i) {
         const auto match = matches[i];
-        const i64 length =
-            range_int{match.start}.template to<i64>() - range_int{copied}.template to<i64>();
+        const i64 length = match.start - copied;
         if (length) __builtin_memcpy(data + written, text.ptr + copied, length);
         written += length;
-        if (replacement_len) __builtin_memcpy(data + written, replacement.ptr, replacement_len);
-        written += range_int{replacement_len}.template to<i64>();
-        copied = range_int{match.end}.template to<i64>();
+        if (replacement_len.value())
+            __builtin_memcpy(data + written, replacement.ptr, replacement_len.to_u64());
+        written += replacement_len.value();
+        copied = match.end;
     }
-    range_int<1, __int128_t{UINT32_MAX} + 1> tail_len;
-    if (tail_len.try_set(range_int{subject_len}.value() - copied))
+    range_int<1, __int128_t{kStringInputLimit} + 1> tail_len;
+    if (tail_len.try_set(subject_len.value() - copied))
         __builtin_memcpy(data + written, text.ptr + copied, tail_len.to_u64());
     *output = {data, size.to<i64>()};
     return 1;

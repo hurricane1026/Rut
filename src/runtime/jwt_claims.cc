@@ -226,7 +226,7 @@ bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate
         return static_cast<u8>(value <= '9' ? value - '0' : value - 'a' + 10);
     };
     const char* hex = certificate_sha256.ptr;
-    for (u32 i = 0; i < 32; ++i) {
+    for (i64 i = 0; i < 32; ++i) {
         const u8 kHigh = kNibble(*hex++);
         const u8 kLow = kNibble(*hex++);
         digest[i] = static_cast<u8>((kHigh << 4) | kLow);
@@ -236,7 +236,7 @@ bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate
     if (!rut_crypto_base64_encode_v1(digest, sizeof(digest), encoded, sizeof(encoded), &length) ||
         length != 44 || encoded[43] != '=')
         return false;
-    for (u32 i = 0; i < 43; ++i) {
+    for (i64 i = 0; i < 43; ++i) {
         if (encoded[i] == '+') encoded[i] = '-';
         if (encoded[i] == '/') encoded[i] = '_';
     }

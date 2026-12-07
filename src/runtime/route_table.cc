@@ -114,7 +114,7 @@ bool RouteConfig::refresh_timer_generation() {
 
 bool RouteConfig::is_routable_path(const char* path) {
     if (path == nullptr || path[0] != '/') return false;
-    for (u32 i = 0; i < RouteEntry::kMaxPathLen; i++) {
+    for (i64 i = 0; i < RouteEntry::kMaxPathLen; i++) {
         const char ch = path[i];
         if (ch == '\0') return true;
         if (ch == '?' || ch == '#') return false;
@@ -269,7 +269,8 @@ bool RouteConfig::append_exact_strict_local_response_binding(
     }
     auto& destination =
         exact_strict_local_response_bindings[exact_strict_local_response_binding_count];
-    for (u32 i = 0; i < sizeof(destination.path); i++) destination.path[i] = source.path[i];
+    constexpr i64 kPathBytes = sizeof(destination.path);
+    for (i64 i = 0; i < kPathBytes; i++) destination.path[i] = source.path[i];
     destination.path_len = source.path_len;
     destination.method = source.method;
     destination.path_view = source.path_view;
@@ -337,7 +338,8 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
     for (u32 i = 0; i < kMaxExactStrictLocalResponseBindings; i++) {
         const auto& src = source.exact_strict_local_response_bindings[i];
         auto& dst = exact_strict_local_response_bindings[i];
-        for (u32 byte = 0; byte < sizeof(dst.path); byte++) dst.path[byte] = src.path[byte];
+        constexpr i64 kPathBytes = sizeof(dst.path);
+        for (i64 byte = 0; byte < kPathBytes; byte++) dst.path[byte] = src.path[byte];
         dst.path_len = src.path_len;
         dst.method = src.method;
         dst.path_view = src.path_view;
@@ -376,7 +378,7 @@ bool RouteConfig::copy_unmatched_policy_table_from_owned_for_internal_propagatio
 }
 
 bool RouteConfig::populate_dispatch_state(const RouteEntry& r) {
-    const Str path_view{r.path, r.path_len};
+    const Str path_view{r.path, range_int{r.path_len}.value()};
     const u16 idx = static_cast<u16>(route_count);
     if (r.host_len != 0) {
         if (r.host_len > 253 || r.host[r.host_len] != '\0' ||
@@ -420,13 +422,15 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     const u8 method_key = route_method_key_from_legacy_char(method);
     if (route_method_slot(method_key) == kMethodSlotInvalid) return false;
     auto& r = routes[route_count];
-    r.path_len = 0;
-    while (path[r.path_len] && r.path_len < sizeof(r.path) - 1) {
-        r.path[r.path_len] = path[r.path_len];
-        r.path_len++;
+    constexpr i64 kMaxPath = sizeof(r.path) - 1;
+    i64 path_len = 0;
+    while (path_len < kMaxPath && path[path_len]) {
+        r.path[path_len] = path[path_len];
+        path_len++;
     }
-    if (path[r.path_len] != '\0') return false;  // path too long (truncated)
-    r.path[r.path_len] = '\0';
+    if (path[path_len] != '\0') return false;  // path too long (truncated)
+    r.path[path_len] = '\0';
+    if (!range_int{path_len}.to(&r.path_len)) return false;
     r.method = method_key;
     r.action = RouteAction::Proxy;
     r.upstream_id = upstream_id;
@@ -532,11 +536,11 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     if (route.action != RouteAction::JitHandler || route.fn == nullptr ||
         route.method != method_key || route.ws_terminate || route.ws_frame_handler != nullptr)
         return false;
-    u32 path_len = 0;
+    i64 path_len = 0;
     while (path_len < RouteEntry::kMaxPathLen && path[path_len]) path_len++;
     if (path_len >= RouteEntry::kMaxPathLen || path_len != route.path_len || path[path_len] != '\0')
         return false;
-    for (u32 i = 0; i < path_len; i++)
+    for (i64 i = 0; i < path_len; i++)
         if (route.path[i] != path[i]) return false;
     range_int<1, kWsMaxMessageCapacity + 1> size;
     if (!size.try_set(max_message_size)) return false;
@@ -703,7 +707,7 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
     for (i64 i = 0; i < host.len.value(); ++i) up.hc_host[i] = host.ptr[i];
     up.hc_host[host.len.index()] = '\0';
     up.hc_host_len = physical_host_len;
-    for (u32 i = 0; i < path_len; i++) up.hc_path[i] = path[i];
+    for (i64 i = 0; i < path_len; i++) up.hc_path[i] = path[i];
     up.hc_path[path_len] = '\0';
     up.hc_path_len = path_len;
     up.hc_interval_ms = interval_ms;
@@ -728,13 +732,15 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
     const u8 method_key = route_method_key_from_legacy_char(method);
     if (route_method_slot(method_key) == kMethodSlotInvalid) return false;
     auto& r = routes[route_count];
-    r.path_len = 0;
-    while (path[r.path_len] && r.path_len < sizeof(r.path) - 1) {
-        r.path[r.path_len] = path[r.path_len];
-        r.path_len++;
+    constexpr i64 kMaxPath = sizeof(r.path) - 1;
+    i64 path_len = 0;
+    while (path_len < kMaxPath && path[path_len]) {
+        r.path[path_len] = path[path_len];
+        path_len++;
     }
-    if (path[r.path_len] != '\0') return false;  // path too long
-    r.path[r.path_len] = '\0';
+    if (path[path_len] != '\0') return false;  // path too long
+    r.path[path_len] = '\0';
+    if (!range_int{path_len}.to(&r.path_len)) return false;
     r.method = method_key;
     r.action = RouteAction::Static;
     r.upstream_id = 0;
@@ -848,13 +854,15 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
                    .response_buffering)))))
         return false;
     auto& r = routes[route_count];
-    r.path_len = 0;
-    while (path[r.path_len] && r.path_len < sizeof(r.path) - 1) {
-        r.path[r.path_len] = path[r.path_len];
-        r.path_len++;
+    constexpr i64 kMaxPath = sizeof(r.path) - 1;
+    i64 path_len = 0;
+    while (path_len < kMaxPath && path[path_len]) {
+        r.path[path_len] = path[path_len];
+        path_len++;
     }
-    if (path[r.path_len] != '\0') return false;  // path too long
-    r.path[r.path_len] = '\0';
+    if (path[path_len] != '\0') return false;  // path too long
+    r.path[path_len] = '\0';
+    if (!range_int{path_len}.to(&r.path_len)) return false;
     r.method = method_key;
     r.action = RouteAction::JitHandler;
     r.upstream_id = 0;
@@ -1375,7 +1383,7 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
 }
 
 bool RouteConfig::dispatch_accepts_path_shape(const char* path) const {
-    u32 plen = 0;
+    i64 plen = 0;
     while (path[plen]) plen++;
     if (!path_has_param_segment(Str{path, plen})) return true;
     return dispatch_kind_ == DispatchKind::SegmentTrie;
@@ -1384,7 +1392,7 @@ bool RouteConfig::dispatch_accepts_path_shape(const char* path) const {
 bool RouteConfig::param_count_fits(const char* path) const {
     u32 count = 0;
     bool at_start = true;
-    for (u32 i = 0; path[i]; i++) {
+    for (i64 i = 0; path[i]; i++) {
         if (path[i] == '/') {
             at_start = true;
             continue;

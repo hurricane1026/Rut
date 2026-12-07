@@ -18,14 +18,15 @@ inline u32 rate_limit_retry_after_value(u64 wait_us, char* out) {
     u64 seconds = wait_us / 1'000'000ull;
     if (wait_us % 1'000'000ull != 0) seconds++;
     char reversed[20];
-    u32 n = 0;
+    i64 n = 0;
     do {
         reversed[n++] = last_decimal_digit(seconds);
         seconds /= 10;
     } while (seconds != 0);
-    for (u32 i = 0; i < n; i++)
-        out[i] = reversed[range_int{n}.template to<i64>() - 1 - range_int{i}.template to<i64>()];
-    return n;
+    for (i64 i = 0; i < n; i++) out[i] = reversed[n - 1 - i];
+    decltype(rate_limit_retry_after_value(wait_us, out)) out_len = 0;
+    if (!range_int{n}.to(&out_len)) return 0;
+    return out_len;
 }
 
 inline bool rate_limit_reason_precedes(RateLimitRejectReason a, RateLimitRejectReason b) {

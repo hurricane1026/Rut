@@ -59,13 +59,19 @@ public:
     // insufficient. Constructs in index order, so the prefix is contiguous.
     void construct_to(u32 n) {
         if (n > count_) n = count_;
-        for (; constructed_ < n; ++constructed_) new (&ptr_[constructed_]) T{};
+        if (constructed_ >= n) return;
+        for (i64 i = constructed_; i < n; ++i) new (&ptr_[i]) T{};
+        constructed_ = n;
     }
     u32 constructed() const { return constructed_; }
 
     void destroy() {
         if (!ptr_) return;
-        while (constructed_ != 0) ptr_[--constructed_].~T();
+        for (i64 i = constructed_; i > 0;) {
+            --i;
+            ptr_[i].~T();
+        }
+        constructed_ = 0;
         // init_lazy checked the byte count before creating this mapping.
         const size_t count = range_int{count_}.to<u32>();
         munmap(ptr_, count * sizeof(T));
