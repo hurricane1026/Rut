@@ -7280,10 +7280,12 @@ static FrontendResult<HirLocal> make_if_let_local(
 static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u32 local_count) {
     u32 next = 0;
     for (u32 i = 0; i < local_count; i++) {
-        if (locals[i].ref_index >= next) next = locals[i].ref_index + 1;
+        if (locals[i].ref_index != 0xffffffffu && locals[i].ref_index >= next)
+            next = locals[i].ref_index + 1;
     }
     for (u32 i = 0; i < route->locals.len; i++) {
-        if (route->locals[i].ref_index >= next) next = route->locals[i].ref_index + 1;
+        if (route->locals[i].ref_index != 0xffffffffu && route->locals[i].ref_index >= next)
+            next = route->locals[i].ref_index + 1;
     }
     return next;
 }
@@ -7291,6 +7293,10 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
 static FrontendResult<void> insert_scoped_local(
     HirLocal* locals, u32& local_count, u32 capacity, const HirLocal& local, Span span) {
     if (local.ref_index >= capacity) return frontend_error(FrontendError::TooManyItems, span);
+    for (auto gap = local_count; gap < local.ref_index; ++gap) {
+        locals[gap] = {};
+        locals[gap].ref_index = 0xffffffffu;
+    }
     if (local_count <= local.ref_index) local_count = local.ref_index + 1;
     locals[local.ref_index] = local;
     return {};
@@ -19580,6 +19586,37 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                           kGuardBoolDetail);
 }
 
+// Populates `out` keyed by each entry's `ref_index` so downstream slot
+// lookups (`locals[expr.local_index]`) stay aligned across sparse gaps left
+// by guard fail bodies or block-scoped locals.
+[[nodiscard]] static FrontendResult<void> seed_scoped_locals(
+    const HirLocal* locals,
+    i64 local_count,
+    FixedVec<HirLocal, HirRoute::kMaxLocals>* out,
+    Span span) {
+    decltype(out->len) slot_count = 0;
+    if (!range_int{local_count}.to(&slot_count) || slot_count > HirRoute::kMaxLocals)
+        return frontend_error(FrontendError::TooManyItems, span);
+    for (decltype(out->len) ci = 0; ci < out->len; ++ci) out->data[ci] = {};
+    out->len = 0;
+    for (i64 li = 0; li < local_count; ++li) {
+        const auto& entry = locals[li];
+        const bool empty_gap =
+            entry.ref_index == 0xffffffffu ||
+            (li != 0 && entry.ref_index == 0 && entry.type == HirTypeKind::Unknown &&
+             entry.name.len == 0 && !entry.is_runtime_synthetic);
+        if (empty_gap) continue;
+        auto inserted = insert_scoped_local(out->data, out->len, HirRoute::kMaxLocals, entry, span);
+        if (!inserted) return core::make_unexpected(inserted.error());
+    }
+    while (out->len < slot_count) {
+        out->data[out->len] = {};
+        out->data[out->len].ref_index = 0xffffffffu;
+        ++out->len;
+    }
+    return {};
+}
+
 [[nodiscard]] static FrontendResult<void> analyze_match_arm_body(const AstStatement& stmt,
                                                                  HirMatchArm* arm,
                                                                  HirRoute* route,
@@ -19677,9 +19714,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
         if (subject_ref >= HirRoute::kMaxLocals)
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         FixedVec<HirLocal, HirRoute::kMaxLocals> decision_locals;
-        for (i64 li = 0; li < local_count; ++li)
-            if (!decision_locals.push(locals[li]))
-                return frontend_error(FrontendError::TooManyItems, stmt.span);
+        auto seeded_decision = seed_scoped_locals(locals, local_count, &decision_locals, stmt.span);
+        if (!seeded_decision) return core::make_unexpected(seeded_decision.error());
         HirLocal subject_local{};
         subject_local.span = stmt.expr.span;
         subject_local.ref_index = subject_ref;
@@ -19707,8 +19743,12 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
         subject_local.error_variant_index = subject->error_variant_index;
         subject_local.is_runtime_synthetic = true;
         subject_local.init = route->exprs[subject_index];
-        if (!decision_locals.push(subject_local))
-            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        auto inserted_subject = insert_scoped_local(decision_locals.data,
+                                                    decision_locals.len,
+                                                    HirRoute::kMaxLocals,
+                                                    subject_local,
+                                                    stmt.span);
+        if (!inserted_subject) return core::make_unexpected(inserted_subject.error());
         const i64 decision_index = route->terminal_decisions.len;
         HirTerminalDecision* decision = route->terminal_decisions.emplace();
         if (decision == nullptr) return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -19883,10 +19923,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
     }
     if (stmt.kind == AstStmtKind::Block) {
         FixedVec<HirLocal, HirRoute::kMaxLocals> scoped_locals;
-        for (i64 i = 0; i < local_count; i++) {
-            if (!scoped_locals.push(locals[i]))
-                return frontend_error(FrontendError::TooManyItems, stmt.span);
-        }
+        auto seeded_block = seed_scoped_locals(locals, local_count, &scoped_locals, stmt.span);
+        if (!seeded_block) return core::make_unexpected(seeded_block.error());
         for (u32 si = 0; si < stmt.block_stmts.len; si++) {
             const auto& inner = *stmt.block_stmts[si];
             const bool is_last = si + 1 == stmt.block_stmts.len;
@@ -19944,10 +19982,9 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                         return frontend_error(FrontendError::TooManyItems, inner.span);
                 } else if (!route->locals.push(local))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
-                if (local.ref_index >= HirRoute::kMaxLocals)
-                    return frontend_error(FrontendError::TooManyItems, inner.span);
-                if (scoped_locals.len <= local.ref_index) scoped_locals.len = local.ref_index + 1;
-                scoped_locals[local.ref_index] = local;
+                auto inserted = insert_scoped_local(
+                    scoped_locals.data, scoped_locals.len, HirRoute::kMaxLocals, local, inner.span);
+                if (!inserted) return core::make_unexpected(inserted.error());
                 continue;
             }
             if (inner.kind == AstStmtKind::Guard) {
@@ -19993,8 +20030,12 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     hidden.error_struct_index = bound->error_struct_index;
                     hidden.error_variant_index = bound->error_variant_index;
                     hidden.init = route->exprs[hidden_expr];
-                    if (scoped_locals.len <= hidden_ref) scoped_locals.len = hidden_ref + 1;
-                    scoped_locals[hidden_ref] = hidden;
+                    auto inserted_hidden = insert_scoped_local(scoped_locals.data,
+                                                               scoped_locals.len,
+                                                               HirRoute::kMaxLocals,
+                                                               hidden,
+                                                               inner.span);
+                    if (!inserted_hidden) return core::make_unexpected(inserted_hidden.error());
                     if (!arm->scoped_binds.push(
                             {hidden_expr, hidden_ref, arm->guards.len, inner.span}))
                         return frontend_error(FrontendError::TooManyItems, inner.span);
@@ -20116,11 +20157,12 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                         arm->guards[arm->guards.len - 1].success_bind_ref_index = local.ref_index;
                     } else if (!route->locals.push(local))
                         return frontend_error(FrontendError::TooManyItems, inner.span);
-                    if (local.ref_index >= HirRoute::kMaxLocals)
-                        return frontend_error(FrontendError::TooManyItems, inner.span);
-                    if (scoped_locals.len <= local.ref_index)
-                        scoped_locals.len = local.ref_index + 1;
-                    scoped_locals[local.ref_index] = local;
+                    auto inserted = insert_scoped_local(scoped_locals.data,
+                                                        scoped_locals.len,
+                                                        HirRoute::kMaxLocals,
+                                                        local,
+                                                        inner.span);
+                    if (!inserted) return core::make_unexpected(inserted.error());
                 }
                 continue;
             }
@@ -20198,13 +20240,15 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
         const bool compound_race_if =
             arm->race_wait_index != 0xffffffffu && stmt.then_stmt != nullptr &&
             stmt.else_stmt != nullptr &&
-            !(is_ast_hir_terminator(*stmt.then_stmt) && is_ast_hir_terminator(*stmt.else_stmt));
+            (stmt.bind_value ||
+             !(is_ast_hir_terminator(*stmt.then_stmt) && is_ast_hir_terminator(*stmt.else_stmt)));
         if (compound_race_if) {
             if (decision_depth < 0 || decision_depth >= 4 ||
                 route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
             HirExpr cond_expr{};
             HirExpr bound_expr{};
+            bool folds_false = false;
             if (stmt.bind_value) {
                 auto bound =
                     analyze_expr(stmt.expr, route, mod, locals, legacy_local_count, binding);
@@ -20220,6 +20264,10 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                            kGuardBoolDetail);
                 if (!cond) return core::make_unexpected(cond.error());
                 cond_expr = cond.value();
+                const KnownValueState bound_state =
+                    known_value_state(bound_expr, locals, legacy_local_count, 0);
+                folds_false =
+                    bound_state == KnownValueState::Error || bound_state == KnownValueState::Nil;
             } else {
                 auto cond =
                     analyze_expr(stmt.expr, route, mod, locals, legacy_local_count, binding);
@@ -20227,7 +20275,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
                 cond_expr = cond.value();
             }
-            if (!route->exprs.push(stmt.bind_value ? bound_expr : cond_expr))
+            if (!route->exprs.push((stmt.bind_value && !folds_false) ? bound_expr : cond_expr))
                 return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
             const i64 subject_index = route->exprs.len - 1;
             const auto subject_ref = next_local_ref_index(route, locals, legacy_local_count);
@@ -20238,7 +20286,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
             if (decision == nullptr) return frontend_error(FrontendError::TooManyItems, stmt.span);
             decision->span = stmt.span;
             decision->kind = HirTerminalDecision::Kind::If;
-            decision->bind_value = stmt.bind_value;
+            decision->bind_value = stmt.bind_value && !folds_false;
             decision->subject = route->exprs[subject_index];
             decision->subject_expr_index = subject_index;
             decision->subject_ref_index = subject_ref;
@@ -20247,9 +20295,9 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
             if (!range_int{decision_depth}.to(&decision->depth))
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
             FixedVec<HirLocal, HirRoute::kMaxLocals> decision_locals;
-            for (i64 li = 0; li < local_count; ++li)
-                if (!decision_locals.push(locals[li]))
-                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+            auto seeded_decision =
+                seed_scoped_locals(locals, local_count, &decision_locals, stmt.span);
+            if (!seeded_decision) return core::make_unexpected(seeded_decision.error());
             HirLocal subject_local{};
             subject_local.span = stmt.expr.span;
             subject_local.ref_index = subject_ref;
@@ -20280,31 +20328,25 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
             }
             subject_local.is_runtime_synthetic = true;
             subject_local.init = decision->subject;
-            if (!decision_locals.push(subject_local))
-                return frontend_error(FrontendError::TooManyItems, stmt.span);
+            auto inserted_subject = insert_scoped_local(decision_locals.data,
+                                                        decision_locals.len,
+                                                        HirRoute::kMaxLocals,
+                                                        subject_local,
+                                                        stmt.span);
+            if (!inserted_subject) return core::make_unexpected(inserted_subject.error());
             FixedVec<HirLocal, HirRoute::kMaxLocals> then_locals;
+            auto seeded_then = seed_scoped_locals(
+                decision_locals.data, decision_locals.len, &then_locals, stmt.span);
+            if (!seeded_then) return core::make_unexpected(seeded_then.error());
             FixedVec<HirLocal, HirRoute::kMaxLocals> else_locals;
-            for (i64 li = 0; li < decision_locals.len; ++li) {
-                if (!then_locals.push(decision_locals[li]) ||
-                    !else_locals.push(decision_locals[li]))
-                    return frontend_error(FrontendError::TooManyItems, stmt.span);
-            }
+            auto seeded_else = seed_scoped_locals(
+                decision_locals.data, decision_locals.len, &else_locals, stmt.span);
+            if (!seeded_else) return core::make_unexpected(seeded_else.error());
             i64 if_let_expr_index = 0xffffffff;
             auto if_let_ref_index = decltype(subject_ref){0xffffffffu};
             if (stmt.bind_value) {
-                FixedVec<HirLocal, HirRoute::kMaxLocals> reserved_locals;
-                for (i64 li = 0; li < decision_locals.len; ++li)
-                    if (!reserved_locals.push(decision_locals[li]))
-                        return frontend_error(FrontendError::TooManyItems, stmt.span);
-                HirLocal reserved_subject{};
-                reserved_subject.ref_index = subject_ref;
-                reserved_subject.type = bound_expr.type;
-                reserved_subject.may_nil = bound_expr.may_nil;
-                reserved_subject.may_error = bound_expr.may_error;
-                if (!reserved_locals.push(reserved_subject))
-                    return frontend_error(FrontendError::TooManyItems, stmt.span);
                 if_let_ref_index =
-                    next_local_ref_index(route, reserved_locals.data, reserved_locals.len);
+                    next_local_ref_index(route, decision_locals.data, decision_locals.len);
                 if (if_let_ref_index >= HirRoute::kMaxLocals)
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
                 HirExpr subject_carrier = bound_expr;
@@ -20317,12 +20359,18 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 auto narrowed = make_if_let_local(
                     route, subject_carrier, stmt.name, if_let_ref_index, stmt.span);
                 if (!narrowed) return core::make_unexpected(narrowed.error());
-                if (!route->exprs.push(narrowed->init))
-                    return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                if_let_expr_index = route->exprs.len - 1;
-                narrowed->init = route->exprs[if_let_expr_index];
-                if (!then_locals.push(narrowed.value()))
-                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+                if (!folds_false) {
+                    if (!route->exprs.push(narrowed->init))
+                        return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                    if_let_expr_index = route->exprs.len - 1;
+                    narrowed->init = route->exprs[if_let_expr_index];
+                }
+                auto inserted_narrowed = insert_scoped_local(then_locals.data,
+                                                             then_locals.len,
+                                                             HirRoute::kMaxLocals,
+                                                             narrowed.value(),
+                                                             stmt.span);
+                if (!inserted_narrowed) return core::make_unexpected(inserted_narrowed.error());
             } else {
                 install_arithmetic_facts(cond_expr, true, then_locals.data, then_locals.len);
                 install_arithmetic_facts(cond_expr, false, else_locals.data, else_locals.len);
@@ -20341,6 +20389,32 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
                 const HirLocal* branch_locals = branch == 0 ? then_locals.data : else_locals.data;
                 const auto branch_local_count = branch == 0 ? then_locals.len : else_locals.len;
+                if (branch == 0 && folds_false) {
+                    const auto saved_locals = route->locals.len;
+                    const auto saved_decisions = route->terminal_decisions.len;
+                    HirMatchArm dead_then{};
+                    dead_then.span = child->span;
+                    dead_then.race_wait_index = child->race_wait_index;
+                    dead_then.race_logical_arm = child->race_logical_arm;
+                    dead_then.is_wildcard = true;
+                    auto dead_body = analyze_match_arm_body(*branch_stmt,
+                                                            &dead_then,
+                                                            route,
+                                                            mod,
+                                                            branch_locals,
+                                                            branch_local_count,
+                                                            binding,
+                                                            decision_depth + 1);
+                    if (!dead_body) return core::make_unexpected(dead_body.error());
+                    route->locals.len = saved_locals;
+                    route->terminal_decisions.len = saved_decisions;
+                    child->body_kind = HirMatchArm::BodyKind::Direct;
+                    child->direct_term.kind = HirTerminatorKind::ReturnStatus;
+                    child->direct_term.source_kind = HirTerminatorSourceKind::Literal;
+                    child->direct_term.status_code = 500;
+                    child->direct_term.span = child->span;
+                    continue;
+                }
                 if (branch == 0 && stmt.bind_value &&
                     !child->scoped_binds.push({if_let_expr_index, if_let_ref_index, 0, stmt.span}))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -20372,11 +20446,9 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
             return {};
         }
         arm->body_kind = HirMatchArm::BodyKind::If;
-        // `if let` inside a match arm: the cond folds to `HasValue(expr)` (with
-        // known-value folding + pure-optional rejection via analyze_guard_cond).
-        // Both branches here are route terminators (return/forward), which take
-        // no locals, so the binding is never referenceable — no local is
-        // injected. Plain `if cond` keeps its bool-condition path.
+        // Simple non-race `if` / `if let` in terminator position with two direct
+        // terminators keeps the single-node `BodyKind::If` path. Binding-form
+        // race conditionals are routed through `compound_race_if` above.
         HirExpr cond_expr{};
         if (stmt.bind_value) {
             auto cond = analyze_guard_cond(stmt.expr,
@@ -20426,10 +20498,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
     bool allow_loop_exit) {
     if (stmt.kind == AstStmtKind::Block) {
         FixedVec<HirLocal, HirRoute::kMaxLocals> scoped_locals;
-        for (i64 i = 0; i < local_count; i++) {
-            if (!scoped_locals.push(locals[i]))
-                return frontend_error(FrontendError::TooManyItems, stmt.span);
-        }
+        auto seeded_block = seed_scoped_locals(locals, local_count, &scoped_locals, stmt.span);
+        if (!seeded_block) return core::make_unexpected(seeded_block.error());
         for (u32 si = 0; si < stmt.block_stmts.len; si++) {
             const auto& inner = *stmt.block_stmts[si];
             const bool is_last = si + 1 == stmt.block_stmts.len;
@@ -20491,10 +20561,9 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 hidden_local.name = {};
                 if (!route->locals.push(hidden_local))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
-                if (local.ref_index >= HirRoute::kMaxLocals)
-                    return frontend_error(FrontendError::TooManyItems, inner.span);
-                if (scoped_locals.len <= local.ref_index) scoped_locals.len = local.ref_index + 1;
-                scoped_locals[local.ref_index] = local;
+                auto inserted = insert_scoped_local(
+                    scoped_locals.data, scoped_locals.len, HirRoute::kMaxLocals, local, inner.span);
+                if (!inserted) return core::make_unexpected(inserted.error());
                 continue;
             }
             if (inner.kind == AstStmtKind::Guard && body->iteration_timer_locals) {

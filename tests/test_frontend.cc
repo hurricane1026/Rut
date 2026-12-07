@@ -50956,6 +50956,230 @@ TEST(frontend, http_race_reuses_single_module_result_struct_across_many_routes) 
     rir.destroy();
 }
 
+TEST(frontend, http_race_simple_if_let_binds_target_for_direct_terminators) {
+    const char* source = R"rut(
+upstream api { backends: ["127.0.0.1:9001"] }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      if let target = req.query("target") {
+        return forward(api, load_balance: .roundRobin, set_path: target)
+      } else {
+        return 502
+      }
+    }
+    timer(50) => {
+      if let fallback = req.query("fallback") {
+        return forward(api, load_balance: .roundRobin, set_path: fallback)
+      } else {
+        return 504
+      }
+    }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes.len, 1);
+    CHECK_EQ(hir->routes[0].terminal_decisions.len, 2);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    REQUIRE_EQ(rir.module.func_count, 1);
+    i64 dyn_set_paths = 0;
+    i64 forwards = 0;
+    const auto& fn = rir.module.functions[0];
+    for (i64 bi = 0; bi < fn.block_count; ++bi) {
+        for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
+            const auto& inst = fn.blocks[bi].insts[ii];
+            if (inst.op == rir::Opcode::ReqSetPath && inst.imm.i32_val == 1) ++dyn_set_paths;
+            if (inst.op == rir::Opcode::RetForward) ++forwards;
+        }
+    }
+    CHECK_EQ(dyn_set_paths, 2);
+    CHECK_EQ(forwards, 2);
+    rir.destroy();
+
+    const char* else_only_source = R"rut(
+upstream api { backends: ["127.0.0.1:9001"] }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      if let target = nil {
+        return 200
+      } else {
+        return 503
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto dead_tokens = lex(lit(else_only_source));
+    REQUIRE(dead_tokens);
+    auto dead_ast = parse_file_heap(dead_tokens.value());
+    REQUIRE(dead_ast);
+    auto dead_hir = analyze_file_heap(dead_ast.value());
+    REQUIRE(dead_hir);
+    auto dead_mir = build_mir_heap(dead_hir.value());
+    REQUIRE(dead_mir);
+    FrontendRirModule dead_rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(dead_mir.value(), dead_rir));
+    CHECK(rir::verify_module_for_internal_propagation(dead_rir.module, internal).ok);
+    dead_rir.destroy();
+
+    const char* shadow_source = R"rut(
+upstream api { backends: ["127.0.0.1:9001"] }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  let target = req.header("X-Target")
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      if let target = target {
+        return forward(api, load_balance: .roundRobin, set_path: target)
+      } else {
+        return 502
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto shadow_tokens = lex(lit(shadow_source));
+    REQUIRE(shadow_tokens);
+    auto shadow_ast = parse_file_heap(shadow_tokens.value());
+    REQUIRE(shadow_ast);
+    auto shadow_hir = analyze_file_heap(shadow_ast.value());
+    REQUIRE(shadow_hir);
+    auto shadow_mir = build_mir_heap(shadow_hir.value());
+    REQUIRE(shadow_mir);
+    FrontendRirModule shadow_rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(shadow_mir.value(), shadow_rir));
+    CHECK(rir::verify_module_for_internal_propagation(shadow_rir.module, internal).ok);
+    shadow_rir.destroy();
+}
+
+TEST(frontend, http_race_if_let_preserves_sparse_local_slots_for_match_const) {
+    const char* reject_source = R"rut(
+func maybeFlag(_ ok: bool) -> bool { if ok { true } else { nil } }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      guard req.http11 else {
+        let err_code = 502
+        return 502
+      }
+      if let flag = maybeFlag(req.http11) {
+        let scratch = 1
+        match const flag {
+          true => return 200
+          _ => return 500
+        }
+      } else {
+        return 403
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto reject_tokens = lex(lit(reject_source));
+    REQUIRE(reject_tokens);
+    auto reject_ast = parse_file_heap(reject_tokens.value());
+    REQUIRE(reject_ast);
+    auto reject_hir = analyze_file_heap(reject_ast.value());
+    CHECK_FALSE(reject_hir.has_value());
+
+    const char* runtime_source = R"rut(
+func maybeFlag(_ ok: bool) -> bool { if ok { true } else { nil } }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      guard let ok = req.query("ok") else {
+        let err_code = 502
+        return 502
+      }
+      if let flag = maybeFlag(req.http11) {
+        let scratch = ok
+        if flag {
+          return 200
+        } else {
+          return 500
+        }
+      } else {
+        return 403
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(runtime_source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    rir.destroy();
+}
+
+TEST(frontend, http_race_if_let_known_error_ordered_eval_lowers_and_verifies) {
+    const char* source = R"rut(
+struct MyError { err: Error, detail: str }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  let suffix = req.query("s").or("x")
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      if let v = error(MyError, .timeout, "msg", detail: "a" + suffix) {
+        return 200
+      } else {
+        return 503
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes.len, 1);
+    REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 1);
+    CHECK_FALSE(hir->routes[0].terminal_decisions[0].bind_value);
+    CHECK(hir->routes[0].terminal_decisions[0].subject.kind == HirExprKind::LetIn);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    rir.destroy();
+}
+
 TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambiguous_resume) {
     const std::string call =
         R"rut(httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100))rut";

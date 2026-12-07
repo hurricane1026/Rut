@@ -3082,6 +3082,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     }
                     return no_match_index;
                 };
+                if (!arm.has_arm_guard) {
+                    auto binding = append_case_phase0(case_block, arm, &arm_ctx, false);
+                    if (!binding) return core::make_unexpected(binding.error());
+                }
+                if (!has_body && !arm.has_arm_guard) {
+                    auto effects = set_arm_effects(&case_block, arm, &arm_ctx);
+                    if (!effects) return core::make_unexpected(effects.error());
+                }
                 if (arm.has_arm_guard) {
                     auto cond = mir_value(arm.arm_guard, module, &fn, &arm_ctx);
                     if (!cond) return core::make_unexpected(cond.error());
@@ -3122,14 +3130,6 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     set_term_from_hir(&fn.blocks[else_block].term, arm.else_term, &arm_ctx);
                 } else {
                     set_term_from_hir(&case_block.term, arm.direct_term, &arm_ctx);
-                }
-                if (!arm.has_arm_guard) {
-                    auto binding = append_case_phase0(case_block, arm, &arm_ctx, false);
-                    if (!binding) return core::make_unexpected(binding.error());
-                }
-                if (!has_body && !arm.has_arm_guard) {
-                    auto effects = set_arm_effects(&case_block, arm, &arm_ctx);
-                    if (!effects) return core::make_unexpected(effects.error());
                 }
                 for (i64 gi = first_guard; gi < arm.guards.len; ++gi) {
                     MirBlock& guard_block = fn.blocks[guard_index[ai][gi]];
