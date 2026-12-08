@@ -110,6 +110,7 @@ bool terminal_control_key(const Terminal& terminal, int index, unsigned char byt
 }
 
 bool read_password(Secret& password) {
+    constexpr i64 kMaxPasswordBytes = range_constant<kPasswordMaxBytes>().value();
     Terminal terminal;
     const bool kInteractive = isatty(STDIN_FILENO) == 1;
     if (kInteractive && (!terminal.init() || !message("Password: "))) return false;
@@ -145,7 +146,7 @@ bool read_password(Secret& password) {
                     length = {};
                     continue;
                 }
-                if (length.value() == kPasswordMaxBytes) {
+                if (length.value() == kMaxPasswordBytes) {
                     too_long = true;
                     continue;
                 }
@@ -176,15 +177,17 @@ bool read_password(Secret& password) {
     password.length = length.value();
     if (!terminal.restore()) ok = false;
     if (kInteractive && !message("\n")) ok = false;
-    return ok && !interrupted && password.length > 0 && password.length <= kPasswordMaxBytes;
+    return ok && !interrupted && password.length > 0 && password.length <= kMaxPasswordBytes;
 }
 
 bool read_record(const char* path, char (&record)[kPasswordRecordBytes + 2]) {
+    constexpr auto kRecordBytes = range_constant<kPasswordRecordBytes>();
+    constexpr auto kRecordWithNewlineBytes = kRecordBytes + range_constant<1>();
     const int kFd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (kFd < 0) return false;
     struct stat st{};
     bool ok = fstat(kFd, &st) == 0 && S_ISREG(st.st_mode) &&
-              (st.st_size == kPasswordRecordBytes || st.st_size == kPasswordRecordBytes + 1);
+              (st.st_size == kRecordBytes.value() || st.st_size == kRecordWithNewlineBytes.value());
     constexpr auto kCapacity = range_constant<sizeof(record)>();
     range_int<0, sizeof(record) + 1> used;
     while (ok && used.value() < kCapacity.value() && !interrupted) {
@@ -204,8 +207,9 @@ bool read_record(const char* path, char (&record)[kPasswordRecordBytes + 2]) {
     }
     if (close(kFd) != 0) ok = false;
     return ok && !interrupted &&
-           (used.value() == kPasswordRecordBytes ||
-            (used.value() == kPasswordRecordBytes + 1 && record[kPasswordRecordBytes] == '\n')) &&
+           (used.value() == kRecordBytes.value() ||
+            (used.value() == kRecordWithNewlineBytes.value() &&
+             record[kRecordBytes.index()] == '\n')) &&
            password_record_valid({record, kPasswordRecordBytes});
 }
 

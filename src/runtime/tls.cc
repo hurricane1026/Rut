@@ -213,11 +213,12 @@ constexpr u8 kAlpnHttp11[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
 bool client_offers(const u8* in, u32 len, const char* name, u8 nlen) {
     i64 i = 0;
     const i64 kLen = range_int{len}.value();
+    const i64 kNameLen = range_int{nlen}.value();
     while (i < kLen) {
         const i64 kEntryLen = in[i];
         const i64 next = i + 1 + kEntryLen;
         if (next > kLen) break;  // truncated entry
-        if (kEntryLen == nlen && __builtin_memcmp(in + i + 1, name, nlen) == 0) return true;
+        if (kEntryLen == kNameLen && __builtin_memcmp(in + i + 1, name, nlen) == 0) return true;
         i = next;
     }
     return false;
