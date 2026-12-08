@@ -44,10 +44,14 @@ SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
 NUMERIC_ACCUMULATOR_MESSAGE = 'Narrow radix accumulator requires checked range storage'
 SIGNED_BUFFER_MESSAGE = 'use i64 or range_int for buffer size and offset arithmetic'
+MIXED_SIGN_COMPARE_MESSAGE = (
+    'mixed signed and unsigned integer comparison; align operand types or widen via range_int'
+)
 STRICT_SIGNED_BUFFER_MESSAGE = 'narrow buffer extent in strict signed function'
 STRICT_SIGNED_BUFFER_OBSERVED = 'strict signed function definition observed'
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
-MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_OBSERVED, STR_BOUND_MESSAGE,
+MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, MIXED_SIGN_COMPARE_MESSAGE,
+            STRICT_SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_OBSERVED, STR_BOUND_MESSAGE,
             STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
@@ -327,6 +331,10 @@ def main():
                         help='reject unsigned 32-bit buffer arithmetic changed since this commit')
     parser.add_argument('--signed-buffer-inventory', type=Path,
                         help='write existing unsigned 32-bit buffer arithmetic diagnostics as JSONL')
+    parser.add_argument('--mixed-sign-compare-base',
+                        help='reject mixed signed/unsigned integer comparisons changed since this commit')
+    parser.add_argument('--mixed-sign-compare-inventory', type=Path,
+                        help='write existing mixed signed/unsigned integer comparison diagnostics')
     parser.add_argument('--strict-signed-buffer-function', action='append', default=[],
                         help='reject narrow buffer extents in this qualified function')
     parser.add_argument('--range-cast-inventory', type=Path,
@@ -470,6 +478,11 @@ def main():
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *nodiscard_check, '-Xclang', '-verify',
                     '-std=c++23', ROOT / 'scripts/clang/nodiscard_cases.cc'], check=True)
+    mixed_sign_compare_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-mixed-sign-compare']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *mixed_sign_compare_check, '-Xclang', '-verify',
+                    '-I', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/mixed_sign_compare_cases.cc'], check=True)
     cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
@@ -479,6 +492,8 @@ def main():
                                if args.functional_cast_base else cast_changed)
     signed_buffer_changed = (changed_source_lines(args.signed_buffer_base)
                              if args.signed_buffer_base else {})
+    mixed_sign_compare_changed = (changed_source_lines(args.mixed_sign_compare_base)
+                                  if args.mixed_sign_compare_base else {})
     narrowing_changed = (changed_source_lines(args.arithmetic_narrowing_base)
                          if args.arithmetic_narrowing_base else {})
     parameter_changed = (changed_source_lines(args.u32_parameter_base)
@@ -568,7 +583,9 @@ def main():
                     '-Wno-error=format-security', '-fno-color-diagnostics', '-fno-caret-diagnostics',
                     '-fdiagnostics-print-source-range-info']
         if production:
-            compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check, *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
+            compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check,
+                         *mixed_sign_compare_check, *overflow_check, *arithmetic_check,
+                         *nodiscard_check, *address_check]
             compiler += parameter_width_check
             if parameter_files:
                 compiler.append('-H')
@@ -676,7 +693,8 @@ def main():
     mutable_references = [site for site in sites if site[-1] == MUTABLE_REFERENCE_MESSAGE]
     failures = [site for site in sites if site[-1] not in
                 (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
-                 SIGNED_BUFFER_MESSAGE, *PARAMETER_MESSAGES, *FIELD_MESSAGES)]
+                 SIGNED_BUFFER_MESSAGE, MIXED_SIGN_COMPARE_MESSAGE, *PARAMETER_MESSAGES,
+                 *FIELD_MESSAGES)]
     parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
     current_parameter_counts = sum(parameter_keys.values(), Counter())
     if args.write_u32_parameter_baseline and not (uncovered or uncovered_legacy or uncovered_sources):
@@ -754,6 +772,23 @@ def main():
     enforced = sum(site[-1] == SIGNED_BUFFER_MESSAGE for site in failures)
     print(f'{enforced} changed unsigned buffer arithmetic sites '
           f'({len(unsigned_buffer_sites)} in production)')
+    mixed_sign_compares = [site for site in sites if site[-1] == MIXED_SIGN_COMPARE_MESSAGE]
+    if args.mixed_sign_compare_inventory:
+        args.mixed_sign_compare_inventory.write_text(''.join(
+            f'{path.relative_to(ROOT)}:{line}:{column}: {message}\n'
+            for path, line, column, _, message in mixed_sign_compares
+        ))
+    for site in mixed_sign_compares:
+        path, line, _, span, _ = site
+        first, last = (span[0], span[2]) if span else (line, line)
+        if args.mixed_sign_compare_base and any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in mixed_sign_compare_changed.get(path, ())
+        ):
+            failures.append(site)
+    enforced = sum(site[-1] == MIXED_SIGN_COMPARE_MESSAGE for site in failures)
+    print(f'{enforced} changed mixed signed/unsigned comparisons '
+          f'({len(mixed_sign_compares)} in production)')
     casts = [site for site in sites if site[-1] in CAST_MESSAGES]
     if args.cast_inventory:
         args.cast_inventory.write_text(''.join(
