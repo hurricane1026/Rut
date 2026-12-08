@@ -55715,7 +55715,7 @@ route GET "/bases" {
         R"rut(route GET "/" { let a: i32<0, 2147483647> = 5 let b: Int<0...2147483647> = a return 200 })rut",
         R"rut(route GET "/" { let a: Int<100...599> = 200 let b: u16 = a return 200 })rut",
         R"rut(route GET "/" { let a: Int<0...254> = 1 let b: u8 = a return 200 })rut",
-        R"rut(route GET "/" { let a: Int<1...10> = 5 let b: u32<1, 10> = 5 let c = a + b return 200 })rut",
+        R"rut(route GET "/" { let a: u8 = 5 let b: u16 = 5 let c = a + b return 200 })rut",
         R"rut(route GET "/" { let a: Int<1...10> = 5 let b: u32<1, 10> = 5 if a == b { return 200 } else { return 400 } })rut",
         // Contextual literal out-of-range
         R"rut(type HttpStatus = Int<100...599> route GET "/" { let s: HttpStatus = 99 return 200 })rut",
@@ -55723,7 +55723,7 @@ route GET "/bases" {
         R"rut(struct R { s: Int<100...599> } route GET "/" { let r = R(s: 99) return 200 })rut",
         R"rut(func f(_ s: Int<100...599>) -> i32 => 200 route GET "/" { return f(600) })rut",
         R"rut(func f() -> Int<100...599> => 99 route GET "/" { let x = f() return 200 })rut",
-        R"rut(route GET "/" { let s: Int<100...599> = 200 let x = s + 600 return 200 })rut",
+        R"rut(type HttpStatus = Int<100...599> route GET "/" { let s: HttpStatus = 200 let x: HttpStatus = s + 600 return 200 })rut",
     };
 
     for (const char* bad : kInvalidSources) {
@@ -55738,19 +55738,27 @@ route GET "/bases" {
 
 TEST(frontend, range_int_arithmetic_wrapping_bitwise_and_conversions) {
     static constexpr const char* kValidSources[] = {
-        // .overflow / .value preserves IntRange on checked arithmetic
+        // Range-bounded arithmetic infers widened Int<R_lo...R_hi>; canonical u8 preserves
+        // checked overflow
         R"rut(
 type HttpStatus = Int<100...599>
 func acceptStatus(_ s: HttpStatus) -> HttpStatus => s
+func acceptSumRange(_ s: Int<200...699>) -> Int<200...699> => s
 route GET "/arith" {
     let a: HttpStatus = 200
     let sum = a + 100
-    guard !sum.overflow else { return 422 }
-    let ok: HttpStatus = acceptStatus(sum.value)
+    let inferred: Int<200...699> = acceptSumRange(sum)
+    guard let ok = HttpStatus(inferred) else { return 422 }
+    let kept: HttpStatus = acceptStatus(ok)
     let folded = (HttpStatus(200) + 100).value
-    let foldedOk: HttpStatus = acceptStatus(folded)
-    let foldedOverflow = HttpStatus(500) + 200
-    if ok == 300 && foldedOk == 300 && foldedOverflow.overflow { return 200 } else { return 500 }
+    let foldedRange: Int<200...699> = acceptSumRange(folded)
+    let canonOverflow = u8(200) + 100
+    let rangeNoOverflow = HttpStatus(500) + 200
+    if kept == 300 && foldedRange == 300 && canonOverflow.overflow && !rangeNoOverflow.overflow {
+        return 200
+    } else {
+        return 500
+    }
 }
 )rut",
         // &+ / &- / &* accepted on all 9 canonical aliases (and canonical Int<...>/u8<...>
@@ -55844,8 +55852,10 @@ route GET "/casts" {
     }
 
     static constexpr const char* kInvalidSources[] = {
-        // Folding overflow rejects .value at compile time
-        R"rut(type HttpStatus = Int<100...599> route GET "/" { let bad = (HttpStatus(550) + 100).value return 200 })rut",
+        // Canonical folding overflow rejects .value, and disjoint narrowed arithmetic cannot
+        // construct narrower target
+        R"rut(route GET "/" { let bad = (u8(250) + 10).value return 200 })rut",
+        R"rut(type HttpStatus = Int<100...599> route GET "/" { let bad = HttpStatus((HttpStatus(550) + 100).value) return 200 })rut",
         // &+ / &- / &* rejected on narrowed ranges (including Base<Lo, Hi>)
         R"rut(route GET "/" { let a: Int<100...599> = 200 let b = a &+ 1 return 200 })rut",
         R"rut(route GET "/" { let a: Int<0...2147483647> = 10 let b = a &- 1 return 200 })rut",
@@ -55866,12 +55876,13 @@ route GET "/casts" {
         // Partial overlap produces Target? (cannot be used where unwrapped Target is required)
         R"rut(type HttpStatus = Int<100...599>
 func needStatus(_ s: HttpStatus) -> i32 { 200 }
-route GET "/" {
-    let raw: u16 = u16(200)
+route POST "/" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let raw: u16 = u16(n).or(0)
     let x = needStatus(HttpStatus(raw))
     return 200
 })rut",
-        R"rut(route GET "/" { let raw: i32 = i32(5) let x = Int<1...10>(raw) + 1 return 200 })rut",
+        R"rut(route POST "/" { guard let n = parseInt(req.body) else { return 400 } let raw: i32 = i32(n).or(0) let x = Int<1...10>(raw) + 1 return 200 })rut",
     };
 
     i64 idx = 0;
@@ -55948,5 +55959,259 @@ route POST "/body" {
         REQUIRE(ba);
         auto bh = analyze_file_heap(ba.value());
         CHECK_FALSE(bh);
+    }
+}
+
+TEST(frontend, phase2_interval_inference_and_flow_refinement) {
+    static constexpr const char* kValidSources[] = {
+        // Exact interval inference across *, +, -, /, %, unary -, chaining, and shrinking storage
+        R"rut(
+type Small = Int<10, 20>
+type Offset = Int<1000, 1010>
+func take4x(_ v: Int<40, 80>) -> Int<40, 80> => v
+func takeChained(_ v: Int<41, 81>) -> Int<41, 81> => v
+func takeSigned(_ v: Int<-20, -10>) -> Int<-20, -10> => v
+func takeShrunk(_ v: i8<-10, 10>) -> i8<-10, 10> => v
+func takeQuot(_ v: Int<0, 10485760>) -> Int<0, 10485760> => v
+func takeRem(_ v: Int<0, 6>) -> Int<0, 6> => v
+func takeSum(_ v: Int<1, 4294967294>) -> Int<1, 4294967294> => v
+
+route GET "/infer" {
+    let x: Small = 15
+    let scaled: Int<40, 80> = take4x(x * 4)
+    let chained: Int<41, 81> = takeChained((x * 4) + 1)
+    let neg: Int<-20, -10> = takeSigned(-x)
+    let o1: Offset = 1005
+    let o2: Offset = 1002
+    let shrunk: i8<-10, 10> = takeShrunk(o1 - o2)
+    let rem: Int<0, 6> = takeRem(Int<0, 100>(50) % Int<1, 7>(7))
+    let q: Int<0, 10485760> = takeQuot(Int<0, 10485760>(1000) / Int<1, 65536>(10))
+    let wide: Int<1, 4294967294> = takeSum(Int<0, 2147483647>(10) + Int<1, 2147483647>(20))
+    if scaled == 60 && chained == 61 && neg == -15 && shrunk == i8<-10, 10>(3) &&
+       rem == 1 && q == 100 && wide == 30 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut",
+        // i128 overflow fallback falls back to checked int, canonical fixed-width stays unchanged
+        R"rut(
+type Big = Int<10000000000000000000000000000000000000, 170141183460469231731687303715884105727>
+route POST "/fallback" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let big: Big = 170141183460469231731687303715884105727
+    let overflowed = big + big
+    let u: u8 = u8(n)
+    let canon = u + 1
+    if overflowed.overflow && !canon.overflow { return 200 } else { return 422 }
+}
+)rut",
+        // Flow-sensitive refinement in helper functions and routes: guard, if, match, != endpoint,
+        // &&, ||, and 128-bit division-by-zero elimination
+        R"rut(
+type H2ConnWindow  = Int<0...2147483647>
+type H2WindowDelta = Int<1...2147483647>
+type HttpStatus    = Int<100...599>
+type BodyRemaining = Int<0...10485760>
+type ChunkSize     = Int<1...65536>
+
+func parseConnWindow(_ raw: i32) -> H2ConnWindow {
+    guard raw >= 0 else { nil }
+    H2ConnWindow(raw)
+}
+func parseStrictStatus(_ raw: i32) -> HttpStatus {
+    if raw >= 100 && raw <= 599 {
+        HttpStatus(raw)
+    } else {
+        nil
+    }
+}
+func helperDisjunction(_ raw: i32) -> Int<10...20> {
+    if raw < 10 || raw > 20 {
+        nil
+    } else {
+        Int<10...20>(raw)
+    }
+}
+func helperMatch(_ code: i32) -> HttpStatus {
+    match code {
+        100...599 => HttpStatus(code)
+        0..<100 => 200
+        _ => 500
+    }
+}
+func fullChunks(_ remaining: BodyRemaining, _ chunk: ChunkSize) -> BodyRemaining {
+    BodyRemaining(int(remaining) / int(chunk))
+}
+func chunksNeeded(_ remaining: BodyRemaining, _ chunk: ChunkSize) -> BodyRemaining {
+    guard remaining > 0 else { 0 }
+    BodyRemaining(1 + (int(remaining) - 1) / int(chunk))
+}
+
+route POST "/refined" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let trimmed: Int<1...254> = Int<1...254>(raw)
+    if trimmed >= 1 { return 200 } else { return 500 }
+}
+route POST "/rw" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let w = parseConnWindow(i32(raw)).or(0)
+    if w >= 0 { return 200 } else { return 500 }
+}
+route POST "/rst" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let st = parseStrictStatus(i32(raw)).or(200)
+    if st >= 100 { return 200 } else { return 500 }
+}
+route POST "/rh" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let h = helperDisjunction(i32(raw)).or(10)
+    if h >= 10 { return 200 } else { return 500 }
+}
+route POST "/rm" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let raw32: i32 = i32(raw)
+    let m = helperMatch(raw32)
+    let fc = fullChunks(1000, 100)
+    let cn = chunksNeeded(1000, 100)
+    if m >= 100 && fc == 10 && cn == 10 {
+        return 200
+    } else {
+        return 500
+    }
+}
+route POST "/refined-match" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    match raw {
+        100..<200 => return 200
+        200...599 => {
+            let st: HttpStatus = HttpStatus(raw)
+            if st >= 200 { return 200 } else { return 500 }
+        }
+        50 => return 200
+        _ => return 204
+    }
+}
+)rut",
+    };
+
+    for (const char* source : kValidSources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        if (!hir) {
+            fprintf(stderr,
+                    "phase2 valid hir error at %u:%u: ",
+                    hir.error().span.line,
+                    hir.error().span.col);
+            if (hir.error().detail.ptr) {
+                fwrite(hir.error().detail.ptr, 1, hir.error().detail.len.value(), stderr);
+            }
+            fputc('\n', stderr);
+        }
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    // Verify exact RIR flags produced for single-bound TryIntegerCast, refined IntegerCast,
+    // and compute_in_i64
+    {
+        static constexpr const char* kIrSource = R"rut(
+type H2ConnWindow  = Int<0...2147483647>
+type H2WindowDelta = Int<1...2147483647>
+type BodyRemaining = Int<0...10485760>
+type ChunkSize     = Int<1...65536>
+route POST "/flags" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard let win = H2ConnWindow(raw) else { return 422 }
+    guard let delta = H2WindowDelta(raw) else { return 422 }
+    guard let next = H2ConnWindow(win + delta) else { return 422 }
+    guard let rem = H2ConnWindow(win - H2ConnWindow(delta)) else { return 422 }
+    let prod = int(win) + int(delta)
+    guard raw >= 0 && raw <= 2147483647 else { return 422 }
+    let infallible: H2ConnWindow = H2ConnWindow(raw)
+    guard let chunk = ChunkSize(raw) else { return 422 }
+    let chunks = int(rem) / int(chunk)
+    if next >= 0 && prod >= 1 && infallible >= 0 && chunks >= 0 { return 200 } else { return 500 }
+}
+)rut";
+        auto tokens = lex(lit(kIrSource));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        bool saw_skip_lower_only = false;
+        bool saw_skip_upper_only = false;
+        bool saw_safe_cast = false;
+        bool saw_i64_add = false;
+        bool saw_safe_i64_div = false;
+        const auto& fn = rir.module.functions[0];
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii];
+                if (inst.op == rir::Opcode::TryIntegerCast) {
+                    if (inst.skip_lower_bound_check && !inst.skip_upper_bound_check)
+                        saw_skip_lower_only = true;
+                    if (!inst.skip_lower_bound_check && inst.skip_upper_bound_check)
+                        saw_skip_upper_only = true;
+                }
+                if (inst.op == rir::Opcode::IntegerCast && inst.proven_safe_arithmetic)
+                    saw_safe_cast = true;
+                if (inst.op == rir::Opcode::Add && inst.compute_in_i64 &&
+                    inst.proven_safe_arithmetic)
+                    saw_i64_add = true;
+                if (inst.op == rir::Opcode::Div && inst.compute_in_i64 &&
+                    inst.proven_safe_arithmetic)
+                    saw_safe_i64_div = true;
+            }
+        }
+        CHECK(saw_skip_lower_only);
+        CHECK(saw_skip_upper_only);
+        CHECK(saw_safe_cast);
+        CHECK(saw_i64_add);
+        CHECK(saw_safe_i64_div);
+        rir.destroy();
+    }
+
+    static constexpr const char* kInvalidSources[] = {
+        // Canonical mixed-width still rejected
+        R"rut(route GET "/" { let a: i32 = 1 let b: u32 = 1 let c = a + b return 200 })rut",
+        // Unrefined Target(raw) remains optional Target?
+        R"rut(type HttpStatus = Int<100...599> func need(_ s: HttpStatus) -> i32 => 200 route POST "/" { guard let raw = parseInt(req.body) else { return 400 } let s = need(HttpStatus(raw)) return 200 })rut",
+        // Interior != does not shrink interval endpoints
+        R"rut(func need(_ s: Int<2...10>) -> i32 => 200 func bad(_ x: Int<1...10>) -> Int<2...10> { guard x != 5 else { 2 } Int<2...10>(x) } route POST "/" { guard let raw = parseInt(req.body) else { return 400 } guard let v = Int<1...10>(raw) else { return 422 } let s = need(bad(v)) return 200 })rut",
+        // Guard-refined disjoint interval makes Target(raw) statically disjoint -> compile error
+        R"rut(type HttpStatus = Int<100...599> func bad(_ raw: i32) -> HttpStatus { guard raw < 100 else { 200 } HttpStatus(raw) } route POST "/" { guard let raw = parseInt(req.body) else { return 400 } let s = bad(i32(raw).or(0)) return 200 })rut",
+        // Always-zero divisor falls back to checked int, not proven-safe narrow range
+        R"rut(route GET "/" { let a: Int<1...10> = 5 let z: Int<0...0> = 0 let q: Int<1...10> = a / z return 200 })rut",
+    };
+
+    for (const char* bad : kInvalidSources) {
+        auto tokens = lex(lit(bad));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir);
     }
 }

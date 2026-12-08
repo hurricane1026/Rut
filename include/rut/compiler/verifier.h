@@ -189,7 +189,9 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
 [[nodiscard]] inline bool valid_integer_operation(const Function& fn, const Instruction& inst) {
     if (inst.op == Opcode::ArithmeticOverflow) {
         if (inst.extra_operands || inst.operand_count != 1 || inst.result == kNoValue ||
-            inst.result.id >= fn.value_count || !fn.values)
+            inst.result.id >= fn.value_count || !fn.values || inst.checked_arithmetic_result ||
+            inst.wrapping_arithmetic || inst.proven_safe_arithmetic ||
+            inst.skip_lower_bound_check || inst.skip_upper_bound_check || inst.compute_in_i64)
             return false;
         const auto* result = fn.values[inst.result.id].type;
         const auto operand = inst.operands[0];
@@ -200,20 +202,25 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
     }
     const bool arithmetic = inst.op >= Opcode::Add && inst.op <= Opcode::MinInt;
     const bool bitwise = inst.op >= Opcode::BitAnd && inst.op <= Opcode::BitShr;
-    const bool flagged =
-        inst.checked_arithmetic_result || inst.wrapping_arithmetic || inst.proven_safe_arithmetic;
-    if (flagged && !arithmetic) return false;
-    if (inst.wrapping_arithmetic &&
-        (inst.checked_arithmetic_result || inst.proven_safe_arithmetic ||
-         (inst.op != Opcode::Add && inst.op != Opcode::Sub && inst.op != Opcode::Mul)))
-        return false;
-    if ((inst.checked_arithmetic_result || inst.proven_safe_arithmetic) && inst.op != Opcode::Add &&
-        inst.op != Opcode::Sub && inst.op != Opcode::Mul && inst.op != Opcode::Div &&
-        inst.op != Opcode::Mod)
-        return false;
     const bool constant = inst.op == Opcode::ConstInteger;
     const bool cast = inst.op == Opcode::IntegerCast;
     const bool try_cast = inst.op == Opcode::TryIntegerCast;
+    if ((inst.checked_arithmetic_result || inst.wrapping_arithmetic || inst.compute_in_i64) &&
+        !arithmetic)
+        return false;
+    if (inst.proven_safe_arithmetic && !arithmetic && !cast) return false;
+    if ((inst.skip_lower_bound_check || inst.skip_upper_bound_check) && !try_cast) return false;
+    if (inst.wrapping_arithmetic &&
+        (inst.checked_arithmetic_result || inst.proven_safe_arithmetic || inst.compute_in_i64 ||
+         (inst.op != Opcode::Add && inst.op != Opcode::Sub && inst.op != Opcode::Mul)))
+        return false;
+    if ((inst.checked_arithmetic_result || (inst.proven_safe_arithmetic && arithmetic) ||
+         inst.compute_in_i64) &&
+        inst.op != Opcode::Add && inst.op != Opcode::Sub && inst.op != Opcode::Mul &&
+        inst.op != Opcode::Div && inst.op != Opcode::Mod)
+        return false;
+    if (inst.compute_in_i64 && (inst.checked_arithmetic_result || !inst.proven_safe_arithmetic))
+        return false;
     if (!constant && !cast && !try_cast && !arithmetic && !bitwise) return true;
     if (inst.extra_operands || inst.operand_count != (constant ? 0u : (cast || try_cast) ? 1u : 2u))
         return false;
@@ -228,6 +235,7 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
         return valid_int_range_for_type(result_type->inner) && valid_int_range_for_type(src_type);
     }
     if (!valid_int_range_for_type(result_type)) return false;
+    if (inst.compute_in_i64 && result_type->kind != TypeKind::Int) return false;
     if (constant) return range_contains(resolved_int_range(result_type), inst.imm.wide_val.value());
     if (inst.operands[0] == kNoValue || inst.operands[0].id >= fn.value_count) return false;
     const Type* op0_type = fn.values[inst.operands[0].id].type;

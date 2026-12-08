@@ -982,6 +982,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[1]);
+            if (inst.op >= Opcode::Add && inst.op <= Opcode::Mod) {
+                if (inst.proven_safe_arithmetic) buf.put_cstr(" [safe]");
+                if (inst.compute_in_i64) buf.put_cstr(" [i64]");
+            }
             break;
         case Opcode::ReqRoutingString:
         case Opcode::ReqConnectionScalar:
@@ -1047,6 +1051,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[1]);
+            if (inst.op >= Opcode::Add && inst.op <= Opcode::Mod) {
+                if (inst.proven_safe_arithmetic) buf.put_cstr(" [safe]");
+                if (inst.compute_in_i64) buf.put_cstr(" [i64]");
+            }
             break;
         case Opcode::ReqSetPath:
         case Opcode::ReqSetBody:
@@ -1060,6 +1068,13 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 fn.values[inst.result.id].type) {
                 buf.put_cstr(" -> ");
                 print_type(buf, fn.values[inst.result.id].type);
+            }
+            if (inst.op == Opcode::IntegerCast && inst.proven_safe_arithmetic) {
+                buf.put_cstr(" [safe]");
+            }
+            if (inst.op == Opcode::TryIntegerCast) {
+                if (inst.skip_lower_bound_check) buf.put_cstr(" [skip_lower]");
+                if (inst.skip_upper_bound_check) buf.put_cstr(" [skip_upper]");
             }
             break;
         case Opcode::ReqSetTargetTransform:
@@ -1141,6 +1156,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[1]);
+            if (inst.op >= Opcode::Add && inst.op <= Opcode::Mod) {
+                if (inst.proven_safe_arithmetic) buf.put_cstr(" [safe]");
+                if (inst.compute_in_i64) buf.put_cstr(" [i64]");
+            }
             break;
         case Opcode::ArithmeticOverflow:
             buf.put(' ');
@@ -1152,6 +1171,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[1]);
+            if (inst.op >= Opcode::Add && inst.op <= Opcode::Mod) {
+                if (inst.proven_safe_arithmetic) buf.put_cstr(" [safe]");
+                if (inst.compute_in_i64) buf.put_cstr(" [i64]");
+            }
             buf.put_cstr(", ");
             print_quoted_str(buf, inst.imm.str_val);
             break;
@@ -1214,6 +1237,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[1]);
+            if (inst.op >= Opcode::Add && inst.op <= Opcode::Mod) {
+                if (inst.proven_safe_arithmetic) buf.put_cstr(" [safe]");
+                if (inst.compute_in_i64) buf.put_cstr(" [i64]");
+            }
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[2]);
             break;
@@ -1257,6 +1284,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             print_value_ref(buf, inst.operands[0]);
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[1]);
+            if (inst.op >= Opcode::Add && inst.op <= Opcode::Mod) {
+                if (inst.proven_safe_arithmetic) buf.put_cstr(" [safe]");
+                if (inst.compute_in_i64) buf.put_cstr(" [i64]");
+            }
             break;
 
         // Terminators

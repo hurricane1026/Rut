@@ -1148,9 +1148,6 @@ struct Ctx {
 
 // A cast from a fixed-width value and an exact literal both carry a bound
 // even at -O0. Unknown producers conservatively keep the 128-bit operation.
-struct IntegerRange {
-    __int128 low, high;
-};
 
 [[nodiscard]] static LLVMValueRef emit_wide_int_const(LLVMTypeRef ty, __int128 value) {
     WideIntegerBits bits{};
@@ -1182,42 +1179,99 @@ struct IntegerRange {
     return oob;
 }
 
-[[nodiscard]] static bool integer_range(const rir::Function& fn,
-                                        rir::ValueId id,
-                                        IntegerRange& range) {
+[[nodiscard]] static IntInterval compute_rir_value_interval(const rir::Function& fn,
+                                                            rir::ValueId id,
+                                                            i64 depth = 0) {
+    range_int<0, 33> checked_depth{};
+    if (id == rir::kNoValue || id.id >= fn.value_count || !fn.values ||
+        !checked_depth.try_set(depth) || checked_depth.value() > 32) {
+        return {};
+    }
     const auto& value = fn.values[id.id];
+    IntInterval type_interval{};
     if (value.type && value.type->has_int_range) {
-        range = {value.type->range.min.value(), value.type->range.max.value()};
-        return true;
+        type_interval = interval_from_range(value.type->range);
+    } else if (value.type) {
+        const auto bits = integer_bits(value.type->kind);
+        if (bits && bits <= 64) {
+            type_interval = interval_from_range(rir::resolved_int_range(value.type));
+        }
     }
-    if (value.def_block.id >= fn.block_count ||
-        value.def_inst >= fn.blocks[value.def_block.id].inst_count)
-        return false;
+    if (!fn.blocks || value.def_block.id >= fn.block_count ||
+        value.def_inst >= fn.blocks[value.def_block.id].inst_count) {
+        return type_interval;
+    }
     const auto& inst = fn.blocks[value.def_block.id].insts[value.def_inst];
-    if (inst.result != id) return false;
-    if (inst.op == rir::Opcode::ConstInteger) {
-        range = {inst.imm.wide_val.value(), inst.imm.wide_val.value()};
-        return true;
+    if (inst.result != id) return type_interval;
+    const i64 next_depth = (checked_depth + range_constant<1>()).value();
+    IntInterval inst_interval{};
+    switch (inst.op) {
+        case rir::Opcode::ConstInteger:
+            inst_interval = {inst.imm.wide_val.value(), inst.imm.wide_val.value(), true};
+            break;
+        case rir::Opcode::ConstI32:
+            inst_interval = {inst.imm.i32_val, inst.imm.i32_val, true};
+            break;
+        case rir::Opcode::ConstI64:
+            inst_interval = {inst.imm.i64_val, inst.imm.i64_val, true};
+            break;
+        case rir::Opcode::IntegerCast:
+            if (inst.operand_count == 1) {
+                inst_interval = compute_rir_value_interval(fn, inst.operands[0], next_depth);
+            }
+            break;
+        case rir::Opcode::Add:
+        case rir::Opcode::Sub:
+        case rir::Opcode::Mul:
+        case rir::Opcode::Div:
+        case rir::Opcode::Mod:
+            if (inst.operand_count == 2 && inst.proven_safe_arithmetic &&
+                !inst.wrapping_arithmetic) {
+                const auto a = compute_rir_value_interval(fn, inst.operands[0], next_depth);
+                const auto b = compute_rir_value_interval(fn, inst.operands[1], next_depth);
+                const auto op = inst.op == rir::Opcode::Add   ? IntervalArithOp::Add
+                                : inst.op == rir::Opcode::Sub ? IntervalArithOp::Sub
+                                : inst.op == rir::Opcode::Mul ? IntervalArithOp::Mul
+                                : inst.op == rir::Opcode::Div ? IntervalArithOp::Div
+                                                              : IntervalArithOp::Mod;
+                const auto res = compute_interval_arith(op, a, b);
+                if (res.ok && !res.always_div_zero) inst_interval = {res.lo, res.hi, true};
+            }
+            break;
+        case rir::Opcode::MinInt:
+        case rir::Opcode::MaxInt:
+            if (inst.operand_count == 2) {
+                const auto a = compute_rir_value_interval(fn, inst.operands[0], next_depth);
+                const auto b = compute_rir_value_interval(fn, inst.operands[1], next_depth);
+                if (a.known && b.known) {
+                    inst_interval =
+                        inst.op == rir::Opcode::MinInt
+                            ? IntInterval{a.lo < b.lo ? a.lo : b.lo,
+                                          a.hi < b.hi ? a.hi : b.hi,
+                                          true}
+                            : IntInterval{
+                                  a.lo > b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi, true};
+                }
+            }
+            break;
+        case rir::Opcode::Select:
+            if (inst.operand_count == 3) {
+                inst_interval =
+                    interval_union(compute_rir_value_interval(fn, inst.operands[1], next_depth),
+                                   compute_rir_value_interval(fn, inst.operands[2], next_depth));
+            }
+            break;
+        case rir::Opcode::Phi:
+            if (inst.operand_count == 2) {
+                inst_interval =
+                    interval_union(compute_rir_value_interval(fn, inst.operands[0], next_depth),
+                                   compute_rir_value_interval(fn, inst.operands[1], next_depth));
+            }
+            break;
+        default:
+            break;
     }
-    if (inst.op != rir::Opcode::IntegerCast || inst.operand_count != 1 ||
-        inst.operands[0].id >= fn.value_count)
-        return false;
-    const auto* src_type = fn.values[inst.operands[0].id].type;
-    if (src_type && src_type->has_int_range) {
-        range = {src_type->range.min.value(), src_type->range.max.value()};
-        return true;
-    }
-    const auto source = src_type->kind;
-    const auto bits = integer_bits(source);
-    if (!bits || bits > 64) return false;
-    const bool uns = unsigned_integer(source);
-    const auto limit = __int128{1} << (uns ? bits : bits - 1);
-    range = {uns ? 0 : -limit, limit - 1};
-    return true;
-}
-
-[[nodiscard]] static bool fits_i64(const IntegerRange& range) {
-    return range.low >= INT64_MIN && range.high <= INT64_MAX;
+    return interval_intersect(inst_interval, type_interval);
 }
 
 [[nodiscard]] static bool can_compute_i64(const rir::Function& fn, const rir::Instruction& inst) {
@@ -1226,26 +1280,35 @@ struct IntegerRange {
     if (!inst.proven_safe_arithmetic &&
         !is_canonical_power_of_two(rir::resolved_int_range(res_type)))
         return false;
-    IntegerRange a{}, b{};
-    if (!integer_range(fn, inst.operands[0], a) || !integer_range(fn, inst.operands[1], b) ||
-        !fits_i64(a) || !fits_i64(b))
-        return false;
+    const auto a = compute_rir_value_interval(fn, inst.operands[0]);
+    const auto b = compute_rir_value_interval(fn, inst.operands[1]);
+    if (!interval_fits_i64(a) || !interval_fits_i64(b)) return false;
+    IntervalArithOp arith_op{};
     switch (inst.op) {
         case rir::Opcode::Add:
-            return fits_i64({a.low + b.low, a.high + b.high});
+            arith_op = IntervalArithOp::Add;
+            break;
         case rir::Opcode::Sub:
-            return fits_i64({a.low - b.high, a.high - b.low});
+            arith_op = IntervalArithOp::Sub;
+            break;
         case rir::Opcode::Mul:
-            for (auto x : {a.low, a.high})
-                for (auto y : {b.low, b.high})
-                    if (!integer_fits(rir::TypeKind::I64, x * y)) return false;
-            return true;
+            arith_op = IntervalArithOp::Mul;
+            break;
         case rir::Opcode::Div:
+            arith_op = IntervalArithOp::Div;
+            break;
         case rir::Opcode::Mod:
-            return (b.high < 0 || b.low > 0) && (a.low > INT64_MIN || b.high < -1 || b.low > -1);
+            arith_op = IntervalArithOp::Mod;
+            break;
         default:
             return false;
     }
+    const auto res = compute_interval_arith(arith_op, a, b);
+    if (!res.ok || res.always_div_zero) return false;
+    if ((arith_op == IntervalArithOp::Div || arith_op == IntervalArithOp::Mod) &&
+        (res.may_div_zero || (a.lo == INT64_MIN && b.lo <= -1 && b.hi >= -1)))
+        return false;
+    return interval_fits_i64({res.lo, res.hi, true});
 }
 
 static void emit_proven_i64(Ctx& c, const rir::Instruction& inst) {
@@ -1353,7 +1416,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const IntRange dst_range = rir::resolved_int_range(to);
             auto input = c.get_value(inst.operands[0]);
             auto target_ty = c.map_type(to);
-            if (range_is_subset(src_range, dst_range)) {
+            if (inst.proven_safe_arithmetic || range_is_subset(src_range, dst_range)) {
                 auto result = LLVMBuildIntCast2(c.builder,
                                                 input,
                                                 target_ty,
@@ -1401,11 +1464,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                             !int_storage_unsigned(dst_range.storage),
                                             "try_cast.value");
             LLVMValueRef in_range = nullptr;
-            if (src_range.min.value() < dst_range.min.value()) {
+            if (!inst.skip_lower_bound_check && src_range.min.value() < dst_range.min.value()) {
                 auto min_c = emit_wide_int_const(wide_ty, dst_range.min.value());
                 in_range = LLVMBuildICmp(c.builder, LLVMIntSGE, wide, min_c, "try_cast.ge_min");
             }
-            if (src_range.max.value() > dst_range.max.value()) {
+            if (!inst.skip_upper_bound_check && src_range.max.value() > dst_range.max.value()) {
                 auto max_c = emit_wide_int_const(wide_ty, dst_range.max.value());
                 auto le = LLVMBuildICmp(c.builder, LLVMIntSLE, wide, max_c, "try_cast.le_max");
                 in_range =
@@ -2923,7 +2986,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, result);
                 break;
             }
-            if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
+            if (!inst.checked_arithmetic_result &&
+                (inst.compute_in_i64 || can_compute_i64(*c.cur_fn, inst))) {
                 emit_proven_i64(c, inst);
                 break;
             }
@@ -2979,7 +3043,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::Div:
         case rir::Opcode::Mod: {
-            if (!inst.checked_arithmetic_result && can_compute_i64(*c.cur_fn, inst)) {
+            if (!inst.checked_arithmetic_result &&
+                (inst.compute_in_i64 || can_compute_i64(*c.cur_fn, inst))) {
                 emit_proven_i64(c, inst);
                 break;
             }

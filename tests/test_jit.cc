@@ -39175,17 +39175,16 @@ route POST "/add" {
     guard let sa = HttpStatus(a) else { return 422 }
     guard let sb = HttpStatus(b) else { return 422 }
     let sum = sa + sb
-    guard !sum.overflow else { return 422 }
-    if sum.value >= 100 && sum.value <= 599 { return 200 } else { return 500 }
+    guard let narrowed = HttpStatus(sum) else { return 422 }
+    if narrowed >= 200 && narrowed <= 599 { return 200 } else { return 500 }
 }
 route POST "/sub" {
     guard let a = parseInt(req.query("a").or("")) else { return 400 }
     guard let b = parseInt(req.query("b").or("")) else { return 400 }
     guard let sa = HttpStatus(a) else { return 422 }
     guard let sb = HttpStatus(b) else { return 422 }
-    let diff = sa - sb
-    guard !diff.overflow else { return 422 }
-    if diff.value >= 100 && diff.value <= 599 { return 200 } else { return 500 }
+    guard let diff = HttpStatus(sa - sb) else { return 422 }
+    if diff >= 100 && diff <= 599 { return 200 } else { return 500 }
 }
 route POST "/mul" {
     guard let a = parseInt(req.query("a").or("")) else { return 400 }
@@ -39193,17 +39192,15 @@ route POST "/mul" {
     guard let sa = Int<10...20>(a) else { return 422 }
     guard let sb = Int<10...20>(b) else { return 422 }
     let prod = sa * sb
-    guard !prod.overflow else { return 422 }
-    return 200
+    if prod == Int<100...400>(100) { return 200 } else { return 422 }
 }
 route POST "/mod" {
     guard let a = parseInt(req.query("a").or("")) else { return 400 }
     guard let b = parseInt(req.query("b").or("")) else { return 400 }
     guard let sa = Int<1...10>(a) else { return 422 }
     guard let sb = Int<1...10>(b) else { return 422 }
-    let rem = sa % sb
-    guard !rem.overflow else { return 422 }
-    if rem.value == 1 { return 200 } else { return 409 }
+    guard let rem = Int<1...10>(sa % sb) else { return 422 }
+    if rem == 1 { return 200 } else { return 409 }
 }
 route POST "/div-signed" {
     guard let a = parseInt(req.query("a").or("")) else { return 400 }
@@ -39212,7 +39209,8 @@ route POST "/div-signed" {
     guard let sb = Int<-10...5>(b) else { return 422 }
     let q = sa / sb
     guard !q.overflow else { return 422 }
-    return 200
+    guard let narrowed = Int<-10...5>(q.value) else { return 422 }
+    if narrowed >= -10 { return 200 } else { return 500 }
 }
 route POST "/mod-signed" {
     guard let a = parseInt(req.query("a").or("")) else { return 400 }
@@ -39224,8 +39222,9 @@ route POST "/mod-signed" {
     if r.value == 0 { return 200 } else { return 409 }
 }
 route GET "/folded-overflow" {
-    let s = HttpStatus(500) + 200
-    if s.overflow { return 204 } else { return 500 }
+    let rangeSum = HttpStatus(500) + 200
+    let canonOverflow = u8(200) + 100
+    if !rangeSum.overflow && canonOverflow.overflow { return 204 } else { return 500 }
 }
 )rut";
 
@@ -39251,7 +39250,8 @@ route GET "/folded-overflow" {
         {"handler_route_0", "POST /add?a=200&b=400 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
         {"handler_route_1", "POST /sub?a=200&b=100 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
         {"handler_route_1", "POST /sub?a=200&b=101 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
-        {"handler_route_2", "POST /mul?a=10&b=10 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_2", "POST /mul?a=10&b=10 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_2", "POST /mul?a=11&b=10 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
         {"handler_route_3", "POST /mod?a=5&b=4 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
         {"handler_route_3", "POST /mod?a=5&b=5 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
         {"handler_route_4", "POST /div-signed?a=-10&b=-1 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
@@ -39544,6 +39544,189 @@ route POST "/roundtrip" {
         }
         conn->reset();
         pool.destroy();
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, phase2_interval_inference_refinement_and_codegen_elision) {
+    const char* source = R"rut(
+type H2ConnWindow  = Int<0...2147483647>
+type H2WindowDelta = Int<1...2147483647>
+type HttpStatus    = Int<100...599>
+type BodyRemaining = Int<0...10485760>
+type ChunkSize     = Int<1...65536>
+type Offset        = Int<1000...1010>
+
+func fullChunks(_ remaining: BodyRemaining, _ chunk: ChunkSize) -> BodyRemaining {
+    BodyRemaining(int(remaining) / int(chunk))
+}
+func chunksNeeded(_ remaining: BodyRemaining, _ chunk: ChunkSize) -> BodyRemaining {
+    guard remaining > 0 else { 0 }
+    BodyRemaining(1 + (int(remaining) - 1) / int(chunk))
+}
+func matchStatus(_ raw: i32) -> HttpStatus {
+    match raw {
+        100...599 => HttpStatus(raw)
+        0..<100 => 200
+        _ => 502
+    }
+}
+
+route POST "/scale-and-shrink" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let x = Int<10, 20>(a) else { return 422 }
+    guard let o1 = Offset(b) else { return 422 }
+    let scaled: Int<40, 80> = x * 4
+    let chained: Int<41, 81> = (x * 4) + 1
+    let neg: Int<-20, -10> = -x
+    let diff: i8<-10, 10> = o1 - Offset(1005)
+    if scaled == 60 && chained == 61 && neg == -15 && diff == i8<-10, 10>(-3) {
+        return 200
+    } else {
+        return 202
+    }
+}
+route POST "/conn-add" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard a >= 0 && a <= 2147483647 else { return 422 }
+    guard b >= 1 && b <= 2147483647 else { return 422 }
+    let win: H2ConnWindow = H2ConnWindow(a)
+    let delta: H2WindowDelta = H2WindowDelta(b)
+    guard let next = H2ConnWindow(win + delta) else { return 422 }
+    if next >= 0 { return 200 } else { return 500 }
+}
+route POST "/conn-sub" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard a >= 0 && a <= 2147483647 else { return 422 }
+    guard b >= 0 && b <= 2147483647 else { return 422 }
+    let win: H2ConnWindow = H2ConnWindow(a)
+    let len: H2ConnWindow = H2ConnWindow(b)
+    guard let rem = H2ConnWindow(win - len) else { return 422 }
+    if rem >= 0 { return 200 } else { return 500 }
+}
+route POST "/refined" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw <= 2147483647 else { return 422 }
+    let w: H2ConnWindow = H2ConnWindow(raw)
+    let st: HttpStatus = matchStatus(i32(raw))
+    if w >= 0 && st == 200 { return 200 } else { return 202 }
+}
+route POST "/chunks" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let rem = BodyRemaining(a) else { return 422 }
+    guard let chunk = ChunkSize(b) else { return 422 }
+    let fc = fullChunks(rem, chunk)
+    let cn = chunksNeeded(rem, chunk)
+    if int(fc) + int(cn) == 20 { return 200 } else { return 202 }
+}
+route POST "/i64-wide-arith" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let win = H2ConnWindow(a) else { return 422 }
+    guard let delta = H2WindowDelta(b) else { return 422 }
+    let sum = int(win) + int(delta)
+    if sum == 2147483648 { return 200 } else { return 202 }
+}
+route POST "/i128-fallback" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let big: Int<10000000000000000000000000000000000000, 170141183460469231731687303715884105727> =
+        170141183460469231731687303715884105727
+    let doubled = big + big
+    if n == 1 && doubled.overflow { return 200 } else { return 422 }
+}
+)rut";
+
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+
+    struct Case {
+        const char* symbol;
+        const char* request;
+        u16 status;
+    };
+    static constexpr Case kCases[] = {
+        {"handler_route_0",
+         "POST /scale-and-shrink?a=15&b=1002 HTTP/1.1\r\nHost: local\r\n\r\n",
+         200},
+        {"handler_route_0",
+         "POST /scale-and-shrink?a=16&b=1002 HTTP/1.1\r\nHost: local\r\n\r\n",
+         202},
+        {"handler_route_1", "POST /conn-add?a=2147483640&b=7 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_1", "POST /conn-add?a=2147483640&b=8 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_2", "POST /conn-sub?a=100&b=100 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_2", "POST /conn-sub?a=100&b=101 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_3",
+         "POST /refined HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\n\r\n200",
+         200},
+        {"handler_route_3",
+         "POST /refined HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n50",
+         200},
+        {"handler_route_3",
+         "POST /refined HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n-1",
+         422},
+        {"handler_route_4", "POST /chunks?a=1000&b=100 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_4", "POST /chunks?a=0&b=100 HTTP/1.1\r\nHost: local\r\n\r\n", 202},
+        {"handler_route_5",
+         "POST /i64-wide-arith?a=2147483647&b=1 HTTP/1.1\r\nHost: local\r\n\r\n",
+         200},
+        {"handler_route_6",
+         "POST /i128-fallback HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n1",
+         200},
+    };
+
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+
+        // Verify LLVM IR check elision and i64 lowering on O0 pre-DCE/pre-opt IR
+        if (opt == OptLevel::O0) {
+            auto check_ir = [&](const char* fn_name, const char* must_have, const char* must_omit) {
+                LLVMValueRef fn = LLVMGetNamedFunction(cg.mod, fn_name);
+                REQUIRE(fn != nullptr);
+                char* ir = LLVMPrintValueToString(fn);
+                REQUIRE(ir != nullptr);
+                CHECK(strstr(ir, must_have) != nullptr);
+                if (must_omit != nullptr) {
+                    CHECK(strstr(ir, must_omit) == nullptr);
+                }
+                LLVMDisposeMessage(ir);
+            };
+            check_ir("handler_route_1", "try_cast.le_max", "try_cast.ge_min");
+            check_ir("handler_route_2", "try_cast.ge_min", "try_cast.le_max");
+            check_ir("handler_route_3", "cast.value", "cast.out.of.range");
+            check_ir("handler_route_4", "sdiv i64", "arith.zero");
+            check_ir("handler_route_5", "add i64", "llvm.sadd.with.overflow.i128");
+        }
+
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        for (const auto& item : kCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.symbol));
+            REQUIRE(handler != nullptr);
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(item.request),
+                                              strlen(item.request),
+                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+        }
         engine.shutdown();
     }
     rir.destroy();

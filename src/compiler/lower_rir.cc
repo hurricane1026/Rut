@@ -1966,12 +1966,28 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                    : value.int_value == 2 ? rir::Opcode::Mul
                                    : value.int_value == 3 ? rir::Opcode::Div
                                                           : rir::Opcode::Mod;
-            auto arithmetic =
-                b.emit_arith(op, lhs.value(), rhs.value(), {span.line, span.col}, false, true);
+            auto arithmetic = b.emit_arith(op,
+                                           lhs.value(),
+                                           rhs.value(),
+                                           {span.line, span.col},
+                                           false,
+                                           true,
+                                           false,
+                                           value.compute_in_i64);
             if (!arithmetic) return frontend_error(FrontendError::OutOfMemory, span);
+            const rir::Type* arith_type = b.cur_func->values[arithmetic.value().id].type;
+            const rir::Type* field0_type = (*tuple_info)->struct_def->fields()[0].type;
+            rir::ValueId result_val = arithmetic.value();
+            if (!rir::Builder::types_equal(arith_type, field0_type)) {
+                const IntRange field0_range = rir::resolved_int_range(field0_type);
+                auto narrowed =
+                    b.emit_integer_cast(field0_range, result_val, {span.line, span.col}, true);
+                if (!narrowed) return frontend_error(FrontendError::OutOfMemory, span);
+                result_val = narrowed.value();
+            }
             auto failed = b.emit_const_bool(false, {span.line, span.col});
             if (!failed) return frontend_error(FrontendError::OutOfMemory, span);
-            field_vals[0] = arithmetic.value();
+            field_vals[0] = result_val;
             field_vals[1] = failed.value();
         }
         if (value.checked_arithmetic && !value.checked_arithmetic_folded &&
@@ -2058,7 +2074,17 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!arithmetic) return frontend_error(FrontendError::OutOfMemory, span);
             auto failed = b.emit_arithmetic_overflow(arithmetic.value(), {span.line, span.col});
             if (!failed) return frontend_error(FrontendError::OutOfMemory, span);
-            field_vals[0] = arithmetic.value();
+            const rir::Type* arith_type = b.cur_func->values[arithmetic.value().id].type;
+            const rir::Type* field0_type = (*tuple_info)->struct_def->fields()[0].type;
+            rir::ValueId result_val = arithmetic.value();
+            if (!rir::Builder::types_equal(arith_type, field0_type)) {
+                const IntRange field0_range = rir::resolved_int_range(field0_type);
+                auto narrowed =
+                    b.emit_integer_cast(field0_range, result_val, {span.line, span.col}, true);
+                if (!narrowed) return frontend_error(FrontendError::OutOfMemory, span);
+                result_val = narrowed.value();
+            }
+            field_vals[0] = result_val;
             field_vals[1] = failed.value();
             if (value.args[0]->type == MirTypeKind::Tuple ||
                 value.args[1]->type == MirTypeKind::Tuple) {
@@ -3798,8 +3824,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                       rhs.value(),
                                       {span.line, span.col},
                                       false,
-                                      false,
-                                      value.wrapping_arithmetic)
+                                      value.proven_safe_arithmetic,
+                                      value.wrapping_arithmetic,
+                                      value.compute_in_i64)
                        : b.emit_bit(op, lhs.value(), rhs.value(), {span.line, span.col});
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
@@ -4008,20 +4035,25 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                          race_ctx);
         if (!operand) return core::make_unexpected(operand.error());
         const auto target_shape = resolved_shape(mir, value);
-        auto out =
-            value.kind == MirValueKind::BytesCount
-                ? b.emit_str_length(operand.value(), {span.line, span.col})
-            : value.kind == MirValueKind::IntegerCast
-                ? (target_shape.has_int_range
-                       ? b.emit_integer_cast(
-                             target_shape.int_range, operand.value(), {span.line, span.col})
-                       : b.emit_integer_cast(integer_kind<rir::TypeKind>(target_shape.type),
-                                             operand.value(),
-                                             {span.line, span.col}))
-            : value.kind == MirValueKind::TryIntegerCast
-                ? b.emit_try_integer_cast(
-                      resolved_mir_int_range(target_shape), operand.value(), {span.line, span.col})
-                : b.emit_sext_i64(operand.value(), {span.line, span.col});
+        auto out = value.kind == MirValueKind::BytesCount
+                       ? b.emit_str_length(operand.value(), {span.line, span.col})
+                   : value.kind == MirValueKind::IntegerCast
+                       ? (target_shape.has_int_range
+                              ? b.emit_integer_cast(target_shape.int_range,
+                                                    operand.value(),
+                                                    {span.line, span.col},
+                                                    value.proven_safe_arithmetic)
+                              : b.emit_integer_cast(integer_kind<rir::TypeKind>(target_shape.type),
+                                                    operand.value(),
+                                                    {span.line, span.col},
+                                                    value.proven_safe_arithmetic))
+                   : value.kind == MirValueKind::TryIntegerCast
+                       ? b.emit_try_integer_cast(resolved_mir_int_range(target_shape),
+                                                 operand.value(),
+                                                 {span.line, span.col},
+                                                 value.skip_lower_bound_check,
+                                                 value.skip_upper_bound_check)
+                       : b.emit_sext_i64(operand.value(), {span.line, span.col});
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
     }

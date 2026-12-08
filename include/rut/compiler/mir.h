@@ -316,6 +316,10 @@ struct MirValue {
     bool checked_arithmetic_safe = false;
     bool checked_arithmetic_folded = false;
     bool checked_arithmetic_proven_safe = false;
+    bool proven_safe_arithmetic = false;
+    bool skip_lower_bound_check = false;
+    bool skip_upper_bound_check = false;
+    bool compute_in_i64 = false;
     bool bool_value = false;
     i64 int_value = 0;
     WideIntegerBits wide_value{};

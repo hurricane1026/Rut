@@ -520,6 +520,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     v.checked_arithmetic_safe = expr.checked_arithmetic_safe;
     v.checked_arithmetic_folded = expr.checked_arithmetic_folded;
     v.checked_arithmetic_proven_safe = expr.checked_arithmetic_proven_safe;
+    v.proven_safe_arithmetic = expr.proven_safe_arithmetic;
+    v.skip_lower_bound_check = expr.skip_lower_bound_check;
+    v.skip_upper_bound_check = expr.skip_upper_bound_check;
+    v.compute_in_i64 = expr.compute_in_i64;
     if (expr.kind == HirExprKind::CollectBytes || expr.kind == HirExprKind::CollectedCount ||
         expr.kind == HirExprKind::CollectedGet) {
         if (!expr.lhs) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
@@ -4951,6 +4955,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                     local_value->checked_arithmetic_folded;
                                 binding_value.checked_arithmetic_proven_safe =
                                     local_value->checked_arithmetic_proven_safe;
+                                binding_value.proven_safe_arithmetic =
+                                    local_value->proven_safe_arithmetic;
+                                binding_value.skip_lower_bound_check =
+                                    local_value->skip_lower_bound_check;
+                                binding_value.skip_upper_bound_check =
+                                    local_value->skip_upper_bound_check;
+                                binding_value.compute_in_i64 = local_value->compute_in_i64;
                                 binding_value.lhs = &fn.values[fn.values.len - 1];
                             }
                             auto local_binding =

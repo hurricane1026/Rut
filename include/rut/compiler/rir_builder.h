@@ -506,7 +506,10 @@ struct Builder {
         return vid;
     }
 
-    [[nodiscard]] Result<ValueId> emit_integer_cast(TypeKind kind, ValueId input, SourceLoc loc) {
+    [[nodiscard]] Result<ValueId> emit_integer_cast(TypeKind kind,
+                                                    ValueId input,
+                                                    SourceLoc loc,
+                                                    bool proven_safe = false) {
         if (!valid_val(input) || !integer_bits(kind) ||
             !integer_bits(cur_func->values[input.id].type->kind))
             return err(RirError::InvalidState);
@@ -514,12 +517,14 @@ struct Builder {
         auto [inst, vid] = TRY(emit(Opcode::IntegerCast, ty, loc));
         inst->operands[0] = input;
         inst->operand_count = 1;
+        inst->proven_safe_arithmetic = proven_safe;
         return vid;
     }
 
     [[nodiscard]] Result<ValueId> emit_integer_cast(const IntRange& target_range,
                                                     ValueId input,
-                                                    SourceLoc loc) {
+                                                    SourceLoc loc,
+                                                    bool proven_safe = false) {
         if (!valid_val(input) || !cur_func->values[input.id].type ||
             !integer_bits(cur_func->values[input.id].type->kind))
             return err(RirError::InvalidState);
@@ -527,12 +532,15 @@ struct Builder {
         auto [inst, vid] = TRY(emit(Opcode::IntegerCast, ty, loc));
         inst->operands[0] = input;
         inst->operand_count = 1;
+        inst->proven_safe_arithmetic = proven_safe;
         return vid;
     }
 
     [[nodiscard]] Result<ValueId> emit_try_integer_cast(const Type* target_type,
                                                         ValueId input,
-                                                        SourceLoc loc = {}) {
+                                                        SourceLoc loc = {},
+                                                        bool skip_lower = false,
+                                                        bool skip_upper = false) {
         if (!valid_val(input) || !cur_func->values[input.id].type ||
             !integer_bits(cur_func->values[input.id].type->kind) ||
             !valid_int_range_for_type(target_type))
@@ -544,14 +552,18 @@ struct Builder {
         auto [inst, vid] = TRY(emit(Opcode::TryIntegerCast, opt_ty, loc));
         inst->operands[0] = input;
         inst->operand_count = 1;
+        inst->skip_lower_bound_check = skip_lower;
+        inst->skip_upper_bound_check = skip_upper;
         return vid;
     }
 
     [[nodiscard]] Result<ValueId> emit_try_integer_cast(const IntRange& target_range,
                                                         ValueId input,
-                                                        SourceLoc loc = {}) {
+                                                        SourceLoc loc = {},
+                                                        bool skip_lower = false,
+                                                        bool skip_upper = false) {
         auto* target_type = TRY(make_range_type(target_range));
-        return emit_try_integer_cast(target_type, input, loc);
+        return emit_try_integer_cast(target_type, input, loc, skip_lower, skip_upper);
     }
 
     Result<ValueId> emit_const_bool(bool val, SourceLoc loc = {}) {
@@ -1428,16 +1440,23 @@ struct Builder {
                                              SourceLoc loc = {},
                                              bool checked_result = false,
                                              bool proven_safe = false,
-                                             bool wrapping = false) {
+                                             bool wrapping = false,
+                                             bool compute_in_i64 = false) {
         if (!is_arith_opcode(arith_op) || !valid_val(lhs) || !valid_val(rhs))
             return err(RirError::InvalidState);
         if (wrapping &&
-            (checked_result || proven_safe ||
+            (checked_result || proven_safe || compute_in_i64 ||
              (arith_op != Opcode::Add && arith_op != Opcode::Sub && arith_op != Opcode::Mul)))
+            return err(RirError::InvalidState);
+        if (compute_in_i64 &&
+            (!proven_safe || checked_result ||
+             (arith_op != Opcode::Add && arith_op != Opcode::Sub && arith_op != Opcode::Mul &&
+              arith_op != Opcode::Div && arith_op != Opcode::Mod)))
             return err(RirError::InvalidState);
         auto* ty = cur_func->values[lhs.id].type;
         if (!ty || !integer_bits(ty->kind) || !types_equal(ty, cur_func->values[rhs.id].type))
             return err(RirError::InvalidState);
+        if (compute_in_i64 && ty->kind != TypeKind::Int) return err(RirError::InvalidState);
         if (wrapping && !supports_wrapping(resolved_int_range(ty)))
             return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(arith_op, ty, loc));
@@ -1447,6 +1466,7 @@ struct Builder {
         inst->checked_arithmetic_result = checked_result;
         inst->proven_safe_arithmetic = proven_safe;
         inst->wrapping_arithmetic = wrapping;
+        inst->compute_in_i64 = compute_in_i64;
         return vid;
     }
 
