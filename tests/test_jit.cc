@@ -39731,3 +39731,146 @@ route POST "/i128-fallback" {
     }
     rir.destroy();
 }
+
+TEST(jit, phase2_double_cast_and_range_match_guard_regressions) {
+    const char* source = R"rut(
+func helperMatchGuardDiv(_ raw: i32) -> i32 {
+    match raw {
+        1...10 if (20 / raw).value > 3 => 200
+        _ => 404
+    }
+}
+
+route POST "/double-u8" {
+    guard let raw = parseInt64(req.body) else { return 400 }
+    let v = u8(u8(raw))
+    if v == u8(42) { return 200 } else { return 202 }
+}
+
+route GET "/double-u8-const" {
+    let v = u8(u8(42))
+    if v == u8(42) { return 200 } else { return 500 }
+}
+
+route POST "/cast-div-range" {
+    guard let raw = parseInt64(req.body) else { return 400 }
+    let q = i32(raw) / Int<2, 2>(2)
+    if q.value == 50 { return 200 } else { return 202 }
+}
+
+route POST "/match-guard-div" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    match raw {
+        1...10 if (10 / raw).value > 0 => return 200
+        _ => return 404
+    }
+}
+
+route POST "/helper-match-guard-div" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    if helperMatchGuardDiv(raw) == 200 { return 200 } else { return 404 }
+}
+
+route POST "/mod-nonwrap" {
+    guard let raw = parseInt(req.query("a").or("")) else { return 400 }
+    guard let negRaw = parseInt(req.query("b").or("")) else { return 400 }
+    guard let a = Int<10...20>(raw) else { return 422 }
+    guard let b = Int<-20...-10>(negRaw) else { return 422 }
+    let r1: Int<10...20> = a % 100
+    let r2: Int<-20...-10> = b % 100
+    let r3: Int<-20...-10> = b % -100
+    if r1 == Int<10...20>(15) && r2 == Int<-20...-10>(-15) && r3 == Int<-20...-10>(-15) {
+        return 200
+    } else {
+        return 202
+    }
+}
+)rut";
+
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+
+    struct Case {
+        const char* symbol;
+        const char* request;
+        u16 status;
+    };
+    static constexpr Case kCases[] = {
+        {"handler_route_0",
+         "POST /double-u8 HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\n\r\n256",
+         500},
+        {"handler_route_0",
+         "POST /double-u8 HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n-1",
+         500},
+        {"handler_route_0",
+         "POST /double-u8 HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n42",
+         200},
+        {"handler_route_0",
+         "POST /double-u8 HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n7",
+         202},
+        {"handler_route_1", "GET /double-u8-const HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_2",
+         "POST /cast-div-range HTTP/1.1\r\nHost: local\r\nContent-Length: 10\r\n\r\n3000000000",
+         500},
+        {"handler_route_2",
+         "POST /cast-div-range HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\n\r\n100",
+         200},
+        {"handler_route_3",
+         "POST /match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n0",
+         404},
+        {"handler_route_3",
+         "POST /match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n5",
+         200},
+        {"handler_route_3",
+         "POST /match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n11",
+         404},
+        {"handler_route_3",
+         "POST /match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n-1",
+         404},
+        {"handler_route_4",
+         "POST /helper-match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n0",
+         404},
+        {"handler_route_4",
+         "POST /helper-match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n5",
+         200},
+        {"handler_route_4",
+         "POST /helper-match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n10",
+         404},
+        {"handler_route_4",
+         "POST /helper-match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n-5",
+         404},
+        {"handler_route_5", "POST /mod-nonwrap?a=15&b=-15 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_5", "POST /mod-nonwrap?a=16&b=-15 HTTP/1.1\r\nHost: local\r\n\r\n", 202},
+    };
+
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        for (const auto& item : kCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.symbol));
+            REQUIRE(handler != nullptr);
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(item.request),
+                                              strlen(item.request),
+                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}

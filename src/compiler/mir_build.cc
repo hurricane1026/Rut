@@ -23,6 +23,24 @@ static_assert(MirModule::kMaxFunctions >= HirModule::kMaxRoutes + HirModule::kMa
               "MIR function capacity must cover all HIR routes plus timers");
 
 namespace {
+[[nodiscard]] static bool hir_branch_has_checked_arithmetic(const HirExpr& expr, i64 depth = 0) {
+    if (depth > 128) return true;
+    if (expr.kind == HirExprKind::BoundValue || expr.kind == HirExprKind::LocalRef) return false;
+    if (expr.kind == HirExprKind::Tuple && expr.checked_arithmetic &&
+        !expr.checked_arithmetic_folded)
+        return true;
+    if (expr.lhs && hir_branch_has_checked_arithmetic(*expr.lhs, depth + 1)) return true;
+    if (expr.rhs && hir_branch_has_checked_arithmetic(*expr.rhs, depth + 1)) return true;
+    for (i64 i = 0; i < range_int{expr.args.len}.index(); ++i)
+        if (expr.args[i] && hir_branch_has_checked_arithmetic(*expr.args[i], depth + 1))
+            return true;
+    for (i64 i = 0; i < range_int{expr.field_inits.len}.index(); ++i)
+        if (expr.field_inits[i].value &&
+            hir_branch_has_checked_arithmetic(*expr.field_inits[i].value, depth + 1))
+            return true;
+    return false;
+}
+
 static bool hir_has_http_call(const HirExpr& expr, u32 depth = 0) {
     if (depth > 128) return true;
     if (expr.kind == HirExprKind::BoundValue) return false;
@@ -1496,7 +1514,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.is_branch_conditional =
             !expr.is_eager_fallback &&
             (fn->is_ws_callback || expr.type == HirTypeKind::Collected ||
-             hir_requires_ordered_evaluation(expr) || hir_has_http_call(expr));
+             hir_requires_ordered_evaluation(expr) || hir_has_http_call(expr) ||
+             (expr.rhs && hir_branch_has_checked_arithmetic(*expr.rhs)) ||
+             (expr.args.len > 0 && expr.args[0] &&
+              hir_branch_has_checked_arithmetic(*expr.args[0])));
         v.type = mir_type_kind(expr.type);
         v.lhs = cond_ptr;
         v.rhs = then_ptr;

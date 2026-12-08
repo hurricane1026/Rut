@@ -56215,3 +56215,266 @@ route POST "/flags" {
         CHECK_FALSE(hir);
     }
 }
+
+TEST(frontend, phase2_mod_non_wrapping_bounds_and_guard_short_circuit) {
+    constexpr __int128 kInt128Min = canonical_int_min(IntStorage::Int);
+    constexpr __int128 kInt128Max = canonical_int_max(IntStorage::Int);
+
+    constexpr auto kPosNonWrap =
+        compute_interval_arith(IntervalArithOp::Mod, {10, 20, true}, {100, 100, true});
+    static_assert(kPosNonWrap.ok && !kPosNonWrap.may_div_zero && kPosNonWrap.lo == 10 &&
+                  kPosNonWrap.hi == 20);
+
+    constexpr auto kNegNonWrap =
+        compute_interval_arith(IntervalArithOp::Mod, {-20, -10, true}, {100, 100, true});
+    static_assert(kNegNonWrap.ok && !kNegNonWrap.may_div_zero && kNegNonWrap.lo == -20 &&
+                  kNegNonWrap.hi == -10);
+
+    constexpr auto kPosNegDivNonWrap =
+        compute_interval_arith(IntervalArithOp::Mod, {10, 20, true}, {-100, -100, true});
+    static_assert(kPosNegDivNonWrap.ok && !kPosNegDivNonWrap.may_div_zero &&
+                  kPosNegDivNonWrap.lo == 10 && kPosNegDivNonWrap.hi == 20);
+
+    constexpr auto kNegNegDivNonWrap =
+        compute_interval_arith(IntervalArithOp::Mod, {-20, -10, true}, {-100, -100, true});
+    static_assert(kNegNegDivNonWrap.ok && !kNegNegDivNonWrap.may_div_zero &&
+                  kNegNegDivNonWrap.lo == -20 && kNegNegDivNonWrap.hi == -10);
+
+    constexpr auto kWrapPos =
+        compute_interval_arith(IntervalArithOp::Mod, {10, 120, true}, {100, 100, true});
+    static_assert(kWrapPos.ok && !kWrapPos.may_div_zero && kWrapPos.lo == 0 && kWrapPos.hi == 99);
+
+    constexpr auto kWrapNeg =
+        compute_interval_arith(IntervalArithOp::Mod, {-120, -10, true}, {100, 100, true});
+    static_assert(kWrapNeg.ok && !kWrapNeg.may_div_zero && kWrapNeg.lo == -99 && kWrapNeg.hi == 0);
+
+    constexpr auto kMinDivPos = compute_interval_arith(
+        IntervalArithOp::Mod, {10, 20, true}, {kInt128Min, kInt128Min, true});
+    static_assert(kMinDivPos.ok && !kMinDivPos.may_div_zero && kMinDivPos.lo == 10 &&
+                  kMinDivPos.hi == 20);
+
+    constexpr auto kMinDivNegNonMin = compute_interval_arith(
+        IntervalArithOp::Mod, {kInt128Min + 1, -1, true}, {kInt128Min, kInt128Min, true});
+    static_assert(kMinDivNegNonMin.ok && !kMinDivNegNonMin.may_div_zero &&
+                  kMinDivNegNonMin.lo == kInt128Min + 1 && kMinDivNegNonMin.hi == -1);
+
+    constexpr auto kMinDivAtMin = compute_interval_arith(
+        IntervalArithOp::Mod, {kInt128Min, -1, true}, {kInt128Min, kInt128Min, true});
+    static_assert(kMinDivAtMin.ok && !kMinDivAtMin.may_div_zero && kMinDivAtMin.lo == -kInt128Max &&
+                  kMinDivAtMin.hi == 0);
+
+    constexpr auto kMayZero =
+        compute_interval_arith(IntervalArithOp::Mod, {10, 20, true}, {0, 100, true});
+    static_assert(kMayZero.ok && kMayZero.may_div_zero && kMayZero.lo == 0 && kMayZero.hi == 20);
+
+    static constexpr const char* kModValidSource = R"rut(
+route POST "/mod" {
+    guard let p = parseInt(req.query("p").or("")) else { return 400 }
+    guard let n = parseInt(req.query("n").or("")) else { return 400 }
+    guard let w = parseInt(req.query("w").or("")) else { return 400 }
+    guard let a = Int<10...20>(p) else { return 422 }
+    guard let b = Int<-20...-10>(n) else { return 422 }
+    guard let c = Int<10...120>(w) else { return 422 }
+    let r1: Int<10...20> = a % 100
+    let r2: Int<10...20> = a % -100
+    let r3: Int<-20...-10> = b % 100
+    let r4: Int<-20...-10> = b % -100
+    let r5: Int<0...99> = c % 100
+    if r1 == Int<10...20>(15) && r2 == Int<10...20>(15) && r3 == Int<-20...-10>(-15) &&
+       r4 == Int<-20...-10>(-15) && r5 == Int<0...99>(20) {
+        return 200
+    } else {
+        return 422
+    }
+}
+)rut";
+    {
+        auto tokens = lex(lit(kModValidSource));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    static constexpr const char* kModInvalidSources[] = {
+        R"rut(route GET "/" { let c: Int<10...120> = 50 let bad: Int<10...120> = c % 100 return 200 })rut",
+        R"rut(route GET "/" { let c: Int<10...120> = 50 let bad: Int<10...20> = c % 100 return 200 })rut",
+        R"rut(route GET "/" { let a: Int<10...20> = 15 let bad: Int<10...20> = a % 15 return 200 })rut",
+    };
+    for (const char* bad : kModInvalidSources) {
+        auto tokens = lex(lit(bad));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir);
+    }
+
+    // Verify match range-arm extra guard places Div in a branch-conditional block,
+    // never in the entry block before the 1...10 range check.
+    static constexpr const char* kMatchGuardSource = R"rut(
+route POST "/match-guard" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    match raw {
+        1...10 if (10 / raw).value > 0 => return 200
+        _ => return 404
+    }
+}
+)rut";
+    {
+        auto tokens = lex(lit(kMatchGuardSource));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool saw_div = false;
+        bool div_in_entry_or_parse_block = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                if (blk.insts[ii].op == rir::Opcode::Div) {
+                    saw_div = true;
+                    if (bi == 0) div_in_entry_or_parse_block = true;
+                }
+            }
+        }
+        CHECK(saw_div);
+        CHECK_FALSE(div_in_entry_or_parse_block);
+        rir.destroy();
+    }
+
+    // Verify nested same-target cast u8(u8(raw)) preserves runtime bounds check when raw
+    // is unrefined, and sets proven_safe_arithmetic when raw is refined to [0, 255].
+    {
+        static constexpr const char* kNestedCastUnrefined = R"rut(
+route POST "/double-u8" {
+    guard let raw = parseInt64(req.body) else { return 400 }
+    let v = u8(u8(raw))
+    if v == u8(42) { return 200 } else { return 202 }
+}
+)rut";
+        auto tokens = lex(lit(kNestedCastUnrefined));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool saw_checked_u8_cast = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii];
+                if (inst.op == rir::Opcode::IntegerCast) {
+                    const auto* ty = fn.values[inst.result.id].type;
+                    if (ty != nullptr && ty->kind == rir::TypeKind::U8) {
+                        CHECK_FALSE(inst.proven_safe_arithmetic);
+                        saw_checked_u8_cast = true;
+                    }
+                }
+            }
+        }
+        CHECK(saw_checked_u8_cast);
+        rir.destroy();
+    }
+
+    {
+        static constexpr const char* kNestedCastRefined = R"rut(
+route POST "/double-u8-refined" {
+    guard let raw = parseInt64(req.body) else { return 400 }
+    guard raw >= 0 && raw <= 255 else { return 422 }
+    let v = u8(u8(raw))
+    if v == u8(42) { return 200 } else { return 202 }
+}
+)rut";
+        auto tokens = lex(lit(kNestedCastRefined));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool saw_safe_u8_cast = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii];
+                if (inst.op == rir::Opcode::IntegerCast) {
+                    const auto* ty = fn.values[inst.result.id].type;
+                    if (ty != nullptr && ty->kind == rir::TypeKind::U8 &&
+                        inst.proven_safe_arithmetic) {
+                        saw_safe_u8_cast = true;
+                    }
+                }
+            }
+        }
+        CHECK(saw_safe_u8_cast);
+        rir.destroy();
+    }
+
+    // Also verify helper-function match range-arm extra guard places Div outside entry block.
+    {
+        static constexpr const char* kHelperMatchGuard = R"rut(
+func helperMatchGuardDiv(_ raw: i32) -> i32 {
+    match raw {
+        1...10 if (20 / raw).value > 3 => 200
+        _ => 404
+    }
+}
+route POST "/helper-match-guard" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    if helperMatchGuardDiv(raw) == 200 { return 200 } else { return 404 }
+}
+)rut";
+        auto tokens = lex(lit(kHelperMatchGuard));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool saw_div = false;
+        bool div_in_entry = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                if (blk.insts[ii].op == rir::Opcode::Div) {
+                    saw_div = true;
+                    if (bi == 0) div_in_entry = true;
+                }
+            }
+        }
+        CHECK(saw_div);
+        CHECK_FALSE(div_in_entry);
+        rir.destroy();
+    }
+}

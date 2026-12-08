@@ -341,6 +341,21 @@ struct IntervalArithResult {
                 return out;
             }
             out.may_div_zero = b.lo <= 0 && b.hi >= 0;
+            if (!out.may_div_zero) {
+                bool non_wrapping = false;
+                if (b.hi == kInt128Min) {
+                    non_wrapping = a.lo > kInt128Min;
+                } else {
+                    const __int128 min_abs_div = b.lo > 0 ? b.lo : -b.hi;
+                    non_wrapping = a.lo > -min_abs_div && a.hi < min_abs_div;
+                }
+                if (non_wrapping) {
+                    out.lo = a.lo;
+                    out.hi = a.hi;
+                    out.ok = true;
+                    return out;
+                }
+            }
             __int128 max_rem = 0;
             if (b.lo == kInt128Min) {
                 max_rem = kInt128Max;

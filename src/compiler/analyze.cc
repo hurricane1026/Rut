@@ -4134,7 +4134,8 @@ static bool bind_named_generic_shape(const HirModule& mod,
                                                           bool target_has_int_range = false,
                                                           IntRange target_int_range = {},
                                                           bool allow_range_cast = false,
-                                                          const HirModule* mod = nullptr);
+                                                          const HirModule* mod = nullptr,
+                                                          bool* out_created_cast = nullptr);
 [[nodiscard]] static FrontendResult<void> convert_fallible_integer_payload(
     HirExpr& expr,
     HirTypeKind target,
@@ -4904,7 +4905,9 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type, bool has_int_range, I
                                                           bool target_has_int_range,
                                                           IntRange target_int_range,
                                                           bool allow_range_cast,
-                                                          const HirModule* mod) {
+                                                          const HirModule* mod,
+                                                          bool* out_created_cast) {
+    if (out_created_cast != nullptr) *out_created_cast = false;
     if (integer_bits(target) && target_has_int_range &&
         is_canonical_power_of_two(target_int_range)) {
         target = storage_type_kind<HirTypeKind>(target_int_range.storage);
@@ -4990,6 +4993,7 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type, bool has_int_range, I
         expr.int_range = target_int_range;
         expr.span = operand->span;
         expr.lhs = operand;
+        if (out_created_cast != nullptr) *out_created_cast = true;
     }
     return {};
 }
@@ -5990,9 +5994,11 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
             auto unwrapped = unwrap_safe_checked_arithmetic(operand, *route, mod);
             if (!unwrapped) return core::make_unexpected(unwrapped.error());
         }
-        auto converted = convert_integer(operand, comp_kind, *route, false, {}, true, &mod);
+        bool created_cast = false;
+        auto converted =
+            convert_integer(operand, comp_kind, *route, false, {}, true, &mod, &created_cast);
         if (!converted) return core::make_unexpected(converted.error());
-        if (operand.kind == HirExprKind::IntegerCast) operand.proven_safe_arithmetic = true;
+        if (created_cast) operand.proven_safe_arithmetic = true;
         return {};
     };
     auto prep_lhs = prepare_comp_operand(lhs.value(), lhs_checked);
@@ -19491,11 +19497,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         const IntRange dst_canon = canonical_int_range(int_storage_from_kind(target_integer));
         const bool proven_subset =
             effective_iv.lo >= dst_canon.min.value() && effective_iv.hi <= dst_canon.max.value();
-        auto converted =
-            convert_integer(arg.value(), target_integer, *route, false, {}, true, &mod);
+        bool created_cast = false;
+        auto converted = convert_integer(
+            arg.value(), target_integer, *route, false, {}, true, &mod, &created_cast);
         if (!converted) return core::make_unexpected(converted.error());
-        if (arg->kind == HirExprKind::IntegerCast && proven_subset)
-            arg->proven_safe_arithmetic = true;
+        if (created_cast && proven_subset) arg->proven_safe_arithmetic = true;
         return arg.value();
     }
 

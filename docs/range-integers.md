@@ -128,9 +128,8 @@ interval `[min, max]` (where `min` and `max` are signed 128-bit integers in
 physical storage width:
 
 1. `Lo` and `Hi` must be compile-time integer constant expressions (integer
-   literals, unary `-`, `const` integer bindings, and constant `+`, `-`, `*`
-   expressions whose intermediate and final results fit in signed 128-bit
-   `int`).
+   literals, unary `+`/`-`, and constant `+`, `-`, `*` expressions whose
+   intermediate and final results fit in signed 128-bit `int`).
 2. For `..<` (`Base<Lo..<Hi>`), `Hi - 1` must not underflow `−2¹²⁷`; the
    normalized upper bound is `max = Hi - 1`. For `...` and `,`, `max = Hi`.
 3. The normalized interval must be non-empty: `min <= max`. Empty ranges such
@@ -269,9 +268,10 @@ let bad = RetryBudget(status)
 ```
 
 Note on existing narrowing casts: for backward compatibility with existing
-fixed-width code, standalone legacy casts (`u8(x)`, `i32(x)`, etc.) retain
-their documented contract until explicitly migrated or unified under the
-checked constructor rules in Phase 1 (see [§9 Phased Rollout Plan](#9-compiler-architecture-and-phased-rollout-plan)).
+fixed-width code, standalone casts (`u8(x)`, `i32(x)`, etc.) retain their
+existing trapping conversion contract (omitting runtime bounds checks when
+static range analysis proves the value fits), matching
+[DESIGN.md](../DESIGN.md) and [docs/language-card.md](language-card.md).
 
 ### 4.4 Control-Flow Interval Refinement
 
@@ -345,7 +345,7 @@ trapping in a narrow operand domain:
 | `-x` | `[-B, -A]` |
 | `x * y` | `[min(AC, AD, BC, BD), max(AC, AD, BC, BD)]` |
 | `x / y` (`[C, D] != [0, 0]`) | Over `{A, B} × ({C, D, -1, 1} ∩ ([C, D] \ {0}))` (truncating toward zero) |
-| `x % y` (`[C, D] != [0, 0]`) | Bounded by `max(\|C\|, \|D\|) - 1`, preserving dividend sign (`>= 0` if `A >= 0`, `<= 0` if `B <= 0`) |
+| `x % y` (`[C, D] != [0, 0]`) | Preserves `[A, B]` when `0 ∉ [C, D]` and `A > -min(\|C\|, \|D\|)` & `B < min(\|C\|, \|D\|)`; otherwise bounded by `max(\|C\|, \|D\|) - 1`, preserving dividend sign (`>= 0` if `A >= 0`, `<= 0` if `B <= 0`) |
 
 - **Result type & storage**:
   - When `[R_lo, R_hi]` fits in signed `i128` (and `[C, D] != [0, 0]`), the
@@ -524,7 +524,7 @@ Note on non-relational interval propagation: writing ceiling division with two
 occurrences of `chunk` — `(int(remaining) + int(chunk) - 1) / int(chunk)` —
 yields numerator interval `[0, 10551295]` and conservative quotient interval
 `[0, 10551295]` under
-[§5.2](#52-exact-interval-propagation--static-proof-elimination), because
+[§5.2](#52-exact-interval-type-inference--static-proof-elimination), because
 non-relational interval analysis does not correlate repeated uses of `chunk`.
 That formulation either returns `Int<0...10551295>` infallibly or uses checked
 narrowing `BodyRemaining(...)` (which emits only `<= 10485760`, since `>= 0`
