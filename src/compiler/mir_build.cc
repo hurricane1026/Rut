@@ -330,6 +330,8 @@ static void expand_hir_flat_shape(const HirModule& module, i64 shape_index, MirV
     if (!index.try_set(shape_index) || shape_index >= module.type_shapes.len) return;
     const auto& shape = module.type_shapes[index.index()];
     out->type = mir_type_kind(shape.type);
+    out->has_int_range = shape.has_int_range;
+    out->int_range = shape.int_range;
     out->variant_index = shape.variant_index;
     out->struct_index = shape.struct_index;
     out->tuple_len = shape.tuple_len;
@@ -452,7 +454,7 @@ static bool field_carrier_ready(const MirModule& mir,
     // Method into the carrier builders, reporting it as "ready"
     // here would mislead the lowering pass. Today's surface DSL
     // can't declare Method-typed struct fields anyway.
-    if (field.type == MirTypeKind::Bool || field.type == MirTypeKind::I32 ||
+    if (field.type == MirTypeKind::Bool || integer_bits(field.type) ||
         field.type == MirTypeKind::Str)
         return true;
     if (field.type == MirTypeKind::Struct)
@@ -507,6 +509,8 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     }
     MirValue v{};
     v.shape_index = expr.shape_index;
+    v.has_int_range = expr.has_int_range;
+    v.int_range = expr.int_range;
     v.may_nil = expr.may_nil;
     v.may_error = expr.may_error;
     v.error_struct_index = expr.error_struct_index;
@@ -1358,6 +1362,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                             expr.kind == HirExprKind::Gt;
         // Bit ops stay I32; arith carries the operand width (I32 or I64).
         v.type = is_cmp ? MirTypeKind::Bool : mir_type_kind(expr.type);
+        if (is_cmp) {
+            v.has_int_range = false;
+            v.int_range = {};
+        }
         v.wrapping_arithmetic = expr.wrapping_arithmetic;
         v.lhs = lhs_ptr;
         v.rhs = rhs_ptr;
@@ -1385,16 +1393,18 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         return v;
     }
     if (expr.kind == HirExprKind::WidenI64 || expr.kind == HirExprKind::IntegerCast ||
-        expr.kind == HirExprKind::BytesCount) {
+        expr.kind == HirExprKind::TryIntegerCast || expr.kind == HirExprKind::BytesCount) {
         auto operand = mir_value(*expr.lhs, module, fn, ctx);
         if (!operand) return core::make_unexpected(operand.error());
         if (!fn->values.push(operand.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.kind = expr.kind == HirExprKind::BytesCount    ? MirValueKind::BytesCount
-                 : expr.kind == HirExprKind::IntegerCast ? MirValueKind::IntegerCast
-                                                         : MirValueKind::WidenI64;
+        v.kind = expr.kind == HirExprKind::BytesCount       ? MirValueKind::BytesCount
+                 : expr.kind == HirExprKind::IntegerCast    ? MirValueKind::IntegerCast
+                 : expr.kind == HirExprKind::TryIntegerCast ? MirValueKind::TryIntegerCast
+                                                            : MirValueKind::WidenI64;
         v.type = mir_type_kind(expr.type);
         v.lhs = &fn->values[fn->values.len - 1];
+        apply_expr_shape_if_available(module, expr, &v);
         return v;
     }
     if (expr.kind == HirExprKind::CacheGet) {
@@ -1722,6 +1732,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         shape.collected_elem_shape_index = module.type_shapes[i].array_elem_shape_index;
         shape.type = mir_type_kind(module.type_shapes[i].type);
         shape.is_concrete = module.type_shapes[i].is_concrete;
+        shape.has_int_range = module.type_shapes[i].has_int_range;
+        shape.int_range = module.type_shapes[i].int_range;
         shape.generic_index = module.type_shapes[i].generic_index;
         shape.variant_index = module.type_shapes[i].variant_index;
         shape.struct_index = module.type_shapes[i].struct_index;
@@ -1805,6 +1817,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             field.type = mir_type_kind(module.structs[i].fields[fi].type);
             field.shape_index = module.structs[i].fields[fi].shape_index;
             field.is_error_type = module.structs[i].fields[fi].is_error_type;
+            field.has_int_range = module.structs[i].fields[fi].has_int_range;
+            field.int_range = module.structs[i].fields[fi].int_range;
             field.variant_index = module.structs[i].fields[fi].variant_index;
             field.struct_index = module.structs[i].fields[fi].struct_index;
             field.tuple_len = module.structs[i].fields[fi].tuple_len;
@@ -2011,6 +2025,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             local.shape_index = source_route.locals[li].shape_index;
             local.may_nil = source_route.locals[li].may_nil;
             local.may_error = source_route.locals[li].may_error;
+            local.has_int_range = source_route.locals[li].has_int_range;
+            local.int_range = source_route.locals[li].int_range;
             local.variant_index = source_route.locals[li].variant_index;
             local.struct_index = source_route.locals[li].struct_index;
             local.tuple_len = source_route.locals[li].tuple_len;
@@ -2360,7 +2376,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     lhs.tuple_len != rhs.tuple_len ||
                     lhs.error_struct_index != rhs.error_struct_index ||
                     lhs.generic_protocol_index != rhs.generic_protocol_index ||
-                    lhs.generic_protocol_count != rhs.generic_protocol_count)
+                    lhs.generic_protocol_count != rhs.generic_protocol_count ||
+                    lhs.has_int_range != rhs.has_int_range ||
+                    (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
                     return false;
                 for (i64 pi = 0; pi < lhs.generic_protocol_count; ++pi)
                     if (lhs.generic_protocol_indices[pi] != rhs.generic_protocol_indices[pi])
@@ -2672,6 +2690,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         bound.kind = MirValueKind::BoundValue;
                         bound.type = value->type;
                         bound.shape_index = value->shape_index;
+                        bound.has_int_range = value->has_int_range;
+                        bound.int_range = value->int_range;
                         bound.lhs = &fn.values[value_index];
                         if (!fn.values.push(bound))
                             return frontend_error(FrontendError::OutOfMemory, local.span);
@@ -3300,7 +3320,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             lhs.wait_payload != rhs.wait_payload ||
                             lhs.wait_arm_mask != rhs.wait_arm_mask ||
                             lhs.wait_index != rhs.wait_index || lhs.may_nil != rhs.may_nil ||
-                            lhs.may_error != rhs.may_error)
+                            lhs.may_error != rhs.may_error ||
+                            lhs.has_int_range != rhs.has_int_range ||
+                            (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
                             return false;
                         for (i64 pi = 0; pi < lhs.generic_protocol_count; ++pi)
                             if (lhs.generic_protocol_indices[pi] !=
@@ -4806,6 +4828,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         iterable_values[ai].kind = MirValueKind::BoundValue;
                         iterable_values[ai].type = elem->type;
                         iterable_values[ai].shape_index = elem->shape_index;
+                        iterable_values[ai].has_int_range = elem->has_int_range;
+                        iterable_values[ai].int_range = elem->int_range;
                         iterable_values[ai].lhs = &fn.values[fn.values.len - 1];
                     }
                 }
@@ -4882,6 +4906,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                     case MirValueKind::Div:
                                     case MirValueKind::Mod:
                                     case MirValueKind::IntegerCast:
+                                    case MirValueKind::TryIntegerCast:
                                         return true;
                                     default:
                                         break;
@@ -4915,6 +4940,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 binding_value.kind = MirValueKind::BoundValue;
                                 binding_value.type = local_value->type;
                                 binding_value.shape_index = local_value->shape_index;
+                                binding_value.has_int_range = local_value->has_int_range;
+                                binding_value.int_range = local_value->int_range;
                                 binding_value.checked_arithmetic = local_value->checked_arithmetic;
                                 binding_value.wrapping_arithmetic =
                                     local_value->wrapping_arithmetic;
@@ -5063,6 +5090,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         array_local_values[li][ai].kind = MirValueKind::BoundValue;
                         array_local_values[li][ai].type = elem->type;
                         array_local_values[li][ai].shape_index = elem->shape_index;
+                        array_local_values[li][ai].has_int_range = elem->has_int_range;
+                        array_local_values[li][ai].int_range = elem->int_range;
                         array_local_values[li][ai].lhs = &fn.values[fn.values.len - 1];
                     }
                 }
@@ -5516,6 +5545,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         bound.kind = MirValueKind::BoundValue;
                         bound.type = value->type;
                         bound.shape_index = value->shape_index;
+                        bound.has_int_range = value->has_int_range;
+                        bound.int_range = value->int_range;
                         bound.lhs = &fn.values[value_index];
                         if (!fn.values.push(bound))
                             return frontend_error(FrontendError::OutOfMemory, local.span);

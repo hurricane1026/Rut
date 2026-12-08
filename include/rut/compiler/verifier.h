@@ -161,6 +161,31 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
            !result->inner->struct_def;
 }
 
+[[nodiscard]] inline bool valid_type_shape(const Type* type, i64 depth = 0) {
+    range_int<0, 65> checked_depth{};
+    if (!type || !checked_depth.try_set(depth) || checked_depth.value() > 64 ||
+        type->kind > TypeKind::Array)
+        return false;
+    const i64 next_depth = (checked_depth + range_constant<1>()).value();
+    if (type->kind == TypeKind::Optional || type->kind == TypeKind::Array) {
+        if (type->has_int_range || type->struct_def != nullptr) return false;
+        return valid_type_shape(type->inner, next_depth);
+    }
+    if (type->kind == TypeKind::Struct) {
+        if (type->has_int_range || type->inner != nullptr || !type->struct_def) return false;
+        const i64 field_count = range_int{type->struct_def->field_count}.value();
+        for (i64 i = 0; i < field_count; ++i) {
+            if (!valid_type_shape(type->struct_def->fields()[i].type, next_depth)) return false;
+        }
+        return true;
+    }
+    if (integer_bits(type->kind)) {
+        return type->inner == nullptr && type->struct_def == nullptr &&
+               valid_int_range_for_type(type);
+    }
+    return !type->has_int_range;
+}
+
 [[nodiscard]] inline bool valid_integer_operation(const Function& fn, const Instruction& inst) {
     if (inst.op == Opcode::ArithmeticOverflow) {
         if (inst.extra_operands || inst.operand_count != 1 || inst.result == kNoValue ||
@@ -171,9 +196,10 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
         if (operand == kNoValue || operand.id >= fn.value_count) return false;
         const auto* input = fn.values[operand.id].type;
         return result && result->kind == TypeKind::Bool && !result->inner && !result->struct_def &&
-               input && integer_bits(input->kind) != 0 && !input->inner && !input->struct_def;
+               !result->has_int_range && valid_int_range_for_type(input);
     }
     const bool arithmetic = inst.op >= Opcode::Add && inst.op <= Opcode::MinInt;
+    const bool bitwise = inst.op >= Opcode::BitAnd && inst.op <= Opcode::BitShr;
     const bool flagged =
         inst.checked_arithmetic_result || inst.wrapping_arithmetic || inst.proven_safe_arithmetic;
     if (flagged && !arithmetic) return false;
@@ -187,17 +213,36 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
         return false;
     const bool constant = inst.op == Opcode::ConstInteger;
     const bool cast = inst.op == Opcode::IntegerCast;
-    if (!constant && !cast && !(inst.op >= Opcode::Add && inst.op <= Opcode::MinInt)) return true;
-    if (inst.extra_operands || inst.operand_count != (constant ? 0u : cast ? 1u : 2u)) return false;
-    const auto kind = [&](ValueId id) {
-        const auto* type = fn.values && id.id < fn.value_count ? fn.values[id.id].type : nullptr;
-        return type && !type->inner && !type->struct_def ? type->kind : TypeKind::Void;
-    };
-    const auto target = kind(inst.result);
-    if (!integer_bits(target)) return false;
-    if (constant) return integer_fits(target, inst.imm.wide_val.value());
-    if (cast) return integer_bits(kind(inst.operands[0])) != 0;
-    return kind(inst.operands[0]) == target && kind(inst.operands[1]) == target;
+    const bool try_cast = inst.op == Opcode::TryIntegerCast;
+    if (!constant && !cast && !try_cast && !arithmetic && !bitwise) return true;
+    if (inst.extra_operands || inst.operand_count != (constant ? 0u : (cast || try_cast) ? 1u : 2u))
+        return false;
+    if (inst.result == kNoValue || inst.result.id >= fn.value_count || !fn.values) return false;
+    const Type* result_type = fn.values[inst.result.id].type;
+    if (try_cast) {
+        if (inst.operands[0] == kNoValue || inst.operands[0].id >= fn.value_count) return false;
+        const Type* src_type = fn.values[inst.operands[0].id].type;
+        if (!result_type || result_type->kind != TypeKind::Optional || result_type->has_int_range ||
+            result_type->struct_def != nullptr)
+            return false;
+        return valid_int_range_for_type(result_type->inner) && valid_int_range_for_type(src_type);
+    }
+    if (!valid_int_range_for_type(result_type)) return false;
+    if (constant) return range_contains(resolved_int_range(result_type), inst.imm.wide_val.value());
+    if (inst.operands[0] == kNoValue || inst.operands[0].id >= fn.value_count) return false;
+    const Type* op0_type = fn.values[inst.operands[0].id].type;
+    if (!valid_int_range_for_type(op0_type)) return false;
+    if (cast) return true;
+    if (inst.operands[1] == kNoValue || inst.operands[1].id >= fn.value_count) return false;
+    const Type* op1_type = fn.values[inst.operands[1].id].type;
+    if (!valid_int_range_for_type(op1_type)) return false;
+    const IntRange target_range = resolved_int_range(result_type);
+    if (!ranges_equal(resolved_int_range(op0_type), target_range) ||
+        !ranges_equal(resolved_int_range(op1_type), target_range))
+        return false;
+    if (inst.wrapping_arithmetic && !supports_wrapping(target_range)) return false;
+    if (bitwise && !supports_bitwise(target_range)) return false;
+    return true;
 }
 
 inline bool valid_integer_parse(const Function& fn, const Instruction& inst) {
@@ -1187,16 +1232,30 @@ inline bool verify_phi_dominates(const Function& fn, BlockId definition, BlockId
     return true;
 }
 
-inline bool verify_phi_types_equal(const Type* first, const Type* second, u32 depth = 0) {
+[[nodiscard]] inline bool verify_phi_types_equal(const Type* first,
+                                                 const Type* second,
+                                                 i64 depth = 0) {
     if (first == nullptr || second == nullptr || depth > 64 || first->kind != second->kind ||
         first->kind == TypeKind::Void || first->kind > TypeKind::Array)
         return false;
-    if (first->kind == TypeKind::Optional || first->kind == TypeKind::Array)
+    if (first->kind == TypeKind::Optional || first->kind == TypeKind::Array) {
+        if (first->has_int_range || second->has_int_range || first->struct_def != nullptr ||
+            second->struct_def != nullptr)
+            return false;
         return verify_phi_types_equal(first->inner, second->inner, depth + 1);
+    }
     if (first->kind == TypeKind::Struct)
-        return first->struct_def != nullptr && first->struct_def == second->struct_def;
-    return first->inner == nullptr && second->inner == nullptr && first->struct_def == nullptr &&
-           second->struct_def == nullptr;
+        return !first->has_int_range && !second->has_int_range && first->inner == nullptr &&
+               second->inner == nullptr && first->struct_def != nullptr &&
+               first->struct_def == second->struct_def;
+    if (first->inner != nullptr || second->inner != nullptr || first->struct_def != nullptr ||
+        second->struct_def != nullptr)
+        return false;
+    if (integer_bits(first->kind)) {
+        return valid_int_range_for_type(first) && valid_int_range_for_type(second) &&
+               ranges_equal(resolved_int_range(first), resolved_int_range(second));
+    }
+    return !first->has_int_range && !second->has_int_range;
 }
 
 inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst) {
@@ -1451,6 +1510,12 @@ inline const char* verify_issue_code_name(VerifyIssueCode code) {
             return "InvalidStringOperation";
         case VerifyIssueCode::InvalidStrLength:
             return "InvalidStrLength";
+        case VerifyIssueCode::InvalidBytesSubscript:
+            return "InvalidBytesSubscript";
+        case VerifyIssueCode::InvalidIntegerParse:
+            return "InvalidIntegerParse";
+        case VerifyIssueCode::InvalidIntegerOperation:
+            return "InvalidIntegerOperation";
     }
     return "Unknown";
 }

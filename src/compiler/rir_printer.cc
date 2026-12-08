@@ -150,6 +150,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::IntegerCast:
             buf.put_cstr("integer.cast");
             break;
+        case Opcode::TryIntegerCast:
+            buf.put_cstr("integer.try_cast");
+            break;
         case Opcode::ConstBool:
             buf.put_cstr("const.bool");
             break;
@@ -602,6 +605,60 @@ void print_opcode(PrintBuf& buf, Opcode op) {
 
 // ── Type printing ───────────────────────────────────────────────────
 
+[[nodiscard]] static char digit_char_from_remainder(__int128 r) {
+    switch (r) {
+        case 1:
+        case -1:
+            return '1';
+        case 2:
+        case -2:
+            return '2';
+        case 3:
+        case -3:
+            return '3';
+        case 4:
+        case -4:
+            return '4';
+        case 5:
+        case -5:
+            return '5';
+        case 6:
+        case -6:
+            return '6';
+        case 7:
+        case -7:
+            return '7';
+        case 8:
+        case -8:
+            return '8';
+        case 9:
+        case -9:
+            return '9';
+        default:
+            return '0';
+    }
+}
+
+static void print_int128(PrintBuf& buf, __int128 value) {
+    if (value < 0) buf.put('-');
+    char digits[40];
+    i64 count = 0;
+    __int128 cur = value;
+    do {
+        range_int<0, 40> checked_count{};
+        if (!checked_count.try_set(count)) break;
+        digits[checked_count.index()] = digit_char_from_remainder(cur % 10);
+        if (!(checked_count + range_constant<1>()).to(&count)) break;
+        cur /= 10;
+    } while (cur != 0);
+    while (count > 0) {
+        range_int<1, 41> checked_count{};
+        if (!checked_count.try_set(count)) break;
+        if (!(checked_count - range_constant<1>()).to(&count)) break;
+        buf.put(digits[count]);
+    }
+}
+
 void print_type(PrintBuf& buf, const Type* type) {
     if (!type) {
         buf.put_cstr("void");
@@ -689,6 +746,13 @@ void print_type(PrintBuf& buf, const Type* type) {
             print_type(buf, type->inner);
             buf.put(')');
             break;
+    }
+    if (integer_bits(type->kind) && type->has_int_range) {
+        buf.put('<');
+        print_int128(buf, type->range.min.value());
+        buf.put_cstr("...");
+        print_int128(buf, type->range.max.value());
+        buf.put('>');
     }
 }
 
@@ -870,17 +934,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         case Opcode::ConstInteger: {
             buf.put(' ');
-            auto value = inst.imm.wide_val.value();
-            if (value < 0) buf.put('-');
-            __uint128_t magnitude = value;
-            if (value < 0) magnitude = __uint128_t{0} - magnitude;
-            char digits[39];
-            i64 count = 0;
-            do {
-                digits[count++] = "0123456789"[magnitude % 10];
-                magnitude /= 10;
-            } while (magnitude);
-            while (count) buf.put(digits[--count]);
+            print_int128(buf, inst.imm.wide_val.value());
             break;
         }
         case Opcode::ConstI64:
@@ -997,9 +1051,16 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::ReqSetPath:
         case Opcode::ReqSetBody:
         case Opcode::IntegerCast:
+        case Opcode::TryIntegerCast:
         case Opcode::SextI64:
             buf.put(' ');
             print_value_ref(buf, inst.operands[0]);
+            if ((inst.op == Opcode::IntegerCast || inst.op == Opcode::TryIntegerCast) &&
+                inst.result != kNoValue && inst.result.id < fn.value_count && fn.values &&
+                fn.values[inst.result.id].type) {
+                buf.put_cstr(" -> ");
+                print_type(buf, fn.values[inst.result.id].type);
+            }
             break;
         case Opcode::ReqSetTargetTransform:
             buf.put(' ');

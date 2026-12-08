@@ -129,18 +129,24 @@ struct TupleLoweringInfo {
     rir::StructDef* struct_def = nullptr;
     u32 tuple_len = 0;
     MirTypeKind tuple_types[kMaxMirTupleSlots]{};
+    bool tuple_has_int_range[kMaxMirTupleSlots]{};
+    IntRange tuple_int_ranges[kMaxMirTupleSlots]{};
     MirCompactIndex tuple_variant_indices[kMaxMirTupleSlots]{};
     MirCompactIndex tuple_struct_indices[kMaxMirTupleSlots]{};
 };
 
 struct FlatMirShape {
     MirTypeKind type = MirTypeKind::Unknown;
+    bool has_int_range = false;
+    IntRange int_range{};
     u32 variant_index = 0xffffffffu;
     u32 struct_index = 0xffffffffu;
     MirTypeKind collected_element = MirTypeKind::Unknown;
     u32 collected_struct_index = 0xffffffffu;
     u32 tuple_len = 0;
     MirTypeKind tuple_types[kMaxMirTupleSlots]{};
+    bool tuple_has_int_range[kMaxMirTupleSlots]{};
+    IntRange tuple_int_ranges[kMaxMirTupleSlots]{};
     MirCompactIndex tuple_variant_indices[kMaxMirTupleSlots]{};
     MirCompactIndex tuple_struct_indices[kMaxMirTupleSlots]{};
 };
@@ -381,15 +387,21 @@ static bool same_tuple_shape(const VariantLoweringInfo& info,
     return build_indexed_name(arena, lit("_"), (slot + range_constant<1>()).value(), out);
 }
 
-[[nodiscard]]
-static bool same_tuple_shape(const TupleLoweringInfo& info,
-                             i64 tuple_len,
-                             const MirTypeKind* tuple_types,
-                             const MirCompactIndex* tuple_variant_indices,
-                             const MirCompactIndex* tuple_struct_indices) {
+[[nodiscard]] static bool same_tuple_shape(const TupleLoweringInfo& info,
+                                           i64 tuple_len,
+                                           const MirTypeKind* tuple_types,
+                                           const MirCompactIndex* tuple_variant_indices,
+                                           const MirCompactIndex* tuple_struct_indices,
+                                           const bool* tuple_has_int_range = nullptr,
+                                           const IntRange* tuple_int_ranges = nullptr) {
     if (tuple_len < 0 || tuple_len > kMaxMirTupleSlots || info.tuple_len != tuple_len) return false;
     for (i64 i = 0; i < tuple_len; i++) {
         if (info.tuple_types[i] != tuple_types[i]) return false;
+        const bool has_range = tuple_has_int_range ? tuple_has_int_range[i] : false;
+        if (info.tuple_has_int_range[i] != has_range) return false;
+        if (has_range &&
+            (!tuple_int_ranges || !ranges_equal(info.tuple_int_ranges[i], tuple_int_ranges[i])))
+            return false;
         if (info.tuple_types[i] == MirTypeKind::Variant &&
             info.tuple_variant_indices[i] != tuple_variant_indices[i])
             return false;
@@ -403,6 +415,8 @@ static bool same_tuple_shape(const TupleLoweringInfo& info,
 static FlatMirShape fallback_shape(const MirValue& value) {
     FlatMirShape out{};
     out.type = value.type;
+    out.has_int_range = value.has_int_range;
+    out.int_range = value.int_range;
     out.variant_index = value.variant_index;
     out.struct_index = value.struct_index;
     out.tuple_len = value.tuple_len;
@@ -410,6 +424,11 @@ static FlatMirShape fallback_shape(const MirValue& value) {
         out.tuple_types[i] = value.tuple_types[i];
         out.tuple_variant_indices[i] = value.tuple_variant_indices[i];
         out.tuple_struct_indices[i] = value.tuple_struct_indices[i];
+    }
+    if (value.type == MirTypeKind::Tuple && value.checked_arithmetic && value.tuple_len >= 1 &&
+        value.has_int_range) {
+        out.tuple_has_int_range[0] = true;
+        out.tuple_int_ranges[0] = value.int_range;
     }
     return out;
 }
@@ -450,6 +469,8 @@ static bool is_open_generic_variant_decl(const MirVariant& variant) {
 static FlatMirShape fallback_shape(const MirStruct::FieldDecl& field) {
     FlatMirShape out{};
     out.type = field.type;
+    out.has_int_range = field.has_int_range;
+    out.int_range = field.int_range;
     out.variant_index = field.variant_index;
     out.struct_index = field.struct_index;
     out.tuple_len = field.tuple_len;
@@ -464,6 +485,8 @@ static FlatMirShape fallback_shape(const MirStruct::FieldDecl& field) {
 static FlatMirShape fallback_shape(const MirLocal& local) {
     FlatMirShape out{};
     out.type = local.type;
+    out.has_int_range = local.has_int_range;
+    out.int_range = local.int_range;
     out.variant_index = local.variant_index;
     out.struct_index = local.struct_index;
     out.tuple_len = local.tuple_len;
@@ -471,6 +494,11 @@ static FlatMirShape fallback_shape(const MirLocal& local) {
         out.tuple_types[i] = local.tuple_types[i];
         out.tuple_variant_indices[i] = local.tuple_variant_indices[i];
         out.tuple_struct_indices[i] = local.tuple_struct_indices[i];
+    }
+    if (local.type == MirTypeKind::Tuple && local.init.checked_arithmetic && local.tuple_len >= 1 &&
+        local.init.has_int_range) {
+        out.tuple_has_int_range[0] = true;
+        out.tuple_int_ranges[0] = local.init.int_range;
     }
     return out;
 }
@@ -517,11 +545,17 @@ static FlatMirShape fallback_payload_shape(const VariantLoweringInfo& info) {
 static FlatMirShape tuple_elem_shape(i64 index,
                                      const MirTypeKind* tuple_types,
                                      const MirCompactIndex* tuple_variant_indices,
-                                     const MirCompactIndex* tuple_struct_indices) {
+                                     const MirCompactIndex* tuple_struct_indices,
+                                     const bool* tuple_has_int_range = nullptr,
+                                     const IntRange* tuple_int_ranges = nullptr) {
     FlatMirShape out{};
     range_int<0, range_constant<kMaxMirTupleSlots>().value()> slot;
     if (!slot.try_set(index)) return out;
     out.type = tuple_types[slot.index()];
+    if (tuple_has_int_range && tuple_has_int_range[slot.index()] && tuple_int_ranges) {
+        out.has_int_range = true;
+        out.int_range = tuple_int_ranges[slot.index()];
+    }
     if (out.type == MirTypeKind::Variant)
         out.variant_index =
             tuple_variant_indices[slot.index()].range().to<decltype(out.variant_index)>();
@@ -537,6 +571,8 @@ static void expand_flat_shape(const MirModule& mir, i64 shape_index, FlatMirShap
     const auto& shape = mir.type_shapes[index.index()];
     if (!shape.carrier_ready) return;
     out->type = shape.type;
+    out->has_int_range = shape.has_int_range;
+    out->int_range = shape.int_range;
     out->variant_index = shape.variant_index;
     out->struct_index = shape.struct_index;
     out->tuple_len = shape.tuple_len;
@@ -554,6 +590,8 @@ static void expand_flat_shape(const MirModule& mir, i64 shape_index, FlatMirShap
         if (!elem.carrier_ready) return;
         if (elem.type == MirTypeKind::Tuple) return;
         out->tuple_types[i] = elem.type;
+        out->tuple_has_int_range[i] = elem.has_int_range;
+        out->tuple_int_ranges[i] = elem.int_range;
         out->tuple_variant_indices[i].set(range_int{elem.variant_index});
         out->tuple_struct_indices[i].set(range_int{elem.struct_index});
     }
@@ -630,7 +668,9 @@ static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
     TupleLoweringInfo* tuple_infos,
     i64* tuple_info_count,
     rir::Builder& b,
-    Span span) {
+    Span span,
+    const bool* tuple_has_int_range = nullptr,
+    const IntRange* tuple_int_ranges = nullptr) {
     range_int<0, range_constant<kMaxMirTupleSlots>().value() + 1> tuple_length;
     if (!tuple_length.try_set(tuple_len)) return frontend_error(FrontendError::TooManyItems, span);
     range_int<0, 65> tuple_count;
@@ -641,7 +681,9 @@ static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
                              tuple_len,
                              tuple_types,
                              tuple_variant_indices,
-                             tuple_struct_indices))
+                             tuple_struct_indices,
+                             tuple_has_int_range,
+                             tuple_int_ranges))
             return &tuple_infos[i];
     }
     if (tuple_count.value() >= 64) return frontend_error(FrontendError::TooManyItems, span);
@@ -649,6 +691,8 @@ static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
     info.tuple_len = tuple_length.to<decltype(info.tuple_len)>();
     for (i64 i = 0; i < tuple_len; i++) {
         info.tuple_types[i] = tuple_types[i];
+        info.tuple_has_int_range[i] = tuple_has_int_range ? tuple_has_int_range[i] : false;
+        info.tuple_int_ranges[i] = info.tuple_has_int_range[i] ? tuple_int_ranges[i] : IntRange{};
         info.tuple_variant_indices[i] = tuple_variant_indices[i];
         info.tuple_struct_indices[i] = tuple_struct_indices[i];
     }
@@ -656,8 +700,12 @@ static FrontendResult<const TupleLoweringInfo*> get_or_create_tuple_lowering(
     for (i64 i = 0; i < tuple_len; i++) {
         if (!build_tuple_field_name(*b.mod->arena, i, &fields[i].name))
             return frontend_error(FrontendError::OutOfMemory, span);
-        const auto elem_shape =
-            tuple_elem_shape(i, tuple_types, tuple_variant_indices, tuple_struct_indices);
+        const auto elem_shape = tuple_elem_shape(i,
+                                                 tuple_types,
+                                                 tuple_variant_indices,
+                                                 tuple_struct_indices,
+                                                 tuple_has_int_range,
+                                                 tuple_int_ranges);
         auto field_ty = rir_type_for_flat_shape(
             elem_shape, variant_infos, tuple_infos, tuple_info_count, user_struct_defs, b, span);
         if (!field_ty) return core::make_unexpected(field_ty.error());
@@ -693,7 +741,11 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
     i64* tuple_info_count,
     const rir::StructDef* const* user_struct_defs,
     rir::Builder& b,
-    Span span) {
+    Span span,
+    bool has_int_range = false,
+    const IntRange& int_range = {},
+    const bool* tuple_has_int_range = nullptr,
+    const IntRange* tuple_int_ranges = nullptr) {
     range_int<0, range_constant<kMaxMirTupleSlots>().value() + 1> tuple_length;
     if (!tuple_length.try_set(tuple_len)) return frontend_error(FrontendError::TooManyItems, span);
     if (type == MirTypeKind::Bool) {
@@ -702,7 +754,8 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
         return ty.value();
     }
     if (integer_bits(type)) {
-        auto ty = b.make_type(integer_kind<rir::TypeKind>(type));
+        auto ty = has_int_range ? b.make_range_type(int_range)
+                                : b.make_type(integer_kind<rir::TypeKind>(type));
         if (!ty) return frontend_error(FrontendError::OutOfMemory, span);
         return ty.value();
     }
@@ -748,7 +801,9 @@ static FrontendResult<const rir::Type*> rir_type_for_shape(
                                                        tuple_infos,
                                                        tuple_info_count,
                                                        b,
-                                                       span);
+                                                       span,
+                                                       tuple_has_int_range,
+                                                       tuple_int_ranges);
         if (!tuple_info) return core::make_unexpected(tuple_info.error());
         return tuple_info.value()->struct_type;
     }
@@ -799,7 +854,11 @@ static FrontendResult<const rir::Type*> rir_type_for_flat_shape(
                               tuple_info_count,
                               user_struct_defs,
                               b,
-                              span);
+                              span,
+                              shape.has_int_range,
+                              shape.int_range,
+                              shape.tuple_has_int_range,
+                              shape.tuple_int_ranges);
 }
 
 [[nodiscard]]
@@ -891,7 +950,9 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
                                                       ErrorLoweringInfo* error_struct_infos,
                                                       const rir::StructDef* const* user_struct_defs,
                                                       rir::Builder& b,
-                                                      Span span) {
+                                                      Span span,
+                                                      const bool* tuple_has_int_range = nullptr,
+                                                      const IntRange* tuple_int_ranges = nullptr) {
     range_int<0, range_constant<kMaxMirTupleSlots>().value() + 1> tuple_length;
     if (!tuple_length.try_set(tuple_len)) return frontend_error(FrontendError::TooManyItems, span);
     range_int<0, range_constant<MirModule::kMaxStructs>().value()> struct_slot;
@@ -912,8 +973,12 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
             Str field_name{};
             if (!build_tuple_field_name(*b.mod->arena, i, &field_name))
                 return frontend_error(FrontendError::OutOfMemory, span);
-            const auto elem_shape =
-                tuple_elem_shape(i, tuple_types, tuple_variant_indices, tuple_struct_indices);
+            const auto elem_shape = tuple_elem_shape(i,
+                                                     tuple_types,
+                                                     tuple_variant_indices,
+                                                     tuple_struct_indices,
+                                                     tuple_has_int_range,
+                                                     tuple_int_ranges);
             auto field_ty = rir_type_for_flat_shape(elem_shape,
                                                     variant_infos,
                                                     tuple_infos,
@@ -1112,7 +1177,9 @@ static FrontendResult<rir::ValueId> emit_eq_for_flat_shape(
                              error_struct_infos,
                              user_struct_defs,
                              b,
-                             span);
+                             span,
+                             shape.tuple_has_int_range,
+                             shape.tuple_int_ranges);
 }
 
 [[nodiscard]]
@@ -1136,7 +1203,9 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
     const rir::StructDef* const* user_struct_defs,
     rir::Builder& b,
     Span span,
-    bool less_than) {
+    bool less_than,
+    const bool* tuple_has_int_range = nullptr,
+    const IntRange* tuple_int_ranges = nullptr) {
     range_int<0, range_constant<kMaxMirTupleSlots>().value() + 1> tuple_length;
     if (!tuple_length.try_set(tuple_len)) return frontend_error(FrontendError::TooManyItems, span);
     range_int<0, range_constant<MirModule::kMaxStructs>().value()> struct_slot;
@@ -1161,8 +1230,12 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
             Str field_name{};
             if (!build_tuple_field_name(*b.mod->arena, i, &field_name))
                 return frontend_error(FrontendError::OutOfMemory, span);
-            const auto elem_shape =
-                tuple_elem_shape(i, tuple_types, tuple_variant_indices, tuple_struct_indices);
+            const auto elem_shape = tuple_elem_shape(i,
+                                                     tuple_types,
+                                                     tuple_variant_indices,
+                                                     tuple_struct_indices,
+                                                     tuple_has_int_range,
+                                                     tuple_int_ranges);
             auto field_ty = rir_type_for_flat_shape(elem_shape,
                                                     variant_infos,
                                                     tuple_infos,
@@ -1380,7 +1453,9 @@ static FrontendResult<rir::ValueId> emit_ord_for_flat_shape(
                               user_struct_defs,
                               b,
                               span,
-                              less_than);
+                              less_than,
+                              shape.tuple_has_int_range,
+                              shape.tuple_int_ranges);
 }
 
 struct RaceLowered {
@@ -1586,6 +1661,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             local.shape_index = initializer.shape_index;
             local.may_nil = initializer.may_nil;
             local.may_error = initializer.may_error;
+            local.has_int_range = initializer.has_int_range;
+            local.int_range = initializer.int_range;
             local.variant_index = initializer.variant_index;
             local.struct_index = initializer.struct_index;
             local.error_struct_index = initializer.error_struct_index;
@@ -1649,9 +1726,18 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         return v.value();
     }
     if (value.kind == MirValueKind::IntConst) {
-        auto v = value.type == MirTypeKind::ByteSize
-                     ? b.emit_const_bytesize(value.int_value, {span.line, span.col})
-                 : value.type == MirTypeKind::I64
+        if (value.type == MirTypeKind::ByteSize) {
+            auto v = b.emit_const_bytesize(value.int_value, {span.line, span.col});
+            if (!v) return frontend_error(FrontendError::OutOfMemory, span);
+            return v.value();
+        }
+        if (value.has_int_range) {
+            auto v =
+                b.emit_integer(value.int_range, value.wide_value.value(), {span.line, span.col});
+            if (!v) return frontend_error(FrontendError::OutOfMemory, span);
+            return v.value();
+        }
+        auto v = value.type == MirTypeKind::I64
                      ? b.emit_const_i64(value.int_value, {span.line, span.col})
                  : value.type != MirTypeKind::I32
                      ? b.emit_integer(integer_kind<rir::TypeKind>(value.type),
@@ -1819,7 +1905,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                        tuple_infos,
                                                        tuple_info_count,
                                                        b,
-                                                       span);
+                                                       span,
+                                                       tuple_shape.tuple_has_int_range,
+                                                       tuple_shape.tuple_int_ranges);
         if (!tuple_info) return core::make_unexpected(tuple_info.error());
         rir::ValueId field_vals[kMaxMirTupleSlots]{};
         if (value.checked_arithmetic && value.checked_arithmetic_proven_safe &&
@@ -1853,6 +1941,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                     return frontend_error(FrontendError::UnsupportedSyntax, span);
                 FlatMirShape field_shape{};
                 field_shape.type = shape.tuple_types[0];
+                field_shape.has_int_range = shape.tuple_has_int_range[0];
+                field_shape.int_range = shape.tuple_int_ranges[0];
                 field_shape.variant_index = shape.tuple_variant_indices[0].value();
                 field_shape.struct_index = shape.tuple_struct_indices[0].value();
                 auto field_type = rir_type_for_flat_shape(field_shape,
@@ -1934,6 +2024,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                         return frontend_error(FrontendError::UnsupportedSyntax, span);
                     FlatMirShape field_shape{};
                     field_shape.type = tuple_shape.tuple_types[slot];
+                    field_shape.has_int_range = tuple_shape.tuple_has_int_range[slot];
+                    field_shape.int_range = tuple_shape.tuple_int_ranges[slot];
                     field_shape.variant_index = tuple_shape.tuple_variant_indices[slot].value();
                     field_shape.struct_index = tuple_shape.tuple_struct_indices[slot].value();
                     auto field_type = rir_type_for_flat_shape(field_shape,
@@ -2076,10 +2168,35 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                     b.emit_select(absent.value(), yes.value(), missing, {span.line, span.col});
                 if (!any_missing) return frontend_error(FrontendError::OutOfMemory, span);
                 missing = any_missing.value();
-                auto payload = b.emit_opt_unwrap(field_vals[fi],
-                                                 user_struct_defs[struct_index]->fields()[fi].type,
-                                                 {span.line, span.col});
+                const auto* decoded_ty = b.cur_func->values[field_vals[fi].id].type;
+                const auto* expected_ty = user_struct_defs[struct_index]->fields()[fi].type;
+                if (!decoded_ty || decoded_ty->kind != rir::TypeKind::Optional ||
+                    !decoded_ty->inner)
+                    return frontend_error(FrontendError::UnsupportedSyntax, span);
+                auto payload =
+                    b.emit_opt_unwrap(field_vals[fi], decoded_ty->inner, {span.line, span.col});
                 if (!payload) return frontend_error(FrontendError::OutOfMemory, span);
+                if (!rir::Builder::types_equal(decoded_ty->inner, expected_ty)) {
+                    if (!integer_bits(decoded_ty->inner->kind) || !integer_bits(expected_ty->kind))
+                        return frontend_error(FrontendError::UnsupportedSyntax, span);
+                    auto zero = b.emit_integer(decoded_ty->inner->kind, 0, {span.line, span.col});
+                    if (!zero) return frontend_error(FrontendError::OutOfMemory, span);
+                    auto safe_payload = b.emit_select(
+                        absent.value(), zero.value(), payload.value(), {span.line, span.col});
+                    if (!safe_payload) return frontend_error(FrontendError::OutOfMemory, span);
+                    auto narrowed = b.emit_try_integer_cast(
+                        expected_ty, safe_payload.value(), {span.line, span.col});
+                    if (!narrowed) return frontend_error(FrontendError::OutOfMemory, span);
+                    auto out_of_range = b.emit_opt_is_nil(narrowed.value(), {span.line, span.col});
+                    if (!out_of_range) return frontend_error(FrontendError::OutOfMemory, span);
+                    auto any_oob = b.emit_select(
+                        out_of_range.value(), yes.value(), missing, {span.line, span.col});
+                    if (!any_oob) return frontend_error(FrontendError::OutOfMemory, span);
+                    missing = any_oob.value();
+                    payload =
+                        b.emit_opt_unwrap(narrowed.value(), expected_ty, {span.line, span.col});
+                    if (!payload) return frontend_error(FrontendError::OutOfMemory, span);
+                }
                 field_vals[fi] = payload.value();
             }
         }
@@ -2555,11 +2672,14 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!result) return frontend_error(FrontendError::OutOfMemory, span);
             return result.value();
         }
-        const auto type = value.type == MirTypeKind::Bool  ? rir::TypeKind::Bool
-                          : value.type == MirTypeKind::I64 ? rir::TypeKind::I64
-                          : value.type == MirTypeKind::I32 ? rir::TypeKind::I32
-                          : value.type == MirTypeKind::Int ? rir::TypeKind::Int
-                                                           : rir::TypeKind::Str;
+        const auto type =
+            value.int_value == range_int{u8(json::Op::AsInt)}.value()   ? rir::TypeKind::I64
+            : value.int_value == range_int{u8(json::Op::AsI32)}.value() ? rir::TypeKind::I32
+            : value.type == MirTypeKind::Bool                           ? rir::TypeKind::Bool
+            : value.type == MirTypeKind::I64                            ? rir::TypeKind::I64
+            : value.type == MirTypeKind::I32                            ? rir::TypeKind::I32
+            : value.type == MirTypeKind::Int                            ? rir::TypeKind::Int
+                                                                        : rir::TypeKind::Str;
         auto result = b.emit_json(static_cast<u32>(value.int_value),
                                   type,
                                   value.may_nil,
@@ -3871,7 +3991,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         return zero.value();
     }
     if (value.kind == MirValueKind::WidenI64 || value.kind == MirValueKind::IntegerCast ||
-        value.kind == MirValueKind::BytesCount) {
+        value.kind == MirValueKind::TryIntegerCast || value.kind == MirValueKind::BytesCount) {
         auto operand = materialize_value(*value.lhs,
                                          mir,
                                          variant_infos,
@@ -3887,13 +4007,21 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                          span,
                                          race_ctx);
         if (!operand) return core::make_unexpected(operand.error());
-        auto out = value.kind == MirValueKind::BytesCount
-                       ? b.emit_str_length(operand.value(), {span.line, span.col})
-                   : value.kind == MirValueKind::IntegerCast
-                       ? b.emit_integer_cast(integer_kind<rir::TypeKind>(value.type),
+        const auto target_shape = resolved_shape(mir, value);
+        auto out =
+            value.kind == MirValueKind::BytesCount
+                ? b.emit_str_length(operand.value(), {span.line, span.col})
+            : value.kind == MirValueKind::IntegerCast
+                ? (target_shape.has_int_range
+                       ? b.emit_integer_cast(
+                             target_shape.int_range, operand.value(), {span.line, span.col})
+                       : b.emit_integer_cast(integer_kind<rir::TypeKind>(target_shape.type),
                                              operand.value(),
-                                             {span.line, span.col})
-                       : b.emit_sext_i64(operand.value(), {span.line, span.col});
+                                             {span.line, span.col}))
+            : value.kind == MirValueKind::TryIntegerCast
+                ? b.emit_try_integer_cast(
+                      resolved_mir_int_range(target_shape), operand.value(), {span.line, span.col})
+                : b.emit_sext_i64(operand.value(), {span.line, span.col});
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
     }
@@ -4162,12 +4290,16 @@ static FrontendResult<rir::ValueId> materialize_local_init(
             if (!inner) return frontend_error(FrontendError::OutOfMemory, span);
             return inner.value();
         }
+        if (integer_bits(shape.type)) {
+            auto inner = shape.has_int_range ? b.make_range_type(shape.int_range)
+                                             : b.make_type(integer_kind<rir::TypeKind>(shape.type));
+            if (!inner) return frontend_error(FrontendError::OutOfMemory, span);
+            return inner.value();
+        }
         const rir::TypeKind inner_kind = shape.type == MirTypeKind::Bool  ? rir::TypeKind::Bool
                                          : shape.type == MirTypeKind::Str ? rir::TypeKind::Str
-                                         : integer_bits(shape.type)
-                                             ? integer_kind<rir::TypeKind>(shape.type)
-                                         : shape.type == MirTypeKind::IP ? rir::TypeKind::IP
-                                                                         : rir::TypeKind::I32;
+                                         : shape.type == MirTypeKind::IP  ? rir::TypeKind::IP
+                                                                          : rir::TypeKind::I32;
         auto inner = b.make_type(inner_kind);
         if (!inner) return frontend_error(FrontendError::OutOfMemory, span);
         return inner.value();
@@ -5324,6 +5456,13 @@ template <typename Predicate>
     });
 }
 
+[[nodiscard]] static bool mir_value_uses_local(const MirValue& value, i64 ref_index) {
+    return mir_has_operation(value, [ref_index](const MirValue& node) {
+        return node.kind == MirValueKind::LocalRef &&
+               range_int{node.local_index}.value() == ref_index;
+    });
+}
+
 static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                               FrontendRirModule& out,
                                               bool internal_strict_local_response_propagation) {
@@ -5727,7 +5866,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                               mir.structs[index.index()].span);
                     field_ty = ty.value();
                 } else if (integer_bits(field_shape.type)) {
-                    auto ty = b.make_type(integer_kind<rir::TypeKind>(field_shape.type));
+                    auto ty = field_shape.has_int_range
+                                  ? b.make_range_type(field_shape.int_range)
+                                  : b.make_type(integer_kind<rir::TypeKind>(field_shape.type));
                     if (!ty)
                         return frontend_error(FrontendError::OutOfMemory,
                                               mir.structs[index.index()].span);
@@ -5762,7 +5903,9 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                      tuple_infos,
                                                      &tuple_info_count,
                                                      b,
-                                                     mir.structs[index.index()].span);
+                                                     mir.structs[index.index()].span,
+                                                     field_shape.tuple_has_int_range,
+                                                     field_shape.tuple_int_ranges);
                     if (!tuple_info) return core::make_unexpected(tuple_info.error());
                     field_ty = tuple_info.value()->struct_type;
                 } else {
@@ -6934,6 +7077,11 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         }
         const bool lexical_locals = callout_locals || timer_locals || lexical_checks;
         u32 local_blocks[MirFunction::kMaxLocals]{};
+        i64 local_order_start[MirFunction::kMaxLocals]{};
+        const i64 local_count_i = range_int{mir.functions[i].locals.len}.value();
+        for (i64 li = 0; li < local_count_i; ++li) {
+            local_order_start[li] = range_int{mir.functions[i].locals[li].span.start}.value();
+        }
         if (callout_locals) {
             constexpr auto detail = lit_str(
                 "httpCall requires a let binding before optional guards; explicit waits, implicit "
@@ -6964,6 +7112,78 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         local_blocks[li] = bi;
                     }
                 }
+            }
+            const i64 block_count_i = range_int{mir.functions[i].blocks.len}.value();
+            const i64 value_count_i = range_int{mir.functions[i].values.len}.value();
+            for (i64 li = 0; li < local_count_i; ++li) {
+                const auto& local = mir.functions[i].locals[li];
+                if (local.name.len.value() != 0) continue;
+                const i64 ref = range_int{local.ref_index}.value();
+                for (i64 bi = 0; bi < block_count_i; ++bi) {
+                    const auto& block = mir.functions[i].blocks[bi];
+                    const i64 assign_count_i = range_int{block.assigns.len}.value();
+                    const i64 effect_count_i = range_int{block.effects.len}.value();
+                    i64 use_start = -1;
+                    for (i64 ai = 0; ai < assign_count_i; ++ai) {
+                        const i64 vi = block.assigns[ai].value_index;
+                        if (vi >= 0 && vi < value_count_i &&
+                            mir_value_uses_local(mir.functions[i].values[vi], ref)) {
+                            use_start = 0;
+                            break;
+                        }
+                    }
+                    if (use_start < 0) {
+                        for (i64 ei = 0; ei < effect_count_i; ++ei) {
+                            const i64 vi = range_int{block.effects[ei].value_index}.value();
+                            if (vi >= 0 && vi < value_count_i &&
+                                mir_value_uses_local(mir.functions[i].values[vi], ref)) {
+                                use_start = range_int{block.effects[ei].span.start}.value();
+                                break;
+                            }
+                        }
+                    }
+                    if (use_start < 0 &&
+                        (mir_value_uses_local(block.term.cond, ref) ||
+                         mir_value_uses_local(block.term.lhs, ref) ||
+                         mir_value_uses_local(block.term.rhs, ref) ||
+                         (block.term.forward_path_value &&
+                          mir_value_uses_local(*block.term.forward_path_value, ref)) ||
+                         (block.term.forward_body_value &&
+                          mir_value_uses_local(*block.term.forward_body_value, ref)) ||
+                         (block.term.forward_hash_value &&
+                          mir_value_uses_local(*block.term.forward_hash_value, ref)) ||
+                         range_int{block.term.local_ref_index}.value() == ref ||
+                         range_int{block.term.response_body_local_index}.value() == ref)) {
+                        use_start = range_int{block.term.span.start}.value();
+                    }
+                    if (use_start < 0) continue;
+                    const i64 cur_block_idx = range_int{local_blocks[li]}.value();
+                    if (bi <= cur_block_idx) {
+                        if (bi < cur_block_idx && !range_int{bi}.try_to_unsigned(&local_blocks[li]))
+                            return frontend_error(FrontendError::TooManyItems, local.span);
+                        if (use_start < local_order_start[li]) local_order_start[li] = use_start;
+                    }
+                }
+            }
+            for (i64 pass = 0; pass < local_count_i; ++pass) {
+                bool changed = false;
+                for (i64 li = 0; li < local_count_i; ++li) {
+                    if (mir.functions[i].locals[li].name.len.value() != 0) continue;
+                    const i64 ref = range_int{mir.functions[i].locals[li].ref_index}.value();
+                    for (i64 lj = 0; lj < local_count_i; ++lj) {
+                        if (li == lj) continue;
+                        if (!mir_value_uses_local(mir.functions[i].locals[lj].init, ref)) continue;
+                        if (local_blocks[lj] < local_blocks[li]) {
+                            local_blocks[li] = local_blocks[lj];
+                            changed = true;
+                        }
+                        if (local_order_start[lj] < local_order_start[li]) {
+                            local_order_start[li] = local_order_start[lj];
+                            changed = true;
+                        }
+                    }
+                }
+                if (!changed) break;
             }
         }
         if (mir.functions[i].is_ws_callback && has_error_prelude)
@@ -7498,17 +7718,10 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                     const auto& local = mir.functions[i].locals[li];
                     if (frame_slots[li] == 0) continue;
                     const bool checked_result = is_checked_frame_local(local);
-                    const auto type = checked_result ? local.init.tuple_types[0] : local.type;
-                    const auto kind = type == MirTypeKind::Bool ? rir::TypeKind::Bool
-                                                                : integer_kind<rir::TypeKind>(type);
                     const rir::SourceLoc location{local.span.line, local.span.col};
-                    auto restored = b.emit_ctx_load_scalar(frame_slots[li], kind, location);
-                    if (!restored) return frontend_error(FrontendError::OutOfMemory, local.span);
-                    local_vals[local.ref_index] = restored.value();
+                    const rir::Type* scalar_ty = nullptr;
+                    const TupleLoweringInfo* tuple_info = nullptr;
                     if (checked_result) {
-                        auto flag = b.emit_ctx_load_scalar(
-                            frame_overflow_slots[li], rir::TypeKind::Bool, location);
-                        if (!flag) return frontend_error(FrontendError::OutOfMemory, local.span);
                         const auto shape = resolved_shape(mir, local.init);
                         auto tuple = get_or_create_tuple_lowering(shape.tuple_len,
                                                                   shape.tuple_types,
@@ -7519,11 +7732,33 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                                                   tuple_infos,
                                                                   &tuple_info_count,
                                                                   b,
-                                                                  local.span);
+                                                                  local.span,
+                                                                  shape.tuple_has_int_range,
+                                                                  shape.tuple_int_ranges);
                         if (!tuple) return core::make_unexpected(tuple.error());
+                        tuple_info = tuple.value();
+                        scalar_ty = tuple_info->struct_def->fields()[0].type;
+                    } else {
+                        auto ty = rir_type_for_flat_shape(resolved_shape(mir, local),
+                                                          variant_infos,
+                                                          tuple_infos,
+                                                          &tuple_info_count,
+                                                          user_struct_defs,
+                                                          b,
+                                                          local.span);
+                        if (!ty) return core::make_unexpected(ty.error());
+                        scalar_ty = ty.value();
+                    }
+                    auto restored = b.emit_ctx_load_scalar(frame_slots[li], scalar_ty, location);
+                    if (!restored) return frontend_error(FrontendError::OutOfMemory, local.span);
+                    local_vals[local.ref_index] = restored.value();
+                    if (checked_result) {
+                        auto flag = b.emit_ctx_load_scalar(
+                            frame_overflow_slots[li], rir::TypeKind::Bool, location);
+                        if (!flag) return frontend_error(FrontendError::OutOfMemory, local.span);
                         rir::ValueId fields[] = {restored.value(), flag.value()};
                         auto record =
-                            b.emit_struct_create((*tuple)->struct_def, fields, 2, location);
+                            b.emit_struct_create(tuple_info->struct_def, fields, 2, location);
                         if (!record) return frontend_error(FrontendError::OutOfMemory, local.span);
                         local_vals[local.ref_index] = record.value();
                     }
@@ -7589,7 +7824,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                                 action_managed = true;
                     if (action_managed) continue;
                     const auto& local = mir.functions[i].locals[li];
-                    if (local.span.start > start) break;
+                    if (local_order_start[li] > start) break;
                     auto val = materialize_local_init(local,
                                                       mir,
                                                       variant_infos,

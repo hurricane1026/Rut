@@ -99,7 +99,29 @@ struct Type {
     // For Struct: points to the struct definition.
     // Null for non-struct types.
     struct StructDef* struct_def;
+
+    IntRange range{};
+    bool has_int_range = false;
 };
+
+[[nodiscard]] inline bool valid_int_range_for_type(const Type* type) {
+    if (!type || !integer_bits(type->kind) || type->inner || type->struct_def) return false;
+    if (!type->has_int_range) return true;
+    const auto expected_storage = int_storage_from_kind(type->kind);
+    if (type->range.storage != expected_storage) return false;
+    const __int128 lo = type->range.min.value();
+    const __int128 hi = type->range.max.value();
+    if (lo > hi) return false;
+    return canonical_int_min(expected_storage) <= lo && hi <= canonical_int_max(expected_storage);
+}
+
+[[nodiscard]] inline IntRange resolved_int_range(const Type* type) {
+    if (type && type->has_int_range) return type->range;
+    if (type && integer_bits(type->kind)) {
+        return canonical_int_range(int_storage_from_kind(type->kind));
+    }
+    return {};
+}
 
 // Field within a struct definition.
 struct FieldDef {
@@ -329,6 +351,7 @@ enum class Opcode : u8 {
     MaxInt,              // %r = arith.max %a, %b → operand width (signed)
     MinInt,              // %r = arith.min %a, %b → operand width (signed)
     IntegerCast,
+    TryIntegerCast,
     SextI64,  // %r = sext.i64 %a → i64 (sign-extend i32; the `i64(x)` builtin)
 
     // ── Domain operations ──

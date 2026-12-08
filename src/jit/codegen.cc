@@ -1152,10 +1152,44 @@ struct IntegerRange {
     __int128 low, high;
 };
 
+[[nodiscard]] static LLVMValueRef emit_wide_int_const(LLVMTypeRef ty, __int128 value) {
+    WideIntegerBits bits{};
+    bits.set(value);
+    uint64_t words[] = {bits.low, bits.high};
+    return LLVMConstIntOfArbitraryPrecision(ty, LLVMGetIntTypeWidth(ty) > 64 ? 2 : 1, words);
+}
+
+[[nodiscard]] static LLVMValueRef emit_range_oob_check(Ctx& c,
+                                                       LLVMValueRef value,
+                                                       const IntRange& range) {
+    LLVMTypeRef ty = LLVMTypeOf(value);
+    const bool uns = int_storage_unsigned(range.storage);
+    const __int128 lo = range.min.value();
+    const __int128 hi = range.max.value();
+    const __int128 canon_lo = canonical_int_min(range.storage);
+    const __int128 canon_hi = canonical_int_max(range.storage);
+    LLVMValueRef oob = nullptr;
+    if (lo > canon_lo) {
+        LLVMValueRef min_c = emit_wide_int_const(ty, lo);
+        oob = LLVMBuildICmp(c.builder, uns ? LLVMIntULT : LLVMIntSLT, value, min_c, "range.lt_min");
+    }
+    if (hi < canon_hi) {
+        LLVMValueRef max_c = emit_wide_int_const(ty, hi);
+        LLVMValueRef gt =
+            LLVMBuildICmp(c.builder, uns ? LLVMIntUGT : LLVMIntSGT, value, max_c, "range.gt_max");
+        oob = oob ? LLVMBuildOr(c.builder, oob, gt, "range.oob") : gt;
+    }
+    return oob;
+}
+
 [[nodiscard]] static bool integer_range(const rir::Function& fn,
                                         rir::ValueId id,
                                         IntegerRange& range) {
     const auto& value = fn.values[id.id];
+    if (value.type && value.type->has_int_range) {
+        range = {value.type->range.min.value(), value.type->range.max.value()};
+        return true;
+    }
     if (value.def_block.id >= fn.block_count ||
         value.def_inst >= fn.blocks[value.def_block.id].inst_count)
         return false;
@@ -1168,7 +1202,12 @@ struct IntegerRange {
     if (inst.op != rir::Opcode::IntegerCast || inst.operand_count != 1 ||
         inst.operands[0].id >= fn.value_count)
         return false;
-    const auto source = fn.values[inst.operands[0].id].type->kind;
+    const auto* src_type = fn.values[inst.operands[0].id].type;
+    if (src_type && src_type->has_int_range) {
+        range = {src_type->range.min.value(), src_type->range.max.value()};
+        return true;
+    }
+    const auto source = src_type->kind;
     const auto bits = integer_bits(source);
     if (!bits || bits > 64) return false;
     const bool uns = unsigned_integer(source);
@@ -1182,7 +1221,11 @@ struct IntegerRange {
 }
 
 [[nodiscard]] static bool can_compute_i64(const rir::Function& fn, const rir::Instruction& inst) {
-    if (fn.values[inst.result.id].type->kind != rir::TypeKind::Int) return false;
+    const auto* res_type = fn.values[inst.result.id].type;
+    if (res_type->kind != rir::TypeKind::Int) return false;
+    if (!inst.proven_safe_arithmetic &&
+        !is_canonical_power_of_two(rir::resolved_int_range(res_type)))
+        return false;
     IntegerRange a{}, b{};
     if (!integer_range(fn, inst.operands[0], a) || !integer_range(fn, inst.operands[1], b) ||
         !fits_i64(a) || !fits_i64(b))
@@ -1300,33 +1343,82 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::ConstInteger: {
             auto ty = c.map_type(c.cur_fn->values[inst.result.id].type);
-            const auto& bits = inst.imm.wide_val;
-            uint64_t words[] = {bits.low, 0};
-            words[1] = bits.high;
-            c.set_value(
-                inst.result,
-                LLVMConstIntOfArbitraryPrecision(ty, LLVMGetIntTypeWidth(ty) > 64 ? 2 : 1, words));
+            c.set_value(inst.result, emit_wide_int_const(ty, inst.imm.wide_val.value()));
             break;
         }
         case rir::Opcode::IntegerCast: {
-            const auto from = c.cur_fn->values[inst.operands[0].id].type->kind;
-            const auto to = c.cur_fn->values[inst.result.id].type;
+            const auto* from_type = c.cur_fn->values[inst.operands[0].id].type;
+            const auto* to = c.cur_fn->values[inst.result.id].type;
+            const IntRange src_range = rir::resolved_int_range(from_type);
+            const IntRange dst_range = rir::resolved_int_range(to);
             auto input = c.get_value(inst.operands[0]);
             auto target_ty = c.map_type(to);
-            auto wide_ty = LLVMInt128TypeInContext(c.llvm_ctx);
-            auto wide =
-                LLVMBuildIntCast2(c.builder, input, wide_ty, !unsigned_integer(from), "cast.wide");
-            auto result = LLVMBuildIntCast2(c.builder, wide, target_ty, 1, "cast.value");
-            if (integer_bits(to->kind) < integer_bits(from) ||
-                (unsigned_integer(from) != unsigned_integer(to->kind) &&
-                 integer_bits(to->kind) <= integer_bits(from)) ||
-                (!unsigned_integer(from) && unsigned_integer(to->kind))) {
-                auto restored = LLVMBuildIntCast2(
-                    c.builder, result, wide_ty, !unsigned_integer(to->kind), "cast.restored");
-                c.fail_on_arithmetic_error(
-                    LLVMBuildICmp(c.builder, LLVMIntNE, wide, restored, "cast.out.of.range"));
+            if (range_is_subset(src_range, dst_range)) {
+                auto result = LLVMBuildIntCast2(c.builder,
+                                                input,
+                                                target_ty,
+                                                !int_storage_unsigned(src_range.storage),
+                                                "cast.value");
+                c.set_value(inst.result, result);
+                break;
             }
+            auto wide_ty = LLVMInt128TypeInContext(c.llvm_ctx);
+            auto wide = LLVMBuildIntCast2(
+                c.builder, input, wide_ty, !int_storage_unsigned(src_range.storage), "cast.wide");
+            auto result = LLVMBuildIntCast2(
+                c.builder, wide, target_ty, !int_storage_unsigned(dst_range.storage), "cast.value");
+            LLVMValueRef oob = nullptr;
+            if (src_range.min.value() < dst_range.min.value()) {
+                auto min_c = emit_wide_int_const(wide_ty, dst_range.min.value());
+                oob = LLVMBuildICmp(c.builder, LLVMIntSLT, wide, min_c, "cast.lt_min");
+            }
+            if (src_range.max.value() > dst_range.max.value()) {
+                auto max_c = emit_wide_int_const(wide_ty, dst_range.max.value());
+                auto gt = LLVMBuildICmp(c.builder, LLVMIntSGT, wide, max_c, "cast.gt_max");
+                oob = oob ? LLVMBuildOr(c.builder, oob, gt, "cast.out.of.range") : gt;
+            }
+            if (oob) c.fail_on_arithmetic_error(oob);
             c.set_value(inst.result, result);
+            break;
+        }
+        case rir::Opcode::TryIntegerCast: {
+            const auto* from_type = c.cur_fn->values[inst.operands[0].id].type;
+            const auto* opt_type = c.cur_fn->values[inst.result.id].type;
+            const auto* to_type = opt_type->inner;
+            const IntRange src_range = rir::resolved_int_range(from_type);
+            const IntRange dst_range = rir::resolved_int_range(to_type);
+            auto input = c.get_value(inst.operands[0]);
+            auto target_ty = c.map_type(to_type);
+            auto wide_ty = LLVMInt128TypeInContext(c.llvm_ctx);
+            auto wide = LLVMBuildIntCast2(c.builder,
+                                          input,
+                                          wide_ty,
+                                          !int_storage_unsigned(src_range.storage),
+                                          "try_cast.wide");
+            auto casted = LLVMBuildIntCast2(c.builder,
+                                            wide,
+                                            target_ty,
+                                            !int_storage_unsigned(dst_range.storage),
+                                            "try_cast.value");
+            LLVMValueRef in_range = nullptr;
+            if (src_range.min.value() < dst_range.min.value()) {
+                auto min_c = emit_wide_int_const(wide_ty, dst_range.min.value());
+                in_range = LLVMBuildICmp(c.builder, LLVMIntSGE, wide, min_c, "try_cast.ge_min");
+            }
+            if (src_range.max.value() > dst_range.max.value()) {
+                auto max_c = emit_wide_int_const(wide_ty, dst_range.max.value());
+                auto le = LLVMBuildICmp(c.builder, LLVMIntSLE, wide, max_c, "try_cast.le_max");
+                in_range =
+                    in_range ? LLVMBuildAnd(c.builder, in_range, le, "try_cast.in_range") : le;
+            }
+            if (!in_range) in_range = LLVMConstInt(c.i1_ty, 1, 0);
+            auto has_val = LLVMBuildZExt(c.builder, in_range, c.i8_ty, "try_cast.has");
+            auto payload = LLVMBuildSelect(
+                c.builder, in_range, casted, LLVMGetUndef(target_ty), "try_cast.payload");
+            auto opt = LLVMGetUndef(c.map_type(opt_type));
+            opt = LLVMBuildInsertValue(c.builder, opt, has_val, 0, "try_cast.opt.has");
+            opt = LLVMBuildInsertValue(c.builder, opt, payload, 1, "try_cast.opt.val");
+            c.set_value(inst.result, opt);
             break;
         }
         case rir::Opcode::ConstBool: {
@@ -2839,9 +2931,17 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 emit_proven_fixed(c, inst);
                 break;
             }
-            if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int &&
-                inst.op == rir::Opcode::Mul) {
+            const auto* res_type = c.cur_fn->values[inst.result.id].type;
+            const IntRange range = rir::resolved_int_range(res_type);
+            const bool check_range =
+                !inst.proven_safe_arithmetic && !is_canonical_power_of_two(range);
+            if (res_type->kind == rir::TypeKind::Int && inst.op == rir::Opcode::Mul) {
                 auto checked = emit_wide_helper(c, inst);
+                if (check_range) {
+                    if (LLVMValueRef oob = emit_range_oob_check(c, checked.value, range))
+                        checked.failed =
+                            LLVMBuildOr(c.builder, checked.failed, oob, "arith.range.failed");
+                }
                 if (inst.checked_arithmetic_result)
                     c.set_arithmetic_error(inst.result, checked.failed);
                 else
@@ -2865,6 +2965,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             CheckedArithmeticResult result{
                 LLVMBuildExtractValue(c.builder, checked, 0, "arith.value"),
                 LLVMBuildExtractValue(c.builder, checked, 1, "arith.overflow")};
+            if (check_range) {
+                if (LLVMValueRef oob = emit_range_oob_check(c, result.value, range))
+                    result.failed =
+                        LLVMBuildOr(c.builder, result.failed, oob, "arith.range.failed");
+            }
             if (inst.checked_arithmetic_result)
                 c.set_arithmetic_error(inst.result, result.failed);
             else
@@ -2882,8 +2987,17 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 emit_proven_fixed(c, inst);
                 break;
             }
-            if (c.cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int) {
+            const auto* res_type = c.cur_fn->values[inst.result.id].type;
+            const IntRange range = rir::resolved_int_range(res_type);
+            const bool check_range =
+                !inst.proven_safe_arithmetic && !is_canonical_power_of_two(range);
+            if (res_type->kind == rir::TypeKind::Int) {
                 auto checked = emit_wide_helper(c, inst);
+                if (check_range) {
+                    if (LLVMValueRef oob = emit_range_oob_check(c, checked.value, range))
+                        checked.failed =
+                            LLVMBuildOr(c.builder, checked.failed, oob, "arith.range.failed");
+                }
                 if (inst.checked_arithmetic_result)
                     c.set_arithmetic_error(inst.result, checked.failed);
                 else
@@ -2905,6 +3019,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     inst.op == rir::Opcode::Div ? LLVMBuildUDiv(c.builder, a, safe_b, "arith.div")
                                                 : LLVMBuildURem(c.builder, a, safe_b, "arith.mod"),
                     is_zero};
+                if (check_range) {
+                    if (LLVMValueRef oob = emit_range_oob_check(c, result.value, range))
+                        result.failed =
+                            LLVMBuildOr(c.builder, result.failed, oob, "arith.range.failed");
+                }
                 if (inst.checked_arithmetic_result)
                     c.set_arithmetic_error(inst.result, result.failed);
                 else
@@ -2923,6 +3042,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                                ? LLVMBuildSDiv(c.builder, a, divisor, "arith.div")
                                                : LLVMBuildSRem(c.builder, a, divisor, "arith.mod"),
                                            failed};
+            if (check_range) {
+                if (LLVMValueRef oob = emit_range_oob_check(c, result.value, range))
+                    result.failed =
+                        LLVMBuildOr(c.builder, result.failed, oob, "arith.range.failed");
+            }
             if (inst.checked_arithmetic_result)
                 c.set_arithmetic_error(inst.result, result.failed);
             else

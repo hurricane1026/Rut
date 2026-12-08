@@ -146,6 +146,7 @@ enum class MirValueKind : u8 {
     Div,
     Mod,
     IntegerCast,
+    TryIntegerCast,
     WidenI64,
     TimeNowMicros,
     TimeNowUnix,
@@ -220,6 +221,8 @@ struct MirTypeShape {
     MirTypeKind type = MirTypeKind::Unknown;
     bool is_concrete = false;
     bool carrier_ready = false;
+    bool has_int_range = false;
+    IntRange int_range{};
     u32 generic_index = 0xffffffffu;
     u32 variant_index = 0xffffffffu;
     u32 struct_index = 0xffffffffu;
@@ -263,6 +266,8 @@ struct MirStruct {
         MirTypeKind type = MirTypeKind::Unknown;
         u32 shape_index = 0xffffffffu;
         bool is_error_type = false;
+        bool has_int_range = false;
+        IntRange int_range{};
         u32 variant_index = 0xffffffffu;
         u32 struct_index = 0xffffffffu;
         u32 tuple_len = 0;
@@ -314,6 +319,8 @@ struct MirValue {
     bool bool_value = false;
     i64 int_value = 0;
     WideIntegerBits wide_value{};
+    bool has_int_range = false;
+    IntRange int_range{};
     Str str_value{};
     Str msg{};
     u32 local_index = 0;
@@ -359,6 +366,8 @@ struct MirLocal {
     u32 shape_index = 0xffffffffu;
     bool may_nil = false;
     bool may_error = false;
+    bool has_int_range = false;
+    IntRange int_range{};
     u32 variant_index = 0;
     u32 struct_index = 0xffffffffu;
     u32 tuple_len = 0;
@@ -856,5 +865,11 @@ struct MirModule {
         return *this;
     }
 };
+
+template <typename T>
+[[nodiscard]] inline IntRange resolved_mir_int_range(const T& node) {
+    if (node.has_int_range) return node.int_range;
+    return canonical_int_range(int_storage_from_kind(node.type));
+}
 
 }  // namespace rut

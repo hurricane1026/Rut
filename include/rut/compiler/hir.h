@@ -150,6 +150,8 @@ struct HirTypeAlias {
     Str name{};
     FixedVec<Str, kMaxTypeParams> type_params;
     bool is_match = false;
+    bool has_int_range = false;
+    IntRange int_range{};
     AstTypeRef target{};
     FixedVec<ArmDecl, kMaxArms> arms;
 };
@@ -260,6 +262,7 @@ enum class HirExprKind : u8 {
     // Sign-extend a runtime i32 to i64 — produced only by the `i64(x)`
     // builtin (literals fold at analyze time). Operand in lhs; result I64.
     IntegerCast,
+    TryIntegerCast,
     WidenI64,
     // `time.nowMicros()` — monotonic microseconds, type I64, nullary.
     TimeNowMicros,
@@ -392,6 +395,8 @@ inline constexpr u32 kMaxTupleSlots = 10;
 struct HirTypeShape {
     HirTypeKind type = HirTypeKind::Unknown;
     bool is_concrete = false;
+    bool has_int_range = false;
+    IntRange int_range{};
     u32 generic_index = 0xffffffffu;
     u32 variant_index = 0xffffffffu;
     u32 struct_index = 0xffffffffu;
@@ -416,6 +421,8 @@ struct HirProtocol {
         struct ParamDecl {
             Str type_name{};
             HirTypeKind type = HirTypeKind::Unknown;
+            bool has_int_range = false;
+            IntRange int_range{};
             u32 generic_index = 0xffffffffu;
             Str associated_name{};
             u32 variant_index = 0xffffffffu;
@@ -431,6 +438,8 @@ struct HirProtocol {
         bool has_return_type = false;
         Str return_type_name{};
         HirTypeKind return_type = HirTypeKind::Unknown;
+        bool return_has_int_range = false;
+        IntRange return_int_range{};
         u32 return_generic_index = 0xffffffffu;
         Str return_associated_name{};
         u32 return_variant_index = 0xffffffffu;
@@ -471,6 +480,8 @@ struct HirVariant {
     static constexpr u32 kMaxGenericProtocols = 4;
     struct TypeArgRef {
         HirTypeKind type = HirTypeKind::Unknown;
+        bool has_int_range = false;
+        IntRange int_range{};
         u32 generic_index = 0xffffffffu;
         u32 variant_index = 0xffffffffu;
         u32 struct_index = 0xffffffffu;
@@ -484,6 +495,8 @@ struct HirVariant {
         Str name{};
         HirTypeKind payload_type = HirTypeKind::Unknown;
         bool has_payload = false;
+        bool payload_has_int_range = false;
+        IntRange payload_int_range{};
         u32 payload_generic_index = 0xffffffffu;
         bool payload_generic_has_error_constraint = false;
         bool payload_generic_has_eq_constraint = false;
@@ -531,6 +544,8 @@ struct HirStruct {
         Str type_name{};
         HirTypeKind type = HirTypeKind::Unknown;
         bool is_error_type = false;
+        bool has_int_range = false;
+        IntRange int_range{};
         u32 generic_index = 0xffffffffu;
         bool generic_has_error_constraint = false;
         bool generic_has_eq_constraint = false;
@@ -600,6 +615,8 @@ struct HirExpr {
     i64 int_value = 0;
     WideIntegerBits wide_value{};
     bool bare_integer = false;
+    bool has_int_range = false;
+    IntRange int_range{};
     Str str_value{};
     Str msg{};
     u32 local_index = 0;
@@ -669,7 +686,8 @@ struct HirExpr {
     if (depth > 128) return true;
     if (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
         value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
-        value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast)
+        value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast ||
+        value.kind == HirExprKind::TryIntegerCast)
         return true;
     if (value.kind == HirExprKind::StringConcat || value.kind == HirExprKind::ReqHeaderAll ||
         value.kind == HirExprKind::ReqQueryAll || value.kind == HirExprKind::StringSplit ||
@@ -727,6 +745,8 @@ struct HirFunction {
     struct ParamDecl {
         Str name{};
         HirTypeKind type = HirTypeKind::Unknown;
+        bool has_int_range = false;
+        IntRange int_range{};
         u32 generic_index = 0xffffffffu;
         Str associated_name{};
         bool generic_has_error_constraint = false;
@@ -753,6 +773,8 @@ struct HirFunction {
     Str name{};
     bool is_system_crypto = false;
     HirTypeKind return_type = HirTypeKind::Unknown;
+    bool return_has_int_range = false;
+    IntRange return_int_range{};
     u32 return_generic_index = 0xffffffffu;
     Str return_associated_name{};
     u32 return_template_variant_index = 0xffffffffu;
@@ -802,6 +824,8 @@ struct HirFunction {
           name(other.name),
           is_system_crypto(other.is_system_crypto),
           return_type(other.return_type),
+          return_has_int_range(other.return_has_int_range),
+          return_int_range(other.return_int_range),
           return_generic_index(other.return_generic_index),
           return_associated_name(other.return_associated_name),
           return_template_variant_index(other.return_template_variant_index),
@@ -835,6 +859,8 @@ struct HirFunction {
         name = other.name;
         is_system_crypto = other.is_system_crypto;
         return_type = other.return_type;
+        return_has_int_range = other.return_has_int_range;
+        return_int_range = other.return_int_range;
         return_generic_index = other.return_generic_index;
         return_associated_name = other.return_associated_name;
         return_template_variant_index = other.return_template_variant_index;
@@ -868,6 +894,8 @@ struct HirFunction {
           name(other.name),
           is_system_crypto(other.is_system_crypto),
           return_type(other.return_type),
+          return_has_int_range(other.return_has_int_range),
+          return_int_range(other.return_int_range),
           return_generic_index(other.return_generic_index),
           return_associated_name(other.return_associated_name),
           return_template_variant_index(other.return_template_variant_index),
@@ -901,6 +929,8 @@ struct HirFunction {
         name = other.name;
         is_system_crypto = other.is_system_crypto;
         return_type = other.return_type;
+        return_has_int_range = other.return_has_int_range;
+        return_int_range = other.return_int_range;
         return_generic_index = other.return_generic_index;
         return_associated_name = other.return_associated_name;
         return_template_variant_index = other.return_template_variant_index;
@@ -969,6 +999,8 @@ struct HirLocal {
     // condition and failure returns this bare HTTP status without binding it.
     i64 timer_guard_failure_status = 0;
     HirTypeKind type = HirTypeKind::Unknown;
+    bool has_int_range = false;
+    IntRange int_range{};
     u32 generic_index = 0xffffffffu;
     Str associated_name{};
     bool generic_has_error_constraint = false;
@@ -1163,6 +1195,8 @@ struct HirMatchArm {
     bool bind_payload = false;
     Str bind_name{};
     HirTypeKind bind_type = HirTypeKind::Unknown;
+    bool bind_has_int_range = false;
+    IntRange bind_int_range{};
     u32 bind_variant_index = 0xffffffffu;
     u32 bind_struct_index = 0xffffffffu;
     u32 bind_tuple_len = 0;
@@ -1275,6 +1309,8 @@ struct HirForLoopMatchArm {
     bool bind_payload = false;
     Str bind_name{};
     HirTypeKind bind_type = HirTypeKind::Unknown;
+    bool bind_has_int_range = false;
+    IntRange bind_int_range{};
     u32 bind_variant_index = 0xffffffffu;
     u32 bind_struct_index = 0xffffffffu;
     u32 bind_tuple_len = 0;
@@ -1380,6 +1416,8 @@ struct HirForLoop {
     // loop variable, and next_local_ref_index still won't reuse the slot.
     Str loop_var_name{};
     HirTypeKind loop_var_type = HirTypeKind::Unknown;
+    bool loop_var_has_int_range = false;
+    IntRange loop_var_int_range{};
     u32 loop_var_variant_index = 0xffffffffu;
     u32 loop_var_struct_index = 0xffffffffu;
     u32 loop_var_shape_index = 0xffffffffu;
@@ -1908,6 +1946,8 @@ struct HirImplMethod {
 struct HirAssociatedTypeBinding {
     Str name{};
     HirTypeKind type = HirTypeKind::Unknown;
+    bool has_int_range = false;
+    IntRange int_range{};
     u32 generic_index = 0xffffffffu;
     u32 variant_index = 0xffffffffu;
     u32 struct_index = 0xffffffffu;
@@ -2011,6 +2051,7 @@ struct HirModule {
     FixedVec<HirImport, kMaxImports> imports;
     FixedVec<HirAlias, kMaxAliases> aliases;
     std::deque<AstTypeRef> type_ref_storage;
+    std::deque<AstExpr> range_expr_storage;
     FixedVec<HirTypeAlias, kMaxTypeAliases> type_aliases;
     FixedVec<HirFunction, kMaxFunctions> functions;
     FixedVec<HirStruct, kMaxStructs> structs;
@@ -2044,6 +2085,7 @@ struct HirModule {
           imports(other.imports),
           aliases(other.aliases),
           type_ref_storage(other.type_ref_storage),
+          range_expr_storage(other.range_expr_storage),
           type_aliases(other.type_aliases),
           functions(other.functions),
           structs(other.structs),
@@ -2088,6 +2130,7 @@ struct HirModule {
         imports = other.imports;
         aliases = other.aliases;
         type_ref_storage = other.type_ref_storage;
+        range_expr_storage = other.range_expr_storage;
         type_aliases = other.type_aliases;
         functions = other.functions;
         structs = other.structs;
@@ -2114,10 +2157,34 @@ struct HirModule {
     }
 
     void rebase_type_alias_storage_ptrs(const HirModule& other) {
+        for (std::size_t i = 0; i < range_expr_storage.size(); i++) {
+            rebase_range_expr_mut_ptr(other, &range_expr_storage[i].lhs);
+            rebase_range_expr_mut_ptr(other, &range_expr_storage[i].rhs);
+        }
         for (u32 i = 0; i < type_aliases.len; i++) {
             rebase_type_ref_tree_ptrs(other, type_aliases[i].target);
             for (u32 arm_i = 0; arm_i < type_aliases[i].arms.len; arm_i++)
                 rebase_type_ref_tree_ptrs(other, type_aliases[i].arms[arm_i].type);
+        }
+    }
+
+    void rebase_range_expr_storage_ptr(const HirModule& other, const AstExpr** ptr) {
+        if (ptr == nullptr || *ptr == nullptr) return;
+        for (std::size_t i = 0; i < other.range_expr_storage.size(); i++) {
+            if (*ptr == &other.range_expr_storage[i]) {
+                *ptr = &range_expr_storage[i];
+                return;
+            }
+        }
+    }
+
+    void rebase_range_expr_mut_ptr(const HirModule& other, AstExpr** ptr) {
+        if (ptr == nullptr || *ptr == nullptr) return;
+        for (std::size_t i = 0; i < other.range_expr_storage.size(); i++) {
+            if (*ptr == &other.range_expr_storage[i]) {
+                *ptr = &range_expr_storage[i];
+                return;
+            }
         }
     }
 
@@ -2132,6 +2199,8 @@ struct HirModule {
     }
 
     void rebase_type_ref_tree_ptrs(const HirModule& other, AstTypeRef& ref) {
+        rebase_range_expr_storage_ptr(other, &ref.range_lo);
+        rebase_range_expr_storage_ptr(other, &ref.range_hi);
         for (u32 i = 0; i < ref.type_args.len; i++) {
             rebase_type_ref_storage_ptr(other, ref.type_args[i]);
             if (ref.type_args[i] != nullptr) rebase_type_ref_tree_ptrs(other, *ref.type_args[i]);
@@ -2143,5 +2212,21 @@ struct HirModule {
         }
     }
 };
+
+template <typename T>
+[[nodiscard]] inline IntRange resolved_int_range(const T& node) {
+    if (node.has_int_range) return node.int_range;
+    return canonical_int_range(int_storage_from_kind(node.type));
+}
+
+[[nodiscard]] inline IntRange resolved_return_int_range(const HirFunction& fn) {
+    if (fn.return_has_int_range) return fn.return_int_range;
+    return canonical_int_range(int_storage_from_kind(fn.return_type));
+}
+
+[[nodiscard]] inline IntRange resolved_payload_int_range(const HirVariant::CaseDecl& case_decl) {
+    if (case_decl.payload_has_int_range) return case_decl.payload_int_range;
+    return canonical_int_range(int_storage_from_kind(case_decl.payload_type));
+}
 
 }  // namespace rut
