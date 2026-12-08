@@ -1689,17 +1689,39 @@ struct Parser {
         return integer_expression(tok, true, Span{minus.start, tok.end, minus.line, minus.col});
     }
 
-    // Match-arm pattern position: a negative int literal (`-1 => ...`) is a
-    // valid pattern; anything else parses as a primary expression. Kept
-    // separate from parse_unary_expr so patterns never grow full unary
+    // Match-arm pattern position: a negative int literal (`-1 => ...`),
+    // a primary expression, or a range pattern (`Lo...Hi` / `Lo..<Hi`).
+    // Kept separate from parse_unary_expr so patterns never grow full unary
     // parsing (`- -x`, `!x`) by accident.
     FrontendResult<AstExpr> parse_arm_pattern_expr() {
-        if (cur().type == TokenType::Minus && peek().type == TokenType::IntLit) {
-            const Token minus = cur();
-            pos++;
-            return parse_fused_negative_int_lit(minus);
-        }
-        return parse_primary_expr();
+        auto parse_endpoint = [&]() -> FrontendResult<AstExpr> {
+            if (cur().type == TokenType::Minus && peek().type == TokenType::IntLit) {
+                const Token minus = cur();
+                pos++;
+                return parse_fused_negative_int_lit(minus);
+            }
+            return parse_primary_expr();
+        };
+        auto lhs = parse_endpoint();
+        if (!lhs) return core::make_unexpected(lhs.error());
+        if (cur().type != TokenType::DotDotLt && cur().type != TokenType::DotDotDot)
+            return lhs.value();
+        const bool inclusive = take(TokenType::DotDotDot);
+        if (!inclusive && !take(TokenType::DotDotLt))
+            return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
+        auto rhs = parse_endpoint();
+        if (!rhs) return core::make_unexpected(rhs.error());
+        auto lhs_ptr = alloc_expr(lhs.value());
+        if (!lhs_ptr) return core::make_unexpected(lhs_ptr.error());
+        auto rhs_ptr = alloc_expr(rhs.value());
+        if (!rhs_ptr) return core::make_unexpected(rhs_ptr.error());
+        AstExpr expr{};
+        expr.kind = AstExprKind::Range;
+        expr.bool_value = inclusive;
+        expr.lhs = lhs_ptr.value();
+        expr.rhs = rhs_ptr.value();
+        expr.span = Span{lhs->span.start, rhs->span.end, lhs->span.line, lhs->span.col};
+        return expr;
     }
 
     // Prefix `!` — Swift-identical logical not, binds tighter than comparisons.

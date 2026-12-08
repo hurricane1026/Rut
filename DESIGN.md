@@ -284,20 +284,48 @@ type's minimum, division by −1 fails and remainder by −1 yields zero. The sa
 rules apply at both ends of the signed 128-bit range. Expressions such as
 `(x + 1) - 1` check the inner addition even when the final value would fit.
 
-Standalone narrowing casts retain their existing conversion contract; they do not
-implicitly become arithmetic operators or provide an overflow proof for a later
-operator. A checked carrier may be projected into an ordinary tuple only after
-the successful result has been proven, and branch merges do not erase carrier
-provenance.
+Standalone narrowing casts (`u8(x)`, `i32(x)`, etc.) retain their existing
+trapping conversion contract (omitting runtime bounds checks when static range
+analysis proves the value fits); they do not implicitly become arithmetic
+operators or provide an overflow proof for a later operator. A checked carrier
+may be projected into an ordinary tuple only after the successful result has
+been proven, and branch merges do not erase carrier provenance.
 
 When modular rollover is intentional, Swift-exact `&+`, `&-` and `&*` return
 the operand width's wrapped scalar value and do not produce an overflow status.
+Wrapping operators apply only to canonical unconstrained power-of-two types
+(`i8..i64`, `u8..u64`, `int`), and `bitwise.*` remains restricted to
+unconstrained fixed widths up to 64 bits (`i8..i64`, `u8..u64`).
 
-> Planned unification: [docs/range-integers.md](docs/range-integers.md) specifies
-> the target design for unified range-bounded integer types (`Int<Lo...Hi>` /
-> `Int<Lo..<Hi>` / `Int<Lo, Hi>` and explicit-storage forms such as `u8<1, 10>` /
-> `u32<0, 2147483647>`), making `i8..i64`, `u8..u64`, and `int` canonical aliases
-> and generalizing checked overflow/underflow to custom protocol ranges.
+Unified range-bounded integer types (`Int<Lo...Hi>`, `Int<Lo..<Hi>`,
+`Int<Lo, Hi>`, explicit-storage `Base<Lo...Hi>`/`Base<Lo..<Hi>`/`Base<Lo, Hi>`
+for `Base ∈ {i8..i64, u8..u64, int}`, and transparent `type` aliases) are
+implemented across Phases 1 and 2, with `i8..i64`, `u8..u64`, and `int` serving
+as canonical aliases of `Int<Min...Max>`:
+
+- **Explicit cross-range conversion `Target(expr)`**: subset conversions
+  (`[A, B] ⊆ [C, D]`) are infallible `Target` values with zero runtime checks;
+  disjoint source/target intervals are compile errors; partial overlaps produce
+  `Target?` (checked narrowing, omitting lower/upper comparisons already proven
+  by static intervals).
+- **Exact interval inference and checked-arithmetic unwrapping**: when at least
+  one operand of `+`, `-`, `*`, `/`, `%`, or unary `-` has a custom range-bounded
+  type, the compiler infers exact signed `i128` output bounds `Int<R_lo...R_hi>`
+  (falling back to checked `int` if intermediate bounds exceed `i128` or divisor
+  is always zero). When flow-sensitive analysis proves no overflow and
+  `0 ∉ divisor`, `.overflow` folds to `false`, the result unwraps directly as
+  `Int<R_lo...R_hi>` (or via `.value`), runtime overflow/div-zero checks are
+  elided, and safe `int` subexpressions fitting in `i64` execute in 64 bits.
+- **Control-flow interval refinement**: `guard`, `if`, and constant-bounded
+  `match` range arms (`Lo...Hi`, `Lo..<Hi`, `K`, endpoint `!=`, `&&`, `||`)
+  narrow immutable local intervals intra-procedurally across routes and helper
+  functions. `struct` field construction and JSON decoding validate range-bounded
+  fields against `[Lo, Hi]`.
+- **Phase 3 (⏳ planned)**: LLVM `!range` metadata on narrow loads/returns,
+  array/`Bytes` bounds-check elimination, and wildcard-free `match` exhaustiveness
+  for bounded integer ranges.
+
+See [docs/range-integers.md](docs/range-integers.md) for the full specification.
 
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —

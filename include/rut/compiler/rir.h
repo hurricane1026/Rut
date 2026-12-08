@@ -496,6 +496,9 @@ struct Instruction {
     bool checked_arithmetic_result = false;
     bool wrapping_arithmetic = false;
     bool proven_safe_arithmetic = false;
+    bool skip_lower_bound_check = false;
+    bool skip_upper_bound_check = false;
+    bool compute_in_i64 = false;
 
     // Access operand by index, handling inline vs overflow.
     ValueId operand(u32 i) const {

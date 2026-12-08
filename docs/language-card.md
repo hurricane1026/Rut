@@ -195,9 +195,10 @@ guard let v = expr else { return 400 }    // bind or exit; error-capable AND pur
 guard let v else { ... }                  // Swift 5.7 shorthand: rebind v
 
 match status {                            // general dispatch — no `case` keyword
-    200      => "ok"                      // pattern => expr
-    404      => "gone"
-    _        => "other"                   // exhaustive: all cases or _
+    100..<200 => "info"                   // constant integer range arms (`...`, `..<`)
+    404       => "gone"                   // specific arms precede wider ranges
+    200...599 => "ok"                     // refine subject interval inside arm/guard
+    _         => "other"                  // exhaustive: all cases or _ (range exhaustiveness ⏳)
 }
 
 for item in [1, 2, 3] {                   // static array literal or route-local alias,
@@ -360,16 +361,39 @@ operation's width and its remainder is zero. Intentional modular arithmetic
 uses Swift-exact `&+`, `&-` and `&*`, which return the wrapped operand-width
 scalar without an overflow status.
 
-Standalone narrowing casts keep their existing conversion behavior; they are
-not replacements for checked arithmetic. After a successful `.overflow` check,
-`.value` may be used in an ordinary tuple or branch result, but a branch merge
-must not erase the checked carrier provenance.
+Standalone narrowing casts (`u8(x)`, `i32(x)`, etc.) keep their existing
+trapping conversion behavior (eliding checks when static range analysis proves
+the value fits); they are not replacements for checked arithmetic. After a
+successful `.overflow` check, `.value` may be used in an ordinary tuple or branch
+result, but a branch merge must not erase the checked carrier provenance.
 
-⏳ Unified range-bounded integers (`Int<Lo...Hi>` / `Int<Lo..<Hi>` /
-`Int<Lo, Hi>` and explicit-storage forms such as `u8<1, 10>`, with `i8..i64`,
-`u8..u64`, and `int` as canonical aliases and protocol-range
-overflow/underflow checking) are planned; see the
-[design specification](range-integers.md).
+Unified range-bounded integers (`Int<Lo...Hi>`, `Int<Lo..<Hi>`, `Int<Lo, Hi>`,
+explicit-storage forms `Base<Lo...Hi>` / `Base<Lo..<Hi>` / `Base<Lo, Hi>` where
+`Base` is `i8..i64`, `u8..u64`, or `int`, and transparent `type` aliases) are
+implemented across Phases 1 and 2, with `i8..i64`, `u8..u64`, and `int` as
+canonical aliases of `Int<Min...Max>`:
+
+- **Checked conversion vs. infallible widening `Target(expr)`**: subset
+  conversions (`[A, B] ⊆ [C, D]`) yield non-optional `Target` with zero runtime
+  check; disjoint bounds are compile errors; partial overlaps yield `Target?`
+  (omitting lower or upper checks already proven statically).
+- **Exact interval inference & unwrapping**: range-bounded `+`, `-`, `*`, `/`,
+  `%`, and unary `-` infer exact `i128` result bounds `Int<R_lo...R_hi>`
+  (falling back to checked `int` if intermediate bounds exceed `i128` or divisor
+  is always zero). When static intervals prove no overflow and `0 ∉ divisor`,
+  `.overflow` folds to `false`, the expression unwraps directly as
+  `Int<R_lo...R_hi>` (or via `.value`), runtime overflow/div-zero checks are
+  omitted, and safe `int` operations fitting in `i64` execute in 64 bits.
+- **Control-flow refinement & boundary checks**: `guard`, `if`, and constant
+  `match` range arms (`Lo...Hi`, `Lo..<Hi`, `K`, endpoint `!=`, `&&`, `||`)
+  narrow immutable local intervals across routes and helpers; `struct` literals
+  and `json.decode` enforce `[Lo, Hi]` bounds. Wrapping (`&+`, `&-`, `&*`) stays
+  restricted to unconstrained `i8..i64`, `u8..u64`, and `int`; `bitwise.*` stays
+  restricted to unconstrained `i8..i64` and `u8..u64`.
+- **Phase 3 (⏳ pending)**: LLVM `!range` metadata on narrow loads/returns,
+  array/`Bytes` bounds-check elimination from index intervals, and wildcard-free
+  bounded-range `match` exhaustiveness. See the
+  [design specification](range-integers.md).
 
 Direct integer variant payloads and integer bindings for generic type parameters
 currently require `i32`. To carry another width in a variant, put it in a

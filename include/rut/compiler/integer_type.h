@@ -234,4 +234,143 @@ template <typename Kind>
     return r.min.value() <= v && v <= r.max.value();
 }
 
+struct IntInterval {
+    __int128 lo = 0;
+    __int128 hi = 0;
+    bool known = false;
+};
+
+enum class IntervalArithOp : u8 { Add, Sub, Mul, Div, Mod };
+
+struct IntervalArithResult {
+    __int128 lo = 0;
+    __int128 hi = 0;
+    bool ok = false;
+    bool may_div_zero = false;
+    bool always_div_zero = false;
+};
+
+[[nodiscard]] constexpr IntInterval interval_from_range(const IntRange& r) {
+    return {r.min.value(), r.max.value(), true};
+}
+
+[[nodiscard]] constexpr IntInterval interval_union(IntInterval a, IntInterval b) {
+    if (!a.known || !b.known) return {};
+    return {a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi, true};
+}
+
+[[nodiscard]] constexpr IntInterval interval_intersect(IntInterval a, IntInterval b) {
+    if (!a.known) return b;
+    if (!b.known) return a;
+    const __int128 lo = a.lo > b.lo ? a.lo : b.lo;
+    const __int128 hi = a.hi < b.hi ? a.hi : b.hi;
+    if (lo > hi) return {};
+    return {lo, hi, true};
+}
+
+[[nodiscard]] constexpr bool interval_fits_i64(IntInterval interval) {
+    return interval.known && interval.lo >= INT64_MIN && interval.hi <= INT64_MAX;
+}
+
+// Compute the exact mathematical output interval [lo, hi] in signed 128-bit
+// arithmetic across all (x, y) in a x b (excluding divisor 0 for Div/Mod).
+[[nodiscard]] constexpr IntervalArithResult compute_interval_arith(IntervalArithOp op,
+                                                                   IntInterval a,
+                                                                   IntInterval b) {
+    IntervalArithResult out{};
+    if (!a.known || !b.known) return out;
+    constexpr __int128 kInt128Min = canonical_int_min(IntStorage::Int);
+    constexpr __int128 kInt128Max = canonical_int_max(IntStorage::Int);
+    switch (op) {
+        case IntervalArithOp::Add: {
+            if (add_overflow(a.lo, b.lo, &out.lo) || add_overflow(a.hi, b.hi, &out.hi)) return {};
+            out.ok = true;
+            return out;
+        }
+        case IntervalArithOp::Sub: {
+            if (sub_overflow(a.lo, b.hi, &out.lo) || sub_overflow(a.hi, b.lo, &out.hi)) return {};
+            out.ok = true;
+            return out;
+        }
+        case IntervalArithOp::Mul: {
+            __int128 products[4]{};
+            if (mul_overflow(a.lo, b.lo, &products[0]) || mul_overflow(a.lo, b.hi, &products[1]) ||
+                mul_overflow(a.hi, b.lo, &products[2]) || mul_overflow(a.hi, b.hi, &products[3]))
+                return {};
+            out.lo = products[0];
+            out.hi = products[0];
+            for (const __int128 product : products) {
+                if (product < out.lo) out.lo = product;
+                if (product > out.hi) out.hi = product;
+            }
+            out.ok = true;
+            return out;
+        }
+        case IntervalArithOp::Div: {
+            if (b.lo == 0 && b.hi == 0) {
+                out.may_div_zero = true;
+                out.always_div_zero = true;
+                return out;
+            }
+            out.may_div_zero = b.lo <= 0 && b.hi >= 0;
+            if (a.lo == kInt128Min && b.lo <= -1 && b.hi >= -1) return out;
+            const __int128 xs[2]{a.lo, a.hi};
+            const __int128 ys[4]{b.lo, b.hi, -1, 1};
+            bool have_quotient = false;
+            for (const __int128 y : ys) {
+                if (y == 0 || y < b.lo || y > b.hi) continue;
+                for (const __int128 x : xs) {
+                    const __int128 q = x / y;
+                    if (!have_quotient) {
+                        out.lo = q;
+                        out.hi = q;
+                        have_quotient = true;
+                    } else {
+                        if (q < out.lo) out.lo = q;
+                        if (q > out.hi) out.hi = q;
+                    }
+                }
+            }
+            out.ok = have_quotient;
+            return out;
+        }
+        case IntervalArithOp::Mod: {
+            if (b.lo == 0 && b.hi == 0) {
+                out.may_div_zero = true;
+                out.always_div_zero = true;
+                return out;
+            }
+            out.may_div_zero = b.lo <= 0 && b.hi >= 0;
+            if (!out.may_div_zero) {
+                bool non_wrapping = false;
+                if (b.hi == kInt128Min) {
+                    non_wrapping = a.lo > kInt128Min;
+                } else {
+                    const __int128 min_abs_div = b.lo > 0 ? b.lo : -b.hi;
+                    non_wrapping = a.lo > -min_abs_div && a.hi < min_abs_div;
+                }
+                if (non_wrapping) {
+                    out.lo = a.lo;
+                    out.hi = a.hi;
+                    out.ok = true;
+                    return out;
+                }
+            }
+            __int128 max_rem = 0;
+            if (b.lo == kInt128Min) {
+                max_rem = kInt128Max;
+            } else {
+                const __int128 abs_lo = b.lo < 0 ? -b.lo : b.lo;
+                const __int128 abs_hi = b.hi < 0 ? -b.hi : b.hi;
+                max_rem = (abs_lo > abs_hi ? abs_lo : abs_hi) - 1;
+            }
+            out.lo = a.lo >= 0 ? __int128{0} : (a.lo > -max_rem ? a.lo : -max_rem);
+            out.hi = a.hi <= 0 ? __int128{0} : (a.hi < max_rem ? a.hi : max_rem);
+            out.ok = true;
+            return out;
+        }
+    }
+    return {};
+}
+
 }  // namespace rut

@@ -3989,3 +3989,122 @@ TEST(RirVerifier, RangeTypesArithPhiSelectAndTryIntegerCast) {
 
     tc.destroy();
 }
+
+TEST(RirVerifier, Phase2IntervalFlagsAndInvariants) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+
+    const IntRange status_range = make_int_range(100, 599, IntStorage::U16);
+    const Type* i32_ty = V(b.make_type(TypeKind::I32));
+    const Type* int_ty = V(b.make_type(TypeKind::Int));
+    const Type* status_ty = V(b.make_range_type(status_range));
+
+    auto* fn = V(b.create_function(lit("phase2_flags"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+
+    const auto raw_i32 = V(b.emit_const_i32(250));
+    const auto c10 = V(b.emit_integer(canonical_int_range(IntStorage::Int), 10, {}));
+    const auto c20 = V(b.emit_integer(canonical_int_range(IntStorage::Int), 20, {}));
+
+    // Valid Phase 2 flag emissions
+    [[maybe_unused]] const auto safe_cast = V(b.emit_integer_cast(status_range, raw_i32, {}, true));
+    const auto try_skip_lo = V(b.emit_try_integer_cast(status_range, raw_i32, {}, true, false));
+    [[maybe_unused]] const auto try_skip_hi =
+        V(b.emit_try_integer_cast(status_range, raw_i32, {}, false, true));
+    [[maybe_unused]] const auto try_skip_both =
+        V(b.emit_try_integer_cast(status_range, raw_i32, {}, true, true));
+    const auto add_i64 = V(b.emit_arith(Opcode::Add, c10, c20, {}, false, true, false, true));
+    const auto min_int = V(b.emit_arith(Opcode::MinInt, c10, c20, {}, false, false, false, false));
+    const auto bit_and = V(b.emit_bit(Opcode::BitAnd, raw_i32, raw_i32));
+    const auto checked_add =
+        V(b.emit_arith(Opcode::Add, raw_i32, raw_i32, {}, true, false, false, false));
+    const auto overflow_flag = V(b.emit_arithmetic_overflow(checked_add));
+
+    // Builder rejects compute_in_i64 on non-Int or wrapping
+    CHECK_FALSE(
+        b.emit_arith(Opcode::Add, raw_i32, raw_i32, {}, false, true, false, true).has_value());
+    CHECK_FALSE(b.emit_arith(Opcode::Add, c10, c20, {}, false, true, true, true).has_value());
+
+    VOK(b.emit_ret_status(200));
+    REQUIRE(verify_function(fn).ok);
+
+    // Printer emits Phase 2 flags
+    char print_mem[16384];
+    PrintBuf buf{};
+    buf.init(print_mem, sizeof(print_mem), -1);
+    print_module(buf, tc.mod);
+    const std::string printed(buf.data, buf.len);
+    CHECK(printed.find("[safe]") != std::string::npos);
+    CHECK(printed.find("[skip_lower]") != std::string::npos);
+    CHECK(printed.find("[skip_upper]") != std::string::npos);
+    CHECK(printed.find("[i64]") != std::string::npos);
+
+    // Verifier rejects forged flags on invalid instructions
+    auto& safe_cast_inst = fn->blocks[entry.id].insts[fn->values[safe_cast.id].def_inst];
+    safe_cast_inst.skip_lower_bound_check = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    safe_cast_inst.skip_lower_bound_check = false;
+    safe_cast_inst.compute_in_i64 = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    safe_cast_inst.compute_in_i64 = false;
+    REQUIRE(verify_function(fn).ok);
+
+    auto& try_inst = fn->blocks[entry.id].insts[fn->values[try_skip_lo.id].def_inst];
+    try_inst.proven_safe_arithmetic = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    try_inst.proven_safe_arithmetic = false;
+    try_inst.compute_in_i64 = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    try_inst.compute_in_i64 = false;
+    REQUIRE(verify_function(fn).ok);
+
+    auto& add_i64_inst = fn->blocks[entry.id].insts[fn->values[add_i64.id].def_inst];
+    const auto saved_add_i64 = add_i64_inst;
+    add_i64_inst.proven_safe_arithmetic = false;
+    CHECK_FALSE(verify_function(fn).ok);
+    add_i64_inst = saved_add_i64;
+    add_i64_inst.checked_arithmetic_result = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    add_i64_inst = saved_add_i64;
+    add_i64_inst.wrapping_arithmetic = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    add_i64_inst = saved_add_i64;
+    fn->values[add_i64.id].type = i32_ty;
+    CHECK_FALSE(verify_function(fn).ok);
+    fn->values[add_i64.id].type = status_ty;
+    CHECK_FALSE(verify_function(fn).ok);
+    fn->values[add_i64.id].type = int_ty;
+    REQUIRE(verify_function(fn).ok);
+
+    auto& min_inst = fn->blocks[entry.id].insts[fn->values[min_int.id].def_inst];
+    min_inst.compute_in_i64 = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    min_inst.compute_in_i64 = false;
+    min_inst.proven_safe_arithmetic = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    min_inst.proven_safe_arithmetic = false;
+
+    auto& bit_inst = fn->blocks[entry.id].insts[fn->values[bit_and.id].def_inst];
+    bit_inst.proven_safe_arithmetic = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    bit_inst.proven_safe_arithmetic = false;
+
+    auto& ov_inst = fn->blocks[entry.id].insts[fn->values[overflow_flag.id].def_inst];
+    ov_inst.proven_safe_arithmetic = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    ov_inst.proven_safe_arithmetic = false;
+
+    auto& const_inst = fn->blocks[entry.id].insts[fn->values[c10.id].def_inst];
+    const_inst.proven_safe_arithmetic = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    const_inst.proven_safe_arithmetic = false;
+    const_inst.skip_upper_bound_check = true;
+    CHECK_FALSE(verify_function(fn).ok);
+    const_inst.skip_upper_bound_check = false;
+
+    CHECK(verify_function(fn).ok);
+    tc.destroy();
+}
