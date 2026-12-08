@@ -365,6 +365,12 @@ not replacements for checked arithmetic. After a successful `.overflow` check,
 `.value` may be used in an ordinary tuple or branch result, but a branch merge
 must not erase the checked carrier provenance.
 
+⏳ Unified range-bounded integers (`Int<Lo...Hi>` / `Int<Lo..<Hi>` /
+`Int<Lo, Hi>` and explicit-storage forms such as `u8<1, 10>`, with `i8..i64`,
+`u8..u64`, and `int` as canonical aliases and protocol-range
+overflow/underflow checking) are planned; see the
+[design specification](range-integers.md).
+
 Direct integer variant payloads and integer bindings for generic type parameters
 currently require `i32`. To carry another width in a variant, put it in a
 concrete struct field and use that struct as the payload.

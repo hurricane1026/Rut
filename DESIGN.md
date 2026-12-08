@@ -293,6 +293,12 @@ provenance.
 When modular rollover is intentional, Swift-exact `&+`, `&-` and `&*` return
 the operand width's wrapped scalar value and do not produce an overflow status.
 
+> Planned unification: [docs/range-integers.md](docs/range-integers.md) specifies
+> the target design for unified range-bounded integer types (`Int<Lo...Hi>` /
+> `Int<Lo..<Hi>` / `Int<Lo, Hi>` and explicit-storage forms such as `u8<1, 10>` /
+> `u32<0, 2147483647>`), making `i8..i64`, `u8..u64`, and `int` canonical aliases
+> and generalizing checked overflow/underflow to custom protocol ranges.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of
