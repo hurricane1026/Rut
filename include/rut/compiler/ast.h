@@ -968,8 +968,9 @@ struct AstFile {
             failure_policy_body_pool.len > kFailurePolicyBodyPoolBytes ||
             len > kFailurePolicyBodyPoolBytes - failure_policy_body_pool.len)
             return false;
-        const u32 start = failure_policy_body_pool.len;
-        for (u32 i = 0; i < len; i++) {
+        const i64 start = failure_policy_body_pool.len;
+        const i64 byte_len = range_int{len}.value();
+        for (i64 i = 0; i < byte_len; i++) {
             if (!failure_policy_body_pool.push(bytes[i])) return false;
         }
         out = {reinterpret_cast<const char*>(&failure_policy_body_pool.data[start]), len};
@@ -981,8 +982,9 @@ struct AstFile {
             strict_local_response_body_pool.len > kStrictLocalResponseBodyPoolBytes ||
             len > kStrictLocalResponseBodyPoolBytes - strict_local_response_body_pool.len)
             return false;
-        const u32 start = strict_local_response_body_pool.len;
-        for (u32 i = 0; i < len; i++) {
+        const i64 start = strict_local_response_body_pool.len;
+        const i64 byte_len = range_int{len}.value();
+        for (i64 i = 0; i < byte_len; i++) {
             if (!strict_local_response_body_pool.push(bytes[i])) return false;
         }
         out = {reinterpret_cast<const char*>(&strict_local_response_body_pool.data[start]), len};
@@ -991,14 +993,15 @@ struct AstFile {
 
     bool add_response_body(const u8* bytes, u32 len, Str& out) {
         if ((bytes == nullptr && len != 0) || len > kMaxStrictLocalResponseBodyLen) return false;
+        const i64 byte_len = range_int{len}.value();
         // Reuse an identical previously decoded body so repeated literals share
         // one pool entry.
         for (u32 i = 0; i < response_body_entries.len; i++) {
             const ResponseBodyEntry& entry = response_body_entries[i];
             if (entry.len != len) continue;
             bool same = true;
-            for (u32 j = 0; j < len; j++) {
-                if (response_body_pool.data[entry.offset + j] != bytes[j]) {
+            for (i64 j = 0; j < byte_len; j++) {
+                if (response_body_pool.data[range_int{entry.offset}.index() + j] != bytes[j]) {
                     same = false;
                     break;
                 }
@@ -1012,12 +1015,13 @@ struct AstFile {
         if (response_body_pool.len > kResponseBodyPoolBytes ||
             len > kResponseBodyPoolBytes - response_body_pool.len)
             return false;
-        const u32 start = response_body_pool.len;
-        for (u32 i = 0; i < len; i++) {
+        const auto start = range_int{response_body_pool.len};
+        for (i64 i = 0; i < byte_len; i++) {
             if (!response_body_pool.push(bytes[i])) return false;
         }
-        if (!response_body_entries.push({start, len})) return false;
-        out = {reinterpret_cast<const char*>(&response_body_pool.data[start]), len};
+        if (!response_body_entries.push({start.to<decltype(ResponseBodyEntry::offset)>(), len}))
+            return false;
+        out = {reinterpret_cast<const char*>(&response_body_pool.data[start.index()]), len};
         return true;
     }
 
@@ -1059,8 +1063,9 @@ public:
             redirect_policy_body_pool.len > kRedirectPolicyBodyPoolBytes ||
             len > kRedirectPolicyBodyPoolBytes - redirect_policy_body_pool.len)
             return false;
-        const u32 start = redirect_policy_body_pool.len;
-        for (u32 i = 0; i < len; i++) {
+        const i64 start = redirect_policy_body_pool.len;
+        const i64 byte_len = range_int{len}.value();
+        for (i64 i = 0; i < byte_len; i++) {
             if (!redirect_policy_body_pool.push(bytes[i])) return false;
         }
         // An empty literal still receives a non-null pointer into the owned
@@ -1104,7 +1109,7 @@ private:
     void rebase_type_ptr(const AstFile& other, AstTypeRef*& ptr) {
         if (ptr == nullptr) return;
         const auto begin = &other.type_pool.data[0];
-        const auto end = begin + other.type_pool.len;
+        const auto end = begin + range_int{other.type_pool.len}.index();
         if (ptr < begin || ptr >= end) return;
         const i64 index = ptr - begin;
         ptr = &type_pool.data[index];
@@ -1113,7 +1118,7 @@ private:
     void rebase_expr_ptr(const AstFile& other, AstExpr*& ptr) {
         if (ptr == nullptr) return;
         const auto begin = &other.expr_pool.data[0];
-        const auto end = begin + other.expr_pool.len;
+        const auto end = begin + range_int{other.expr_pool.len}.index();
         if (ptr < begin || ptr >= end) return;
         const i64 index = ptr - begin;
         ptr = &expr_pool.data[index];
@@ -1122,7 +1127,7 @@ private:
     void rebase_stmt_ptr(const AstFile& other, AstStatement*& ptr) {
         if (ptr == nullptr) return;
         const auto begin = &other.stmt_pool.data[0];
-        const auto end = begin + other.stmt_pool.len;
+        const auto end = begin + range_int{other.stmt_pool.len}.index();
         if (ptr < begin || ptr >= end) return;
         const i64 index = ptr - begin;
         ptr = &stmt_pool.data[index];
@@ -1131,7 +1136,7 @@ private:
     void rebase_failure_policy(const AstFile& other, ForwardFailurePolicySpec& policy) {
         if (policy.body.ptr == nullptr) return;
         const char* begin = reinterpret_cast<const char*>(&other.failure_policy_body_pool.data[0]);
-        const char* end = begin + other.failure_policy_body_pool.len;
+        const char* end = begin + range_int{other.failure_policy_body_pool.len}.index();
         // Include the one-past-end pointer used by an owned empty literal so
         // copies never leave even a zero-length body pointing into `other`.
         if (policy.body.ptr < begin || policy.body.ptr > end) return;
@@ -1144,7 +1149,7 @@ private:
         if (policy.body.ptr == nullptr) return;
         const char* begin =
             reinterpret_cast<const char*>(&other.strict_local_response_body_pool.data[0]);
-        const char* end = begin + other.strict_local_response_body_pool.len;
+        const char* end = begin + range_int{other.strict_local_response_body_pool.len}.index();
         if (policy.body.ptr < begin || policy.body.ptr > end) return;
         const i64 index = policy.body.ptr - begin;
         policy.body.ptr =
@@ -1154,7 +1159,7 @@ private:
     void rebase_redirect_policy(const AstFile& other, RedirectPolicySpec& policy) {
         if (policy.body.ptr == nullptr) return;
         const char* begin = reinterpret_cast<const char*>(&other.redirect_policy_body_pool.data[0]);
-        const char* end = begin + other.redirect_policy_body_pool.len;
+        const char* end = begin + range_int{other.redirect_policy_body_pool.len}.index();
         if (policy.body.ptr < begin || policy.body.ptr > end) return;
         const i64 index = policy.body.ptr - begin;
         policy.body.ptr = reinterpret_cast<const char*>(&redirect_policy_body_pool.data[index]);
@@ -1187,7 +1192,7 @@ private:
     void rebase_response_body(const AstFile& other, Str& body) {
         if (body.ptr == nullptr) return;
         const char* begin = reinterpret_cast<const char*>(&other.response_body_pool.data[0]);
-        const char* end = begin + other.response_body_pool.len;
+        const char* end = begin + range_int{other.response_body_pool.len}.index();
         if (body.ptr < begin || body.ptr > end) return;
         const i64 index = body.ptr - begin;
         body.ptr = reinterpret_cast<const char*>(&response_body_pool.data[index]);

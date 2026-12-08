@@ -15,13 +15,16 @@ inline void attach_response_body_files([[maybe_unused]] RouteConfig& cfg) {
         if (body.file_ref != 0 || body.len < RouteConfig::kFileBodyMinLen) continue;
         const int fd = memfd_create("rut-response-body", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         if (fd < 0) continue;
-        u32 done = 0;
-        while (done < body.len) {
-            const ssize_t n = ::write(fd, body.data + done, body.len - done);
+        i64 done = 0;
+        const i64 total = body.len;
+        while (done < total) {
+            range_int<0> remaining;
+            if (!remaining.try_set(total - done)) break;
+            const ssize_t n = ::write(fd, body.data + done, remaining.to_u64());
             if (n <= 0) break;
-            done += static_cast<u32>(n);
+            done += n;
         }
-        if (done != body.len ||
+        if (done != total ||
             fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) != 0) {
             ::close(fd);
             continue;

@@ -1732,53 +1732,54 @@ struct ConnectionBase {
             return invalid;
 
         const char* method = nullptr;
-        u32 method_length = 0;
+        range_int<0, 8> method_length;
         switch (static_cast<LogHttpMethod>(req_method)) {
             case LogHttpMethod::Get:
                 method = "GET";
-                method_length = 3;
+                method_length = range_constant<3>();
                 break;
             case LogHttpMethod::Post:
                 method = "POST";
-                method_length = 4;
+                method_length = range_constant<4>();
                 break;
             case LogHttpMethod::Put:
                 method = "PUT";
-                method_length = 3;
+                method_length = range_constant<3>();
                 break;
             case LogHttpMethod::Delete:
                 method = "DELETE";
-                method_length = 6;
+                method_length = range_constant<6>();
                 break;
             case LogHttpMethod::Patch:
                 method = "PATCH";
-                method_length = 5;
+                method_length = range_constant<5>();
                 break;
             case LogHttpMethod::Head:
                 method = "HEAD";
-                method_length = 4;
+                method_length = range_constant<4>();
                 break;
             case LogHttpMethod::Options:
                 method = "OPTIONS";
-                method_length = 7;
+                method_length = range_constant<7>();
                 break;
             case LogHttpMethod::Connect:
                 method = "CONNECT";
-                method_length = 7;
+                method_length = range_constant<7>();
                 break;
             case LogHttpMethod::Trace:
                 method = "TRACE";
-                method_length = 5;
+                method_length = range_constant<5>();
                 break;
             case LogHttpMethod::Other:
                 return invalid;
         }
         if (method == nullptr ||
-            req_raw_target_offset !=
-                wrapping_add(range_int{method_length}.template to<u32>(), u32{1}) ||
-            method_length >= req_header_end || base[method_length] != ' ')
+            range_int{req_raw_target_offset}.value() !=
+                (method_length + range_constant<1>()).value() ||
+            method_length.value() >= range_int{req_header_end}.value() ||
+            base[method_length.index()] != ' ')
             return invalid;
-        for (u32 i = 0; i < method_length; i++) {
+        for (i64 i = 0; i < method_length.value(); i++) {
             if (base[i] != static_cast<u8>(method[i])) return invalid;
         }
 

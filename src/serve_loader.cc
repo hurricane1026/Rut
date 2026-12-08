@@ -166,7 +166,7 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
         !contains(decl.publication_field_span, decl.publication_value_span) ||
         decl.path.ptr != source.ptr + decl.path_span.start ||
         source.ptr[decl.path_token_span.start] != '"' ||
-        source.ptr[decl.path_token_span.end - 1u] != '"' ||
+        source.ptr[range_int{decl.path_span.end}.index()] != '"' ||
         (decl.format != AccessLogFormatProfile::DownstreamRequestBytesLine &&
          decl.format != AccessLogFormatProfile::DownstreamHost) ||
         decl.publication != AccessLogPublicationProfile::LiveEachRecord ||
@@ -246,8 +246,13 @@ bool load_rut_program(const char* path,
     // Pass the program path so relative `import "..."` resolves against it,
     // matching the frontend's import-aware analysis path. Without a path the
     // analyzer skips imports entirely.
-    u32 path_len = 0;
-    while (path[path_len]) path_len++;
+    i64 path_len = 0;
+    for (i64 i = 0; i < INT64_MAX; ++i) {
+        if (!path[i]) {
+            path_len = i;
+            break;
+        }
+    }
     auto hir = analyze_file(*ir.ast, Str{path, path_len}, &source_budget);
     if (!hir) {
         err.source_limit_exceeded = source_budget.exceeded;
@@ -309,9 +314,12 @@ bool load_rut_program(const char* path,
             message.init(err.detail_buf, sizeof(err.detail_buf) - 1, -1);
             rir::format_verify_result(message, verification);
             if (message.overflow && message.len >= 3) {
-                err.detail_buf[message.len - 3] = '.';
-                err.detail_buf[message.len - 2] = '.';
-                err.detail_buf[message.len - 1] = '.';
+                range_int<3, sizeof(err.detail_buf)> end;
+                if (end.try_set(message.len)) {
+                    err.detail_buf[(end - range_constant<3>()).index()] = '.';
+                    err.detail_buf[(end - range_constant<2>()).index()] = '.';
+                    err.detail_buf[(end - range_constant<1>()).index()] = '.';
+                }
             }
             err.detail_buf[message.len] = '\0';
         }
@@ -709,22 +717,29 @@ void activate_rut_program(const LoadedProgram& program) {
 
 namespace {
 
-void append(char* buf, u32 buf_size, u32* pos, const char* s) {
-    while (*s && *pos + 1 < buf_size) buf[(*pos)++] = *s++;
+using FormatPos = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+void append_char(char* buf, FormatPos limit, FormatPos* pos, char c) {
+    const auto current = *pos;
+    const auto next = current + range_constant<1>();
+    if (next.value() < limit.value() && pos->try_set(next.value())) buf[current.index()] = c;
 }
 
-void append_u32(char* buf, u32 buf_size, u32* pos, u32 value) {
-    char tmp[10];
-    i64 n = 0;
-    if (value == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (value > 0) {
-            tmp[n++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
-            value /= 10;
-        }
+void append(char* buf, FormatPos limit, FormatPos* pos, const char* s) {
+    while (*s) append_char(buf, limit, pos, *s++);
+}
+
+void append_number(char* buf, FormatPos limit, FormatPos* pos, u64 value) {
+    char tmp[20];
+    range_int<0, 21> n = range_constant<20>();
+    do {
+        if (!n.try_set((n - range_constant<1>()).value())) return;
+        tmp[n.index()] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
+        value = bounded_quotient<10>(value).to_u64();
+    } while (value > 0);
+    for (i64 i = 0; i < 20; ++i) {
+        if (i >= n.value()) append_char(buf, limit, pos, tmp[i]);
     }
-    while (n > 0 && *pos + 1 < buf_size) buf[(*pos)++] = tmp[--n];
 }
 
 const char* stage_str(LoadStage stage) {
@@ -788,35 +803,36 @@ const char* frontend_error_str(FrontendError code) {
 }  // namespace
 
 u32 format_load_error(const LoadError& err, char* buf, u32 buf_size) {
-    u32 pos = 0;
+    FormatPos pos{};
+    const FormatPos limit{buf_size};
     if (buf_size == 0) return 0;
 
-    append(buf, buf_size, &pos, stage_str(err.stage));
-    append(buf, buf_size, &pos, " failed");
+    append(buf, limit, &pos, stage_str(err.stage));
+    append(buf, limit, &pos, " failed");
 
     if (err.has_verification_failure) {
-        append(buf, buf_size, &pos, ": ");
-        append(buf, buf_size, &pos, err.detail_buf);
+        append(buf, limit, &pos, ": ");
+        append(buf, limit, &pos, err.detail_buf);
     } else if (err.has_diag) {
-        append(buf, buf_size, &pos, ": ");
-        append(buf, buf_size, &pos, frontend_error_str(err.diag.code));
+        append(buf, limit, &pos, ": ");
+        append(buf, limit, &pos, frontend_error_str(err.diag.code));
         if (err.diag.span.line > 0) {
-            append(buf, buf_size, &pos, " at line ");
-            append_u32(buf, buf_size, &pos, err.diag.span.line);
-            append(buf, buf_size, &pos, " col ");
-            append_u32(buf, buf_size, &pos, err.diag.span.col);
+            append(buf, limit, &pos, " at line ");
+            append_number(buf, limit, &pos, err.diag.span.line);
+            append(buf, limit, &pos, " col ");
+            append_number(buf, limit, &pos, err.diag.span.col);
         }
         if (err.diag.detail.len.value() > 0 && err.diag.detail.ptr) {
-            append(buf, buf_size, &pos, " (");
-            for (i64 i = 0; i < err.diag.detail.len.value() && pos + 1 < buf_size; i++) {
-                buf[pos++] = err.diag.detail.ptr[i];
+            append(buf, limit, &pos, " (");
+            for (i64 i = 0; i < err.diag.detail.len.value(); i++) {
+                append_char(buf, limit, &pos, err.diag.detail.ptr[i]);
             }
-            if (pos + 1 < buf_size) buf[pos++] = ')';
+            append_char(buf, limit, &pos, ')');
         }
     }
 
-    buf[pos] = '\0';
-    return pos;
+    buf[pos.index()] = '\0';
+    return pos.to<decltype(buf_size)>();
 }
 
 }  // namespace rut

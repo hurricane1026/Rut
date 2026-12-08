@@ -1046,7 +1046,8 @@ inline VerifyHandlerCheckResult verify_handler_automaton(const VerifyHandlerAuto
     u8 color[VerifyHandlerAutomaton::kMaxNodes]{};
     u32 stack[VerifyHandlerAutomaton::kMaxNodes]{};
     u32 next_target[VerifyHandlerAutomaton::kMaxNodes]{};
-    for (u32 start = 0; start < automaton.node_count; start++) {
+    const i64 node_count = range_int{automaton.node_count}.value();
+    for (i64 start = 0; start < node_count; start++) {
         if (color[start] != 0) continue;
         if (automaton.nodes[start].kind != VerifyHandlerNodeKind::Branch &&
             automaton.nodes[start].kind != VerifyHandlerNodeKind::Jump) {
@@ -1055,7 +1056,7 @@ inline VerifyHandlerCheckResult verify_handler_automaton(const VerifyHandlerAuto
         }
 
         u32 depth = 0;
-        stack[depth++] = start;
+        if (!range_int{start}.to(&stack[depth++])) continue;
         color[start] = 1;
         while (depth > 0) {
             const u32 ni = stack[depth - 1];
@@ -1501,9 +1502,11 @@ inline void format_verify_result(PrintBuf& buf, const VerifyResult& result) {
     }
     if (result.issue.trace_count) {
         buf.put_cstr(result.issue.trace_is_protocol ? " protocol-path=" : " path=");
-        for (u32 i = 0; i < result.issue.trace_count; ++i) {
+        const i64 trace_count = range_int{result.issue.trace_count}.value();
+        const i64 cycle_start = range_int{result.issue.cycle_start}.value();
+        for (i64 i = 0; i < trace_count; ++i) {
             if (i) buf.put_cstr("->");
-            if (i == result.issue.cycle_start) buf.put_cstr("cycle:");
+            if (i == cycle_start) buf.put_cstr("cycle:");
             if (result.issue.trace_has_actors) {
                 buf.put('a');
                 buf.put_u32(result.issue.trace_actors[i]);

@@ -63,9 +63,10 @@ inline bool access_log_downstream_host_record_is_canonical(
         default:
             return false;
     }
-    const u32 used =
-        record.state == AccessLogDownstreamHostState::Complete ? record.observed_length : 0u;
-    for (u32 i = used; i < kAccessLogDownstreamHostMax; i++)
+    const i64 used =
+        record.state == AccessLogDownstreamHostState::Complete ? record.observed_length : 0;
+    constexpr i64 kHostMax = range_constant<kAccessLogDownstreamHostMax>().value();
+    for (i64 i = used; i < kHostMax; i++)
         if (record.value[i] != '\0') return false;
     return true;
 }
@@ -208,7 +209,7 @@ inline void canonicalize_access_log_downstream_host_record(
     }
     const AccessLogDownstreamHostRecord& source = snapshot.record;
     switch (source.state) {
-        case AccessLogDownstreamHostState::Complete:
+        case AccessLogDownstreamHostState::Complete: {
             if (snapshot.original_header_end == 0u || source.observed_length == 0u ||
                 source.observed_length > snapshot.original_header_end ||
                 source.observed_length > kAccessLogDownstreamHostMax) {
@@ -217,8 +218,10 @@ inline void canonicalize_access_log_downstream_host_record(
             }
             out.state = source.state;
             out.observed_length = source.observed_length;
-            for (u32 i = 0; i < source.observed_length; i++) out.value[i] = source.value[i];
+            const i64 observed_length = range_int{source.observed_length}.value();
+            for (i64 i = 0; i < observed_length; i++) out.value[i] = source.value[i];
             return;
+        }
         case AccessLogDownstreamHostState::OverLimit:
             if (snapshot.original_header_end == 0u ||
                 source.observed_length <= kAccessLogDownstreamHostMax ||

@@ -764,7 +764,7 @@ def main():
     for site in unsigned_buffer_sites:
         path, line, _, span, _ = site
         first, last = (span[0], span[2]) if span else (line, line)
-        if args.signed_buffer_base and any(
+        if not args.signed_buffer_base or any(
             interval and interval.start <= last and first < interval.stop
             for interval in signed_buffer_changed.get(path, ())
         ):

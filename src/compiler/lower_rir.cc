@@ -156,8 +156,13 @@ static FrontendResult<const rir::Type*> rir_type_for_flat_shape(
     Span span);
 
 static Str lit(const char* s) {
-    u32 n = 0;
-    while (s[n]) n++;
+    i64 n = 0;
+    for (i64 i = 0; i < INT64_MAX; i++) {
+        if (!s[i]) {
+            n = i;
+            break;
+        }
+    }
     return {s, n};
 }
 
@@ -6015,24 +6020,35 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             payload_inner = i32_ty.value();
         }
         char buf[32];
-        const char* prefix = "__error_variant_";
-        u32 pos = 0;
-        while (prefix[pos]) {
-            buf[pos] = prefix[pos];
-            pos++;
-        }
+        constexpr Str kPrefix = lit_str("__error_variant_");
+        for (i64 i = 0; i < kPrefix.len.value(); i++) buf[i] = kPrefix.ptr[i];
+        range_int<0, sizeof(buf) + 1> pos = range_constant<kPrefix.len.value()>();
         char tmp[10];
-        i64 n = 0;
-        u32 v = vi;
-        if (v == 0)
-            tmp[n++] = '0';
-        else
+        range_int<0, sizeof(tmp) + 1> n{};
+        auto v = vi;
+        if (v == 0) {
+            tmp[0] = '0';
+            n = range_constant<1>();
+        } else {
             while (v > 0) {
-                tmp[n++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
+                range_int<0, sizeof(tmp)> slot;
+                if (!slot.try_set(n.value())) break;
+                tmp[slot.index()] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
+                n = slot + range_constant<1>();
                 v /= 10;
             }
-        while (n > 0) buf[pos++] = tmp[--n];
-        auto err_variant = make_error_info({buf, pos}, payload_inner);
+        }
+        while (n.value() > 0) {
+            range_int<0, sizeof(buf)> out_index;
+            range_int<0, sizeof(tmp)> tmp_index;
+            if (!out_index.try_set(pos.value()) ||
+                !tmp_index.try_set((n - range_constant<1>()).value()))
+                break;
+            buf[out_index.index()] = tmp[tmp_index.index()];
+            n = tmp_index;
+            pos = out_index + range_constant<1>();
+        }
+        auto err_variant = make_error_info({buf, pos.value()}, payload_inner);
         if (!err_variant) return core::make_unexpected(err_variant.error());
         error_variant_infos[vi] = err_variant.value();
     }
@@ -6042,16 +6058,16 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             rir::TypeKind::Struct, nullptr, const_cast<rir::StructDef*>(user_struct_defs[si]));
         if (!struct_ty) return frontend_error(FrontendError::OutOfMemory, mir.structs[si].span);
         char buf[64];
-        const char* prefix = "__error_struct_";
-        u32 pos = 0;
-        while (prefix[pos]) {
-            buf[pos] = prefix[pos];
-            pos++;
+        constexpr Str kPrefix = lit_str("__error_struct_");
+        for (i64 i = 0; i < kPrefix.len.value(); i++) buf[i] = kPrefix.ptr[i];
+        range_int<0, sizeof(buf) + 1> pos = range_constant<kPrefix.len.value()>();
+        for (i64 i = 0; i < mir.structs[si].name.len.value(); i++) {
+            range_int<0, sizeof(buf)> out_index;
+            if (!out_index.try_set(pos.value())) break;
+            buf[out_index.index()] = mir.structs[si].name.ptr[i];
+            pos = out_index + range_constant<1>();
         }
-        for (i64 i = 0; i < mir.structs[si].name.len.value() && pos < sizeof(buf); i++) {
-            buf[pos++] = mir.structs[si].name.ptr[i];
-        }
-        auto err_struct = make_error_info({buf, pos}, struct_ty.value());
+        auto err_struct = make_error_info({buf, pos.value()}, struct_ty.value());
         if (!err_struct) return core::make_unexpected(err_struct.error());
         error_struct_infos[si] = err_struct.value();
     }
@@ -6602,7 +6618,8 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         // recovery across sibling paths.
         auto all_error_paths_safe = [&](const RecoveryScan::CarrierInfo& ci) -> bool {
             i8 memo[MirFunction::kMaxBlocks];
-            for (u32 bi = 0; bi < MirFunction::kMaxBlocks; bi++) memo[bi] = -1;
+            constexpr i64 kMaxBlocks = MirFunction::kMaxBlocks;
+            for (i64 bi = 0; bi < kMaxBlocks; bi++) memo[bi] = -1;
             auto rec = [&](auto&& self, i64 bi) -> bool {
                 range_int<0, range_constant<MirFunction::kMaxBlocks>().value()> index;
                 if (!index.try_set(bi) || bi >= mir.functions[i].blocks.len) return false;

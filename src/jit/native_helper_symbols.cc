@@ -22,7 +22,7 @@ void* find_native_helper(Str name) {
     u32 count = 0;
     const auto* symbols = native_helper_symbols(count);
     for (u32 i = 0; i < count; ++i) {
-        u32 n = 0;
+        i64 n = 0;
         while (symbols[i].name[n]) ++n;
         if (name.eq({symbols[i].name, n})) return symbols[i].address;
     }

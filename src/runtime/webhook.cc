@@ -95,7 +95,7 @@ bool standard_webhook_valid(Str id,
                 valid = false;
                 break;
             }
-            for (u32 i = 0; i < 43; ++i)
+            for (i64 i = 0; i < 43; ++i)
                 if (base64_value(value.ptr[i]) < 0) valid = false;
             if ((base64_value(value.ptr[42]) & 3) != 0) valid = false;
             matches |=

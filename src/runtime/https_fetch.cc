@@ -98,7 +98,7 @@ bool strong_etag_valid(Str value) {
     if (!value.ptr || !length.try_set(value.len.value()) || value.ptr[0] != '"') return false;
     const auto last = length - range_int<1, 2>{};
     if (value.ptr[last.index()] != '"') return false;
-    for (u32 i = 1; i < last.to<u32>(); ++i) {
+    for (i64 i = 1; i < last.value(); ++i) {
         const auto kByte = byte_value(value.ptr[i]);
         if (kByte != 0x21 && (kByte < 0x23 || kByte > 0x7e)) return false;
     }
@@ -231,15 +231,16 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
     }
     const auto input_cursor = range_int{offset_};
     const auto body_cursor = range_int{body_len_};
-    u32 available;
-    if (!(wire_size - input_cursor).to(&available)) return Result::Error;
+    range_int<0, range_int{kMaxWire}.template to<i64>() + 1> available;
+    if (!available.try_set((wire_size - input_cursor).value())) return Result::Error;
     const auto limit = sized_ ? body_limit.min(range_int{expected_}) : body_limit;
     auto next_body = body_cursor;
-    const i64 next_body_value = (body_cursor + range_int{available}).value();
+    const i64 next_body_value = (body_cursor + available).value();
     if (next_body_value < 0 || next_body_value > limit || !next_body.try_set(next_body_value))
         return Result::Error;
-    if (available)
-        __builtin_memcpy(body_ + body_cursor.index(), wire_ + input_cursor.index(), available);
+    if (available.value() > 0)
+        __builtin_memcpy(
+            body_ + body_cursor.index(), wire_ + input_cursor.index(), available.to_u64());
     body_len_ = next_body.to<u32>();
     offset_ = wire_len_;
     return sized_ && body_len_ == expected_ ? Result::Complete : Result::More;
@@ -401,7 +402,7 @@ bool HttpsFetch::set_address(Str address) {
         return false;
     range_int<1, sizeof(endpoint_.address)> address_length;
     if (!address_length.try_set(address.len.value())) return false;
-    for (u32 i = 0; i < address_length.to<u32>(); ++i)
+    for (i64 i = 0; i < address_length.value(); ++i)
         if (!address.ptr[i]) return false;
     HttpsEndpoint candidate = endpoint_;
     __builtin_memcpy(candidate.address, address.ptr, address_length.to<u32>());

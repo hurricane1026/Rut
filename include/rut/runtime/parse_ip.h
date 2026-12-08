@@ -10,7 +10,7 @@ inline bool parse_ipv4_address(Str text, u32& output) {
     if (!text.ptr || text.len.value() < 7 || text.len.value() > 15) return false;
     u8 octets[4];
     i64 pos = 0;
-    for (u32 part = 0; part < 4; ++part) {
+    for (i64 part = 0; part < 4; ++part) {
         const i64 kStart = pos;
         range_int<0, 256> value;
         while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {

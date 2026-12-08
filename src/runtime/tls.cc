@@ -211,14 +211,14 @@ constexpr u8 kAlpnHttp11[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
 
 // Does the client's ALPN list contain `name` (length `nlen`, no prefix)?
 bool client_offers(const u8* in, u32 len, const char* name, u8 nlen) {
-    u32 i = 0;
-    while (i < len) {
-        const u8 kEntryLen = in[i];
-        u32 next = 0;
-        if (!(range_int{i} + range_int<1, 2>{} + range_int{kEntryLen}).to(&next) || next > len)
-            break;  // truncated entry
-        if (kEntryLen == nlen && __builtin_memcmp(in + range_int{i}.to<i64>() + 1, name, nlen) == 0)
-            return true;
+    i64 i = 0;
+    const i64 kLen = range_int{len}.value();
+    const i64 kNameLen = range_int{nlen}.value();
+    while (i < kLen) {
+        const i64 kEntryLen = in[i];
+        const i64 next = i + 1 + kEntryLen;
+        if (next > kLen) break;  // truncated entry
+        if (kEntryLen == kNameLen && __builtin_memcmp(in + i + 1, name, nlen) == 0) return true;
         i = next;
     }
     return false;
@@ -271,12 +271,14 @@ void tls_capture_server_name(SSL* ssl, char out[254], u16& length) {
     if (!ssl) return;
     const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
     if (!name) return;
-    u32 size = 0;
-    while (name[size] && size < 254) size++;
-    if (size == 0 || size >= 254) return;
-    __builtin_memcpy(out, name, size);
-    out[size] = '\0';
-    length = static_cast<u16>(size);
+    range_int<0, 255> size;
+    while (size.value() < 254 && name[size.index()]) {
+        if (!size.try_set((size + range_constant<1>()).value())) return;
+    }
+    if (size.value() == 0 || size.value() >= 254) return;
+    __builtin_memcpy(out, name, size.to_u64());
+    out[size.index()] = '\0';
+    length = size.to<u16>();
 }
 
 bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& out_valid) {

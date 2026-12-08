@@ -63,7 +63,8 @@ bool ForwardAuthPolicy::load(Str configuration) {
         if (!document.string(document.nodes[n].key, key)) return false;
         const Str kName{document.scratch, key.len};
         char* out = nullptr;
-        u32 cap = 0, bit = 0;
+        i64 cap = 0;
+        u64 bit = 0;
         if (kName.eq(lit_str("address"))) {
             out = endpoint.address;
             cap = sizeof(endpoint.address);
@@ -94,10 +95,10 @@ bool ForwardAuthPolicy::load(Str configuration) {
             continue;
         } else
             return false;
-        if (seen & bit) return false;
-        json::Writer value{out, wrapping_sub(range_int{cap}.template to<u32>(), u32{1})};
+        if ((seen & bit) || cap <= 0) return false;
+        json::Writer value{out, cap - 1};
         if (!document.string(n, value) || !value.ok || !value.len) return false;
-        for (u32 i = 0; i < value.len; ++i)
+        for (i64 i = 0; i < value.len; ++i)
             if (out[i] == 0) return false;
         out[value.len] = 0;
         seen |= bit;
@@ -105,9 +106,10 @@ bool ForwardAuthPolicy::load(Str configuration) {
     return (seen & 31) == 31 && valid();
 }
 bool ForwardAuthPolicy::valid() const {
-    u32 length = 0;
-    while (length < sizeof(identity_header) && identity_header[length]) ++length;
-    if (length == sizeof(identity_header)) return false;
+    i64 length = 0;
+    constexpr i64 kCapacity = range_constant<sizeof(identity_header)>().value();
+    while (length < kCapacity && identity_header[length]) ++length;
+    if (length == kCapacity) return false;
     const Str kIdentity{identity_header, length};
     return endpoint.valid() && safe_field(kIdentity) && kIdentity.len.value() > 2 &&
            (kIdentity.ptr[0] == 'X' || kIdentity.ptr[0] == 'x') && kIdentity.ptr[1] == '-';

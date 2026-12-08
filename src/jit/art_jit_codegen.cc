@@ -270,16 +270,16 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
 // switch on it to one of the child blocks, default to break.
 // If the node has no children, fall through to break.
 void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
-    static constexpr u32 kMaxKeys = 256;
+    static constexpr i64 kMaxKeys = 256;
     u8 keys[kMaxKeys];
     ArtChildRef refs[kMaxKeys];
-    u32 nkeys = 0;
+    i64 nkeys = 0;
     const u16 idx = art_idx(node_ref);
     switch (art_type(node_ref)) {
         case kArtN4: {
             const auto& n = c.trie->n4_pool_[idx];
             nkeys = n.child_count;
-            for (u32 i = 0; i < nkeys; i++) {
+            for (i64 i = 0; i < nkeys; i++) {
                 keys[i] = n.keys[i];
                 refs[i] = n.children[i];
             }
@@ -288,7 +288,7 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
         case kArtN16: {
             const auto& n = c.trie->n16_pool_[idx];
             nkeys = n.child_count;
-            for (u32 i = 0; i < nkeys; i++) {
+            for (i64 i = 0; i < nkeys; i++) {
                 keys[i] = n.keys[i];
                 refs[i] = n.children[i];
             }
@@ -296,10 +296,12 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
         }
         case kArtN48: {
             const auto& n = c.trie->n48_pool_[idx];
-            for (u32 b = 0; b < 256; b++) {
+            for (i64 b = 0; b < 256; b++) {
                 const u8 slot1 = n.child_index[b];
                 if (slot1 == 0) continue;
-                keys[nkeys] = static_cast<u8>(b);
+                range_int<0, 256> key_byte;
+                if (!key_byte.try_set(b)) continue;
+                keys[nkeys] = key_byte.to<u8>();
                 refs[nkeys] = n.children[slot1 - 1];
                 nkeys++;
             }
@@ -307,9 +309,11 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
         }
         case kArtN256: {
             const auto& n = c.trie->n256_pool_[idx];
-            for (u32 b = 0; b < 256; b++) {
+            for (i64 b = 0; b < 256; b++) {
                 if (n.children[b] == kArtInvalidChildRef) continue;
-                keys[nkeys] = static_cast<u8>(b);
+                range_int<0, 256> key_byte;
+                if (!key_byte.try_set(b)) continue;
+                keys[nkeys] = key_byte.to<u8>();
                 refs[nkeys] = n.children[b];
                 nkeys++;
             }
@@ -330,15 +334,21 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
     emit_check_or_break(c, has_more, "has_more_ok");
 
     LLVMValueRef next_byte = emit_load_byte(c, cur_off);
-    LLVMValueRef sw = LLVMBuildSwitch(c.builder, next_byte, c.return_best_bb, nkeys);
+    range_int<0, kMaxKeys + 1> switch_cases;
+    if (!switch_cases.try_set(nkeys)) {
+        LLVMBuildBr(c.builder, c.return_best_bb);
+        return;
+    }
+    LLVMValueRef sw =
+        LLVMBuildSwitch(c.builder, next_byte, c.return_best_bb, switch_cases.to<unsigned>());
 
     LLVMBasicBlockRef child_blocks[kMaxKeys];
-    for (u32 i = 0; i < nkeys; i++) {
+    for (i64 i = 0; i < nkeys; i++) {
         child_blocks[i] = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "child");
         LLVMAddCase(sw, LLVMConstInt(c.i8_ty, keys[i], 0), child_blocks[i]);
     }
 
-    for (u32 i = 0; i < nkeys; i++) {
+    for (i64 i = 0; i < nkeys; i++) {
         LLVMPositionBuilderAtEnd(c.builder, child_blocks[i]);
         emit_child_descent(c, refs[i], depth);
     }

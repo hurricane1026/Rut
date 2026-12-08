@@ -309,20 +309,24 @@ void rut_helper_req_path(const u8* req_data,
 
     // Fallback: minimal manual extraction.
     // Skip method (find first space), extract path until next space.
-    u32 i = 0;
-    while (i < req_len && req_data[i] != ' ') i++;
-    if (i >= req_len) {
+    const i64 kReqLen = range_int{req_len}.value();
+    i64 i = 0;
+    while (i < kReqLen && req_data[i] != ' ') i++;
+    if (i >= kReqLen) {
         *out_ptr = "/";
         *out_len = 1;
         return;
     }
-    i = (range_int(i) + range_int<1, 2>{}).min(range_int(req_len)).to<u32>();
-    u32 path_start = i;
-    while (i < req_len && req_data[i] != ' ' && req_data[i] != '\r') {
+    ++i;
+    const i64 path_start = i;
+    while (i < kReqLen && req_data[i] != ' ' && req_data[i] != '\r') {
         i++;
     }
     *out_ptr = reinterpret_cast<const char*>(req_data + path_start);
-    *out_len = (range_int(i) - range_int(path_start)).max(range_int<0, 1>{}).to<u32>();
+    if (!range_int{i - path_start}.to(out_len)) {
+        *out_ptr = "/";
+        *out_len = 1;
+    }
 }
 
 void rut_helper_req_path_only(const u8* req_data,
@@ -332,10 +336,10 @@ void rut_helper_req_path_only(const u8* req_data,
     rut_helper_req_path(req_data, req_len, out_ptr, out_len);
     if (!out_ptr || !out_len || !*out_ptr) return;
     const char* path = *out_ptr;
-    const u32 path_len = *out_len;
-    for (u32 i = 0; i < path_len; i++) {
+    const i64 path_len = range_int{*out_len}.value();
+    for (i64 i = 0; i < path_len; i++) {
         if (path[i] == '?' || path[i] == '#') {
-            *out_len = i;
+            if (!range_int{i}.to(out_len)) *out_len = 0;
             return;
         }
     }
@@ -504,8 +508,9 @@ void rut_helper_req_header_at(const u8* req_data,
                                                          const char* name,
                                                          JitLookupNameLength name_len) {
     if (!req_data || !name || name_len == 0) return -1;
-    for (u32 i = 0; i < name_len; ++i)
-        if (!is_http_tchar(static_cast<u8>(name[i]))) return -1;
+    const i64 kNameLen = range_int{name_len}.value();
+    for (i64 i = 0; i < kNameLen; ++i)
+        if (!is_http_tchar(byte_value(name[i]))) return -1;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return -1;
     i32 count = 0;
@@ -524,8 +529,9 @@ void rut_helper_req_header_at(const u8* req_data,
                                               const char* name,
                                               JitLookupNameLength name_len) {
     if (!req_data || !name || !name_len) return nullptr;
-    for (u32 i = 0; i < name_len; ++i)
-        if (!is_http_tchar(static_cast<u8>(name[i]))) return nullptr;
+    const i64 kNameLen = range_int{name_len}.value();
+    for (i64 i = 0; i < kNameLen; ++i)
+        if (!is_http_tchar(byte_value(name[i]))) return nullptr;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return nullptr;
     u32 count = 0;

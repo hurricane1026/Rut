@@ -42,13 +42,18 @@ void startup_cancel_handler(int) {
     g_startup_cancelled = 1;
 }
 
-void child_write_all(int fd, const char* bytes, u32 length) {
-    u32 offset = 0;
-    while (offset < length) {
-        const ssize_t kWritten = write(fd, bytes + offset, length - offset);
+void child_write_all(int fd, const char* bytes, i64 length) {
+    if (length <= 0) return;
+    range_int<0> remaining;
+    if (!remaining.try_set(length)) return;
+    while (remaining.value() > 0) {
+        const ssize_t kWritten = write(fd, bytes, remaining.to_u64());
         if (kWritten < 0 && errno == EINTR) continue;
         if (kWritten <= 0) return;
-        offset += static_cast<u32>(kWritten);
+        range_int<0> written;
+        if (!written.try_set(kWritten) || written.value() > remaining.value()) return;
+        bytes += written.index();
+        if (!remaining.try_set((remaining - written).value())) return;
     }
 }
 
@@ -64,16 +69,21 @@ void child_setup_failure(const char* stage, int error_number) {
         value /= 10u;
     } while (value && digit_count < range_constant<sizeof(digits)>().value());
 
-    u32 stage_length = 0;
-    while (stage[stage_length]) ++stage_length;
-    child_write_all(STDERR_FILENO, kPrefix, sizeof(kPrefix) - 1u);
+    i64 stage_length = 0;
+    for (i64 i = 0; i < INT64_MAX; ++i) {
+        if (!stage[i]) {
+            stage_length = i;
+            break;
+        }
+    }
+    child_write_all(STDERR_FILENO, kPrefix, range_constant<sizeof(kPrefix) - 1>().value());
     child_write_all(STDERR_FILENO, stage, stage_length);
-    child_write_all(STDERR_FILENO, kErrno, sizeof(kErrno) - 1u);
+    child_write_all(STDERR_FILENO, kErrno, range_constant<sizeof(kErrno) - 1>().value());
     while (digit_count) {
         const char kDigit = digits[--digit_count];
         child_write_all(STDERR_FILENO, &kDigit, 1);
     }
-    child_write_all(STDERR_FILENO, kNewline, sizeof(kNewline) - 1u);
+    child_write_all(STDERR_FILENO, kNewline, range_constant<sizeof(kNewline) - 1>().value());
 }
 
 [[nodiscard]] constexpr bool wait_status_signaled(int status) {

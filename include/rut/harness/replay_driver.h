@@ -18,8 +18,9 @@ struct ReplayDriverResult {
 namespace detail {
 
 inline void set_detail(HarnessResult& result, const char* detail) {
-    u32 i = 0;
-    while (detail[i] != '\0' && i + 1 < sizeof(result.detail)) {
+    constexpr i64 kDetailCap = range_int<0>::constant<sizeof(result.detail)>().value();
+    i64 i = 0;
+    while (detail[i] != '\0' && i + 1 < kDetailCap) {
         result.detail[i] = detail[i];
         i++;
     }

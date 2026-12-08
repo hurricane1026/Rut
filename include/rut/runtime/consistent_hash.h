@@ -10,11 +10,10 @@ namespace rut {
 inline bool consistent_hash_seed(Str text, u8 (&seed)[16]) {
     if (text.len.value() != 32 || !text.ptr) return false;
     u8 nonzero = 0;
-    for (u32 i = 0; i < 16; ++i) {
+    for (i64 i = 0; i < 16; ++i) {
         u8 value = 0;
-        for (u32 j = 0; j < 2; ++j) {
-            const char c =
-                text.ptr[range_int{i}.template to<i64>() * 2 + range_int{j}.template to<i64>()];
+        for (i64 j = 0; j < 2; ++j) {
+            const char c = text.ptr[i * 2 + j];
             if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
             value = u8((value << 4) | (c <= '9' ? range_int{c - '0'}.template to<i64>()
                                                 : range_int{c - 'a'}.template to<i64>() + 10));
@@ -87,7 +86,7 @@ inline bool consistent_hash_score(const u8 (&digest)[32], const sockaddr_in& add
         length != 32)
         return false;
     u64 hash = 0;
-    for (u32 i = 0; i < 8; ++i) hash = (hash << 8) | output[i];
+    for (i64 i = 0; i < 8; ++i) hash = (hash << 8) | output[i];
     cost = consistent_hash_cost(hash);
     return true;
 }
@@ -95,7 +94,7 @@ inline bool consistent_hash_score(const u8 (&digest)[32], const sockaddr_in& add
 inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_in& b) {
     const auto* ap = reinterpret_cast<const u8*>(&a.sin_addr.s_addr);
     const auto* bp = reinterpret_cast<const u8*>(&b.sin_addr.s_addr);
-    for (u32 i = 0; i < 4; ++i) {
+    for (i64 i = 0; i < 4; ++i) {
         if (ap[i] != bp[i]) return ap[i] < bp[i];
     }
     return ntohs(a.sin_port) < ntohs(b.sin_port);

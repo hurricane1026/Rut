@@ -117,7 +117,8 @@ struct FixedVec {
 
     bool push(const T& val) {
         if (len >= Cap) return false;
-        data[len++] = val;
+        data[range_int{len}.index()] = val;
+        len++;
         return true;
     }
     [[nodiscard]] T& operator[](i64 i) { return data[i]; }

@@ -519,7 +519,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
     eof.end = source_len;
     eof.line = line;
     eof.col = col;
-    eof.text = {source.ptr + source_len, 0};
+    eof.text = {source.ptr + end.index(), 0};
     if (!out.tokens.push(eof)) return frontend_error(FrontendError::TooManyTokens, token_span(eof));
     return {};
 }

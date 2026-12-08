@@ -46,7 +46,7 @@ EVP_PKEY* rut_crypto_rsa_load_der_internal(const uint8_t* der, uint32_t length) 
     uint8_t* output = canonical;
     if (i2d_PUBKEY(candidate, &output) != canonical_size) goto fail;
     uint32_t identical = 1;
-    for (uint32_t i = 0; i < length; ++i)
+    for (int64_t i = 0; i < der_length; ++i)
         if (canonical[i] != der[i]) identical = 0;
     if (!identical) goto fail;
     return candidate;

@@ -17,8 +17,8 @@ bool generate_uuid(char (&out)[kUuidTextLength], ReadEntropy read_entropy) {
     bytes[6] = static_cast<u8>((bytes[6] & 0x0f) | 0x40);
     bytes[8] = static_cast<u8>((bytes[8] & 0x3f) | 0x80);
     constexpr char kHex[] = "0123456789abcdef";
-    u32 offset = 0;
-    for (u32 i = 0; i < sizeof(bytes); ++i) {
+    i64 offset = 0;
+    for (i64 i = 0; i < kEntropyBytes; ++i) {
         if (i == 4 || i == 6 || i == 8 || i == 10) out[offset++] = '-';
         out[offset++] = kHex[bytes[i] >> 4];
         out[offset++] = kHex[bytes[i] & 0x0f];

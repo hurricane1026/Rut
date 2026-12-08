@@ -17659,8 +17659,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         [&](Span span, const char* reason, const Str* detail) -> FrontendResult<HirExpr> {
         if (detail) return frontend_error(FrontendError::UnsupportedSyntax, span, *detail);
         if (reason != nullptr) {
-            u32 reason_len = 0;
-            while (reason[reason_len] != '\0') reason_len++;
+            i64 reason_len = 0;
+            for (i64 i = 0; i < INT64_MAX; i++) {
+                if (reason[i] == '\0') {
+                    reason_len = i;
+                    break;
+                }
+            }
             return frontend_error(FrontendError::UnsupportedSyntax, span, Str{reason, reason_len});
         }
         return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -26563,8 +26568,15 @@ static FrontendResult<HirModule*> analyze_file_internal(
         const auto& expected = file.exact_strict_local_response_bindings[exact_item_count];
         const auto& actual = item.exact_strict_local_response.binding;
         bool path_equal = expected.path_len == actual.path_len;
-        for (u32 k = 0; path_equal && k < sizeof(expected.path); k++)
-            path_equal = expected.path[k] == actual.path[k];
+        if (path_equal) {
+            constexpr i64 kPathBytes = sizeof(expected.path);
+            for (i64 k = 0; k < kPathBytes; k++) {
+                if (expected.path[k] != actual.path[k]) {
+                    path_equal = false;
+                    break;
+                }
+            }
+        }
         if (!path_equal || expected.method != actual.method ||
             expected.policy_id != actual.policy_id || expected.path_view != actual.path_view ||
             expected.reserved1 != actual.reserved1 ||

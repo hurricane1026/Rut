@@ -189,27 +189,28 @@ WsDeflateStatus ws_inflate_chunk(WsDeflateCodec& codec,
     do {
         constexpr auto kScratchSize =
             range_int<0, sizeof(codec.scratch) + 1>::constant<sizeof(codec.scratch)>();
-        u32 take;
-        if (!(input_size - cursor).min(kScratchSize).to(&take)) {
+        range_int<0, sizeof(codec.scratch) + 1> take;
+        if (!take.try_set((input_size - cursor).min(kScratchSize).value())) {
             codec.decoding = false;
             codec.failed = true;
             return WsDeflateStatus::Error;
         }
         const u8* source = input ? input + cursor.index() : nullptr;
-        if (mask_key && take) {
-            memcpy(codec.scratch, source, take);
+        if (mask_key && take.value() > 0) {
+            memcpy(codec.scratch, source, take.to_u64());
             const auto phase =
                 bounded_remainder<4>(mask_offset) + bounded_remainder<4>(cursor.to_u64());
-            ws_unmask_chunk(codec.scratch, take, mask_key, phase.to_u64());
+            ws_unmask_chunk(codec.scratch, take.to_u64(), mask_key, phase.to_u64());
             source = codec.scratch;
         }
-        const auto kStatus = inflate_bytes(codec, source, take, output, boundary);
+        const auto kStatus = inflate_bytes(
+            codec, source, take.to<decltype(codec.decoder.avail_in)>(), output, boundary);
         if (kStatus != WsDeflateStatus::Ok) {
             codec.decoding = false;
             codec.failed = true;
             return kStatus;
         }
-        const i64 next_cursor = (cursor + range_int{take}).value();
+        const i64 next_cursor = (cursor + take).value();
         if (next_cursor < 0 || next_cursor > input_size || !cursor.try_set(next_cursor)) {
             codec.decoding = false;
             codec.failed = true;

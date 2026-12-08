@@ -178,7 +178,7 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             continue;
         }
         char* target = nullptr;
-        u32 capacity = 0;
+        i64 capacity = 0;
         if (kKey.eq(lit_str("address"))) {
             target = next.endpoint.address;
             capacity = sizeof(next.endpoint.address);
@@ -233,11 +233,10 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             fields |= 131072;
         }
         if (target) {
-            u32 text_capacity;
-            if (!(range_int{capacity} - range_int<1, 2>{}).to(&text_capacity)) return false;
-            json::Writer value{target, text_capacity};
+            if (capacity <= 0) return false;
+            json::Writer value{target, capacity - 1};
             if (!document.string(entry, value) || !value.ok || !value.len) return false;
-            for (u32 i = 0; i < value.len; ++i)
+            for (i64 i = 0; i < value.len; ++i)
                 if (!target[i]) return false;
             target[value.len] = 0;
             continue;
@@ -910,33 +909,35 @@ bool JwksFetch::start(u64 now,
     __builtin_memset(query_, 0, sizeof(query_));
     query_[2] = 1;
     query_[5] = 1;
-    query_length_ = 12;
-    const char* host = configuration_.endpoint.tls.server_name;
     using QueryLength = range_int<0, sizeof(query_) + 1>;
-    u32 begin = 0;
-    for (u32 end = 0;; ++end) {
+    QueryLength query_length;
+    if (!query_length.try_set(12)) return fail();
+    const char* host = configuration_.endpoint.tls.server_name;
+    i64 begin = 0;
+    for (i64 end = 0;; ++end) {
         if (host[end] && host[end] != '.') continue;
         using LabelLength = range_int<1, 64>;
         LabelLength label;
         QueryLength next;
-        const auto cursor = range_int{query_length_};
-        const auto label_start = cursor + range_int<1, 2>{};
-        if (!label.try_set((range_int{end} - range_int{begin}).value()) ||
-            !next.try_set((label_start + label).value()) ||
+        const auto label_start = query_length + range_int<1, 2>{};
+        if (!label.try_set(end - begin) || !next.try_set((label_start + label).value()) ||
             (next + range_int<5, 6>{}).to_u64() > sizeof(query_))
             return fail();
-        query_[cursor.index()] = label.to<u8>();
-        __builtin_memcpy(
-            query_ + label_start.index(), host + range_int{begin}.index(), label.to_u64());
-        query_length_ = next.to<u32>();
+        query_[query_length.index()] = label.to<u8>();
+        __builtin_memcpy(query_ + label_start.index(), host + begin, label.to_u64());
+        query_length = next;
         if (!host[end]) break;
-        if (!(range_int{end} + range_int<1, 2>{}).to(&begin)) return fail();
+        begin = end + 1;
     }
-    query_[query_length_++] = 0;
-    query_[query_length_++] = 0;
-    query_[query_length_++] = 0;
-    query_[query_length_++] = 0;
-    query_[query_length_++] = 1;
+    const auto kTailStart = query_length;
+    QueryLength final_length;
+    if (!final_length.try_set((kTailStart + range_int<5, 6>{}).value())) return fail();
+    query_[kTailStart.index()] = 0;
+    query_[(kTailStart + range_int<1, 2>{}).index()] = 0;
+    query_[(kTailStart + range_int<2, 3>{}).index()] = 0;
+    query_[(kTailStart + range_int<3, 4>{}).index()] = 0;
+    query_[(kTailStart + range_int<4, 5>{}).index()] = 1;
+    query_length_ = final_length.to<decltype(query_length_)>();
     if (configuration_.dns_transport == RemoteJwks::DnsTransport::Udp) {
         sockaddr_storage resolver{};
         const socklen_t length = platform::ip_socket_address(
@@ -962,13 +963,14 @@ bool JwksFetch::send_dns_query(bool aaaa, u64 now) {
     if (!query_size.try_set(query_length_)) return fail();
     query_[(query_size - range_int<3, 4>{}).index()] = aaaa ? 28 : 1;
     if (dns_https_) {
-        const Str kQuery{reinterpret_cast<const char*>(query_), query_length_};
+        const Str kQuery{reinterpret_cast<const char*>(query_), query_size.value()};
         if (!dns_https_->set_dns_query(kQuery) || !dns_https_->start(now, timeout_)) return fail();
         return true;
     }
     if (RAND_bytes(query_, 2) != 1) return fail();
     if (configuration_.dns_transport == RemoteJwks::DnsTransport::Udp) {
-        if (::send(dns_fd_, query_, query_length_, platform::kSendFlags) != query_length_)
+        if (::send(dns_fd_, query_, query_size.to_u64(), platform::kSendFlags) !=
+            query_size.value())
             return fail();
         return true;
     }
@@ -1008,8 +1010,8 @@ bool JwksFetch::advance_dns_datagram(u64 now) {
     using PacketLength = range_int<1, sizeof(packet) + 1>;
     PacketLength packet_length;
     if (!packet_length.try_set(count) ||
-        !jwks_dns_answer({packet, packet_length.to<u32>()},
-                         {reinterpret_cast<const char*>(query_), query_length_},
+        !jwks_dns_answer({packet, packet_length.value()},
+                         {reinterpret_cast<const char*>(query_), range_int{query_length_}.value()},
                          configuration_,
                          result))
         return false;
@@ -1077,10 +1079,11 @@ bool JwksFetch::advance_dns_stream(u64 now) {
         JwksDnsAddresses result;
         range_int<0, sizeof(dns_in_) + 1> body_length;
         if (!body_length.try_set(dns_in_len_) ||
-            !jwks_dns_answer({dns_in_, body_length},
-                             {reinterpret_cast<const char*>(query_), query_length_},
-                             configuration_,
-                             result))
+            !jwks_dns_answer(
+                {dns_in_, body_length},
+                {reinterpret_cast<const char*>(query_), range_int{query_length_}.value()},
+                configuration_,
+                result))
             return false;
         return accept_dns_result(result, now);
     }
@@ -1090,7 +1093,7 @@ bool JwksFetch::advance_dns_https(u64 now) {
     dns_https_->advance(now);
     if (dns_https_->state() == State::Busy) return true;
     JwksDnsAddresses result;
-    const Str kQuery{reinterpret_cast<const char*>(query_), query_length_};
+    const Str kQuery{reinterpret_cast<const char*>(query_), range_int{query_length_}.value()};
     ParsedResponse response{};
     if (dns_https_->state() != State::Done || !dns_https_->headers(response) ||
         !jwks_dns_answer(dns_https_->body(), kQuery, configuration_, result))

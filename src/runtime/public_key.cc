@@ -46,8 +46,9 @@ namespace {
 
 // RFC 7518 Base64urlUInt is unsigned and minimally encoded, with no ASN.1
 // sign-padding byte. Decode only bounded RSA moduli; exponent is fixed below.
-bool jwk_modulus(Str input, unsigned char (&output)[512], u32& length) {
-    length = 0;
+[[nodiscard]] bool jwk_modulus(Str input, unsigned char (&output)[512], i64* length) {
+    if (!length) return false;
+    *length = 0;
     if (!input.ptr || input.len <= 0 || input.len > 683 || input.len.value() % 4 == 1) return false;
     u32 accumulator = 0;
     u32 bits = 0;
@@ -74,11 +75,11 @@ bool jwk_modulus(Str input, unsigned char (&output)[512], u32& length) {
         bits = wrapping_add(range_int{bits}.template to<u32>(), u32{6});
         if (bits >= 8) {
             bits = wrapping_sub(range_int{bits}.template to<u32>(), u32{8});
-            if (length == sizeof(output)) return false;
-            output[length++] = static_cast<unsigned char>((accumulator >> bits) & 255);
+            if (*length == range_constant<sizeof(output)>().value()) return false;
+            output[(*length)++] = bounded_remainder<256>(accumulator >> bits).to<u8>();
         }
     }
-    return length >= 256 && output[0] != 0 &&
+    return *length >= 256 && output[0] != 0 &&
            (bits == 0 ||
             (accumulator & wrapping_sub(range_int{1u << bits}.template to<u32>(), u32{1})) == 0);
 }
@@ -91,7 +92,7 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
     if (!document.parse(jwk) || document.nodes[0].kind != json::Kind::Object) return false;
     bool has_type = false, has_algorithm = false, has_modulus = false, has_exponent = false;
     unsigned char modulus[512];
-    u32 modulus_length = 0;
+    i64 modulus_length = 0;
     for (i64 node = document.nodes[0].child; node != json::kNone;
          node = document.nodes[node].next) {
         json::Writer writer{document.scratch};
@@ -109,7 +110,7 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
                 return false;
             json::Writer value{document.other};
             if (!document.string(node, value) ||
-                !jwk_modulus({document.other, value.len}, modulus, modulus_length))
+                !jwk_modulus({document.other, value.len}, modulus, &modulus_length))
                 return false;
             has_modulus = true;
         } else if (name.eq(lit_str("e"))) {
@@ -130,7 +131,9 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
             return false;
     }
     if (!has_type || !has_algorithm || !has_modulus || !has_exponent) return false;
-    key_ = rut_crypto_rsa_from_modulus_internal(modulus, modulus_length);
+    range_int<256, sizeof(modulus) + 1> checked_modulus_length;
+    if (!checked_modulus_length.try_set(modulus_length)) return false;
+    key_ = rut_crypto_rsa_from_modulus_internal(modulus, checked_modulus_length.to<unsigned>());
     return key_ != nullptr;
 }
 

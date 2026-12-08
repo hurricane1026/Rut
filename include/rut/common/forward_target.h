@@ -11,9 +11,9 @@ struct ForwardTargetHexTable {
     u8 values[256]{};
 
     constexpr ForwardTargetHexTable() {
-        for (u32 value = '0'; value <= '9'; value++) values[value] = 1;
-        for (u32 value = 'a'; value <= 'f'; value++) values[value] = 1;
-        for (u32 value = 'A'; value <= 'F'; value++) values[value] = 1;
+        for (i64 value = '0'; value <= '9'; value++) values[value] = 1;
+        for (i64 value = 'a'; value <= 'f'; value++) values[value] = 1;
+        for (i64 value = 'A'; value <= 'F'; value++) values[value] = 1;
     }
 
     [[nodiscard]] constexpr bool contains(u8 value) const { return values[value] != 0; }

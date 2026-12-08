@@ -444,11 +444,11 @@ public:
                 diagnostic.span.start > diagnostic.span.end || diagnostic.span.line == 0 ||
                 diagnostic.span.col == 0)
                 return invalid(http_origin, lit_str("http diagnostic span is out of bounds"));
-            if (http_origin.start > (~u32{0}) - diagnostic.span.start ||
-                http_origin.start > (~u32{0}) - diagnostic.span.end)
+            if (!(range_int{diagnostic.span.start} + range_int{http_origin.start})
+                     .to(&diagnostic.span.start) ||
+                !(range_int{diagnostic.span.end} + range_int{http_origin.start})
+                     .to(&diagnostic.span.end))
                 return invalid(http_origin, lit_str("http diagnostic offset overflow"));
-            diagnostic.span.start += http_origin.start;
-            diagnostic.span.end += http_origin.start;
             if (diagnostic.span.line == 1) {
                 if (http_origin.line == 0 || http_origin.col == 0 ||
                     http_origin.col > (~u32{0}) - (diagnostic.span.col - 1u))
@@ -851,8 +851,8 @@ private:
         const Token path = cur_;
         if (contains(path.text, '$'))
             return unsupported(path.span, lit_str("variables are unsupported"));
-        const bool adjacent_comment = range_int{path.span.end}.to<i64>() < source_.len.value() &&
-                                      source_.ptr[path.span.end] == '#';
+        const bool adjacent_comment = range_int{path.span.end}.index() < source_.len.value() &&
+                                      source_.ptr[range_int{path.span.end}.index()] == '#';
         if (adjacent_comment)
             return unsupported(
                 path.span, lit_str("exact local return path is outside the bounded clean profile"));
@@ -999,8 +999,8 @@ private:
             return invalid(cur_.span, lit_str("return requires status and body"));
         const Token status = cur_;
         if (eq(status.text, "204", 3)) {
-            if (range_int{status.span.end}.to<i64>() < source_.len.value() &&
-                source_.ptr[status.span.end] == '#')
+            if (range_int{status.span.end}.index() < source_.len.value() &&
+                source_.ptr[range_int{status.span.end}.index()] == '#')
                 return unsupported(status.span,
                                    lit_str("return 204 status adjacent comment is unsupported"));
             advance();
@@ -1264,40 +1264,52 @@ private:
         if (text.len.value() <= kPrefix.len.value() ||
             !text.slice(0, kPrefix.len.value()).eq(kPrefix))
             return UrlParseStatus::Unsupported;
-        u32 pos = kPrefix.len.value();
-        if (text.ptr[pos] < '0' || text.ptr[pos] > '9') return UrlParseStatus::Unsupported;
-        for (u32 octet = 0; octet < 4; octet++) {
-            if (pos >= text.len.value()) return UrlParseStatus::InvalidInteger;
+        using UrlPos = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        UrlPos limit;
+        if (!limit.try_set(text.len.value())) return UrlParseStatus::InvalidInteger;
+        UrlPos pos;
+        if (!pos.try_set(kPrefix.len.value())) return UrlParseStatus::Unsupported;
+        if (text.ptr[pos.index()] < '0' || text.ptr[pos.index()] > '9')
+            return UrlParseStatus::Unsupported;
+        for (i64 octet = 0; octet < 4; octet++) {
+            if (pos.value() >= limit.value()) return UrlParseStatus::InvalidInteger;
             range_int<0, 256> value;
             u8 digits = 0;
-            while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
+            while (pos.value() < limit.value() && text.ptr[pos.index()] >= '0' &&
+                   text.ptr[pos.index()] <= '9') {
                 if (digits == 3) return UrlParseStatus::InvalidInteger;
-                if (!append_decimal_digit(value, text.ptr[pos++]))
+                if (!append_decimal_digit(value, text.ptr[pos.index()]))
                     return UrlParseStatus::InvalidInteger;
+                if (!pos.try_set((pos + kOne).value())) return UrlParseStatus::InvalidInteger;
                 digits = (range_int(digits) + kOne).min(range_int<3, 4>{}).to<u8>();
             }
             if (digits == 0) return UrlParseStatus::InvalidInteger;
             out.address[octet] = value.to<u8>();
             if (octet < 3) {
-                if (pos >= text.len.value()) return UrlParseStatus::InvalidInteger;
-                const char separator = text.ptr[pos++];
+                if (pos.value() >= limit.value()) return UrlParseStatus::InvalidInteger;
+                const char separator = text.ptr[pos.index()];
+                if (!pos.try_set((pos + kOne).value())) return UrlParseStatus::InvalidInteger;
                 if (separator != '.') return UrlParseStatus::InvalidInteger;
             }
         }
-        if (pos >= text.len.value()) return UrlParseStatus::InvalidInteger;
-        const char separator = text.ptr[pos++];
+        if (pos.value() >= limit.value()) return UrlParseStatus::InvalidInteger;
+        const char separator = text.ptr[pos.index()];
+        if (!pos.try_set((pos + kOne).value())) return UrlParseStatus::InvalidInteger;
         if (separator != ':') return UrlParseStatus::InvalidInteger;
-        const u32 port_start = pos;
-        while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') pos++;
-        if (port_start == pos) return UrlParseStatus::InvalidInteger;
-        if (!parse_port(text.slice(port_start, pos), &out.port))
+        const i64 port_start = pos.value();
+        while (pos.value() < limit.value() && text.ptr[pos.index()] >= '0' &&
+               text.ptr[pos.index()] <= '9') {
+            if (!pos.try_set((pos + kOne).value())) return UrlParseStatus::InvalidInteger;
+        }
+        if (port_start == pos.value()) return UrlParseStatus::InvalidInteger;
+        if (!parse_port(text.slice(port_start, pos.value()), &out.port))
             return UrlParseStatus::InvalidInteger;
-        if (pos == text.len.value()) return UrlParseStatus::Ok;
-        if (text.ptr[pos] != '/') return UrlParseStatus::InvalidInteger;
-        out.uri = text.slice(pos, text.len.value());
+        if (pos.value() == limit.value()) return UrlParseStatus::Ok;
+        if (text.ptr[pos.index()] != '/') return UrlParseStatus::InvalidInteger;
+        out.uri = text.slice(pos.value(), limit.value());
         out.uri_span = Span{0, span.end, span.line, 0};
-        if (!(range_int(span.start) + range_int(pos)).to(&out.uri_span.start) ||
-            !(range_int(span.col) + range_int(pos)).to(&out.uri_span.col))
+        if (!(range_int(span.start) + pos).to(&out.uri_span.start) ||
+            !(range_int(span.col) + pos).to(&out.uri_span.col))
             return UrlParseStatus::InvalidInteger;
         if (!parser_proxy_pass_replacement_uri_is_modeled(out.uri))
             return UrlParseStatus::InvalidUri;

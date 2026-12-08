@@ -60,9 +60,14 @@ struct ReplayReader {
         if (fd < 0) return -1;
 
         u8* p = reinterpret_cast<u8*>(&header);
-        u32 remaining = sizeof(header);
-        while (remaining > 0) {
-            ssize_t n = ::read(fd, p, remaining);
+        range_int<0> remaining;
+        if (!remaining.try_set(sizeof(header))) {
+            ::close(fd);
+            fd = -1;
+            return -1;
+        }
+        while (remaining.value() > 0) {
+            ssize_t n = ::read(fd, p, remaining.to_u64());
             if (n < 0) {
                 if (errno == EINTR) continue;
                 ::close(fd);
@@ -75,7 +80,11 @@ struct ReplayReader {
                 return -1;
             }
             p += n;
-            remaining -= static_cast<u32>(n);
+            if (!remaining.try_set(remaining.value() - n)) {
+                ::close(fd);
+                fd = -1;
+                return -1;
+            }
         }
 
         if (!capture_file_header_valid(&header)) {

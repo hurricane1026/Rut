@@ -70,35 +70,37 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
     result.method = entry.method;
 
     // Copy upstream from capture (ensure null termination)
-    constexpr u32 kUpCopy = sizeof(result.upstream) < sizeof(entry.upstream_name)
-                                ? sizeof(result.upstream)
-                                : sizeof(entry.upstream_name);
-    u32 up_len = 0;
-    for (u32 i = 0; i < kUpCopy; i++) {
+    constexpr i64 kUpstreamCap = sizeof(result.upstream);
+    constexpr i64 kEntryUpstreamCap = sizeof(entry.upstream_name);
+    constexpr i64 kUpCopy = kUpstreamCap < kEntryUpstreamCap ? kUpstreamCap : kEntryUpstreamCap;
+    i64 up_len = 0;
+    for (i64 i = 0; i < kUpCopy; i++) {
         if (entry.upstream_name[i] == '\0') break;
         result.upstream[i] = entry.upstream_name[i];
         up_len = i + 1;
     }
-    if (up_len < sizeof(result.upstream))
+    if (up_len < kUpstreamCap)
         result.upstream[up_len] = '\0';
     else
-        result.upstream[sizeof(result.upstream) - 1] = '\0';
+        result.upstream[kUpstreamCap - 1] = '\0';
 
     // Extract path from raw headers: skip "METHOD " → read until ' ' or '\r'
-    const u8* h = entry.raw_headers;
-    u32 len = entry.raw_header_len;
-    u32 pos = 0;
+    const char* h = reinterpret_cast<const char*>(entry.raw_headers);
+    const i64 len = entry.raw_header_len;
+    i64 pos = 0;
 
     // Skip method
     while (pos < len && h[pos] != ' ') pos++;
     if (pos < len) pos++;  // skip space
 
     // Read path
-    u32 path_start = pos;
+    const i64 path_start = pos;
     while (pos < len && h[pos] != ' ' && h[pos] != '\r' && h[pos] != '?') pos++;
-    u32 path_len = pos - path_start;
-    if (path_len >= sizeof(result.path)) path_len = sizeof(result.path) - 1;
-    for (u32 i = 0; i < path_len; i++) result.path[i] = static_cast<char>(h[path_start + i]);
+    constexpr i64 kPathCap = sizeof(result.path);
+    constexpr i64 kMaxPathLen = kPathCap - 1;
+    i64 path_len = pos - path_start;
+    if (path_len > kMaxPathLen) path_len = kMaxPathLen;
+    for (i64 i = 0; i < path_len; i++) result.path[i] = h[path_start + i];
     result.path[path_len] = '\0';
 }
 
@@ -166,9 +168,9 @@ inline SimResult sim_one(u16 server_port, const CaptureEntry& entry) {
 
     // Send raw headers (retry on EINTR)
     const u8* p = entry.raw_headers;
-    u32 remaining = entry.raw_header_len;
-    while (remaining > 0) {
-        ssize_t n = send(fd, p, remaining, MSG_NOSIGNAL);
+    range_int<0, kI64ExclusiveEnd> remaining{entry.raw_header_len};
+    while (remaining.value() > 0) {
+        const ssize_t n = send(fd, p, remaining.to_u64(), MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
             close(fd);
@@ -179,7 +181,10 @@ inline SimResult sim_one(u16 server_port, const CaptureEntry& entry) {
             return result;
         }
         p += n;
-        remaining -= static_cast<u32>(n);
+        if (!remaining.try_set(remaining.value() - n)) {
+            close(fd);
+            return result;
+        }
     }
 
     // Recv response (retry on EINTR)
@@ -222,13 +227,15 @@ inline SimResult sim_one(u16 server_port, const CaptureEntry& entry) {
 // Format: "MATCH  GET  /path          200 → 200  0.12ms"
 //    or:  "MISS   POST /api/users     200 → 404  0.15ms  upstream: api-v1"
 inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
-    u32 pos = 0;
+    const i64 cap = buf_size;
+    const i64 limit = cap > 0 ? cap - 1 : 0;
+    i64 pos = 0;
     auto put = [&](const char* s) {
-        while (*s && pos < buf_size - 1) buf[pos++] = *s++;
+        while (*s && pos < limit) buf[pos++] = *s++;
     };
     auto put_u16 = [&](u16 v) {
         char tmp[6];
-        u32 n = 0;
+        i64 n = 0;
         if (v == 0) {
             tmp[n++] = '0';
         } else {
@@ -243,11 +250,11 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
                 d /= 10;
             }
         }
-        for (u32 i = 0; i < n && pos < buf_size - 1; i++) buf[pos++] = tmp[i];
+        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
     auto put_u32 = [&](u32 v) {
         char tmp[11];
-        u32 n = 0;
+        i64 n = 0;
         if (v == 0) {
             tmp[n++] = '0';
         } else {
@@ -262,7 +269,7 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
                 d /= 10;
             }
         }
-        for (u32 i = 0; i < n && pos < buf_size - 1; i++) buf[pos++] = tmp[i];
+        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
 
     // Verdict
@@ -290,9 +297,9 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
 
     // Path (padded to 20 chars for alignment)
     put(r.path);
-    u32 plen = 0;
+    i64 plen = 0;
     while (r.path[plen]) plen++;
-    for (u32 i = plen; i < 20 && pos < buf_size - 1; i++) buf[pos++] = ' ';
+    for (i64 i = plen; i < 20 && pos < limit; i++) buf[pos++] = ' ';
 
     // Status: expected → actual
     put_u16(r.expected_status);
@@ -310,20 +317,24 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
         put(r.upstream);
     }
 
-    buf[pos++] = '\n';
-    if (pos < buf_size) buf[pos] = '\0';
-    return pos;
+    if (pos < cap) buf[pos++] = '\n';
+    if (pos < cap) buf[pos] = '\0';
+    decltype(buf_size) out_pos = 0;
+    if (!range_int{pos}.to(&out_pos)) return 0;
+    return out_pos;
 }
 
 // Format a SimSummary as a text block.
 inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
-    u32 pos = 0;
+    const i64 cap = buf_size;
+    const i64 limit = cap > 0 ? cap - 1 : 0;
+    i64 pos = 0;
     auto put = [&](const char* str) {
-        while (*str && pos < buf_size - 1) buf[pos++] = *str++;
+        while (*str && pos < limit) buf[pos++] = *str++;
     };
     auto put_u32 = [&](u32 v) {
         char tmp[11];
-        u32 n = 0;
+        i64 n = 0;
         if (v == 0) {
             tmp[n++] = '0';
         } else {
@@ -338,11 +349,11 @@ inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
                 d /= 10;
             }
         }
-        for (u32 i = 0; i < n && pos < buf_size - 1; i++) buf[pos++] = tmp[i];
+        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
     auto put_u64 = [&](u64 v) {
         char tmp[21];
-        u32 n = 0;
+        i64 n = 0;
         if (v == 0) {
             tmp[n++] = '0';
         } else {
@@ -357,7 +368,7 @@ inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
                 d /= 10;
             }
         }
-        for (u32 i = 0; i < n && pos < buf_size - 1; i++) buf[pos++] = tmp[i];
+        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
 
     put("--- Simulation Summary ---\n");
@@ -392,8 +403,10 @@ inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
     put_u64(s.requests_total);
     put("\n");
 
-    if (pos < buf_size) buf[pos] = '\0';
-    return pos;
+    if (pos < cap) buf[pos] = '\0';
+    decltype(buf_size) out_pos = 0;
+    if (!range_int{pos}.to(&out_pos)) return 0;
+    return out_pos;
 }
 
 }  // namespace rut

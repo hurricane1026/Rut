@@ -312,24 +312,25 @@ using HpackStringLength = range_int<0, UINT32_MAX + 1LL>;
 }
 
 namespace {
-[[nodiscard]] u32 i64_to_dec(i64 v, char* buf) {
-    if (v < 0) return 0;
+[[nodiscard]] range_int<0, 20> i64_to_dec(i64 v, char* buf) {
+    if (v < 0) return {};
     if (v == 0) {
         buf[0] = '0';
-        return 1;
+        return range_constant<1>();
     }
     char tmp[19];
-    u32 n = 0;
+    i64 n = 0;
     range_int<0> magnitude;
-    if (!magnitude.try_set(v)) return 0;
+    if (!magnitude.try_set(v)) return {};
     while (magnitude != 0) {
         tmp[n++] = last_decimal_digit(magnitude.to_u64());
         const auto kQuotient = magnitude.divided_by<10>();
-        if (!magnitude.try_set(kQuotient.value())) return 0;
+        if (!magnitude.try_set(kQuotient.value())) return {};
     }
-    for (u32 i = 0; i < n; ++i)
-        buf[i] = tmp[range_int{n}.template to<i64>() - range_int{i}.template to<i64>() - 1];
-    return n;
+    for (i64 i = 0; i < n; ++i) buf[i] = tmp[n - i - 1];
+    range_int<0, 20> len;
+    if (!len.try_set(n)) return {};
+    return len;
 }
 }  // namespace
 
@@ -420,12 +421,12 @@ namespace {
         char clbuf[19];
         const auto kClLen = i64_to_dec(cl_value, clbuf);
         if (kClLen == 0) return 0;
-        const auto field_size = range_int<14, 15>{} + range_int{kClLen};
-        const i64 kWorst = hb + field_size.template to<i64>() +
-                           hpack_field_overhead(range_constant<14>(), range_int{kClLen});
+        const auto field_size = range_int<14, 15>{} + kClLen;
+        const i64 kWorst =
+            hb + field_size.template to<i64>() + hpack_field_overhead(range_constant<14>(), kClLen);
         if (kWorst > kCapacity.value()) return 0;  // (reserved above)
         const i64 kClEncoded =
-            enc.encode(hblock + hb, Str{"content-length", 14}, Str{clbuf, kClLen});
+            enc.encode(hblock + hb, Str{"content-length", 14}, Str{clbuf, kClLen.value()});
         if (kClEncoded < 0) return 0;
         hb += kClEncoded;
     }
@@ -450,7 +451,7 @@ namespace {
     h.stream_id = stream_id;
     if (write_frame_header(out, h) != kFrameHeaderSize) return 0;
     u8* const block = out + kFrameHeader.index();
-    for (u32 i = 0; i < header_bytes.to<u32>(); i++) block[i] = hblock[i];
+    for (i64 i = 0; i < header_bytes.value(); i++) block[i] = hblock[i];
     const auto headers_size = kFrameHeader + header_bytes;
     if (headers_only || body_len == 0) return headers_size.value();
     range_int<0, 1LL << 24> bounded_body_len;
@@ -528,10 +529,10 @@ namespace {
 namespace {
 
 [[nodiscard]] bool h2_str_eq(Str a, const char* b) {
-    u32 bl = 0;
+    i64 bl = 0;
     while (b[bl]) bl++;
     if (a.len.value() != bl) return false;
-    for (u32 i = 0; i < bl; i++)
+    for (i64 i = 0; i < bl; i++)
         if (a.ptr[i] != b[i]) return false;
     return true;
 }
@@ -804,7 +805,7 @@ struct OutWriter {
                 statuses++;
                 if (hs[i].value.len.value() != 3 || hs[i].value.ptr[0] < '1')
                     return Http2Error::ProtocolError;
-                for (u32 j = 0; j < 3; j++)
+                for (i64 j = 0; j < 3; j++)
                     if (hs[i].value.ptr[j] < '0' || hs[i].value.ptr[j] > '9')
                         return Http2Error::ProtocolError;
                 informational = hs[i].value.ptr[0] == '1';

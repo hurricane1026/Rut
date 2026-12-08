@@ -18,8 +18,8 @@ namespace prom_detail {
 // writing but keeps the `ok` flag false so the caller can reject the result.
 struct Writer {
     char* buf;
-    u32 cap;
-    u32 len = 0;
+    i64 cap;
+    i64 len = 0;
     bool ok = true;
 
     void ch(char c) {
@@ -34,7 +34,7 @@ struct Writer {
     }
     void u64v(u64 v) {
         char tmp[20];
-        u32 n = 0;
+        i64 n = 0;
         if (v == 0) {
             ch('0');
             return;
@@ -56,7 +56,7 @@ struct Writer {
             d[i] = last_decimal_digit(frac);
             frac /= 10;
         }
-        for (u32 i = 0; i < 6; i++) ch(d[i]);
+        for (i64 i = 0; i < 6; i++) ch(d[i]);
     }
 };
 
@@ -230,7 +230,8 @@ inline u32 format_prometheus(const ShardMetrics& m, char* buf, u32 cap) {
                 "gauge",
                 m.memory_connections_used);
 
-    return w.ok ? w.len : 0;
+    decltype(cap) written = 0;
+    return w.ok && range_int{w.len}.to(&written) ? written : 0;
 }
 
 }  // namespace rut

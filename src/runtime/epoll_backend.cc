@@ -1458,7 +1458,7 @@ void EpollBackend::cancel_accept() {
                         }
                     }
 
-                    u32 avail = buf.write_avail();
+                    const i64 avail = buf.write_avail();
                     if (avail == 0) {
                         result = -ENOBUFS;
                     } else {
@@ -1519,7 +1519,7 @@ void EpollBackend::cancel_accept() {
                     }
                 }
             } else {
-                u32 avail = buf.write_avail();
+                const i64 avail = buf.write_avail();
                 if (avail > 0) {
                     ssize_t nr;
                     do {

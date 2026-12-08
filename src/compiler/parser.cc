@@ -305,7 +305,7 @@ struct Parser {
                 FrontendError::UnexpectedToken, span_from(*literal.value()), literal.value()->text);
 
         u8 decoded[kMaxFailurePolicyBodyLen];
-        u32 decoded_len = 0;
+        range_int<0, kMaxFailurePolicyBodyLen + 1> decoded_len{};
         const Str raw = literal.value()->text;
         for (i64 i = 0; i < raw.len.value(); i++) {
             u8 value = byte_value(raw.ptr[i]);
@@ -348,13 +348,16 @@ struct Parser {
                             FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
                 }
             }
-            if (decoded_len >= kMaxFailurePolicyBodyLen)
+            range_int<0, kMaxFailurePolicyBodyLen> slot;
+            if (!slot.try_set(decoded_len.value()))
                 return frontend_error(
                     FrontendError::TooManyItems, span_from(*literal.value()), raw);
-            decoded[decoded_len++] = value;
+            decoded[slot.index()] = value;
+            decoded_len = slot + range_constant<1>();
         }
         Str owned{};
-        if (!file->add_failure_policy_body(decoded, decoded_len, owned))
+        if (!file->add_failure_policy_body(
+                decoded, decoded_len.to<decltype(file->failure_policy_body_pool.len)>(), owned))
             return frontend_error(FrontendError::TooManyItems, span_from(prefix), raw);
         return owned;
     }
@@ -372,7 +375,7 @@ struct Parser {
                 FrontendError::UnexpectedToken, span_from(*literal.value()), literal.value()->text);
 
         u8 decoded[kMaxStrictLocalResponseBodyLen];
-        u32 decoded_len = 0;
+        range_int<0, kMaxStrictLocalResponseBodyLen + 1> decoded_len{};
         const Str raw = literal.value()->text;
         for (i64 i = 0; i < raw.len.value(); i++) {
             u8 value = byte_value(raw.ptr[i]);
@@ -415,13 +418,18 @@ struct Parser {
                             FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
                 }
             }
-            if (decoded_len >= kMaxStrictLocalResponseBodyLen)
+            range_int<0, kMaxStrictLocalResponseBodyLen> slot;
+            if (!slot.try_set(decoded_len.value()))
                 return frontend_error(
                     FrontendError::TooManyItems, span_from(*literal.value()), raw);
-            decoded[decoded_len++] = value;
+            decoded[slot.index()] = value;
+            decoded_len = slot + range_constant<1>();
         }
         Str owned{};
-        if (!file->add_strict_local_response_body(decoded, decoded_len, owned))
+        if (!file->add_strict_local_response_body(
+                decoded,
+                decoded_len.to<decltype(file->strict_local_response_body_pool.len)>(),
+                owned))
             return frontend_error(FrontendError::TooManyItems, span_from(prefix), raw);
         return owned;
     }
@@ -442,7 +450,7 @@ struct Parser {
                 FrontendError::UnexpectedToken, span_from(*literal.value()), literal.value()->text);
 
         u8 decoded[kMaxStrictLocalResponseBodyLen];
-        u32 decoded_len = 0;
+        range_int<0, kMaxStrictLocalResponseBodyLen + 1> decoded_len{};
         const Str raw = literal.value()->text;
         for (i64 i = 0; i < raw.len.value(); i++) {
             u8 value = byte_value(raw.ptr[i]);
@@ -485,13 +493,16 @@ struct Parser {
                             FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
                 }
             }
-            if (decoded_len >= kMaxStrictLocalResponseBodyLen)
+            range_int<0, kMaxStrictLocalResponseBodyLen> slot;
+            if (!slot.try_set(decoded_len.value()))
                 return frontend_error(
                     FrontendError::TooManyItems, span_from(*literal.value()), raw);
-            decoded[decoded_len++] = value;
+            decoded[slot.index()] = value;
+            decoded_len = slot + range_constant<1>();
         }
         Str owned{};
-        if (!file->add_response_body(decoded, decoded_len, owned))
+        if (!file->add_response_body(
+                decoded, decoded_len.to<decltype(file->response_body_pool.len)>(), owned))
             return frontend_error(FrontendError::TooManyItems, span_from(prefix), raw);
         return owned;
     }
@@ -508,7 +519,7 @@ struct Parser {
             return frontend_error(
                 FrontendError::UnexpectedToken, span_from(*literal.value()), literal.value()->text);
         u8 decoded[kMaxRedirectBodyLen];
-        u32 decoded_len = 0;
+        range_int<0, kMaxRedirectBodyLen + 1> decoded_len{};
         const Str raw = literal.value()->text;
         for (i64 i = 0; i < raw.len.value(); i++) {
             u8 value = byte_value(raw.ptr[i]);
@@ -551,13 +562,16 @@ struct Parser {
                             FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
                 }
             }
-            if (decoded_len >= kMaxRedirectBodyLen)
+            range_int<0, kMaxRedirectBodyLen> slot;
+            if (!slot.try_set(decoded_len.value()))
                 return frontend_error(
                     FrontendError::TooManyItems, span_from(*literal.value()), raw);
-            decoded[decoded_len++] = value;
+            decoded[slot.index()] = value;
+            decoded_len = slot + range_constant<1>();
         }
         Str owned{};
-        if (!file->add_redirect_policy_body(decoded, decoded_len, owned))
+        if (!file->add_redirect_policy_body(
+                decoded, decoded_len.to<decltype(file->redirect_policy_body_pool.len)>(), owned))
             return frontend_error(FrontendError::TooManyItems, span_from(prefix), raw);
         return owned;
     }
@@ -4409,7 +4423,8 @@ struct Parser {
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*name.value()),
                                                           hc_key);
-                                for (u32 i = 0; i < entry.name_len; ++i)
+                                const i64 name_len = range_int{entry.name_len}.value();
+                                for (i64 i = 0; i < name_len; ++i)
                                     entry.name[i] = name.value()->text.ptr[i];
                                 if (!headers.valid())
                                     return frontend_error(FrontendError::UnsupportedSyntax,
@@ -6748,7 +6763,7 @@ struct Parser {
             return frontend_error(
                 FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
         binding.path_len = path_len.to<u8>();
-        for (u32 i = 0; i < binding.path_len; i++) {
+        for (i64 i = 0; i < path_len.value(); i++) {
             if (!exact_strict_local_response_path_byte_valid(path.value()->text.ptr[i]))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
@@ -6769,7 +6784,8 @@ struct Parser {
                 normalized_len != binding.path_len)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
-            for (u32 i = 0; i < normalized_len; i++) {
+            const i64 normalized_count = range_int{normalized_len}.value();
+            for (i64 i = 0; i < normalized_count; i++) {
                 if (normalized[i] != binding.path[i])
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span_from(*path.value()),
@@ -6782,7 +6798,7 @@ struct Parser {
                 existing.path_len != binding.path_len)
                 continue;
             bool same = true;
-            for (u32 k = 0; k < binding.path_len; k++)
+            for (i64 k = 0; k < path_len.value(); k++)
                 if (existing.path[k] != binding.path[k]) same = false;
             if (same)
                 return frontend_error(FrontendError::UnsupportedSyntax,

@@ -1,5 +1,7 @@
 #include "rut/harness/source_target.h"
 
+#include "rut/common/range_int.h"
+
 #include <sys/stat.h>
 
 namespace rut::harness {
@@ -7,8 +9,9 @@ namespace {
 
 void copy_detail(char* dst, u32 cap, const char* src) {
     if (cap == 0) return;
-    u32 i = 0;
-    while (src[i] != '\0' && i + 1 < cap) {
+    const i64 capacity = range_int{cap}.value();
+    i64 i = 0;
+    while (src[i] != '\0' && i + 1 < capacity) {
         dst[i] = src[i];
         i++;
     }

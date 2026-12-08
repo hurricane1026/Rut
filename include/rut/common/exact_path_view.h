@@ -99,14 +99,14 @@ enum class ExactPathNormalizationResult : u8 {
         ranges_overlap(output_begin, output_end, output_len_begin, output_len_end))
         return ExactPathNormalizationResult::InvalidInput;
 
-    u32 written = 0;
+    i64 written = 0;
     previous_slash = false;
     for (i64 i = 0; i < path_end; i++) {
         const bool slash = raw.ptr[i] == '/';
         if (!slash || !previous_slash) output[written++] = raw.ptr[i];
         previous_slash = slash;
     }
-    *output_len = written;
+    if (!range_int{written}.to(output_len)) return ExactPathNormalizationResult::OutputOverflow;
     return ExactPathNormalizationResult::Success;
 }
 
