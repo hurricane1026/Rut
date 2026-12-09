@@ -9327,6 +9327,97 @@ TEST(jit, frontend_variant_tuple_payload_match_pipe_multi_slot) {
     rir.destroy();
 }
 
+TEST(jit, frontend_variant_tuple_payload_preserves_bounded_integer) {
+    const char* src = R"rut(
+variant Result { ok((i32<1,10>, i32)), err }
+route GET "/bounded_variant" {
+    let a: i32<1,10> = 3
+    let state = Result.ok((a, 4))
+    match state { .ok(pair) => return 200 .err => return 404 }
+}
+)rut";
+
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+
+    FrontendRirModule rir{};
+    auto lowered = lower_to_rir(mir.value(), rir);
+    REQUIRE(lowered);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler != nullptr);
+    auto result = HandlerResult::unpack(handler(nullptr,
+                                                nullptr,
+                                                reinterpret_cast<const u8*>(kGetApiRequest),
+                                                sizeof(kGetApiRequest) - 1,
+                                                nullptr));
+    CHECK(result.action == HandlerAction::ReturnStatus);
+    CHECK(result.status_code == 200);
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_fallible_bounded_integer_result_lowers) {
+    const char* src = R"rut(
+func bounded(ok: bool) -> i32<1,10> { if ok { 3 } else { error(.timeout) } }
+func bounded_int(ok: bool) -> int<1,10> { if ok { 4 } else { error(.timeout) } }
+route GET "/bounded_error" {
+    let ok = req.query("ok").or("1") == "1"
+    let value = bounded(ok).or(i32<1,10>(5))
+    if value == 3 { return 200 } else { return 201 }
+}
+route GET "/bounded_guard" {
+    let ok = req.query("ok").or("1") == "1"
+    guard let wide = bounded_int(ok) else { return 422 }
+    if wide == 4 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    auto lowered = lower_to_rir(mir.value(), rir);
+    REQUIRE(lowered);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto fallback_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto guard_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(fallback_handler != nullptr);
+    REQUIRE(guard_handler != nullptr);
+    auto request_result = [](HandlerFn handler, const char* request) {
+        return HandlerResult::unpack(handler(
+            nullptr, nullptr, reinterpret_cast<const u8*>(request), strlen(request), nullptr));
+    };
+    const char* fallback_success = "GET /bounded_error?ok=1 HTTP/1.1\r\nHost: local\r\n\r\n";
+    const char* fallback_error = "GET /bounded_error?ok=0 HTTP/1.1\r\nHost: local\r\n\r\n";
+    const char* guard_success = "GET /bounded_guard?ok=1 HTTP/1.1\r\nHost: local\r\n\r\n";
+    const char* guard_error = "GET /bounded_guard?ok=0 HTTP/1.1\r\nHost: local\r\n\r\n";
+    CHECK_EQ(request_result(fallback_handler, fallback_success).status_code, 200);
+    CHECK_EQ(request_result(fallback_handler, fallback_error).status_code, 201);
+    CHECK_EQ(request_result(guard_handler, guard_success).status_code, 200);
+    CHECK_EQ(request_result(guard_handler, guard_error).status_code, 422);
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_generic_variant_constructor_and_match) {
     const auto src = R"rut(
 variant Result<T> { ok(T), err }
