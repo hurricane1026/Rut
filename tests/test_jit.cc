@@ -102,6 +102,42 @@ Box impl Bounded {
             CHECK(!hir);
     }
 }
+TEST(jit, range_protocol_conformance_checks_explicit_storage_and_tuple_shapes) {
+    const char* matching = R"rut(
+protocol Bounded { func value(x: (i32<1,10>, i32<20,30>)) -> (i32<1,10>, i32<20,30>) }
+struct Box { marker: i32 }
+Box impl Bounded {
+    func value(self: Box, x: (i32<1,10>, i32<20,30>)) -> (i32<1,10>, i32<20,30>) => x
+}
+)rut";
+    const char* erased_return = R"rut(
+protocol Bounded { func value() -> i32<1,10> }
+struct Box { marker: i32 }
+Box impl Bounded { func value(self: Box) -> i32 => 1 }
+)rut";
+    const char* mismatched_parameter = R"rut(
+protocol Bounded { func value(x: i32<1,10>) -> i32<1,10> }
+struct Box { marker: i32 }
+Box impl Bounded { func value(self: Box, x: i32<2,9>) -> i32<1,10> => i32<1,10>(1) }
+)rut";
+    const char* different_tuple_shape = R"rut(
+protocol Bounded { func value() -> (i32<1,10>, i32<20,30>) }
+struct Box { marker: i32 }
+Box impl Bounded { func value(self: Box) -> (i32<20,30>, i32<1,10>) => (20, 1) }
+)rut";
+    auto parses_and_analyzes = [](const char* source) {
+        auto tokens = lex({source, static_cast<i64>(strlen(source))});
+        if (!tokens) return false;
+        auto ast = parse_file(tokens.value());
+        if (!ast) return false;
+        return static_cast<bool>(analyze_file(*ast.value()));
+    };
+    CHECK(parses_and_analyzes(matching));
+    CHECK(!parses_and_analyzes(erased_return));
+    CHECK(!parses_and_analyzes(mismatched_parameter));
+    CHECK(!parses_and_analyzes(different_tuple_shape));
+}
+
 using namespace rut::rir;
 
 TEST(jit, crypto_c_abi_symbol_resolves_in_jit) {
@@ -258,6 +294,52 @@ static HeapFrontendResult<MirModule> build_mir_heap(const HirModule& module) {
     auto mir = build_mir(module);
     if (!mir) return {core::make_unexpected(mir.error())};
     return {mir.value()};
+}
+
+TEST(jit, proven_safe_full_width_division_and_remainder_execute) {
+    const char* source = R"rut(
+type Wide = Int<100000000000000000000...100000000000000000001>
+type SmallDivisor = Int<2...3>
+func quotient(lhs: Wide, rhs: SmallDivisor) -> bool {
+    let result = lhs / rhs
+    !result.overflow && int(result.value) > 0
+}
+func remainder(lhs: Wide, rhs: SmallDivisor) -> bool {
+    let result = lhs % rhs
+    !result.overflow && int(result.value) >= 0
+}
+route GET "/wide" {
+    if quotient(Wide(100000000000000000000), SmallDivisor(2)) &&
+       remainder(Wide(100000000000000000001), SmallDivisor(3)) { return 200 } else { return 500 }
+}
+)rut";
+    auto tokens = lex({source, static_cast<i64>(strlen(source))});
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto cg = jit::codegen(rir.module);
+    REQUIRE(cg.ok);
+    jit::JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    const char* request = "GET /wide HTTP/1.1\r\nHost: local\r\n\r\n";
+    CHECK_EQ(
+        jit::HandlerResult::unpack(
+            handler(
+                nullptr, nullptr, reinterpret_cast<const u8*>(request), strlen(request), nullptr))
+            .status_code,
+        200u);
+    engine.shutdown();
+    rir.destroy();
 }
 
 TEST(helpers, ip_parse_publishes_zero_on_failure_without_storage) {
@@ -37523,6 +37605,13 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             for i in max...max { count = count &+ 1 }
             if count == 1 { return 200 } else { return 400 }
         }
+        route GET "/bounded_dynamic_range" {
+            guard let lo = i32<1,10>(parseInt(req.query("lo").or("2")).or(2)) else { return 422 }
+            guard let hi = i32<1,10>(parseInt(req.query("hi").or("6")).or(6)) else { return 422 }
+            var count: i32 = 0
+            for i in lo..<hi { count = count &+ 1 }
+            if count == 4 { return 200 } else { return 400 }
+        }
     )";
 
     auto lexed = lex(lit(kSource));
@@ -37560,6 +37649,8 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             reinterpret_cast<HandlerFn>(engine.lookup("handler_route_9"));
         auto typed_wide_range_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_10"));
         auto closed_max_range_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_11"));
+        auto bounded_dynamic_range_fn =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_route_12"));
         REQUIRE(sum_fn);
         REQUIRE(closed_fn);
         REQUIRE(rules_fn);
@@ -37572,6 +37663,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         REQUIRE(named_tuple_optional_guard_fn);
         REQUIRE(typed_wide_range_fn);
         REQUIRE(closed_max_range_fn);
+        REQUIRE(bounded_dynamic_range_fn);
 
         auto conn = std::make_unique<ConnectionBase>();
         SlicePool pool;
@@ -37696,6 +37788,16 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                                       nullptr))
                 .status_code,
             200u);
+        const char* req_bounded_dynamic =
+            "GET /bounded_dynamic_range?lo=2&hi=6 HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(
+                     bounded_dynamic_range_fn(conn.get(),
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(req_bounded_dynamic),
+                                              strlen(req_bounded_dynamic),
+                                              nullptr))
+                     .status_code,
+                 200u);
 
         // Empty range 1...0: acc = 0 != 15 -> 400
         const char* req_empty = "GET /closed?n=0 HTTP/1.1\r\nHost: local\r\n\r\n";
