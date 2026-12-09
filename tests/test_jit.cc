@@ -300,17 +300,22 @@ TEST(jit, proven_safe_full_width_division_and_remainder_execute) {
     const char* source = R"rut(
 type Wide = Int<100000000000000000000...100000000000000000001>
 type SmallDivisor = Int<2...3>
-func quotient(lhs: Wide, rhs: SmallDivisor) -> bool {
-    let result = lhs / rhs
-    !result.overflow && int(result.value) > 0
-}
-func remainder(lhs: Wide, rhs: SmallDivisor) -> bool {
-    let result = lhs % rhs
-    !result.overflow && int(result.value) >= 0
-}
 route GET "/wide" {
-    if quotient(Wide(100000000000000000000), SmallDivisor(2)) &&
-       remainder(Wide(100000000000000000001), SmallDivisor(3)) { return 200 } else { return 500 }
+    guard let delta = Int<0...1>(parseInt(req.query("delta").or("0")).or(0)) else { return 422 }
+    guard let divisor = SmallDivisor(parseInt(req.query("divisor").or("2")).or(2)) else { return 422 }
+    let lhs = Wide(100000000000000000000) + delta
+    let quotient = lhs / divisor
+    let remainder = lhs % divisor
+    guard let bounded_quotient = Int<33333333333333333333...50000000000000000000>(quotient) else { return 500 }
+    guard let bounded_remainder = Int<0...2>(remainder) else { return 500 }
+    if int(delta) == int(0) && divisor == SmallDivisor(2) {
+        if bounded_quotient == Int<33333333333333333333...50000000000000000000>(50000000000000000000) &&
+           bounded_remainder == Int<0...2>(0) { return 200 } else { return 500 }
+    } else {
+        if int(delta) == int(1) && divisor == SmallDivisor(3) &&
+           bounded_quotient == Int<33333333333333333333...50000000000000000000>(33333333333333333333) &&
+           bounded_remainder == Int<0...2>(2) { return 201 } else { return 500 }
+    }
 }
 )rut";
     auto tokens = lex({source, static_cast<i64>(strlen(source))});
@@ -324,20 +329,57 @@ route GET "/wide" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
+    u32 proven_divisions = 0;
+    u32 proven_remainders = 0;
+    for (u32 fi = 0; fi < rir.module.func_count; ++fi) {
+        const auto& function = rir.module.functions[fi];
+        for (u32 bi = 0; bi < function.block_count; ++bi) {
+            const auto& block = function.blocks[bi];
+            for (u32 ii = 0; ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii];
+                if (inst.op != rir::Opcode::Div && inst.op != rir::Opcode::Mod) continue;
+                CHECK(inst.proven_safe_arithmetic);
+                CHECK(!inst.checked_arithmetic_result);
+                CHECK(!inst.compute_in_i64);
+                if (inst.op == rir::Opcode::Div)
+                    ++proven_divisions;
+                else
+                    ++proven_remainders;
+            }
+        }
+    }
+    CHECK_EQ(proven_divisions, 1u);
+    CHECK_EQ(proven_remainders, 1u);
     auto cg = jit::codegen(rir.module);
     REQUIRE(cg.ok);
+    char* ir = LLVMPrintModuleToString(cg.mod);
+    REQUIRE(ir);
+    constexpr const char* kWideCall = "call i8 @rut_helper_checked_wide";
+    u32 wide_calls = 0;
+    for (const char* call = strstr(ir, kWideCall); call; call = strstr(call + 1, kWideCall))
+        ++wide_calls;
+    CHECK_EQ(wide_calls, 2u);
+    CHECK(strstr(ir, "sdiv i128") == nullptr);
+    CHECK(strstr(ir, "udiv i128") == nullptr);
+    CHECK(strstr(ir, "srem i128") == nullptr);
+    CHECK(strstr(ir, "urem i128") == nullptr);
+    LLVMDisposeMessage(ir);
     jit::JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
     auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
     REQUIRE(handler);
-    const char* request = "GET /wide HTTP/1.1\r\nHost: local\r\n\r\n";
-    CHECK_EQ(
-        jit::HandlerResult::unpack(
-            handler(
-                nullptr, nullptr, reinterpret_cast<const u8*>(request), strlen(request), nullptr))
-            .status_code,
-        200u);
+    for (const auto& item :
+         {std::pair{"GET /wide?delta=0&divisor=2 HTTP/1.1\r\nHost: local\r\n\r\n", 200u},
+          std::pair{"GET /wide?delta=1&divisor=3 HTTP/1.1\r\nHost: local\r\n\r\n", 201u}}) {
+        CHECK_EQ(jit::HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(item.first),
+                                                    strlen(item.first),
+                                                    nullptr))
+                     .status_code,
+                 item.second);
+    }
     engine.shutdown();
     rir.destroy();
 }
@@ -854,13 +896,13 @@ route GET "/collect-int" {
     if value == 7 { return 204 } else { return 422 }
 }
 )rut";
-    auto tokens = lex({source, static_cast<i64>(strlen(source))});
+    auto tokens = lex(lit(source));
     REQUIRE(tokens);
-    auto ast = parse_file(tokens.value());
+    auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto hir = analyze_file(*ast.value());
+    auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
-    auto mir = build_mir_heap(*hir.value());
+    auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
