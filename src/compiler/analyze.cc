@@ -31896,13 +31896,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 method_variant_index = opt_index_to_u32(method_out.variant_index);
                 method_struct_index = opt_index_to_u32(method_out.struct_index);
                 method_tuple_len = tuple_count_to_u32(method_out.tuple_len);
-                for (u32 ti = 0; ti < method_tuple_len; ti++) {
-                    method_tuple_types[ti] = method_out.tuple_types[ti];
-                    method_tuple_variant_indices[ti] =
-                        opt_index_to_u32(method_out.tuple_variant_indices[ti]);
-                    method_tuple_struct_indices[ti] =
-                        opt_index_to_u32(method_out.tuple_struct_indices[ti]);
-                }
+                copy_resolved_tuple_fields(method_out,
+                                           method_tuple_types,
+                                           method_tuple_variant_indices,
+                                           method_tuple_struct_indices);
                 auto method_shape = intern_hir_type_shape(
                     &mod,
                     method_type.value(),
@@ -31980,13 +31977,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 method_variant_index = opt_index_to_u32(method_out.variant_index);
                 method_struct_index = opt_index_to_u32(method_out.struct_index);
                 method_tuple_len = tuple_count_to_u32(method_out.tuple_len);
-                for (u32 ti = 0; ti < method_tuple_len; ti++) {
-                    method_tuple_types[ti] = method_out.tuple_types[ti];
-                    method_tuple_variant_indices[ti] =
-                        opt_index_to_u32(method_out.tuple_variant_indices[ti]);
-                    method_tuple_struct_indices[ti] =
-                        opt_index_to_u32(method_out.tuple_struct_indices[ti]);
-                }
+                copy_resolved_tuple_fields(method_out,
+                                           method_tuple_types,
+                                           method_tuple_variant_indices,
+                                           method_tuple_struct_indices);
                 auto method_shape = intern_hir_type_shape(
                     &mod,
                     method_type.value(),

@@ -329,13 +329,13 @@ route GET "/wide" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
-    u32 proven_divisions = 0;
-    u32 proven_remainders = 0;
-    for (u32 fi = 0; fi < rir.module.func_count; ++fi) {
+    i64 proven_divisions = 0;
+    i64 proven_remainders = 0;
+    for (i64 fi = 0; fi < static_cast<i64>(rir.module.func_count); ++fi) {
         const auto& function = rir.module.functions[fi];
-        for (u32 bi = 0; bi < function.block_count; ++bi) {
+        for (i64 bi = 0; bi < static_cast<i64>(function.block_count); ++bi) {
             const auto& block = function.blocks[bi];
-            for (u32 ii = 0; ii < block.inst_count; ++ii) {
+            for (i64 ii = 0; ii < static_cast<i64>(block.inst_count); ++ii) {
                 const auto& inst = block.insts[ii];
                 if (inst.op != rir::Opcode::Div && inst.op != rir::Opcode::Mod) continue;
                 CHECK(inst.proven_safe_arithmetic);
@@ -348,17 +348,17 @@ route GET "/wide" {
             }
         }
     }
-    CHECK_EQ(proven_divisions, 1u);
-    CHECK_EQ(proven_remainders, 1u);
+    CHECK_EQ(proven_divisions, 1);
+    CHECK_EQ(proven_remainders, 1);
     auto cg = jit::codegen(rir.module);
     REQUIRE(cg.ok);
     char* ir = LLVMPrintModuleToString(cg.mod);
     REQUIRE(ir);
     constexpr const char* kWideCall = "call i8 @rut_helper_checked_wide";
-    u32 wide_calls = 0;
+    i64 wide_calls = 0;
     for (const char* call = strstr(ir, kWideCall); call; call = strstr(call + 1, kWideCall))
         ++wide_calls;
-    CHECK_EQ(wide_calls, 2u);
+    CHECK_EQ(wide_calls, 2);
     CHECK(strstr(ir, "sdiv i128") == nullptr);
     CHECK(strstr(ir, "udiv i128") == nullptr);
     CHECK(strstr(ir, "srem i128") == nullptr);
