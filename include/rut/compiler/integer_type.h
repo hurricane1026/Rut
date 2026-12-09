@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/integer_types.h"
 
 #include <stdint.h>
 
@@ -15,19 +16,33 @@ namespace rut {
 struct WideIntegerBits {
     uint64_t low;
     uint64_t high;
-    void set(__int128 value) {
+    constexpr void set(__int128 value) {
         const __uint128_t bits = value;
         low = bits & UINT64_MAX;
         high = bits >> 64;
     }
-    [[nodiscard]] __int128 value() const {
-        const __uint128_t upper = high;
-        const __uint128_t bits = (upper << 64) | low;
-        __int128 result{};
-        __builtin_memcpy(&result, &bits, sizeof(result));
-        return result;
+    [[nodiscard]] constexpr __int128 value() const {
+        const __int128 kLo = low;
+        constexpr uint64_t kHighSignBit = uint64_t{1} << 63;
+        if (high < kHighSignBit) {
+            const __int128 kHi = high;
+            return (kHi << 64) + kLo;
+        }
+        const __int128 kHiOffset = high - kHighSignBit;
+        constexpr __int128 kInt128Min = -(__int128{1} << 126) - (__int128{1} << 126);
+        return (kInt128Min + (kHiOffset << 64)) + kLo;
     }
 };
+
+enum class IntStorage : u8 { I8, U8, I16, U16, I32, U32, I64, U64, Int };
+
+struct IntRange {
+    WideIntegerBits min{};
+    WideIntegerBits max{};
+    IntStorage storage = IntStorage::I32;
+};
+
+static_assert(alignof(IntRange) == 8);
 
 // HIR, MIR and RIR preserve the same integer domains. The execution width
 // chosen for an ordinary Int operation may be narrower than its storage.
@@ -90,6 +105,272 @@ template <typename Kind>
     if (unsigned_integer(kind)) return value >= 0 && value < (__int128{1} << bits);
     const auto limit = __int128{1} << (bits - 1);
     return value >= -limit && value < limit;
+}
+
+[[nodiscard]] constexpr unsigned int_storage_bits(IntStorage storage) {
+    return integer_bits(storage);
+}
+
+[[nodiscard]] constexpr bool int_storage_unsigned(IntStorage storage) {
+    return unsigned_integer(storage);
+}
+
+[[nodiscard]] constexpr __int128 canonical_int_min(IntStorage storage) {
+    switch (storage) {
+        case IntStorage::I8:
+            return -(__int128{1} << 7);
+        case IntStorage::U8:
+        case IntStorage::U16:
+        case IntStorage::U32:
+        case IntStorage::U64:
+            return 0;
+        case IntStorage::I16:
+            return -(__int128{1} << 15);
+        case IntStorage::I32:
+            return -(__int128{1} << 31);
+        case IntStorage::I64:
+            return -(__int128{1} << 63);
+        case IntStorage::Int:
+            return -(__int128{1} << 126) - (__int128{1} << 126);
+    }
+    return 0;
+}
+
+[[nodiscard]] constexpr __int128 canonical_int_max(IntStorage storage) {
+    switch (storage) {
+        case IntStorage::I8:
+            return (__int128{1} << 7) - 1;
+        case IntStorage::U8:
+            return (__int128{1} << 8) - 1;
+        case IntStorage::I16:
+            return (__int128{1} << 15) - 1;
+        case IntStorage::U16:
+            return (__int128{1} << 16) - 1;
+        case IntStorage::I32:
+            return (__int128{1} << 31) - 1;
+        case IntStorage::U32:
+            return (__int128{1} << 32) - 1;
+        case IntStorage::I64:
+            return (__int128{1} << 63) - 1;
+        case IntStorage::U64:
+            return (__int128{1} << 64) - 1;
+        case IntStorage::Int:
+            return ((__int128{1} << 126) - 1) + (__int128{1} << 126);
+    }
+    return 0;
+}
+
+[[nodiscard]] constexpr IntRange make_int_range(__int128 min, __int128 max, IntStorage storage) {
+    IntRange range{};
+    range.min.set(min);
+    range.max.set(max);
+    range.storage = storage;
+    return range;
+}
+
+[[nodiscard]] constexpr IntRange canonical_int_range(IntStorage storage) {
+    return make_int_range(canonical_int_min(storage), canonical_int_max(storage), storage);
+}
+
+[[nodiscard]] constexpr IntStorage select_int_storage(__int128 lo, __int128 hi) {
+    constexpr IntStorage kPriority[] = {
+        IntStorage::U8,
+        IntStorage::I8,
+        IntStorage::U16,
+        IntStorage::I16,
+        IntStorage::U32,
+        IntStorage::I32,
+        IntStorage::U64,
+        IntStorage::I64,
+    };
+    for (const IntStorage kCandidate : kPriority) {
+        if (canonical_int_min(kCandidate) <= lo && hi <= canonical_int_max(kCandidate))
+            return kCandidate;
+    }
+    return IntStorage::Int;
+}
+
+template <typename Kind>
+[[nodiscard]] constexpr bool is_integer_kind(Kind kind) {
+    return integer_bits(kind) != 0;
+}
+
+template <typename Kind>
+[[nodiscard]] constexpr Kind storage_type_kind(IntStorage storage) {
+    return integer_kind<Kind>(storage);
+}
+
+template <typename Kind>
+[[nodiscard]] constexpr IntStorage int_storage_from_kind(Kind kind) {
+    return integer_kind<IntStorage>(kind);
+}
+
+[[nodiscard]] constexpr bool ranges_equal(const IntRange& a, const IntRange& b) {
+    return a.storage == b.storage && a.min.value() == b.min.value() &&
+           a.max.value() == b.max.value();
+}
+
+[[nodiscard]] constexpr bool is_canonical_power_of_two(const IntRange& r) {
+    return ranges_equal(r, canonical_int_range(r.storage));
+}
+
+[[nodiscard]] constexpr bool supports_wrapping(const IntRange& r) {
+    return is_canonical_power_of_two(r);
+}
+
+[[nodiscard]] constexpr bool supports_bitwise(const IntRange& r) {
+    return is_canonical_power_of_two(r) && r.storage != IntStorage::Int;
+}
+
+[[nodiscard]] constexpr bool range_is_subset(const IntRange& src, const IntRange& dst) {
+    return dst.min.value() <= src.min.value() && src.max.value() <= dst.max.value();
+}
+
+[[nodiscard]] constexpr bool range_is_disjoint(const IntRange& src, const IntRange& dst) {
+    return src.max.value() < dst.min.value() || src.min.value() > dst.max.value();
+}
+
+[[nodiscard]] constexpr bool range_contains(const IntRange& r, __int128 v) {
+    return r.min.value() <= v && v <= r.max.value();
+}
+
+struct IntInterval {
+    __int128 lo = 0;
+    __int128 hi = 0;
+    bool known = false;
+};
+
+enum class IntervalArithOp : u8 { Add, Sub, Mul, Div, Mod };
+
+struct IntervalArithResult {
+    __int128 lo = 0;
+    __int128 hi = 0;
+    bool ok = false;
+    bool may_div_zero = false;
+    bool always_div_zero = false;
+};
+
+[[nodiscard]] constexpr IntInterval interval_from_range(const IntRange& r) {
+    return {r.min.value(), r.max.value(), true};
+}
+
+[[nodiscard]] constexpr IntInterval interval_union(IntInterval a, IntInterval b) {
+    if (!a.known || !b.known) return {};
+    return {a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi, true};
+}
+
+[[nodiscard]] constexpr IntInterval interval_intersect(IntInterval a, IntInterval b) {
+    if (!a.known) return b;
+    if (!b.known) return a;
+    const __int128 lo = a.lo > b.lo ? a.lo : b.lo;
+    const __int128 hi = a.hi < b.hi ? a.hi : b.hi;
+    if (lo > hi) return {};
+    return {lo, hi, true};
+}
+
+[[nodiscard]] constexpr bool interval_fits_i64(IntInterval interval) {
+    return interval.known && interval.lo >= INT64_MIN && interval.hi <= INT64_MAX;
+}
+
+// Compute the exact mathematical output interval [lo, hi] in signed 128-bit
+// arithmetic across all (x, y) in a x b (excluding divisor 0 for Div/Mod).
+[[nodiscard]] constexpr IntervalArithResult compute_interval_arith(IntervalArithOp op,
+                                                                   IntInterval a,
+                                                                   IntInterval b) {
+    IntervalArithResult out{};
+    if (!a.known || !b.known) return out;
+    constexpr __int128 kInt128Min = canonical_int_min(IntStorage::Int);
+    constexpr __int128 kInt128Max = canonical_int_max(IntStorage::Int);
+    switch (op) {
+        case IntervalArithOp::Add: {
+            if (add_overflow(a.lo, b.lo, &out.lo) || add_overflow(a.hi, b.hi, &out.hi)) return {};
+            out.ok = true;
+            return out;
+        }
+        case IntervalArithOp::Sub: {
+            if (sub_overflow(a.lo, b.hi, &out.lo) || sub_overflow(a.hi, b.lo, &out.hi)) return {};
+            out.ok = true;
+            return out;
+        }
+        case IntervalArithOp::Mul: {
+            __int128 products[4]{};
+            if (mul_overflow(a.lo, b.lo, &products[0]) || mul_overflow(a.lo, b.hi, &products[1]) ||
+                mul_overflow(a.hi, b.lo, &products[2]) || mul_overflow(a.hi, b.hi, &products[3]))
+                return {};
+            out.lo = products[0];
+            out.hi = products[0];
+            for (const __int128 product : products) {
+                if (product < out.lo) out.lo = product;
+                if (product > out.hi) out.hi = product;
+            }
+            out.ok = true;
+            return out;
+        }
+        case IntervalArithOp::Div: {
+            if (b.lo == 0 && b.hi == 0) {
+                out.may_div_zero = true;
+                out.always_div_zero = true;
+                return out;
+            }
+            out.may_div_zero = b.lo <= 0 && b.hi >= 0;
+            if (a.lo == kInt128Min && b.lo <= -1 && b.hi >= -1) return out;
+            const __int128 xs[2]{a.lo, a.hi};
+            const __int128 ys[4]{b.lo, b.hi, -1, 1};
+            bool have_quotient = false;
+            for (const __int128 y : ys) {
+                if (y == 0 || y < b.lo || y > b.hi) continue;
+                for (const __int128 x : xs) {
+                    const __int128 q = x / y;
+                    if (!have_quotient) {
+                        out.lo = q;
+                        out.hi = q;
+                        have_quotient = true;
+                    } else {
+                        if (q < out.lo) out.lo = q;
+                        if (q > out.hi) out.hi = q;
+                    }
+                }
+            }
+            out.ok = have_quotient;
+            return out;
+        }
+        case IntervalArithOp::Mod: {
+            if (b.lo == 0 && b.hi == 0) {
+                out.may_div_zero = true;
+                out.always_div_zero = true;
+                return out;
+            }
+            out.may_div_zero = b.lo <= 0 && b.hi >= 0;
+            if (!out.may_div_zero) {
+                bool non_wrapping = false;
+                if (b.hi == kInt128Min) {
+                    non_wrapping = a.lo > kInt128Min;
+                } else {
+                    const __int128 min_abs_div = b.lo > 0 ? b.lo : -b.hi;
+                    non_wrapping = a.lo > -min_abs_div && a.hi < min_abs_div;
+                }
+                if (non_wrapping) {
+                    out.lo = a.lo;
+                    out.hi = a.hi;
+                    out.ok = true;
+                    return out;
+                }
+            }
+            __int128 max_rem = 0;
+            if (b.lo == kInt128Min) {
+                max_rem = kInt128Max;
+            } else {
+                const __int128 abs_lo = b.lo < 0 ? -b.lo : b.lo;
+                const __int128 abs_hi = b.hi < 0 ? -b.hi : b.hi;
+                max_rem = (abs_lo > abs_hi ? abs_lo : abs_hi) - 1;
+            }
+            out.lo = a.lo >= 0 ? __int128{0} : (a.lo > -max_rem ? a.lo : -max_rem);
+            out.hi = a.hi <= 0 ? __int128{0} : (a.hi < max_rem ? a.hi : max_rem);
+            out.ok = true;
+            return out;
+        }
+    }
+    return {};
 }
 
 }  // namespace rut

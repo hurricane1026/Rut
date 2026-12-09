@@ -1292,7 +1292,7 @@ struct Parser {
         return expr;
     }
 
-    FrontendResult<AstExpr> parse_primary_expr() {
+    [[nodiscard]] FrontendResult<AstExpr> parse_primary_expr() {
         auto base = parse_primary_atom();
         if (!base) return core::make_unexpected(base.error());
         AstExpr expr = base.value();
@@ -1317,40 +1317,59 @@ struct Parser {
                 continue;
             }
             if (expr.kind == AstExprKind::Ident && expr.type_args.len == 0 &&
-                cur().type == TokenType::Lt) {
-                const u32 saved_pos = pos;
-                pos++;
-                FixedVec<AstTypeRef, AstExpr::kMaxTypeArgs> parsed_type_args;
-                bool parsed_ok = false;
-                while (true) {
-                    auto type_arg = parse_func_type_ref();
-                    if (!type_arg) {
-                        pos = saved_pos;
-                        break;
+                expr.range_call_type == nullptr && cur().type == TokenType::Lt) {
+                const auto kSavedPos = pos;
+                const auto kSavedExprPoolLen = file->expr_pool.len;
+                const auto kSavedTypePoolLen = file->type_pool.len;
+                auto restore_lookahead = [&]() {
+                    pos = kSavedPos;
+                    file->expr_pool.len = kSavedExprPoolLen;
+                    file->type_pool.len = kSavedTypePoolLen;
+                };
+                if (is_range_int_base_name(expr.name)) {
+                    pos++;
+                    auto range_type = parse_range_int_type_after_lt(expr.name);
+                    if (range_type && cur().type == TokenType::LParen) {
+                        auto range_type_ptr = alloc_type(range_type.value());
+                        if (!range_type_ptr) return core::make_unexpected(range_type_ptr.error());
+                        expr.range_call_type = range_type_ptr.value();
+                        continue;
                     }
-                    if (!parsed_type_args.push(type_arg.value()))
-                        return frontend_error(FrontendError::TooManyItems, expr.span);
-                    if (take(TokenType::Gt)) {
-                        if (cur().type == TokenType::LParen || cur().type == TokenType::Dot) {
-                            expr.type_args = parsed_type_args;
-                            parsed_ok = true;
-                        } else {
-                            pos = saved_pos;
+                    restore_lookahead();
+                } else {
+                    pos++;
+                    FixedVec<AstTypeRef, AstExpr::kMaxTypeArgs> parsed_type_args;
+                    bool parsed_ok = false;
+                    while (true) {
+                        auto type_arg = parse_func_type_ref();
+                        if (!type_arg) {
+                            restore_lookahead();
+                            break;
                         }
-                        break;
+                        if (!parsed_type_args.push(type_arg.value()))
+                            return frontend_error(FrontendError::TooManyItems, expr.span);
+                        if (take(TokenType::Gt)) {
+                            if (cur().type == TokenType::LParen || cur().type == TokenType::Dot) {
+                                expr.type_args = parsed_type_args;
+                                parsed_ok = true;
+                            } else {
+                                restore_lookahead();
+                            }
+                            break;
+                        }
+                        if (!take(TokenType::Comma)) {
+                            restore_lookahead();
+                            break;
+                        }
                     }
-                    if (!take(TokenType::Comma)) {
-                        pos = saved_pos;
-                        break;
-                    }
+                    if (parsed_ok) continue;
                 }
-                if (parsed_ok) continue;
             }
             if (take(TokenType::LParen)) {
                 NestedDelimiterGuard nested(this);
                 if (expr.kind != AstExprKind::Ident)
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
-                if (!take(TokenType::RParen) &&
+                if (!take(TokenType::RParen) && expr.range_call_type == nullptr &&
                     (cur().type == TokenType::Ident || cur().type == TokenType::KwFunc) &&
                     peek().type == TokenType::Colon) {
                     AstExpr init{};
@@ -1383,6 +1402,7 @@ struct Parser {
                     call.kind = AstExprKind::Call;
                     call.name = expr.name;
                     call.type_args = expr.type_args;
+                    call.range_call_type = expr.range_call_type;
                     call.span = expr.span;
                     if (prev().type != TokenType::RParen) {
                         while (true) {
@@ -1669,17 +1689,39 @@ struct Parser {
         return integer_expression(tok, true, Span{minus.start, tok.end, minus.line, minus.col});
     }
 
-    // Match-arm pattern position: a negative int literal (`-1 => ...`) is a
-    // valid pattern; anything else parses as a primary expression. Kept
-    // separate from parse_unary_expr so patterns never grow full unary
+    // Match-arm pattern position: a negative int literal (`-1 => ...`),
+    // a primary expression, or a range pattern (`Lo...Hi` / `Lo..<Hi`).
+    // Kept separate from parse_unary_expr so patterns never grow full unary
     // parsing (`- -x`, `!x`) by accident.
     FrontendResult<AstExpr> parse_arm_pattern_expr() {
-        if (cur().type == TokenType::Minus && peek().type == TokenType::IntLit) {
-            const Token minus = cur();
-            pos++;
-            return parse_fused_negative_int_lit(minus);
-        }
-        return parse_primary_expr();
+        auto parse_endpoint = [&]() -> FrontendResult<AstExpr> {
+            if (cur().type == TokenType::Minus && peek().type == TokenType::IntLit) {
+                const Token minus = cur();
+                pos++;
+                return parse_fused_negative_int_lit(minus);
+            }
+            return parse_primary_expr();
+        };
+        auto lhs = parse_endpoint();
+        if (!lhs) return core::make_unexpected(lhs.error());
+        if (cur().type != TokenType::DotDotLt && cur().type != TokenType::DotDotDot)
+            return lhs.value();
+        const bool inclusive = take(TokenType::DotDotDot);
+        if (!inclusive && !take(TokenType::DotDotLt))
+            return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
+        auto rhs = parse_endpoint();
+        if (!rhs) return core::make_unexpected(rhs.error());
+        auto lhs_ptr = alloc_expr(lhs.value());
+        if (!lhs_ptr) return core::make_unexpected(lhs_ptr.error());
+        auto rhs_ptr = alloc_expr(rhs.value());
+        if (!rhs_ptr) return core::make_unexpected(rhs_ptr.error());
+        AstExpr expr{};
+        expr.kind = AstExprKind::Range;
+        expr.bool_value = inclusive;
+        expr.lhs = lhs_ptr.value();
+        expr.rhs = rhs_ptr.value();
+        expr.span = Span{lhs->span.start, rhs->span.end, lhs->span.line, lhs->span.col};
+        return expr;
     }
 
     // Prefix `!` — Swift-identical logical not, binds tighter than comparisons.
@@ -5129,7 +5171,139 @@ struct Parser {
         return expr_stmt;
     }
 
-    FrontendResult<AstTypeRef> parse_func_type_ref() {
+    [[nodiscard]] static bool is_range_int_base_name(Str name) {
+        return name.eq(lit_str("Int")) || name.eq(lit_str("i8")) || name.eq(lit_str("u8")) ||
+               name.eq(lit_str("i16")) || name.eq(lit_str("u16")) || name.eq(lit_str("i32")) ||
+               name.eq(lit_str("u32")) || name.eq(lit_str("i64")) || name.eq(lit_str("u64")) ||
+               name.eq(lit_str("int"));
+    }
+
+    [[nodiscard]] FrontendResult<AstExpr> make_binary_expr(AstExprKind kind,
+                                                           const AstExpr& lhs,
+                                                           const AstExpr& rhs) {
+        auto lhs_ptr = alloc_expr(lhs);
+        if (!lhs_ptr) return core::make_unexpected(lhs_ptr.error());
+        auto rhs_ptr = alloc_expr(rhs);
+        if (!rhs_ptr) return core::make_unexpected(rhs_ptr.error());
+        AstExpr expr{};
+        expr.kind = kind;
+        expr.lhs = lhs_ptr.value();
+        expr.rhs = rhs_ptr.value();
+        expr.span = Span{lhs.span.start, rhs.span.end, lhs.span.line, lhs.span.col};
+        return expr;
+    }
+
+    [[nodiscard]] FrontendResult<AstExpr> parse_range_bound_atom(i64 depth) {
+        if (depth > 32) return frontend_error(FrontendError::TooManyItems, span_from(cur()));
+        if (const Token* lparen = take(TokenType::LParen)) {
+            const NestedDelimiterGuard kNested(this);
+            auto inner = parse_range_bound_expr(depth + 1);
+            if (!inner) return core::make_unexpected(inner.error());
+            auto rparen = expect(TokenType::RParen);
+            if (!rparen) return core::make_unexpected(rparen.error());
+            inner->span = Span{lparen->start, rparen.value()->end, lparen->line, lparen->col};
+            return inner;
+        }
+        if (const Token* tok = take(TokenType::IntLit)) {
+            return integer_expression(*tok, false, span_from(*tok));
+        }
+        if (const Token* ident = take(TokenType::Ident)) {
+            AstExpr expr{};
+            expr.kind = AstExprKind::Ident;
+            expr.name = ident->text;
+            expr.span = span_from(*ident);
+            return expr;
+        }
+        if (cur().type == TokenType::Eof)
+            return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
+        return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
+    }
+
+    [[nodiscard]] FrontendResult<AstExpr> parse_range_bound_unary_expr(i64 depth = 0) {
+        if (depth > 32) return frontend_error(FrontendError::TooManyItems, span_from(cur()));
+        if (const Token* plus = take(TokenType::Plus)) {
+            auto operand = parse_range_bound_unary_expr(depth + 1);
+            if (!operand) return core::make_unexpected(operand.error());
+            operand->span.start = plus->start;
+            operand->span.line = plus->line;
+            operand->span.col = plus->col;
+            return operand;
+        }
+        if (const Token* minus = take(TokenType::Minus)) {
+            if (cur().type == TokenType::IntLit) return parse_fused_negative_int_lit(*minus);
+            auto operand = parse_range_bound_unary_expr(depth + 1);
+            if (!operand) return core::make_unexpected(operand.error());
+            AstExpr zero{};
+            zero.kind = AstExprKind::IntLit;
+            zero.int_value = 0;
+            zero.span = span_from(*minus);
+            return make_binary_expr(AstExprKind::Sub, zero, operand.value());
+        }
+        return parse_range_bound_atom(depth);
+    }
+
+    [[nodiscard]] FrontendResult<AstExpr> parse_range_bound_mul_expr(i64 depth = 0) {
+        auto lhs = parse_range_bound_unary_expr(depth);
+        if (!lhs) return core::make_unexpected(lhs.error());
+        while (take(TokenType::Star)) {
+            auto rhs = parse_range_bound_unary_expr(depth);
+            if (!rhs) return core::make_unexpected(rhs.error());
+            auto mul = make_binary_expr(AstExprKind::Mul, lhs.value(), rhs.value());
+            if (!mul) return core::make_unexpected(mul.error());
+            lhs = mul.value();
+        }
+        return lhs.value();
+    }
+
+    [[nodiscard]] FrontendResult<AstExpr> parse_range_bound_expr(i64 depth = 0) {
+        auto lhs = parse_range_bound_mul_expr(depth);
+        if (!lhs) return core::make_unexpected(lhs.error());
+        while (true) {
+            AstExprKind kind = AstExprKind::Ident;
+            if (take(TokenType::Plus))
+                kind = AstExprKind::Add;
+            else if (take(TokenType::Minus))
+                kind = AstExprKind::Sub;
+            else
+                break;
+            auto rhs = parse_range_bound_mul_expr(depth);
+            if (!rhs) return core::make_unexpected(rhs.error());
+            auto combined = make_binary_expr(kind, lhs.value(), rhs.value());
+            if (!combined) return core::make_unexpected(combined.error());
+            lhs = combined.value();
+        }
+        return lhs.value();
+    }
+
+    [[nodiscard]] FrontendResult<AstTypeRef> parse_range_int_type_after_lt(Str base_name) {
+        auto lo = parse_range_bound_expr();
+        if (!lo) return core::make_unexpected(lo.error());
+        bool half_open = false;
+        if (take(TokenType::DotDotLt)) {
+            half_open = true;
+        } else if (!take(TokenType::DotDotDot) && !take(TokenType::Comma)) {
+            if (cur().type == TokenType::Eof)
+                return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
+            return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
+        }
+        auto hi = parse_range_bound_expr();
+        if (!hi) return core::make_unexpected(hi.error());
+        auto gt = expect(TokenType::Gt);
+        if (!gt) return core::make_unexpected(gt.error());
+        auto lo_ptr = alloc_expr(lo.value());
+        if (!lo_ptr) return core::make_unexpected(lo_ptr.error());
+        auto hi_ptr = alloc_expr(hi.value());
+        if (!hi_ptr) return core::make_unexpected(hi_ptr.error());
+        AstTypeRef out{};
+        out.name = base_name;
+        out.is_range_int = true;
+        out.range_half_open = half_open;
+        out.range_lo = lo_ptr.value();
+        out.range_hi = hi_ptr.value();
+        return out;
+    }
+
+    [[nodiscard]] FrontendResult<AstTypeRef> parse_func_type_ref() {
         AstTypeRef out{};
         // Surface sugar: `[T]` desugars to `Array<T>`. Recurses for nested
         // forms like `[[Int]]` → `Array<Array<Int>>`. The "Array" name here
@@ -5156,7 +5330,8 @@ struct Parser {
             while (true) {
                 auto elem = parse_func_type_ref();
                 if (!elem) return core::make_unexpected(elem.error());
-                if (!elem->is_tuple && elem->type_args.len == 0 && elem->name.len.value() != 0) {
+                if (!elem->is_tuple && !elem->is_range_int && elem->type_args.len == 0 &&
+                    elem->name.len.value() != 0) {
                     if (!out.tuple_elem_names.push(elem->name))
                         return frontend_error(FrontendError::TooManyItems, Span{});
                 } else {
@@ -5183,6 +5358,9 @@ struct Parser {
             auto member_name = expect(TokenType::Ident);
             if (!member_name) return core::make_unexpected(member_name.error());
             out.name = member_name.value()->text;
+        }
+        if (out.namespace_name.empty() && is_range_int_base_name(out.name) && take(TokenType::Lt)) {
+            return parse_range_int_type_after_lt(out.name);
         }
         if (take(TokenType::Lt)) {
             while (true) {

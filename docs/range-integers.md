@@ -1,8 +1,8 @@
 # Range-Bounded Integers (`Int<Lo...Hi>`)
 
-> **Status: Design Specification (Planned — not yet implemented).**
-> This document specifies the target design for unified range-bounded integer
-> types in Rutlang. Existing implemented integer semantics remain documented in
+> **Status: Phase 1 & Phase 2 Implemented (`docs/range-integers.md` tracks implemented Phase 1/2 behavior and planned Phase 3 items).**
+> This document specifies Rutlang's unified range-bounded integer model. Existing
+> general integer semantics remain documented in
 > [docs/language-card.md](language-card.md#source-integer-literals) and
 > [DESIGN.md](../DESIGN.md).
 
@@ -128,9 +128,8 @@ interval `[min, max]` (where `min` and `max` are signed 128-bit integers in
 physical storage width:
 
 1. `Lo` and `Hi` must be compile-time integer constant expressions (integer
-   literals, unary `-`, `const` integer bindings, and constant `+`, `-`, `*`
-   expressions whose intermediate and final results fit in signed 128-bit
-   `int`).
+   literals, unary `+`/`-`, and constant `+`, `-`, `*` expressions whose
+   intermediate and final results fit in signed 128-bit `int`).
 2. For `..<` (`Base<Lo..<Hi>`), `Hi - 1` must not underflow `−2¹²⁷`; the
    normalized upper bound is `max = Hi - 1`. For `...` and `,`, `max = Hi`.
 3. The normalized interval must be non-empty: `min <= max`. Empty ranges such
@@ -269,9 +268,10 @@ let bad = RetryBudget(status)
 ```
 
 Note on existing narrowing casts: for backward compatibility with existing
-fixed-width code, standalone legacy casts (`u8(x)`, `i32(x)`, etc.) retain
-their documented contract until explicitly migrated or unified under the
-checked constructor rules in Phase 1 (see [§9 Phased Rollout Plan](#9-compiler-architecture-and-phased-rollout-plan)).
+fixed-width code, standalone casts (`u8(x)`, `i32(x)`, etc.) retain their
+existing trapping conversion contract (omitting runtime bounds checks when
+static range analysis proves the value fits), matching
+[DESIGN.md](../DESIGN.md) and [docs/language-card.md](language-card.md).
 
 ### 4.4 Control-Flow Interval Refinement
 
@@ -301,48 +301,42 @@ usual in Rutlang's non-recursive function model).
 
 ## 5. Arithmetic, Overflow, and Underflow Semantics
 
-Rutlang's existing checked arithmetic model (`.overflow` / `.value`) generalizes
-directly from fixed hardware widths to **arbitrary protocol ranges**.
+Rutlang unifies **canonical fixed-width checked arithmetic** and **exact monotonic
+interval type inference** across `+`, `-`, `*`, `/`, `%`, and unary `-`:
 
-### 5.1 Same-Domain Checked Arithmetic (Protocol Overflow & Underflow)
+### 5.1 Canonical Fixed-Width Checked Arithmetic (`i8..i64`, `u8..u64`, `int`)
 
-When both operands have the same range type `T` with normalized interval
-`[Lo, Hi]` (or one is `T` and the other is a valid literal in `T`), ordinary
-operators `+`, `-`, `*`, `/`, `%` evaluate mathematically in exact signed
-128-bit integer semantics and check the result against `T`'s bounds `[Lo, Hi]`:
+When neither operand has a custom range-bounded type (both have canonical
+power-of-two types `i8..i64`, `u8..u64`, or `int`, or one is a valid integer
+literal adopted into that type), ordinary operators `+`, `-`, `*`, `/`, `%`
+evaluate mathematically in the operand's domain `[Lo, Hi]`:
 
 - **Result in `[Lo, Hi]`** (and divisor `!= 0` for `/` and `%`):
-  `.overflow == false`, `.value` has type `T`.
+  `.overflow == false`, `.value` has the operand's fixed-width type.
 - **Result `> Hi` (overflow)**, **result `< Lo` (underflow)**, or **divisor
   `== 0`**:
   `.overflow == true`.
 
-This unifies hardware overflow and protocol range violations under one rule:
+Mixing two distinct canonical fixed-width types (such as `u8 + u16` or
+`i32 + u32`) remains a compile-time error.
 
-- For `retries: u8` (`Int<0...255>`): `retries + 1` at `255` sets `.overflow =
-  true`; `retries - 1` at `0` sets `.overflow = true` (identical to current
-  Rutlang behavior).
-- For `win: H2ConnWindow` (`Int<0...2147483647>`):
-  - `win + delta` exceeding `2_147_483_647` sets `.overflow = true` (RFC 9113
-    `FLOW_CONTROL_ERROR`).
-  - `win - sent` dropping below `0` sets `.overflow = true` (underflow).
-- For `streamWin: H2StreamWindow` (`Int<-2147483648...2147483647>`, i.e., `i32`):
-  - Negative stream balances caused by reducing `SETTINGS_INITIAL_WINDOW_SIZE`
-    remain valid, while `WINDOW_UPDATE` exceeding `2_147_483_647` (or a
-    `SETTINGS` delta dropping below `-2_147_483_648`) sets `.overflow = true`.
-- Division rounds toward zero, matching existing Rutlang semantics. For any
-  `T` with normalized interval `[Lo, Hi]`, if `Lo / -1 > Hi` (e.g., `i32` minimum
-  `-2147483648 / -1`),
-  the result lies outside `[Lo, Hi]` and sets `.overflow = true` automatically
-  without a separate special case; remainder `a % -1` is `0` (which itself is
-  checked against `0 ∈ [Lo, Hi]`).
+Division rounds toward zero, matching existing Rutlang semantics. If `Lo / -1 > Hi`
+(e.g., `i32` minimum `-2147483648 / -1`), the result lies outside `[Lo, Hi]` and
+sets `.overflow = true` cleanly; remainder `a % -1` is `0` (checked against
+`0 ∈ [Lo, Hi]` and guarded against `INT_MIN % -1` undefined behavior).
 
-### 5.2 Exact Interval Propagation & Static Proof Elimination
+### 5.2 Exact Interval Type Inference & Static Proof Elimination
 
-For every expression `e` with static input intervals `x ∈ [A, B]` and
-`y ∈ [C, D]`, the compiler computes the conservative mathematical output
-interval `[R_lo, R_hi]` in exact `i128` (saturating to "unbounded / may
-overflow `int`" if intermediate bounds exceed `int`):
+When at least one operand of `+`, `-`, `*`, `/`, `%`, or unary `-` (desugared
+to `0 - x`) has a custom range-bounded integer type (`Int<...>` or `Base<...>`),
+the compiler performs **monotonic exact `i128` interval inference** rather than
+trapping in a narrow operand domain:
+
+- **Type-inference operand intervals**: bare integer literals contribute singleton
+  `[K, K]`; typed operands contribute their declared closed domain `[T.min, T.max]`
+  (never depending on branch-local refinement, so expression types stay identical
+  across branches).
+- **Exact mathematical interval `[R_lo, R_hi]`**:
 
 | Operation | Exact Output Interval `[R_lo, R_hi]` |
 | --- | --- |
@@ -350,54 +344,74 @@ overflow `int`" if intermediate bounds exceed `int`):
 | `x - y` | `[A - D, B - C]` |
 | `-x` | `[-B, -A]` |
 | `x * y` | `[min(AC, AD, BC, BD), max(AC, AD, BC, BD)]` |
-| `x / y` (`0 ∉ [C, D]`) | `[min(A/C, A/D, B/C, B/D), max(A/C, A/D, B/C, B/D)]` (truncating toward zero) |
-| `x % y` (`0 ∉ [C, D]`) | Bounded by `max(\|C\|, \|D\|) - 1`, preserving dividend sign (non-negative if `A >= 0`, non-positive if `B <= 0`) |
+| `x / y` (`[C, D] != [0, 0]`) | Over `{A, B} × ({C, D, -1, 1} ∩ ([C, D] \ {0}))` (truncating toward zero) |
+| `x % y` (`[C, D] != [0, 0]`) | Preserves `[A, B]` when `0 ∉ [C, D]` and `A > -min(\|C\|, \|D\|)` & `B < min(\|C\|, \|D\|)`; otherwise bounded by `max(\|C\|, \|D\|) - 1`, preserving dividend sign (`>= 0` if `A >= 0`, `<= 0` if `B <= 0`) |
 
-Static proof consequences:
+- **Result type & storage**:
+  - When `[R_lo, R_hi]` fits in signed `i128` (and `[C, D] != [0, 0]`), the
+    result has inferred type `Int<R_lo...R_hi>` with minimal native storage
+    `select_int_storage(R_lo, R_hi)` (normalized to canonical `i8..i64`/`u8..u64`/`int`
+    if `[R_lo, R_hi]` matches a full canonical power-of-two domain). For example,
+    `Int<N, M> * 4` infers `Int<4N...4M>`, `-Int<10, 20>` infers
+    `Int<-20...-10>`, and `Int<1000, 1010> - Int<1000, 1010>` computes safely
+    in `i16` and narrows infallibly to `Int<-10...10>` (`i8`).
+  - If intermediate interval bounds overflow `i128` (or `[C, D] == [0, 0]`), the
+    result falls back to checked `int` (`Int<-2¹²⁷...2¹²⁷ - 1>`).
+- **Checked vs. directly usable proven-safe results**:
+  - When flow-sensitive static intervals prove `0 ∉ [C, D]` (always true for `+`,
+    `-`, `*` within `i128`), `.overflow` is statically proven `false`
+    (`checked_arithmetic_proven_safe = true`), `.overflow` folds to `false`, and
+    the expression is directly usable as `Int<R_lo...R_hi>` (or via `.value`).
+  - When `0 ∈ [C, D]` for `/` or `%` (or when falling back to checked `int` on
+    `i128` overflow), the result produces a `(Int<R_lo...R_hi>, bool)` checked
+    carrier enforcing runtime divisor-not-zero / overflow checking via
+    `.overflow` / `.value`.
 
-1. **Zero-cost `.overflow` folding**: if `[R_lo, R_hi] ⊆ [Lo, Hi]` (and
+Static proof consequences across all arithmetic and conversions:
+
+1. **Zero-cost `.overflow` folding**: whenever `[R_lo, R_hi] ⊆ [Lo, Hi]` (and
    `0 ∉ [C, D]` for `/` and `%`), `.overflow` is statically proven `false`.
-   No runtime overflow check is emitted, and `.value` is directly available.
+   No runtime overflow check is emitted.
 2. **Division-by-zero elimination**: if `0 ∉ [C, D]` (for example, dividing by
    `H2WindowDelta` or `Int<1...1000>`), the runtime zero-divisor guard is
-   omitted.
+   omitted (including for `128-bit int`).
 3. **Minimal execution width**: intermediate `int` operations whose operand and
-   result intervals fit in `i64` execute using 64-bit instructions instead of
-   128-bit instructions (preserving and extending existing `int` optimization).
+   result intervals fit in `i64` (excluding `INT64_MIN / -1` and `INT64_MIN % -1`)
+   execute using 64-bit instructions instead of 128-bit instructions.
+4. **Single-bound `Target(expr)` checks**: checked narrowing `Target(expr)`
+   omits `expr >= C` when `A >= C`, omits `expr <= D` when `B <= D`, and becomes
+   infallible `Target` (zero runtime check) when `C <= A && B <= D`.
 
-### 5.3 Cross-Range Expressions: Explicit Widening + Checked Narrowing
+### 5.3 Cross-Range Expressions and Protocol Boundaries
 
-Mixing two distinct range types directly in `+`, `-`, `*`, `/`, `%` (for
-example, `H2ConnWindow + H2WindowDelta`, `u8 + u16`, or `u32<1, 10> + u8<1, 10>`)
-is a compile-time error, consistent with Rutlang's existing no-implicit-mixed-width
-rule.
-
-Callers have two explicit, unambiguous patterns:
-
-1. **Widen to a common domain, then check at the boundary**:
+- **Range-bounded arithmetic (`Int<A, B> + Int<C, D>`, `Int<N, M> * 4`, `Base<...>`)**:
+  combines operand domains via exact interval inference (§5.2) to produce
+  `Int<R_lo...R_hi>`, which can then be checked at a protocol boundary via
+  `Target(expr)`:
 
 ```swift
-// Compute in exact wide `int` (or a super-range), then narrow once to the protocol type
-guard let next = H2ConnWindow(int(win) + int(delta)) else {
+// win: H2ConnWindow [0, 2^31-1], delta: H2WindowDelta [1, 2^31-1]
+// win + delta infers Int<1...4294967294> (u32), proven overflow-free!
+// H2ConnWindow(win + delta) proves >= 0 statically and emits ONLY <= 2_147_483_647:
+guard let next = H2ConnWindow(win + delta) else {
     return 400   // exceeded 2_147_483_647
 }
 ```
 
-Here `int(win) + int(delta)` has static interval `[1, 4_294_967_294] ⊆ i64`:
-the addition executes as a single unchecked 64-bit `add` (proven not to
-overflow `int`), and `H2ConnWindow(...)` emits **only a single upper-bound
-comparison** (`<= 2_147_483_647`) because the lower bound `1 >= 0` is already
-proven statically!
-
-2. **Widen the smaller operand to the target domain and check `.overflow`**:
+- **Explicit widening to canonical domain + `.overflow`**: callers that want
+  same-domain `.overflow` semantics convert operands to a common canonical
+  type first (`u8`, `i32`, `int`, etc.):
 
 ```swift
-let next = win + H2ConnWindow(delta)   // H2ConnWindow(delta) is infallible ([1, 2^31-1] ⊆ [0, 2^31-1])
+let next = i32(win) + i32(delta)   // canonical i32 checked arithmetic
 if next.overflow {
     return 400
 }
-let updated: H2ConnWindow = next.value
+guard let updated = H2ConnWindow(next.value) else { return 400 }
 ```
+
+- **Canonical fixed-width mixing**: mixing two distinct non-range fixed-width
+  types directly (such as `u8 + u16` or `u8 + i32`) remains a compile-time error.
 
 ### 5.4 Wrapping Operators (`&+`, `&-`, `&*`)
 
@@ -439,17 +453,15 @@ type H2WindowDelta       = Int<1...2147483647>
 // Connection WINDOW_UPDATE (§6.9.1): catches increment == 0 AND overflow > 2^31 - 1
 func applyConnWindowUpdate(_ current: H2ConnWindow, rawIncrement: u32) -> H2ConnWindow? {
     guard let delta = H2WindowDelta(rawIncrement) else { return nil }
-    // H2ConnWindow(delta) is statically infallible; addition checks <= 2^31 - 1
-    let sum = current + H2ConnWindow(delta)
-    if sum.overflow { return nil }
-    return sum.value
+    // current + delta infers Int<1...4294967294>; H2ConnWindow(...) statically proves >= 0
+    // and checks only <= 2^31 - 1
+    return H2ConnWindow(current + delta)
 }
 
 // Consuming connection window on DATA send (§6.9.1): catches underflow below 0
 func consumeConnWindow(_ current: H2ConnWindow, frameLen: H2ConnWindow) -> H2ConnWindow? {
-    let rem = current - frameLen
-    if rem.overflow { return nil }
-    return rem.value
+    // current - frameLen infers Int<-2147483647...2147483647>; checks only >= 0
+    return H2ConnWindow(current - frameLen)
 }
 
 // Active stream WINDOW_UPDATE (§6.9.2): preserves legal negative balances
@@ -481,9 +493,8 @@ func adjustStreamWindow(
 type H2StreamId = Int<1...2147483647>
 
 func nextClientStreamId(_ last: H2StreamId) -> H2StreamId? {
-    let next = last + 2   // literal 2 adopts H2StreamId; checks <= 2_147_483_647
-    if next.overflow { return nil }
-    return next.value
+    // last + 2 infers Int<3...2147483649>; H2StreamId checks only <= 2_147_483_647
+    return H2StreamId(last + 2)
 }
 ```
 
@@ -513,7 +524,7 @@ Note on non-relational interval propagation: writing ceiling division with two
 occurrences of `chunk` — `(int(remaining) + int(chunk) - 1) / int(chunk)` —
 yields numerator interval `[0, 10551295]` and conservative quotient interval
 `[0, 10551295]` under
-[§5.2](#52-exact-interval-propagation--static-proof-elimination), because
+[§5.2](#52-exact-interval-type-inference--static-proof-elimination), because
 non-relational interval analysis does not correlate repeated uses of `chunk`.
 That formulation either returns `Int<0...10551295>` infallibly or uses checked
 narrowing `BodyRemaining(...)` (which emits only `<= 10485760`, since `>= 0`
@@ -655,7 +666,7 @@ branches throughout type checking and lowering.
 
 ### Phased Delivery
 
-1. **Phase 1 — Unified Type Representation, Aliases, and Checked Narrowing**
+1. **Phase 1 — Unified Type Representation, Aliases, and Checked Narrowing (Implemented)**
    - Introduce `IntRange` across AST/HIR/MIR/RIR while preserving 100% of
      existing `i8..i64`, `u8..u64`, and `int` behavior.
    - Parse `Int<Lo...Hi>` / `Int<Lo..<Hi>` / `Int<Lo, Hi>`, explicit-storage
@@ -674,21 +685,28 @@ branches throughout type checking and lowering.
    - Full frontend, RIR verifier, JIT, and native codegen tests on both `epoll`
      and `io_uring`.
 
-2. **Phase 2 — Interval Propagation and Flow-Sensitive Refinement**
-   - Implement exact `i128` interval arithmetic across `+`, `-`, `*`, `/`, `%`,
-     and unary `-`.
-   - Implement intra-procedural flow-sensitive refinement for `guard`, `if`,
-     and `match` range arms.
-   - Fold `.overflow` to constant `false` and eliminate redundant bound checks
-     in `Target(expr)` whenever static intervals prove safety.
-   - Select 64-bit execution width for intermediate `int` operations proven to
-     fit in `i64`.
+2. **Phase 2 — Exact Interval Type Inference, Propagation, and Flow-Sensitive Refinement (Implemented)**
+   - Exact `i128` interval type inference for range-bounded arithmetic
+     (`Int<N, M> * 4 -> Int<4N...4M>`, `Int<A, B> +/-/*/%/÷ Int<C, D>`,
+     `-Int<A, B> -> Int<-B...-A>`) with minimal `comp_storage` arithmetic and
+     canonical fixed-width backward compatibility (`i8..i64`, `u8..u64`, `int`).
+   - Exact `i128` interval propagation across `+`, `-`, `*`, `/`, `%`, `min`,
+     `max`, `IfElse` unions, `IntegerCast`, `WidenI64`, `LocalRef`, and `ValueOf`
+     on `TryIntegerCast`.
+   - Intra-procedural flow-sensitive refinement for `guard`, `if`, and `match`
+     arms (`Lo...Hi`, `Lo..<Hi`, `K`, and `!=` endpoints, `&&`, `||`) across
+     both routes and helper functions.
+   - Fold `.overflow` to `false` when proven safe, eliminate division-by-zero
+     checks when `0 ∉ [C, D]` (including 128-bit `int`), eliminate redundant
+     lower/upper bound checks in `Target(expr)`, and select 64-bit execution
+     width (`compute_in_i64`) for proven-safe intermediate `int` operations
+     fitting in `i64`.
 
-3. **Phase 3 — Codegen Optimizations and Ecosystem Integration**
+3. **Phase 3 — Codegen Optimizations and Ecosystem Integration (Planned)**
    - Emit LLVM `!range` metadata for narrow `Int<Lo...Hi>` and `Base<Lo...Hi>`
      loads and returns.
-   - Eliminate division-by-zero guards when `0 ∉ [C, D]` and array/`Bytes`
-     bounds checks when index intervals prove in-bounds access.
+   - Eliminate array/`Bytes` bounds checks when index intervals prove in-bounds
+     access.
    - Add `match` exhaustiveness checking for bounded ranges.
    - Add assembly/codegen regression tests verifying zero overhead against bare
      integers (mirroring `scripts/check_range_int_codegen.py`).

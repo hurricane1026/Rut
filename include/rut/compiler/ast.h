@@ -237,11 +237,17 @@ enum class AstExprKind : u8 {
     Range,
 };
 
+struct AstExpr;
+
 struct AstTypeRef {
     static constexpr u32 kMaxTypeArgs = 4;
     Str namespace_name{};
     Str name{};
     bool is_tuple = false;
+    bool is_range_int = false;
+    bool range_half_open = false;
+    const AstExpr* range_lo = nullptr;
+    const AstExpr* range_hi = nullptr;
     static constexpr u32 kMaxTupleElems = 10;
     FixedVec<Str, kMaxTupleElems> tuple_elem_names;
     FixedVec<AstTypeRef*, kMaxTupleElems> tuple_elem_types;
@@ -280,6 +286,7 @@ struct AstExpr {
     static constexpr u32 kMaxArgs = 8;
     FixedVec<FieldInit, kMaxFieldInits> field_inits;
     FixedVec<AstTypeRef, kMaxTypeArgs> type_args;
+    AstTypeRef* range_call_type = nullptr;
     FixedVec<AstExpr*, kMaxArgs> args;
     WaitEventKind wait_event_kind = WaitEventKind::Timer;
     u32 wait_ms = 0;
@@ -1115,13 +1122,23 @@ private:
         ptr = &type_pool.data[index];
     }
 
+    [[nodiscard]] i64 rebased_expr_index(const AstFile& other, const AstExpr* ptr) const {
+        if (ptr == nullptr) return -1;
+        const auto* kBegin = &other.expr_pool.data[0];
+        const auto* kEnd = kBegin + range_int{other.expr_pool.len}.index();
+        if (ptr < kBegin || ptr >= kEnd) return -1;
+        return ptr - kBegin;
+    }
+
     void rebase_expr_ptr(const AstFile& other, AstExpr*& ptr) {
+        const i64 kIndex = rebased_expr_index(other, ptr);
+        if (kIndex >= 0) ptr = &expr_pool.data[kIndex];
+    }
+
+    void rebase_const_expr_ptr(const AstFile& other, const AstExpr** ptr) {
         if (ptr == nullptr) return;
-        const auto begin = &other.expr_pool.data[0];
-        const auto end = begin + range_int{other.expr_pool.len}.index();
-        if (ptr < begin || ptr >= end) return;
-        const i64 index = ptr - begin;
-        ptr = &expr_pool.data[index];
+        const i64 kIndex = rebased_expr_index(other, *ptr);
+        if (kIndex >= 0) *ptr = &expr_pool.data[kIndex];
     }
 
     void rebase_stmt_ptr(const AstFile& other, AstStatement*& ptr) {
@@ -1166,6 +1183,8 @@ private:
     }
 
     void rebase_type_ref(const AstFile& other, AstTypeRef& type) {
+        rebase_const_expr_ptr(other, &type.range_lo);
+        rebase_const_expr_ptr(other, &type.range_hi);
         for (u32 i = 0; i < type.tuple_elem_types.len; i++) {
             rebase_type_ptr(other, type.tuple_elem_types[i]);
         }
@@ -1178,6 +1197,7 @@ private:
         if (expr.kind == AstExprKind::BytesLit) rebase_response_body(other, expr.str_value);
         rebase_expr_ptr(other, expr.lhs);
         rebase_expr_ptr(other, expr.rhs);
+        rebase_type_ptr(other, expr.range_call_type);
         for (u32 i = 0; i < expr.type_args.len; i++) {
             rebase_type_ref(other, expr.type_args[i]);
         }

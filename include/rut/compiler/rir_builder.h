@@ -81,6 +81,9 @@ struct Builder {
     // Interned primitive types — allocated once, reused across all emissions.
     static constexpr u32 kTypeKindCount = static_cast<u32>(TypeKind::Array) + 1;
     const Type* type_cache[kTypeKindCount];
+    static constexpr i64 kMaxRangeTypeCache = 256;
+    const Type* range_type_cache[kMaxRangeTypeCache];
+    i64 range_type_cache_count = 0;
 
     void init(Module* m) {
         mod = m;
@@ -90,6 +93,8 @@ struct Builder {
         cur_block = nullptr;
         opt_i64_cache = nullptr;
         for (u32 i = 0; i < kTypeKindCount; i++) type_cache[i] = nullptr;
+        range_type_cache_count = 0;
+        for (i64 i = 0; i < kMaxRangeTypeCache; i++) range_type_cache[i] = nullptr;
     }
 
     // ── Module-level ────────────────────────────────────────────────
@@ -131,11 +136,49 @@ struct Builder {
         t->kind = kind;
         t->inner = inner;
         t->struct_def = sd;
+        t->range = {};
+        t->has_int_range = false;
         // Cache primitive types for reuse.
         if (!inner && !sd && idx < kTypeKindCount) {
             type_cache[idx] = t;
         }
         return static_cast<const Type*>(t);
+    }
+
+    [[nodiscard]] Result<const Type*> make_range_type(const IntRange& range) {
+        const __int128 lo = range.min.value();
+        const __int128 hi = range.max.value();
+        if (lo > hi || lo < canonical_int_min(range.storage) ||
+            hi > canonical_int_max(range.storage)) {
+            return err(RirError::InvalidState);
+        }
+        const TypeKind kind = storage_type_kind<TypeKind>(range.storage);
+        if (!integer_bits(kind)) return err(RirError::InvalidState);
+        if (is_canonical_power_of_two(range)) {
+            return make_type(kind);
+        }
+        for (i64 i = 0; i < range_type_cache_count; ++i) {
+            const Type* cached = range_type_cache[i];
+            if (cached && cached->has_int_range && ranges_equal(cached->range, range)) {
+                return cached;
+            }
+        }
+        auto* t = mod->arena->alloc_t<Type>();
+        if (!t) return err(RirError::OutOfMemory);
+        t->kind = kind;
+        t->inner = nullptr;
+        t->struct_def = nullptr;
+        t->range = range;
+        t->has_int_range = true;
+        range_int<0, kMaxRangeTypeCache> checked_count{};
+        if (checked_count.try_set(range_type_cache_count)) {
+            range_type_cache[checked_count.index()] = t;
+            if (!(checked_count + range_constant<1>()).to(&range_type_cache_count)) {
+                return err(RirError::InvalidState);
+            }
+        }
+        const Type* result = t;
+        return result;
     }
 
     // ── Function / Block ────────────────────────────────────────────
@@ -325,13 +368,17 @@ struct Builder {
 
     // Structural type equality — handles composites (Optional, Array, Struct)
     // that may have distinct Type* pointers but identical semantics.
-    static bool types_equal(const Type* a, const Type* b) {
+    [[nodiscard]] static bool types_equal(const Type* a, const Type* b) {
         if (a == b) return true;
         if (!a || !b || a->kind != b->kind) return false;
         if (a->kind == TypeKind::Optional || a->kind == TypeKind::Array)
             return types_equal(a->inner, b->inner);
         if (a->kind == TypeKind::Struct) return a->struct_def == b->struct_def;
-        return true;  // primitives with same kind
+        if (integer_bits(a->kind)) {
+            return valid_int_range_for_type(a) && valid_int_range_for_type(b) &&
+                   ranges_equal(resolved_int_range(a), resolved_int_range(b));
+        }
+        return !a->has_int_range && !b->has_int_range;
     }
 
     // Check that a value has a specific type kind (for operand type enforcement).
@@ -451,7 +498,18 @@ struct Builder {
         return vid;
     }
 
-    [[nodiscard]] Result<ValueId> emit_integer_cast(TypeKind kind, ValueId input, SourceLoc loc) {
+    [[nodiscard]] Result<ValueId> emit_integer(const IntRange& range, __int128 val, SourceLoc loc) {
+        auto* ty = TRY(make_range_type(range));
+        if (!range_contains(resolved_int_range(ty), val)) return err(RirError::InvalidState);
+        auto [inst, vid] = TRY(emit(Opcode::ConstInteger, ty, loc));
+        inst->imm.wide_val.set(val);
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_integer_cast(TypeKind kind,
+                                                    ValueId input,
+                                                    SourceLoc loc,
+                                                    bool proven_safe = false) {
         if (!valid_val(input) || !integer_bits(kind) ||
             !integer_bits(cur_func->values[input.id].type->kind))
             return err(RirError::InvalidState);
@@ -459,7 +517,53 @@ struct Builder {
         auto [inst, vid] = TRY(emit(Opcode::IntegerCast, ty, loc));
         inst->operands[0] = input;
         inst->operand_count = 1;
+        inst->proven_safe_arithmetic = proven_safe;
         return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_integer_cast(const IntRange& target_range,
+                                                    ValueId input,
+                                                    SourceLoc loc,
+                                                    bool proven_safe = false) {
+        if (!valid_val(input) || !cur_func->values[input.id].type ||
+            !integer_bits(cur_func->values[input.id].type->kind))
+            return err(RirError::InvalidState);
+        auto* ty = TRY(make_range_type(target_range));
+        auto [inst, vid] = TRY(emit(Opcode::IntegerCast, ty, loc));
+        inst->operands[0] = input;
+        inst->operand_count = 1;
+        inst->proven_safe_arithmetic = proven_safe;
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_try_integer_cast(const Type* target_type,
+                                                        ValueId input,
+                                                        SourceLoc loc = {},
+                                                        bool skip_lower = false,
+                                                        bool skip_upper = false) {
+        if (!valid_val(input) || !cur_func->values[input.id].type ||
+            !integer_bits(cur_func->values[input.id].type->kind) ||
+            !valid_int_range_for_type(target_type))
+            return err(RirError::InvalidState);
+        const Type* canonical_target = target_type->has_int_range
+                                           ? TRY(make_range_type(target_type->range))
+                                           : TRY(make_type(target_type->kind));
+        auto* opt_ty = TRY(make_type(TypeKind::Optional, canonical_target));
+        auto [inst, vid] = TRY(emit(Opcode::TryIntegerCast, opt_ty, loc));
+        inst->operands[0] = input;
+        inst->operand_count = 1;
+        inst->skip_lower_bound_check = skip_lower;
+        inst->skip_upper_bound_check = skip_upper;
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_try_integer_cast(const IntRange& target_range,
+                                                        ValueId input,
+                                                        SourceLoc loc = {},
+                                                        bool skip_lower = false,
+                                                        bool skip_upper = false) {
+        auto* target_type = TRY(make_range_type(target_range));
+        return emit_try_integer_cast(target_type, input, loc, skip_lower, skip_upper);
     }
 
     Result<ValueId> emit_const_bool(bool val, SourceLoc loc = {}) {
@@ -715,6 +819,26 @@ struct Builder {
         auto* ty = TRY(make_type(kind));
         auto [inst, value] = TRY(emit(Opcode::CtxLoadSlotScalar, ty, loc));
         inst->imm.i32_val = static_cast<i32>(slot);
+        return value;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_ctx_load_scalar(i64 slot,
+                                                       const Type* ty,
+                                                       SourceLoc loc = {}) {
+        if (!ty) return err(RirError::InvalidState);
+        if (ty->kind == TypeKind::Bool) {
+            if (ty->has_int_range || ty->inner || ty->struct_def)
+                return err(RirError::InvalidState);
+        } else if (!valid_int_range_for_type(ty)) {
+            return err(RirError::InvalidState);
+        }
+        if (!persistent_scalar_fits(slot, ty->kind)) return err(RirError::InvalidState);
+        range_int<0, kMaxJitHandlerSlots> checked_slot;
+        if (!checked_slot.try_set(slot)) return err(RirError::InvalidState);
+        const Type* canonical =
+            ty->has_int_range ? TRY(make_range_type(ty->range)) : TRY(make_type(ty->kind));
+        auto [inst, value] = TRY(emit(Opcode::CtxLoadSlotScalar, canonical, loc));
+        inst->imm.i32_val = checked_slot.to<Instruction::Immediate::RirImmediateI32>();
         return value;
     }
 
@@ -1283,7 +1407,8 @@ struct Builder {
         if (!is_bit_opcode(bit_op) || !valid_val(lhs) || !valid_val(rhs))
             return err(RirError::InvalidState);
         auto* ty = cur_func->values[lhs.id].type;
-        if (!ty || !integer_bits(ty->kind) || !val_has_type(rhs, ty->kind))
+        if (!ty || !integer_bits(ty->kind) || !types_equal(ty, cur_func->values[rhs.id].type) ||
+            !supports_bitwise(resolved_int_range(ty)))
             return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(bit_op, ty, loc));
         inst->operands[0] = lhs;
@@ -1315,15 +1440,24 @@ struct Builder {
                                              SourceLoc loc = {},
                                              bool checked_result = false,
                                              bool proven_safe = false,
-                                             bool wrapping = false) {
+                                             bool wrapping = false,
+                                             bool compute_in_i64 = false) {
         if (!is_arith_opcode(arith_op) || !valid_val(lhs) || !valid_val(rhs))
             return err(RirError::InvalidState);
         if (wrapping &&
-            (checked_result || proven_safe ||
+            (checked_result || proven_safe || compute_in_i64 ||
              (arith_op != Opcode::Add && arith_op != Opcode::Sub && arith_op != Opcode::Mul)))
             return err(RirError::InvalidState);
+        if (compute_in_i64 &&
+            (!proven_safe || checked_result ||
+             (arith_op != Opcode::Add && arith_op != Opcode::Sub && arith_op != Opcode::Mul &&
+              arith_op != Opcode::Div && arith_op != Opcode::Mod)))
+            return err(RirError::InvalidState);
         auto* ty = cur_func->values[lhs.id].type;
-        if (!ty || !integer_bits(ty->kind) || !val_has_type(rhs, ty->kind))
+        if (!ty || !integer_bits(ty->kind) || !types_equal(ty, cur_func->values[rhs.id].type))
+            return err(RirError::InvalidState);
+        if (compute_in_i64 && ty->kind != TypeKind::Int) return err(RirError::InvalidState);
+        if (wrapping && !supports_wrapping(resolved_int_range(ty)))
             return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(arith_op, ty, loc));
         inst->operands[0] = lhs;
@@ -1332,6 +1466,7 @@ struct Builder {
         inst->checked_arithmetic_result = checked_result;
         inst->proven_safe_arithmetic = proven_safe;
         inst->wrapping_arithmetic = wrapping;
+        inst->compute_in_i64 = compute_in_i64;
         return vid;
     }
 

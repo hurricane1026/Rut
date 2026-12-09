@@ -67,6 +67,80 @@ using namespace rut;
 static i32 diagnostic_length(Str text) {
     return test::format_precision(text.len.value());
 }
+
+static Str lit(const char* s);
+
+TEST(jit, range_protocol_conformance_preserves_parameter_and_return_bounds) {
+    const char* matching = R"rut(
+protocol Bounded { func value(x: Int<1...10>) -> Int<1...10> }
+struct Box { value: i32 }
+Box impl Bounded {
+    func value(self: Box, x: Int<1...10>) -> Int<1...10> => x
+}
+)rut";
+    const char* bad_return = R"rut(
+protocol Bounded { func value(x: Int<1...10>) -> Int<1...10> }
+struct Box { value: i32 }
+Box impl Bounded {
+    func value(self: Box, x: Int<1...10>) -> i32 => 1
+}
+)rut";
+    const char* bad_param = R"rut(
+protocol Bounded { func value(x: Int<1...10>) -> Int<1...10> }
+struct Box { value: i32 }
+Box impl Bounded {
+    func value(self: Box, x: i32) -> Int<1...10> => Int<1...10>(1)
+}
+)rut";
+    for (const char* source : {matching, bad_return, bad_param}) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file(*ast.value());
+        if (source == matching)
+            REQUIRE(hir);
+        else
+            CHECK(!hir);
+    }
+}
+TEST(jit, range_protocol_conformance_checks_explicit_storage_and_tuple_shapes) {
+    const char* matching = R"rut(
+protocol Bounded { func value(x: (i32<1,10>, i32<20,30>)) -> (i32<1,10>, i32<20,30>) }
+struct Box { marker: i32 }
+Box impl Bounded {
+    func value(self: Box, x: (i32<1,10>, i32<20,30>)) -> (i32<1,10>, i32<20,30>) => x
+}
+)rut";
+    const char* erased_return = R"rut(
+protocol Bounded { func value() -> i32<1,10> }
+struct Box { marker: i32 }
+Box impl Bounded { func value(self: Box) -> i32 => 1 }
+)rut";
+    const char* mismatched_parameter = R"rut(
+protocol Bounded { func value(x: i32<1,10>) -> i32<1,10> }
+struct Box { marker: i32 }
+Box impl Bounded { func value(self: Box, x: i32<2,9>) -> i32<1,10> => i32<1,10>(1) }
+)rut";
+    const char* different_tuple_shape = R"rut(
+protocol Bounded { func value() -> (i32<1,10>, i32<20,30>) }
+struct Box { marker: i32 }
+Box impl Bounded { func value(self: Box) -> (i32<20,30>, i32<1,10>) => (20, 1) }
+)rut";
+    auto parses_and_analyzes = [](const char* source) {
+        auto tokens = lex(lit(source));
+        if (!tokens) return false;
+        auto ast = parse_file(tokens.value());
+        if (!ast) return false;
+        auto hir = analyze_file(*ast.value());
+        return hir.has_value();
+    };
+    CHECK(parses_and_analyzes(matching));
+    CHECK(!parses_and_analyzes(erased_return));
+    CHECK(!parses_and_analyzes(mismatched_parameter));
+    CHECK(!parses_and_analyzes(different_tuple_shape));
+}
+
 using namespace rut::rir;
 
 TEST(jit, crypto_c_abi_symbol_resolves_in_jit) {
@@ -223,6 +297,94 @@ static HeapFrontendResult<MirModule> build_mir_heap(const HirModule& module) {
     auto mir = build_mir(module);
     if (!mir) return {core::make_unexpected(mir.error())};
     return {mir.value()};
+}
+
+TEST(jit, proven_safe_full_width_division_and_remainder_execute) {
+    const char* source = R"rut(
+type Wide = Int<100000000000000000000...100000000000000000001>
+type SmallDivisor = Int<2...3>
+route GET "/wide" {
+    guard let delta = Int<0...1>(parseInt(req.query("delta").or("0")).or(0)) else { return 422 }
+    guard let divisor = SmallDivisor(parseInt(req.query("divisor").or("2")).or(2)) else { return 422 }
+    let lhs = Wide(100000000000000000000) + delta
+    let quotient = lhs / divisor
+    let remainder = lhs % divisor
+    guard let bounded_quotient = Int<33333333333333333333...50000000000000000000>(quotient) else { return 500 }
+    guard let bounded_remainder = Int<0...2>(remainder) else { return 500 }
+    if int(delta) == int(0) && divisor == SmallDivisor(2) {
+        if bounded_quotient == Int<33333333333333333333...50000000000000000000>(50000000000000000000) &&
+           bounded_remainder == Int<0...2>(0) { return 200 } else { return 500 }
+    } else {
+        if int(delta) == int(1) && divisor == SmallDivisor(3) &&
+           bounded_quotient == Int<33333333333333333333...50000000000000000000>(33333333333333333333) &&
+           bounded_remainder == Int<0...2>(2) { return 201 } else { return 500 }
+    }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    i64 proven_divisions = 0;
+    i64 proven_remainders = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
+        const auto& function = rir.module.functions[fi];
+        for (i64 bi = 0; bi < function.block_count; ++bi) {
+            const auto& block = function.blocks[bi];
+            for (i64 ii = 0; ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii];
+                if (inst.op != rir::Opcode::Div && inst.op != rir::Opcode::Mod) continue;
+                CHECK(inst.proven_safe_arithmetic);
+                CHECK(!inst.checked_arithmetic_result);
+                CHECK(!inst.compute_in_i64);
+                if (inst.op == rir::Opcode::Div)
+                    ++proven_divisions;
+                else
+                    ++proven_remainders;
+            }
+        }
+    }
+    CHECK_EQ(proven_divisions, 1);
+    CHECK_EQ(proven_remainders, 1);
+    auto cg = jit::codegen(rir.module);
+    REQUIRE(cg.ok);
+    char* ir = LLVMPrintModuleToString(cg.mod);
+    REQUIRE(ir);
+    constexpr const char* kWideCall = "call i8 @rut_helper_checked_wide";
+    i64 wide_calls = 0;
+    for (const char* call = strstr(ir, kWideCall); call; call = strstr(call + 1, kWideCall))
+        ++wide_calls;
+    CHECK_EQ(wide_calls, 2);
+    CHECK(strstr(ir, "sdiv i128") == nullptr);
+    CHECK(strstr(ir, "udiv i128") == nullptr);
+    CHECK(strstr(ir, "srem i128") == nullptr);
+    CHECK(strstr(ir, "urem i128") == nullptr);
+    LLVMDisposeMessage(ir);
+    jit::JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    for (const auto& item :
+         {std::pair{"GET /wide?delta=0&divisor=2 HTTP/1.1\r\nHost: local\r\n\r\n", 200u},
+          std::pair{"GET /wide?delta=1&divisor=3 HTTP/1.1\r\nHost: local\r\n\r\n", 201u}}) {
+        CHECK_EQ(jit::HandlerResult::unpack(handler(nullptr,
+                                                    nullptr,
+                                                    reinterpret_cast<const u8*>(item.first),
+                                                    strlen(item.first),
+                                                    nullptr))
+                     .status_code,
+                 item.second);
+    }
+    engine.shutdown();
+    rir.destroy();
 }
 
 TEST(helpers, ip_parse_publishes_zero_on_failure_without_storage) {
@@ -2285,7 +2447,7 @@ TEST(jit, frontend_req_header_any_fallback) {
 
 TEST(jit, frontend_bitwise_ops_execute) {
     const char* src =
-        "route GET \"/users\" { let a = 6 let b = 3 if bitwise.and(a, b) == 2 && "
+        "route GET \"/users\" { let a: i32 = 6 let b: i32 = 3 if bitwise.and(a, b) == 2 && "
         "bitwise.or(a, b) == 7 && bitwise.xor(a, b) == 5 { return 200 } else { return 500 } "
         "}\n";
 
@@ -2326,7 +2488,7 @@ TEST(jit, frontend_bitwise_ops_execute) {
 
 TEST(jit, frontend_bitwise_pipe_stage_executes) {
     const char* src =
-        "route GET \"/users\" { let m = 6 let v = m | bitwise.and(_, 3) let pair = (6, 3) "
+        "route GET \"/users\" { let m: i32 = 6 let v = m | bitwise.and(_, 3) let pair = (6, 3) "
         "let w = pair | bitwise.xor(_1, _2) if v == 2 && w == 5 { return 200 } else { "
         "return 500 } }\n";
 
@@ -9161,6 +9323,97 @@ TEST(jit, frontend_variant_tuple_payload_match_pipe_multi_slot) {
     CHECK(r.action == HandlerAction::ReturnStatus);
     CHECK(r.status_code == 200);
 
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_variant_tuple_payload_preserves_bounded_integer) {
+    const char* src = R"rut(
+variant Result { ok((i32<1,10>, i32)), err }
+route GET "/bounded_variant" {
+    let a: i32<1,10> = 3
+    let state = Result.ok((a, 4))
+    match state { .ok(pair) => return 200 .err => return 404 }
+}
+)rut";
+
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+
+    FrontendRirModule rir{};
+    auto lowered = lower_to_rir(mir.value(), rir);
+    REQUIRE(lowered);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler != nullptr);
+    auto result = HandlerResult::unpack(handler(nullptr,
+                                                nullptr,
+                                                reinterpret_cast<const u8*>(kGetApiRequest),
+                                                sizeof(kGetApiRequest) - 1,
+                                                nullptr));
+    CHECK(result.action == HandlerAction::ReturnStatus);
+    CHECK(result.status_code == 200);
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_fallible_bounded_integer_result_lowers) {
+    const char* src = R"rut(
+func bounded(ok: bool) -> i32<1,10> { if ok { 3 } else { error(.timeout) } }
+func bounded_int(ok: bool) -> int<1,10> { if ok { 4 } else { error(.timeout) } }
+route GET "/bounded_error" {
+    let ok = req.query("ok").or("1") == "1"
+    let value = bounded(ok).or(i32<1,10>(5))
+    if value == 3 { return 200 } else { return 201 }
+}
+route GET "/bounded_guard" {
+    let ok = req.query("ok").or("1") == "1"
+    guard let wide = bounded_int(ok) else { return 422 }
+    if wide == 4 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    auto lowered = lower_to_rir(mir.value(), rir);
+    REQUIRE(lowered);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto fallback_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto guard_handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(fallback_handler != nullptr);
+    REQUIRE(guard_handler != nullptr);
+    auto request_result = [](HandlerFn handler, const char* request) {
+        return HandlerResult::unpack(handler(
+            nullptr, nullptr, reinterpret_cast<const u8*>(request), strlen(request), nullptr));
+    };
+    const char* fallback_success = "GET /bounded_error?ok=1 HTTP/1.1\r\nHost: local\r\n\r\n";
+    const char* fallback_error = "GET /bounded_error?ok=0 HTTP/1.1\r\nHost: local\r\n\r\n";
+    const char* guard_success = "GET /bounded_guard?ok=1 HTTP/1.1\r\nHost: local\r\n\r\n";
+    const char* guard_error = "GET /bounded_guard?ok=0 HTTP/1.1\r\nHost: local\r\n\r\n";
+    CHECK_EQ(request_result(fallback_handler, fallback_success).status_code, 200);
+    CHECK_EQ(request_result(fallback_handler, fallback_error).status_code, 201);
+    CHECK_EQ(request_result(guard_handler, guard_success).status_code, 200);
+    CHECK_EQ(request_result(guard_handler, guard_error).status_code, 422);
     engine.shutdown();
     rir.destroy();
 }
@@ -37488,6 +37741,13 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             for i in max...max { count = count &+ 1 }
             if count == 1 { return 200 } else { return 400 }
         }
+        route GET "/bounded_dynamic_range" {
+            guard let lo = i32<1,10>(parseInt(req.query("lo").or("2")).or(2)) else { return 422 }
+            guard let hi = i32<1,10>(parseInt(req.query("hi").or("6")).or(6)) else { return 422 }
+            var count: i32 = 0
+            for i in lo..<hi { count = count &+ 1 }
+            if count == 4 { return 200 } else { return 400 }
+        }
     )";
 
     auto lexed = lex(lit(kSource));
@@ -37525,6 +37785,8 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
             reinterpret_cast<HandlerFn>(engine.lookup("handler_route_9"));
         auto typed_wide_range_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_10"));
         auto closed_max_range_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_11"));
+        auto bounded_dynamic_range_fn =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_route_12"));
         REQUIRE(sum_fn);
         REQUIRE(closed_fn);
         REQUIRE(rules_fn);
@@ -37537,6 +37799,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         REQUIRE(named_tuple_optional_guard_fn);
         REQUIRE(typed_wide_range_fn);
         REQUIRE(closed_max_range_fn);
+        REQUIRE(bounded_dynamic_range_fn);
 
         auto conn = std::make_unique<ConnectionBase>();
         SlicePool pool;
@@ -37661,6 +37924,16 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
                                                       nullptr))
                 .status_code,
             200u);
+        const char* req_bounded_dynamic =
+            "GET /bounded_dynamic_range?lo=2&hi=6 HTTP/1.1\r\nHost: local\r\n\r\n";
+        CHECK_EQ(HandlerResult::unpack(
+                     bounded_dynamic_range_fn(conn.get(),
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(req_bounded_dynamic),
+                                              strlen(req_bounded_dynamic),
+                                              nullptr))
+                     .status_code,
+                 200u);
 
         // Empty range 1...0: acc = 0 != 15 -> 400
         const char* req_empty = "GET /closed?n=0 HTTP/1.1\r\nHost: local\r\n\r\n";
@@ -39164,4 +39437,713 @@ TEST(jit, http_race_compound_if_let_and_error_carrier_execute_expected_arms) {
             rir.destroy();
         }
     }
+}
+
+TEST(jit, range_int_checked_arithmetic_and_non_power_of_two_overflow_underflow) {
+    const char* source = R"rut(
+type HttpStatus = Int<100...599>
+route POST "/add" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let sa = HttpStatus(a) else { return 422 }
+    guard let sb = HttpStatus(b) else { return 422 }
+    let sum = sa + sb
+    guard let narrowed = HttpStatus(sum) else { return 422 }
+    if narrowed >= 200 && narrowed <= 599 { return 200 } else { return 500 }
+}
+route POST "/sub" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let sa = HttpStatus(a) else { return 422 }
+    guard let sb = HttpStatus(b) else { return 422 }
+    guard let diff = HttpStatus(sa - sb) else { return 422 }
+    if diff >= 100 && diff <= 599 { return 200 } else { return 500 }
+}
+route POST "/mul" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let sa = Int<10...20>(a) else { return 422 }
+    guard let sb = Int<10...20>(b) else { return 422 }
+    let prod = sa * sb
+    if prod == Int<100...400>(100) { return 200 } else { return 422 }
+}
+route POST "/mod" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let sa = Int<1...10>(a) else { return 422 }
+    guard let sb = Int<1...10>(b) else { return 422 }
+    guard let rem = Int<1...10>(sa % sb) else { return 422 }
+    if rem == 1 { return 200 } else { return 409 }
+}
+route POST "/div-signed" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let sa = Int<-10...5>(a) else { return 422 }
+    guard let sb = Int<-10...5>(b) else { return 422 }
+    let q = sa / sb
+    guard !q.overflow else { return 422 }
+    guard let narrowed = Int<-10...5>(q.value) else { return 422 }
+    if narrowed >= -10 { return 200 } else { return 500 }
+}
+route POST "/mod-signed" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let sa = Int<-10...5>(a) else { return 422 }
+    guard let sb = Int<-10...5>(b) else { return 422 }
+    let r = sa % sb
+    guard !r.overflow else { return 422 }
+    if r.value == 0 { return 200 } else { return 409 }
+}
+route GET "/folded-overflow" {
+    let rangeSum = HttpStatus(500) + 200
+    let canonOverflow = u8(200) + 100
+    if !rangeSum.overflow && canonOverflow.overflow { return 204 } else { return 500 }
+}
+)rut";
+
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+
+    struct Case {
+        const char* symbol;
+        const char* request;
+        u16 status;
+    };
+    static constexpr Case kCases[] = {
+        {"handler_route_0", "POST /add?a=200&b=399 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_0", "POST /add?a=200&b=400 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_1", "POST /sub?a=200&b=100 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_1", "POST /sub?a=200&b=101 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_2", "POST /mul?a=10&b=10 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_2", "POST /mul?a=11&b=10 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_3", "POST /mod?a=5&b=4 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_3", "POST /mod?a=5&b=5 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_4", "POST /div-signed?a=-10&b=-1 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_4", "POST /div-signed?a=-10&b=2 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_5", "POST /mod-signed?a=-10&b=-1 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_6", "GET /folded-overflow HTTP/1.1\r\nHost: local\r\n\r\n", 204},
+    };
+
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        for (const auto& item : kCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.symbol));
+            REQUIRE(handler != nullptr);
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(item.request),
+                                              strlen(item.request),
+                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+
+    // Direct RIR non-checked arithmetic trap on non-power-of-two range overflow & underflow
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        const IntRange range = make_int_range(10, 20, IntStorage::U8);
+
+        auto add_trap_fn = [&](const char* name, __int128 lhs, __int128 rhs, Opcode op) {
+            auto* fn = V(b.create_function(lit(name), lit("/"), 'G'));
+            auto entry = V(b.create_block(fn, lit("entry")));
+            b.set_insert_point(fn, entry);
+            auto a = V(b.emit_integer(range, lhs, {}));
+            auto c = V(b.emit_integer(range, rhs, {}));
+            [[maybe_unused]] auto r = V(b.emit_arith(op, a, c, {}, false, false, false));
+            VOK(b.emit_ret_status(200));
+            REQUIRE(verify_function(fn).ok);
+        };
+        add_trap_fn("add_ok", 10, 10, Opcode::Add);
+        add_trap_fn("add_oob", 15, 10, Opcode::Add);
+        add_trap_fn("sub_ok", 20, 10, Opcode::Sub);
+        add_trap_fn("sub_oob", 10, 11, Opcode::Sub);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+        struct TrapCase {
+            const char* name;
+            u16 expected;
+        };
+        static constexpr TrapCase kTrapCases[] = {
+            {"handler_add_ok", 200},
+            {"handler_add_oob", 500},
+            {"handler_sub_ok", 200},
+            {"handler_sub_oob", 500},
+        };
+        for (const auto& tc_item : kTrapCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(tc_item.name));
+            REQUIRE(handler != nullptr);
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(kGetApiRequest),
+                                              sizeof(kGetApiRequest) - 1,
+                                              nullptr));
+            CHECK_EQ(result.status_code, tc_item.expected);
+        }
+        engine.shutdown();
+        tc.destroy();
+    }
+}
+
+TEST(jit, range_int_conversions_and_mixed_sign_narrowing) {
+    const char* source = R"rut(
+type HttpStatus    = Int<100...599>
+type H2ConnWindow  = Int<0...2147483647>
+type H2WindowDelta = Int<1...2147483647>
+route POST "/status" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard let u = Int<0...65535>(raw) else { return 422 }
+    guard let s = HttpStatus(u) else { return 422 }
+    if s >= 100 && s <= 599 { return 200 } else { return 500 }
+}
+route POST "/subset" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard let delta = H2WindowDelta(raw) else { return 422 }
+    let win: H2ConnWindow = H2ConnWindow(delta)
+    guard let small = u8<1, 10>(win) else { return 422 }
+    let wire: u32<1, 10> = u32<1, 10>(small)
+    let back: Int<1, 10> = Int<1, 10>(wire)
+    if back == small && int(win) == int(delta) { return 200 } else { return 500 }
+}
+route POST "/i64-to-u64-range" {
+    guard let n = parseInt64(req.body) else { return 400 }
+    guard let u = u64<0, 100>(n) else { return 422 }
+    if u <= u64<0, 100>(100) { return 200 } else { return 500 }
+}
+route POST "/u64-to-i32-range" {
+    guard let n = parseInt64(req.body) else { return 400 }
+    let u: u64 = u64(n) &- u64(1)
+    guard let s = i32<-100, 100>(u) else { return 422 }
+    if s >= 0 && s <= 100 { return 200 } else { return 500 }
+}
+route POST "/i8-to-u8-range" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let x: i8 = i8(n)
+    guard let u = u8<0, 200>(x) else { return 422 }
+    if u <= u8<0, 200>(127) { return 200 } else { return 500 }
+}
+)rut";
+
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    if (!hir) {
+        fprintf(stderr,
+                "jit range_int_conversions hir error at %u:%u: ",
+                hir.error().span.line,
+                hir.error().span.col);
+        if (hir.error().detail.ptr) {
+            fwrite(hir.error().detail.ptr, 1, hir.error().detail.len.value(), stderr);
+        }
+        fputc('\n', stderr);
+    }
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+
+    struct Case {
+        const char* symbol;
+        const char* body;
+        u16 status;
+    };
+    static constexpr Case kCases[] = {
+        {"handler_route_0", "99", 422},
+        {"handler_route_0", "100", 200},
+        {"handler_route_0", "599", 200},
+        {"handler_route_0", "600", 422},
+        {"handler_route_1", "0", 422},
+        {"handler_route_1", "5", 200},
+        {"handler_route_1", "11", 422},
+        {"handler_route_2", "-1", 422},
+        {"handler_route_2", "0", 200},
+        {"handler_route_2", "100", 200},
+        {"handler_route_2", "101", 422},
+        // n=0 -> u64(0) &- 1 = 18446744073709551615 -> must return nil (422), NOT -1!
+        {"handler_route_3", "0", 422},
+        // n=1 -> u64(1) &- 1 = 0 -> Some(0) -> 200
+        {"handler_route_3", "1", 200},
+        // n=101 -> u64(101) &- 1 = 100 -> Some(100) -> 200
+        {"handler_route_3", "101", 200},
+        // n=102 -> u64(102) &- 1 = 101 -> nil -> 422
+        {"handler_route_3", "102", 422},
+        {"handler_route_4", "-1", 422},
+        {"handler_route_4", "0", 200},
+        {"handler_route_4", "127", 200},
+    };
+
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        for (const auto& item : kCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.symbol));
+            REQUIRE(handler != nullptr);
+            const auto body_len = strlen(item.body);
+            const std::string request =
+                "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: " + std::to_string(body_len) +
+                "\r\n\r\n" + item.body;
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(request.data()),
+                                              request.size(),
+                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, range_int_json_encode_and_decode_roundtrip) {
+    const char* source = R"rut(
+type HttpStatus    = Int<100...599>
+type RetryBudget   = u8<0, 10>
+type WireRetrySlot = u32<1, 10>
+struct Packet {
+    status: HttpStatus
+    budget: RetryBudget
+    slot: WireRetrySlot
+    offset: i32<-100, 100>
+    wide: u64<0, 9223372036854775807>
+}
+route POST "/roundtrip" {
+    guard let doc = req.bodyJson() else { return 400 }
+    guard let pkt = json.decode(Packet, doc) else { return 422 }
+    guard let encoded = json(pkt) else { return 500 }
+    return response(200, body: encoded)
+}
+)rut";
+
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+
+    struct Case {
+        const char* body;
+        u16 status;
+        const char* expected_body;
+    };
+    static constexpr Case kCases[] = {
+        {R"({"status":100,"budget":0,"slot":1,"offset":-100,"wide":9223372036854775807})",
+         200,
+         R"({"status":100,"budget":0,"slot":1,"offset":-100,"wide":9223372036854775807})"},
+        {R"({"status":599,"budget":10,"slot":10,"offset":100,"wide":0})",
+         200,
+         R"({"status":599,"budget":10,"slot":10,"offset":100,"wide":0})"},
+        {R"({"status":99,"budget":0,"slot":1,"offset":0,"wide":0})", 422, nullptr},
+        {R"({"status":600,"budget":0,"slot":1,"offset":0,"wide":0})", 422, nullptr},
+        {R"({"status":200,"budget":-1,"slot":1,"offset":0,"wide":0})", 422, nullptr},
+        {R"({"status":200,"budget":11,"slot":1,"offset":0,"wide":0})", 422, nullptr},
+        {R"({"status":200,"budget":0,"slot":0,"offset":0,"wide":0})", 422, nullptr},
+        {R"({"status":200,"budget":0,"slot":11,"offset":0,"wide":0})", 422, nullptr},
+        {R"({"status":200,"budget":0,"slot":1,"offset":-101,"wide":0})", 422, nullptr},
+        {R"({"status":200,"budget":0,"slot":1,"offset":101,"wide":0})", 422, nullptr},
+        {R"({"status":200,"budget":0,"slot":1,"offset":0,"wide":-1})", 422, nullptr},
+    };
+
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler != nullptr);
+        SlicePool pool;
+        REQUIRE(pool.init(64));
+        auto conn = std::make_unique<Connection>();
+        for (const auto& item : kCases) {
+            conn->reset();
+            conn->json_arena.backend.pool = &pool;
+            const auto body_len = strlen(item.body);
+            const std::string request =
+                "POST /roundtrip HTTP/1.1\r\nHost: local\r\nContent-Length: " +
+                std::to_string(body_len) + "\r\n\r\n" + item.body;
+            const auto result =
+                HandlerResult::unpack(handler(conn.get(),
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(request.data()),
+                                              request.size(),
+                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+            if (item.expected_body != nullptr) {
+                CHECK(conn->jit_response_body_valid);
+                CHECK(conn->jit_response_body.eq(lit(item.expected_body)));
+            }
+        }
+        conn->reset();
+        pool.destroy();
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, phase2_interval_inference_refinement_and_codegen_elision) {
+    const char* source = R"rut(
+type H2ConnWindow  = Int<0...2147483647>
+type H2WindowDelta = Int<1...2147483647>
+type HttpStatus    = Int<100...599>
+type BodyRemaining = Int<0...10485760>
+type ChunkSize     = Int<1...65536>
+type Offset        = Int<1000...1010>
+
+func fullChunks(_ remaining: BodyRemaining, _ chunk: ChunkSize) -> BodyRemaining {
+    BodyRemaining(int(remaining) / int(chunk))
+}
+func chunksNeeded(_ remaining: BodyRemaining, _ chunk: ChunkSize) -> BodyRemaining {
+    guard remaining > 0 else { 0 }
+    BodyRemaining(1 + (int(remaining) - 1) / int(chunk))
+}
+func matchStatus(_ raw: i32) -> HttpStatus {
+    match raw {
+        100...599 => HttpStatus(raw)
+        0..<100 => 200
+        _ => 502
+    }
+}
+
+route POST "/scale-and-shrink" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let x = Int<10, 20>(a) else { return 422 }
+    guard let o1 = Offset(b) else { return 422 }
+    let scaled: Int<40, 80> = x * 4
+    let chained: Int<41, 81> = (x * 4) + 1
+    let neg: Int<-20, -10> = -x
+    let diff: i8<-10, 10> = o1 - Offset(1005)
+    if scaled == 60 && chained == 61 && neg == -15 && diff == i8<-10, 10>(-3) {
+        return 200
+    } else {
+        return 202
+    }
+}
+route POST "/conn-add" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard a >= 0 && a <= 2147483647 else { return 422 }
+    guard b >= 1 && b <= 2147483647 else { return 422 }
+    let win: H2ConnWindow = H2ConnWindow(a)
+    let delta: H2WindowDelta = H2WindowDelta(b)
+    guard let next = H2ConnWindow(win + delta) else { return 422 }
+    if next >= 0 { return 200 } else { return 500 }
+}
+route POST "/conn-sub" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard a >= 0 && a <= 2147483647 else { return 422 }
+    guard b >= 0 && b <= 2147483647 else { return 422 }
+    let win: H2ConnWindow = H2ConnWindow(a)
+    let len: H2ConnWindow = H2ConnWindow(b)
+    guard let rem = H2ConnWindow(win - len) else { return 422 }
+    if rem >= 0 { return 200 } else { return 500 }
+}
+route POST "/refined" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw <= 2147483647 else { return 422 }
+    let w: H2ConnWindow = H2ConnWindow(raw)
+    let st: HttpStatus = matchStatus(i32(raw))
+    if w >= 0 && st == 200 { return 200 } else { return 202 }
+}
+route POST "/chunks" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let rem = BodyRemaining(a) else { return 422 }
+    guard let chunk = ChunkSize(b) else { return 422 }
+    let fc = fullChunks(rem, chunk)
+    let cn = chunksNeeded(rem, chunk)
+    if int(fc) + int(cn) == 20 { return 200 } else { return 202 }
+}
+route POST "/i64-wide-arith" {
+    guard let a = parseInt(req.query("a").or("")) else { return 400 }
+    guard let b = parseInt(req.query("b").or("")) else { return 400 }
+    guard let win = H2ConnWindow(a) else { return 422 }
+    guard let delta = H2WindowDelta(b) else { return 422 }
+    let sum = int(win) + int(delta)
+    if sum == 2147483648 { return 200 } else { return 202 }
+}
+route POST "/i128-fallback" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let big: Int<10000000000000000000000000000000000000, 170141183460469231731687303715884105727> =
+        170141183460469231731687303715884105727
+    let doubled = big + big
+    if n == 1 && doubled.overflow { return 200 } else { return 422 }
+}
+)rut";
+
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+
+    struct Case {
+        const char* symbol;
+        const char* request;
+        u16 status;
+    };
+    static constexpr Case kCases[] = {
+        {"handler_route_0",
+         "POST /scale-and-shrink?a=15&b=1002 HTTP/1.1\r\nHost: local\r\n\r\n",
+         200},
+        {"handler_route_0",
+         "POST /scale-and-shrink?a=16&b=1002 HTTP/1.1\r\nHost: local\r\n\r\n",
+         202},
+        {"handler_route_1", "POST /conn-add?a=2147483640&b=7 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_1", "POST /conn-add?a=2147483640&b=8 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_2", "POST /conn-sub?a=100&b=100 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_2", "POST /conn-sub?a=100&b=101 HTTP/1.1\r\nHost: local\r\n\r\n", 422},
+        {"handler_route_3",
+         "POST /refined HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\n\r\n200",
+         200},
+        {"handler_route_3",
+         "POST /refined HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n50",
+         200},
+        {"handler_route_3",
+         "POST /refined HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n-1",
+         422},
+        {"handler_route_4", "POST /chunks?a=1000&b=100 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_4", "POST /chunks?a=0&b=100 HTTP/1.1\r\nHost: local\r\n\r\n", 202},
+        {"handler_route_5",
+         "POST /i64-wide-arith?a=2147483647&b=1 HTTP/1.1\r\nHost: local\r\n\r\n",
+         200},
+        {"handler_route_6",
+         "POST /i128-fallback HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n1",
+         200},
+    };
+
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+
+        // Verify LLVM IR check elision and i64 lowering on O0 pre-DCE/pre-opt IR
+        if (opt == OptLevel::O0) {
+            auto check_ir = [&](const char* fn_name, const char* must_have, const char* must_omit) {
+                LLVMValueRef fn = LLVMGetNamedFunction(cg.mod, fn_name);
+                REQUIRE(fn != nullptr);
+                char* ir = LLVMPrintValueToString(fn);
+                REQUIRE(ir != nullptr);
+                CHECK(strstr(ir, must_have) != nullptr);
+                if (must_omit != nullptr) {
+                    CHECK(strstr(ir, must_omit) == nullptr);
+                }
+                LLVMDisposeMessage(ir);
+            };
+            check_ir("handler_route_1", "try_cast.le_max", "try_cast.ge_min");
+            check_ir("handler_route_2", "try_cast.ge_min", "try_cast.le_max");
+            check_ir("handler_route_3", "cast.value", "cast.out.of.range");
+            check_ir("handler_route_4", "sdiv i64", "arith.zero");
+            check_ir("handler_route_5", "add i64", "llvm.sadd.with.overflow.i128");
+        }
+
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        for (const auto& item : kCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.symbol));
+            REQUIRE(handler != nullptr);
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(item.request),
+                                              strlen(item.request),
+                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, phase2_double_cast_and_range_match_guard_regressions) {
+    const char* source = R"rut(
+func helperMatchGuardDiv(_ raw: i32) -> i32 {
+    match raw {
+        1...10 if (20 / raw).value > 3 => 200
+        _ => 404
+    }
+}
+
+route POST "/double-u8" {
+    guard let raw = parseInt64(req.body) else { return 400 }
+    let v = u8(u8(raw))
+    if v == u8(42) { return 200 } else { return 202 }
+}
+
+route GET "/double-u8-const" {
+    let v = u8(u8(42))
+    if v == u8(42) { return 200 } else { return 500 }
+}
+
+route POST "/cast-div-range" {
+    guard let raw = parseInt64(req.body) else { return 400 }
+    let q = i32(raw) / Int<2, 2>(2)
+    if q.value == 50 { return 200 } else { return 202 }
+}
+
+route POST "/match-guard-div" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    match raw {
+        1...10 if (10 / raw).value > 0 => return 200
+        _ => return 404
+    }
+}
+
+route POST "/helper-match-guard-div" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    if helperMatchGuardDiv(raw) == 200 { return 200 } else { return 404 }
+}
+
+route POST "/mod-nonwrap" {
+    guard let raw = parseInt(req.query("a").or("")) else { return 400 }
+    guard let negRaw = parseInt(req.query("b").or("")) else { return 400 }
+    guard let a = Int<10...20>(raw) else { return 422 }
+    guard let b = Int<-20...-10>(negRaw) else { return 422 }
+    let r1: Int<10...20> = a % 100
+    let r2: Int<-20...-10> = b % 100
+    let r3: Int<-20...-10> = b % -100
+    if r1 == Int<10...20>(15) && r2 == Int<-20...-10>(-15) && r3 == Int<-20...-10>(-15) {
+        return 200
+    } else {
+        return 202
+    }
+}
+)rut";
+
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+
+    struct Case {
+        const char* symbol;
+        const char* request;
+        u16 status;
+    };
+    static constexpr Case kCases[] = {
+        {"handler_route_0",
+         "POST /double-u8 HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\n\r\n256",
+         500},
+        {"handler_route_0",
+         "POST /double-u8 HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n-1",
+         500},
+        {"handler_route_0",
+         "POST /double-u8 HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n42",
+         200},
+        {"handler_route_0",
+         "POST /double-u8 HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n7",
+         202},
+        {"handler_route_1", "GET /double-u8-const HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_2",
+         "POST /cast-div-range HTTP/1.1\r\nHost: local\r\nContent-Length: 10\r\n\r\n3000000000",
+         500},
+        {"handler_route_2",
+         "POST /cast-div-range HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\n\r\n100",
+         200},
+        {"handler_route_3",
+         "POST /match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n0",
+         404},
+        {"handler_route_3",
+         "POST /match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n5",
+         200},
+        {"handler_route_3",
+         "POST /match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n11",
+         404},
+        {"handler_route_3",
+         "POST /match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n-1",
+         404},
+        {"handler_route_4",
+         "POST /helper-match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n0",
+         404},
+        {"handler_route_4",
+         "POST /helper-match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n5",
+         200},
+        {"handler_route_4",
+         "POST /helper-match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n10",
+         404},
+        {"handler_route_4",
+         "POST /helper-match-guard-div HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n\r\n-5",
+         404},
+        {"handler_route_5", "POST /mod-nonwrap?a=15&b=-15 HTTP/1.1\r\nHost: local\r\n\r\n", 200},
+        {"handler_route_5", "POST /mod-nonwrap?a=16&b=-15 HTTP/1.1\r\nHost: local\r\n\r\n", 202},
+    };
+
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        for (const auto& item : kCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.symbol));
+            REQUIRE(handler != nullptr);
+            const auto result =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(item.request),
+                                              strlen(item.request),
+                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
 }

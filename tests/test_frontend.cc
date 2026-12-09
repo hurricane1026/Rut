@@ -3812,7 +3812,7 @@ TEST(frontend, analyze_bitwise_shift_saturates_out_of_range_amounts) {
 
 TEST(frontend, analyze_bitwise_runtime_operands_lower_through_pipeline) {
     const char* src =
-        "route GET \"/x\" { let a = 6 let v = bitwise.and(a, 3) if v == 2 { return 200 } "
+        "route GET \"/x\" { let a: i32 = 6 let v = bitwise.and(a, 3) if v == 2 { return 200 } "
         "else { return 500 } }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -3877,7 +3877,7 @@ TEST(frontend, analyze_rejects_bitwise_optional_operand) {
 
 TEST(frontend, bitwise_call_works_as_pipe_stage_with_placeholder) {
     const char* src =
-        "route GET \"/x\" { let m = 6 let v = m | bitwise.and(_, 3) if v == 2 { return 200 } "
+        "route GET \"/x\" { let m: i32 = 6 let v = m | bitwise.and(_, 3) if v == 2 { return 200 } "
         "else { return 500 } }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -5469,8 +5469,9 @@ TEST(frontend, lex_minus_vs_thin_arrow_and_slash_vs_comment) {
 
 TEST(frontend, arith_expr_as_pipe_lhs_and_call_arg) {
     const char* src =
-        "route GET \"/x\" { let v = (6 + 1).value | bitwise.and(_, 3) let w = "
-        "bitwise.and((6 + 1).value, 3) if v == 3 && w == 3 { return 200 } else { return 500 } }\n";
+        "route GET \"/x\" { let v = (i32(6) + i32(1)).value | bitwise.and(_, 3) let w = "
+        "bitwise.and((i32(6) + i32(1)).value, 3) if v == 3 && w == 3 { return 200 } else { "
+        "return 500 } }\n";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
@@ -55557,6 +55558,923 @@ route GET "/wrapped-helper" {
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(mir.value(), rir));
         CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, range_int_syntax_bounds_aliases_and_structural_equality) {
+    static constexpr const char* kValidSources[] = {
+        R"rut(
+type H2ConnWindow        = Int<0...2147483647>
+type H2InitialWindowSize = H2ConnWindow
+type H2StreamWindow      = Int<-2147483648...2147483647>
+type H2WindowDelta       = Int<1...2147483647>
+type HttpStatus          = Int<100...599>
+type RetryBudget         = u8<0, 10>
+type WireRetrySlot       = u32<1, 10>
+type ByteAlias           = Int<0..<256>
+
+func takeByte(_ b: u8) -> Int<0, 255> => b
+func takeBudget(_ r: Int<0...10>) -> RetryBudget => r
+func takeConn(_ w: H2ConnWindow) -> H2InitialWindowSize => w
+func takeStream(_ s: i32) -> H2StreamWindow => s
+func joinByte(_ c: bool, _ a: u8, _ b: Int<0...255>) -> Int<0..<256> {
+    if c { a } else { b }
+}
+func pickMin<T: Ord>(_ a: T, _ b: T) -> T {
+    if a < b { a } else { b }
+}
+
+route GET "/range-eq-1" {
+    let b0: u8 = 255
+    let b1: Int<0...255> = takeByte(b0)
+    let b2: Int<0..<256> = b1
+    let b3: u8<0, 255> = b2
+    let b4: ByteAlias = b3
+    let r0: RetryBudget = 10
+    let r1: Int<0...10> = takeBudget(r0)
+    let r2: u8<0..<11> = r1
+    let joined = joinByte(req.http11, b0, b4)
+    let smaller = pickMin(b0, b4)
+    if b4 == b0 && r2 == 10 && joined == 255 && smaller == 255 {
+        return 200
+    } else {
+        return 500
+    }
+}
+route GET "/range-eq-2" {
+    let w0: H2ConnWindow = 65535
+    let w1: u32<0, 2147483647> = takeConn(w0)
+    let w2: Int<0..<2147483648> = w1
+    let s0: H2StreamWindow = -100
+    let s1: i32 = takeStream(s0)
+    let minStatus = pickMin(HttpStatus(200), HttpStatus(404))
+    let wSlot: WireRetrySlot = 5
+    if w2 == 65535 && s1 == -100 && minStatus == 200 && wSlot == 5 {
+        return 200
+    } else {
+        return 500
+    }
+}
+route GET "/range-exprs" {
+    let zero: Int<0...0> = 0
+    let exprLo: Int<1 + 2 * 3...100 - 1> = 7
+    let exprNeg: Int<-(10 + 5)...+(20 * 2)> = -15
+    let halfExpr: Int<0..<1 + 255> = 255
+    let base16: u16<(10 * 10)...(600 - 1)> = 200
+    if zero == 0 && exprLo == 7 && exprNeg == -15 && halfExpr == 255 && base16 == 200 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut",
+        R"rut(
+route GET "/bases" {
+    let a: i8<-10, 10> = -10
+    let b: u8<0..<10> = 9
+    let c: i16<-1000...1000> = 0
+    let d: u16<1, 65535> = 443
+    let e: i32<-100, 100> = -100
+    let f: u32<1...10> = 10
+    let g: i64<-9223372036854775808..<9223372036854775808> = -1
+    let h: u64<0..<18446744073709551616> = 1
+    let i: int<-100000000000000000000...100000000000000000000> = 0
+    if a == -10 && b == 9 && c == 0 && d == 443 && e == -100 &&
+       f == 10 && g == -1 && h == 1 && i == 0 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut",
+    };
+
+    for (const char* source : kValidSources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) {
+            fprintf(stderr,
+                    "range_int valid ast error at %u:%u: ",
+                    ast.error().span.line,
+                    ast.error().span.col);
+            if (ast.error().detail.ptr) {
+                fwrite(ast.error().detail.ptr, 1, ast.error().detail.len.value(), stderr);
+            }
+            fputc('\n', stderr);
+        }
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        if (!hir) {
+            fprintf(stderr,
+                    "range_int valid hir error at %u:%u: ",
+                    hir.error().span.line,
+                    hir.error().span.col);
+            if (hir.error().detail.ptr) {
+                fwrite(hir.error().detail.ptr, 1, hir.error().detail.len.value(), stderr);
+            }
+            fputc('\n', stderr);
+        }
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    static constexpr const char* kInvalidSources[] = {
+        // Empty ranges
+        R"rut(route GET "/" { let x: Int<10...5> = 6 return 200 })rut",
+        R"rut(route GET "/" { let x: u8<10, 5> = 6 return 200 })rut",
+        R"rut(route GET "/" { let x: Int<0..<0> = 0 return 200 })rut",
+        R"rut(route GET "/" { let x: Int<5..<5> = 5 return 200 })rut",
+        // Half-open underflow at INT128_MIN
+        R"rut(route GET "/" { let x: Int<0..<-170141183460469231731687303715884105728> = 0 return 200 })rut",
+        // Base domain containment violations
+        R"rut(route GET "/" { let x: u8<0, 300> = 1 return 200 })rut",
+        R"rut(route GET "/" { let x: u8<-1, 10> = 1 return 200 })rut",
+        R"rut(route GET "/" { let x: i8<0, 200> = 1 return 200 })rut",
+        R"rut(route GET "/" { let x: i16<-40000, 0> = 0 return 200 })rut",
+        R"rut(route GET "/" { let x: u16<0, 70000> = 1 return 200 })rut",
+        R"rut(route GET "/" { let x: i32<0, 3000000000> = 1 return 200 })rut",
+        R"rut(route GET "/" { let x: u32<-1, 10> = 1 return 200 })rut",
+        R"rut(route GET "/" { let x: i64<0, 9223372036854775808> = 1 return 200 })rut",
+        R"rut(route GET "/" { let x: u64<-1, 10> = 1 return 200 })rut",
+        // Const-expr bound overflow and non-const expressions
+        R"rut(route GET "/" { let x: Int<0...170141183460469231731687303715884105727 + 1> = 0 return 200 })rut",
+        R"rut(route GET "/" { let x: Int<-170141183460469231731687303715884105728 - 1...0> = 0 return 200 })rut",
+        R"rut(route GET "/" { let x: Int<0...100000000000000000000 * 100000000000000000000> = 0 return 200 })rut",
+        R"rut(route GET "/" { let n = 10 let x: Int<0...n> = 0 return 200 })rut",
+        R"rut(type BadAlias = u8<0, 300> route GET "/" { return 200 })rut",
+        // Structural distinctness (storage width or bounds differ)
+        R"rut(route GET "/" { let a: Int<1...10> = 5 let b: u32<1, 10> = a return 200 })rut",
+        R"rut(route GET "/" { let a: Int<0...2147483647> = 5 let b: i32 = a return 200 })rut",
+        R"rut(route GET "/" { let a: i32<0, 2147483647> = 5 let b: Int<0...2147483647> = a return 200 })rut",
+        R"rut(route GET "/" { let a: Int<100...599> = 200 let b: u16 = a return 200 })rut",
+        R"rut(route GET "/" { let a: Int<0...254> = 1 let b: u8 = a return 200 })rut",
+        R"rut(route GET "/" { let a: u8 = 5 let b: u16 = 5 let c = a + b return 200 })rut",
+        R"rut(route GET "/" { let a: Int<1...10> = 5 let b: u32<1, 10> = 5 if a == b { return 200 } else { return 400 } })rut",
+        // Contextual literal out-of-range
+        R"rut(type HttpStatus = Int<100...599> route GET "/" { let s: HttpStatus = 99 return 200 })rut",
+        R"rut(type HttpStatus = Int<100...599> route GET "/" { let s: HttpStatus = 600 return 200 })rut",
+        R"rut(struct R { s: Int<100...599> } route GET "/" { let r = R(s: 99) return 200 })rut",
+        R"rut(func f(_ s: Int<100...599>) -> i32 => 200 route GET "/" { return f(600) })rut",
+        R"rut(func f() -> Int<100...599> => 99 route GET "/" { let x = f() return 200 })rut",
+        R"rut(type HttpStatus = Int<100...599> route GET "/" { let s: HttpStatus = 200 let x: HttpStatus = s + 600 return 200 })rut",
+    };
+
+    for (const char* bad : kInvalidSources) {
+        auto tokens = lex(lit(bad));
+        if (!tokens) continue;
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) continue;
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir);
+    }
+}
+
+TEST(frontend, range_int_arithmetic_wrapping_bitwise_and_conversions) {
+    static constexpr const char* kValidSources[] = {
+        // Range-bounded arithmetic infers widened Int<R_lo...R_hi>; canonical u8 preserves
+        // checked overflow
+        R"rut(
+type HttpStatus = Int<100...599>
+func acceptStatus(_ s: HttpStatus) -> HttpStatus => s
+func acceptSumRange(_ s: Int<200...699>) -> Int<200...699> => s
+route GET "/arith" {
+    let a: HttpStatus = 200
+    let sum = a + 100
+    let inferred: Int<200...699> = acceptSumRange(sum)
+    guard let ok = HttpStatus(inferred) else { return 422 }
+    let kept: HttpStatus = acceptStatus(ok)
+    let folded = (HttpStatus(200) + 100).value
+    let foldedRange: Int<200...699> = acceptSumRange(folded)
+    let canonOverflow = u8(200) + 100
+    let rangeNoOverflow = HttpStatus(500) + 200
+    if kept == 300 && foldedRange == 300 && canonOverflow.overflow && !rangeNoOverflow.overflow {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut",
+        // &+ / &- / &* accepted on all 9 canonical aliases (and canonical Int<...>/u8<...>
+        // equivalents)
+        R"rut(
+route GET "/wrap-all-9" {
+    let a0 = i8(127) &+ i8(1)
+    let a1 = u8(255) &+ u8(1)
+    let a2 = i16(32767) &+ i16(1)
+    let a3 = u16(65535) &+ u16(1)
+    let a4 = i32(2147483647) &+ i32(1)
+    let a5 = u32(4294967295) &+ u32(1)
+    let a6 = i64(9223372036854775807) &+ i64(1)
+    let a7 = u64(18446744073709551615) &+ u64(1)
+    let a8 = int(170141183460469231731687303715884105727) &+ int(1)
+    let c0: Int<0...255> = 250
+    let c1 = c0 &+ 10
+    if a0 == i8(-128) && a1 == u8(0) && a2 == i16(-32768) && a3 == u16(0) &&
+       a4 == i32(-2147483648) && a5 == u32(0) && a6 == i64(-9223372036854775808) &&
+       a7 == u64(0) && a8 < 0 && c1 == 4 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut",
+        // bitwise.* accepted on canonical <= 64-bit aliases and canonical Int<0...255>
+        R"rut(
+route GET "/bitwise-canon" {
+    let b0: i8 = 6
+    let b1: u8 = 6
+    let b2: i16 = 6
+    let b3: u16 = 6
+    let b4: i32 = 6
+    let b5: u32 = 6
+    let b6: i64 = 6
+    let b7: u64 = 6
+    let b8: Int<0...255> = 6
+    if bitwise.and(b0, 3) == 2 && bitwise.or(b1, 1) == 7 &&
+       bitwise.xor(b2, 3) == 5 && bitwise.shiftLeft(b3, 1) == 12 &&
+       bitwise.shiftRight(b4, 1) == 3 && bitwise.and(b5, 3) == 2 &&
+       bitwise.and(b6, 3) == 2 && bitwise.and(b7, 3) == 2 &&
+       bitwise.and(b8, 3) == 2 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut",
+        // Target(expr): subset (non-optional), partial overlap (optional Target?), legacy casts
+        // preserved
+        R"rut(
+type H2ConnWindow  = Int<0...2147483647>
+type H2WindowDelta = Int<1...2147483647>
+type HttpStatus    = Int<100...599>
+route GET "/casts" {
+    let delta: H2WindowDelta = 128
+    let win: H2ConnWindow = H2ConnWindow(delta)
+    let wide: int = int(win)
+    let small: u8<1, 10> = 3
+    let wire: u32<1, 10> = u32<1, 10>(small)
+    let back: Int<1, 10> = Int<1, 10>(wire)
+    let rawU16: u16 = u16(204)
+    guard let status = HttpStatus(rawU16) else { return 400 }
+    let rawI32: i32 = i32(5)
+    guard let narrow = Int<1...10>(rawI32) else { return 400 }
+    let legacyU8: u8 = u8(rawI32)
+    if win == 128 && wide == 128 && back == 3 && status == 204 &&
+       narrow == 5 && legacyU8 == u8(5) {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut",
+    };
+
+    for (const char* source : kValidSources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    static constexpr const char* kInvalidSources[] = {
+        // Canonical folding overflow rejects .value, and disjoint narrowed arithmetic cannot
+        // construct narrower target
+        R"rut(route GET "/" { let bad = (u8(250) + 10).value return 200 })rut",
+        R"rut(type HttpStatus = Int<100...599> route GET "/" { let bad = HttpStatus((HttpStatus(550) + 100).value) return 200 })rut",
+        // &+ / &- / &* rejected on narrowed ranges (including Base<Lo, Hi>)
+        R"rut(route GET "/" { let a: Int<100...599> = 200 let b = a &+ 1 return 200 })rut",
+        R"rut(route GET "/" { let a: Int<0...2147483647> = 10 let b = a &- 1 return 200 })rut",
+        R"rut(route GET "/" { let a: u8<1, 10> = 3 let b = a &+ 1 return 200 })rut",
+        R"rut(route GET "/" { let a: u32<1, 10> = 3 let b = a &* 2 return 200 })rut",
+        R"rut(route GET "/" { let a: int<0, 100> = 3 let b = a &+ 1 return 200 })rut",
+        // bitwise.* rejected on narrowed ranges and 128-bit int
+        R"rut(route GET "/" { let a = 6 let b = bitwise.and(a, 3) return 200 })rut",
+        R"rut(route GET "/" { let a: int = 6 let b = bitwise.flip(a) return 200 })rut",
+        R"rut(route GET "/" { let a: u8<1, 10> = 6 let b = bitwise.and(a, 3) return 200 })rut",
+        R"rut(route GET "/" { let a: Int<0...2147483647> = 6 let b = bitwise.or(a, 1) return 200 })rut",
+        R"rut(route GET "/" { let a: u32<1, 10> = 3 let b = bitwise.flip(a) return 200 })rut",
+        R"rut(route GET "/" { let a: i8<-10, 10> = 2 let b = bitwise.shiftLeft(a, 1) return 200 })rut",
+        // Target(expr) disjoint ranges -> compile error
+        R"rut(type HttpStatus = Int<100...599> type RetryBudget = u8<0, 10> route GET "/" { let s: HttpStatus = 200 let r = RetryBudget(s) return 200 })rut",
+        R"rut(route GET "/" { let a: u8 = 5 let b = Int<-10...-1>(a) return 200 })rut",
+        R"rut(route GET "/" { let a: Int<0...100> = 5 let b = u8<200, 250>(a) return 200 })rut",
+        // Partial overlap produces Target? (cannot be used where unwrapped Target is required)
+        R"rut(type HttpStatus = Int<100...599>
+func needStatus(_ s: HttpStatus) -> i32 { 200 }
+route POST "/" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let raw: u16 = u16(n).or(0)
+    let x = needStatus(HttpStatus(raw))
+    return 200
+})rut",
+        R"rut(route POST "/" { guard let n = parseInt(req.body) else { return 400 } let raw: i32 = i32(n).or(0) let x = Int<1...10>(raw) + 1 return 200 })rut",
+    };
+
+    i64 idx = 0;
+    for (const char* bad : kInvalidSources) {
+        auto tokens = lex(lit(bad));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) {
+            fprintf(stderr,
+                    "range_int kInvalidSources[%ld] ast error at %u:%u: ",
+                    idx,
+                    ast.error().span.line,
+                    ast.error().span.col);
+            if (ast.error().detail.ptr) {
+                fwrite(ast.error().detail.ptr, 1, ast.error().detail.len.value(), stderr);
+            }
+            fputc('\n', stderr);
+        }
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        if (hir.has_value()) {
+            fprintf(stderr, "range_int kInvalidSources[%ld] unexpectedly passed: %s\n", idx, bad);
+        }
+        CHECK_FALSE(hir);
+        ++idx;
+    }
+}
+
+TEST(frontend, range_int_struct_fields_and_json_decode_bounds) {
+    static constexpr const char* kValidSource = R"rut(
+type HttpStatus = Int<100...599>
+struct WirePacket {
+    status: HttpStatus
+    slot: u32<1, 10>
+    maxSigned: u64<0, 9223372036854775807>
+    minSigned: i64<-9223372036854775808, 0>
+}
+route POST "/decode" {
+    guard let doc = req.bodyJson() else { return 400 }
+    guard let pkt = json.decode(WirePacket, doc) else { return 422 }
+    guard let encoded = json(pkt) else { return 500 }
+    return response(200, body: encoded)
+}
+route POST "/body" {
+    guard let pkt = req.body(WirePacket) else { return 422 }
+    guard let encoded = json(pkt) else { return 500 }
+    return response(200, body: encoded)
+}
+)rut";
+    auto tokens = lex(lit(kValidSource));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+
+    static constexpr const char* kInvalidDecodeSources[] = {
+        R"rut(struct BadU64 { v: u64 } route POST "/" { guard let doc = req.bodyJson() else { return 400 } guard let x = json.decode(BadU64, doc) else { return 422 } return 200 })rut",
+        R"rut(struct BadInt { v: int } route POST "/" { guard let doc = req.bodyJson() else { return 400 } guard let x = json.decode(BadInt, doc) else { return 422 } return 200 })rut",
+        R"rut(struct BadUpper { v: Int<0...9223372036854775808> } route POST "/" { guard let doc = req.bodyJson() else { return 400 } guard let x = json.decode(BadUpper, doc) else { return 422 } return 200 })rut",
+        R"rut(struct BadPinned { v: u64<0, 9223372036854775808> } route POST "/" { guard let doc = req.bodyJson() else { return 400 } guard let x = json.decode(BadPinned, doc) else { return 422 } return 200 })rut",
+    };
+
+    for (const char* bad : kInvalidDecodeSources) {
+        auto bl = lex(lit(bad));
+        REQUIRE(bl);
+        auto ba = parse_file_heap(bl.value());
+        REQUIRE(ba);
+        auto bh = analyze_file_heap(ba.value());
+        CHECK_FALSE(bh);
+    }
+}
+
+TEST(frontend, phase2_interval_inference_and_flow_refinement) {
+    static constexpr const char* kValidSources[] = {
+        // Exact interval inference across *, +, -, /, %, unary -, chaining, and shrinking storage
+        R"rut(
+type Small = Int<10, 20>
+type Offset = Int<1000, 1010>
+func take4x(_ v: Int<40, 80>) -> Int<40, 80> => v
+func takeChained(_ v: Int<41, 81>) -> Int<41, 81> => v
+func takeSigned(_ v: Int<-20, -10>) -> Int<-20, -10> => v
+func takeShrunk(_ v: i8<-10, 10>) -> i8<-10, 10> => v
+func takeQuot(_ v: Int<0, 10485760>) -> Int<0, 10485760> => v
+func takeRem(_ v: Int<0, 6>) -> Int<0, 6> => v
+func takeSum(_ v: Int<1, 4294967294>) -> Int<1, 4294967294> => v
+
+route GET "/infer" {
+    let x: Small = 15
+    let scaled: Int<40, 80> = take4x(x * 4)
+    let chained: Int<41, 81> = takeChained((x * 4) + 1)
+    let neg: Int<-20, -10> = takeSigned(-x)
+    let o1: Offset = 1005
+    let o2: Offset = 1002
+    let shrunk: i8<-10, 10> = takeShrunk(o1 - o2)
+    let rem: Int<0, 6> = takeRem(Int<0, 100>(50) % Int<1, 7>(7))
+    let q: Int<0, 10485760> = takeQuot(Int<0, 10485760>(1000) / Int<1, 65536>(10))
+    let wide: Int<1, 4294967294> = takeSum(Int<0, 2147483647>(10) + Int<1, 2147483647>(20))
+    if scaled == 60 && chained == 61 && neg == -15 && shrunk == i8<-10, 10>(3) &&
+       rem == 1 && q == 100 && wide == 30 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut",
+        // i128 overflow fallback falls back to checked int, canonical fixed-width stays unchanged
+        R"rut(
+type Big = Int<10000000000000000000000000000000000000, 170141183460469231731687303715884105727>
+route POST "/fallback" {
+    guard let n = parseInt(req.body) else { return 400 }
+    let big: Big = 170141183460469231731687303715884105727
+    let overflowed = big + big
+    let u: u8 = u8(n)
+    let canon = u + 1
+    if overflowed.overflow && !canon.overflow { return 200 } else { return 422 }
+}
+)rut",
+        // Flow-sensitive refinement in helper functions and routes: guard, if, match, != endpoint,
+        // &&, ||, and 128-bit division-by-zero elimination
+        R"rut(
+type H2ConnWindow  = Int<0...2147483647>
+type H2WindowDelta = Int<1...2147483647>
+type HttpStatus    = Int<100...599>
+type BodyRemaining = Int<0...10485760>
+type ChunkSize     = Int<1...65536>
+
+func parseConnWindow(_ raw: i32) -> H2ConnWindow {
+    guard raw >= 0 else { nil }
+    H2ConnWindow(raw)
+}
+func parseStrictStatus(_ raw: i32) -> HttpStatus {
+    if raw >= 100 && raw <= 599 {
+        HttpStatus(raw)
+    } else {
+        nil
+    }
+}
+func helperDisjunction(_ raw: i32) -> Int<10...20> {
+    if raw < 10 || raw > 20 {
+        nil
+    } else {
+        Int<10...20>(raw)
+    }
+}
+func helperMatch(_ code: i32) -> HttpStatus {
+    match code {
+        100...599 => HttpStatus(code)
+        0..<100 => 200
+        _ => 500
+    }
+}
+func fullChunks(_ remaining: BodyRemaining, _ chunk: ChunkSize) -> BodyRemaining {
+    BodyRemaining(int(remaining) / int(chunk))
+}
+func chunksNeeded(_ remaining: BodyRemaining, _ chunk: ChunkSize) -> BodyRemaining {
+    guard remaining > 0 else { 0 }
+    BodyRemaining(1 + (int(remaining) - 1) / int(chunk))
+}
+
+route POST "/refined" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let trimmed: Int<1...254> = Int<1...254>(raw)
+    if trimmed >= 1 { return 200 } else { return 500 }
+}
+route POST "/rw" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let w = parseConnWindow(i32(raw)).or(0)
+    if w >= 0 { return 200 } else { return 500 }
+}
+route POST "/rst" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let st = parseStrictStatus(i32(raw)).or(200)
+    if st >= 100 { return 200 } else { return 500 }
+}
+route POST "/rh" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let h = helperDisjunction(i32(raw)).or(10)
+    if h >= 10 { return 200 } else { return 500 }
+}
+route POST "/rm" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard raw >= 0 && raw < 256 && raw != 0 && raw != 255 else { return 422 }
+    let raw32: i32 = i32(raw)
+    let m = helperMatch(raw32)
+    let fc = fullChunks(1000, 100)
+    let cn = chunksNeeded(1000, 100)
+    if m >= 100 && fc == 10 && cn == 10 {
+        return 200
+    } else {
+        return 500
+    }
+}
+route POST "/refined-match" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    match raw {
+        100..<200 => return 200
+        200...599 => {
+            let st: HttpStatus = HttpStatus(raw)
+            if st >= 200 { return 200 } else { return 500 }
+        }
+        50 => return 200
+        _ => return 204
+    }
+}
+)rut",
+    };
+
+    for (const char* source : kValidSources) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        if (!hir) {
+            fprintf(stderr,
+                    "phase2 valid hir error at %u:%u: ",
+                    hir.error().span.line,
+                    hir.error().span.col);
+            if (hir.error().detail.ptr) {
+                fwrite(hir.error().detail.ptr, 1, hir.error().detail.len.value(), stderr);
+            }
+            fputc('\n', stderr);
+        }
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    // Verify exact RIR flags produced for single-bound TryIntegerCast, refined IntegerCast,
+    // and compute_in_i64
+    {
+        static constexpr const char* kIrSource = R"rut(
+type H2ConnWindow  = Int<0...2147483647>
+type H2WindowDelta = Int<1...2147483647>
+type BodyRemaining = Int<0...10485760>
+type ChunkSize     = Int<1...65536>
+route POST "/flags" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    guard let win = H2ConnWindow(raw) else { return 422 }
+    guard let delta = H2WindowDelta(raw) else { return 422 }
+    guard let next = H2ConnWindow(win + delta) else { return 422 }
+    guard let rem = H2ConnWindow(win - H2ConnWindow(delta)) else { return 422 }
+    let prod = int(win) + int(delta)
+    guard raw >= 0 && raw <= 2147483647 else { return 422 }
+    let infallible: H2ConnWindow = H2ConnWindow(raw)
+    guard let chunk = ChunkSize(raw) else { return 422 }
+    let chunks = int(rem) / int(chunk)
+    if next >= 0 && prod >= 1 && infallible >= 0 && chunks >= 0 { return 200 } else { return 500 }
+}
+)rut";
+        auto tokens = lex(lit(kIrSource));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        bool saw_skip_lower_only = false;
+        bool saw_skip_upper_only = false;
+        bool saw_safe_cast = false;
+        bool saw_i64_add = false;
+        bool saw_safe_i64_div = false;
+        const auto& fn = rir.module.functions[0];
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii];
+                if (inst.op == rir::Opcode::TryIntegerCast) {
+                    if (inst.skip_lower_bound_check && !inst.skip_upper_bound_check)
+                        saw_skip_lower_only = true;
+                    if (!inst.skip_lower_bound_check && inst.skip_upper_bound_check)
+                        saw_skip_upper_only = true;
+                }
+                if (inst.op == rir::Opcode::IntegerCast && inst.proven_safe_arithmetic)
+                    saw_safe_cast = true;
+                if (inst.op == rir::Opcode::Add && inst.compute_in_i64 &&
+                    inst.proven_safe_arithmetic)
+                    saw_i64_add = true;
+                if (inst.op == rir::Opcode::Div && inst.compute_in_i64 &&
+                    inst.proven_safe_arithmetic)
+                    saw_safe_i64_div = true;
+            }
+        }
+        CHECK(saw_skip_lower_only);
+        CHECK(saw_skip_upper_only);
+        CHECK(saw_safe_cast);
+        CHECK(saw_i64_add);
+        CHECK(saw_safe_i64_div);
+        rir.destroy();
+    }
+
+    static constexpr const char* kInvalidSources[] = {
+        // Canonical mixed-width still rejected
+        R"rut(route GET "/" { let a: i32 = 1 let b: u32 = 1 let c = a + b return 200 })rut",
+        // Unrefined Target(raw) remains optional Target?
+        R"rut(type HttpStatus = Int<100...599> func need(_ s: HttpStatus) -> i32 => 200 route POST "/" { guard let raw = parseInt(req.body) else { return 400 } let s = need(HttpStatus(raw)) return 200 })rut",
+        // Interior != does not shrink interval endpoints
+        R"rut(func need(_ s: Int<2...10>) -> i32 => 200 func bad(_ x: Int<1...10>) -> Int<2...10> { guard x != 5 else { 2 } Int<2...10>(x) } route POST "/" { guard let raw = parseInt(req.body) else { return 400 } guard let v = Int<1...10>(raw) else { return 422 } let s = need(bad(v)) return 200 })rut",
+        // Guard-refined disjoint interval makes Target(raw) statically disjoint -> compile error
+        R"rut(type HttpStatus = Int<100...599> func bad(_ raw: i32) -> HttpStatus { guard raw < 100 else { 200 } HttpStatus(raw) } route POST "/" { guard let raw = parseInt(req.body) else { return 400 } let s = bad(i32(raw).or(0)) return 200 })rut",
+        // Always-zero divisor falls back to checked int, not proven-safe narrow range
+        R"rut(route GET "/" { let a: Int<1...10> = 5 let z: Int<0...0> = 0 let q: Int<1...10> = a / z return 200 })rut",
+    };
+
+    for (const char* bad : kInvalidSources) {
+        auto tokens = lex(lit(bad));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir);
+    }
+}
+
+TEST(frontend, phase2_mod_non_wrapping_bounds_and_guard_short_circuit) {
+    constexpr __int128 kInt128Min = canonical_int_min(IntStorage::Int);
+    constexpr __int128 kInt128Max = canonical_int_max(IntStorage::Int);
+
+    constexpr auto kPosNonWrap =
+        compute_interval_arith(IntervalArithOp::Mod, {10, 20, true}, {100, 100, true});
+    static_assert(kPosNonWrap.ok && !kPosNonWrap.may_div_zero && kPosNonWrap.lo == 10 &&
+                  kPosNonWrap.hi == 20);
+
+    constexpr auto kNegNonWrap =
+        compute_interval_arith(IntervalArithOp::Mod, {-20, -10, true}, {100, 100, true});
+    static_assert(kNegNonWrap.ok && !kNegNonWrap.may_div_zero && kNegNonWrap.lo == -20 &&
+                  kNegNonWrap.hi == -10);
+
+    constexpr auto kPosNegDivNonWrap =
+        compute_interval_arith(IntervalArithOp::Mod, {10, 20, true}, {-100, -100, true});
+    static_assert(kPosNegDivNonWrap.ok && !kPosNegDivNonWrap.may_div_zero &&
+                  kPosNegDivNonWrap.lo == 10 && kPosNegDivNonWrap.hi == 20);
+
+    constexpr auto kNegNegDivNonWrap =
+        compute_interval_arith(IntervalArithOp::Mod, {-20, -10, true}, {-100, -100, true});
+    static_assert(kNegNegDivNonWrap.ok && !kNegNegDivNonWrap.may_div_zero &&
+                  kNegNegDivNonWrap.lo == -20 && kNegNegDivNonWrap.hi == -10);
+
+    constexpr auto kWrapPos =
+        compute_interval_arith(IntervalArithOp::Mod, {10, 120, true}, {100, 100, true});
+    static_assert(kWrapPos.ok && !kWrapPos.may_div_zero && kWrapPos.lo == 0 && kWrapPos.hi == 99);
+
+    constexpr auto kWrapNeg =
+        compute_interval_arith(IntervalArithOp::Mod, {-120, -10, true}, {100, 100, true});
+    static_assert(kWrapNeg.ok && !kWrapNeg.may_div_zero && kWrapNeg.lo == -99 && kWrapNeg.hi == 0);
+
+    constexpr auto kMinDivPos = compute_interval_arith(
+        IntervalArithOp::Mod, {10, 20, true}, {kInt128Min, kInt128Min, true});
+    static_assert(kMinDivPos.ok && !kMinDivPos.may_div_zero && kMinDivPos.lo == 10 &&
+                  kMinDivPos.hi == 20);
+
+    constexpr auto kMinDivNegNonMin = compute_interval_arith(
+        IntervalArithOp::Mod, {kInt128Min + 1, -1, true}, {kInt128Min, kInt128Min, true});
+    static_assert(kMinDivNegNonMin.ok && !kMinDivNegNonMin.may_div_zero &&
+                  kMinDivNegNonMin.lo == kInt128Min + 1 && kMinDivNegNonMin.hi == -1);
+
+    constexpr auto kMinDivAtMin = compute_interval_arith(
+        IntervalArithOp::Mod, {kInt128Min, -1, true}, {kInt128Min, kInt128Min, true});
+    static_assert(kMinDivAtMin.ok && !kMinDivAtMin.may_div_zero && kMinDivAtMin.lo == -kInt128Max &&
+                  kMinDivAtMin.hi == 0);
+
+    constexpr auto kMayZero =
+        compute_interval_arith(IntervalArithOp::Mod, {10, 20, true}, {0, 100, true});
+    static_assert(kMayZero.ok && kMayZero.may_div_zero && kMayZero.lo == 0 && kMayZero.hi == 20);
+
+    static constexpr const char* kModValidSource = R"rut(
+route POST "/mod" {
+    guard let p = parseInt(req.query("p").or("")) else { return 400 }
+    guard let n = parseInt(req.query("n").or("")) else { return 400 }
+    guard let w = parseInt(req.query("w").or("")) else { return 400 }
+    guard let a = Int<10...20>(p) else { return 422 }
+    guard let b = Int<-20...-10>(n) else { return 422 }
+    guard let c = Int<10...120>(w) else { return 422 }
+    let r1: Int<10...20> = a % 100
+    let r2: Int<10...20> = a % -100
+    let r3: Int<-20...-10> = b % 100
+    let r4: Int<-20...-10> = b % -100
+    let r5: Int<0...99> = c % 100
+    if r1 == Int<10...20>(15) && r2 == Int<10...20>(15) && r3 == Int<-20...-10>(-15) &&
+       r4 == Int<-20...-10>(-15) && r5 == Int<0...99>(20) {
+        return 200
+    } else {
+        return 422
+    }
+}
+)rut";
+    {
+        auto tokens = lex(lit(kModValidSource));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+
+    static constexpr const char* kModInvalidSources[] = {
+        R"rut(route GET "/" { let c: Int<10...120> = 50 let bad: Int<10...120> = c % 100 return 200 })rut",
+        R"rut(route GET "/" { let c: Int<10...120> = 50 let bad: Int<10...20> = c % 100 return 200 })rut",
+        R"rut(route GET "/" { let a: Int<10...20> = 15 let bad: Int<10...20> = a % 15 return 200 })rut",
+    };
+    for (const char* bad : kModInvalidSources) {
+        auto tokens = lex(lit(bad));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir);
+    }
+
+    // Verify match range-arm extra guard places Div in a branch-conditional block,
+    // never in the entry block before the 1...10 range check.
+    static constexpr const char* kMatchGuardSource = R"rut(
+route POST "/match-guard" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    match raw {
+        1...10 if (10 / raw).value > 0 => return 200
+        _ => return 404
+    }
+}
+)rut";
+    {
+        auto tokens = lex(lit(kMatchGuardSource));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool saw_div = false;
+        bool div_in_entry_or_parse_block = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                if (blk.insts[ii].op == rir::Opcode::Div) {
+                    saw_div = true;
+                    if (bi == 0) div_in_entry_or_parse_block = true;
+                }
+            }
+        }
+        CHECK(saw_div);
+        CHECK_FALSE(div_in_entry_or_parse_block);
+        rir.destroy();
+    }
+
+    // Verify nested same-target cast u8(u8(raw)) preserves runtime bounds check when raw
+    // is unrefined, and sets proven_safe_arithmetic when raw is refined to [0, 255].
+    {
+        static constexpr const char* kNestedCastUnrefined = R"rut(
+route POST "/double-u8" {
+    guard let raw = parseInt64(req.body) else { return 400 }
+    let v = u8(u8(raw))
+    if v == u8(42) { return 200 } else { return 202 }
+}
+)rut";
+        auto tokens = lex(lit(kNestedCastUnrefined));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool saw_checked_u8_cast = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii];
+                if (inst.op == rir::Opcode::IntegerCast) {
+                    const auto* ty = fn.values[inst.result.id].type;
+                    if (ty != nullptr && ty->kind == rir::TypeKind::U8) {
+                        CHECK_FALSE(inst.proven_safe_arithmetic);
+                        saw_checked_u8_cast = true;
+                    }
+                }
+            }
+        }
+        CHECK(saw_checked_u8_cast);
+        rir.destroy();
+    }
+
+    {
+        static constexpr const char* kNestedCastRefined = R"rut(
+route POST "/double-u8-refined" {
+    guard let raw = parseInt64(req.body) else { return 400 }
+    guard raw >= 0 && raw <= 255 else { return 422 }
+    let v = u8(u8(raw))
+    if v == u8(42) { return 200 } else { return 202 }
+}
+)rut";
+        auto tokens = lex(lit(kNestedCastRefined));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool saw_safe_u8_cast = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii];
+                if (inst.op == rir::Opcode::IntegerCast) {
+                    const auto* ty = fn.values[inst.result.id].type;
+                    if (ty != nullptr && ty->kind == rir::TypeKind::U8 &&
+                        inst.proven_safe_arithmetic) {
+                        saw_safe_u8_cast = true;
+                    }
+                }
+            }
+        }
+        CHECK(saw_safe_u8_cast);
+        rir.destroy();
+    }
+
+    // Also verify helper-function match range-arm extra guard places Div outside entry block.
+    {
+        static constexpr const char* kHelperMatchGuard = R"rut(
+func helperMatchGuardDiv(_ raw: i32) -> i32 {
+    match raw {
+        1...10 if (20 / raw).value > 3 => 200
+        _ => 404
+    }
+}
+route POST "/helper-match-guard" {
+    guard let raw = parseInt(req.body) else { return 400 }
+    if helperMatchGuardDiv(raw) == 200 { return 200 } else { return 404 }
+}
+)rut";
+        auto tokens = lex(lit(kHelperMatchGuard));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool saw_div = false;
+        bool div_in_entry = false;
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
+                if (blk.insts[ii].op == rir::Opcode::Div) {
+                    saw_div = true;
+                    if (bi == 0) div_in_entry = true;
+                }
+            }
+        }
+        CHECK(saw_div);
+        CHECK_FALSE(div_in_entry);
         rir.destroy();
     }
 }

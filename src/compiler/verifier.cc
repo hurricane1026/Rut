@@ -366,6 +366,25 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                     summary, VerifyIssueCode::UnsupportedYieldTerminator, function_index, bi, ii);
             if (inst.op == Opcode::Phi && !verify_phi(*fn, bi, ii))
                 return verify_fail(summary, VerifyIssueCode::InvalidPhi, function_index, bi, ii);
+            if (inst.op == Opcode::Select) {
+                if (inst.extra_operands || inst.operand_count != 3 || inst.result == kNoValue ||
+                    inst.result.id >= fn->value_count || !fn->values ||
+                    inst.operands[0] == kNoValue || inst.operands[0].id >= fn->value_count ||
+                    inst.operands[1] == kNoValue || inst.operands[1].id >= fn->value_count ||
+                    inst.operands[2] == kNoValue || inst.operands[2].id >= fn->value_count)
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidPhi, function_index, bi, ii);
+                const Type* cond_type = fn->values[inst.operands[0].id].type;
+                const Type* then_type = fn->values[inst.operands[1].id].type;
+                const Type* else_type = fn->values[inst.operands[2].id].type;
+                const Type* res_type = fn->values[inst.result.id].type;
+                if (!cond_type || cond_type->kind != TypeKind::Bool || cond_type->inner ||
+                    cond_type->struct_def || cond_type->has_int_range ||
+                    !verify_phi_types_equal(res_type, then_type) ||
+                    !verify_phi_types_equal(res_type, else_type))
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidPhi, function_index, bi, ii);
+            }
             if (inst.op == Opcode::WsForward || inst.op == Opcode::WsClose) {
                 const auto kExactType = [&](ValueId id, TypeKind kind) {
                     if (id == kNoValue || id.id >= fn->value_count || !fn->values) return false;
@@ -433,6 +452,10 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidStringOperation, function_index, bi, ii);
             if (!valid_integer_operation(*fn, inst))
+                return verify_fail(
+                    summary, VerifyIssueCode::InvalidIntegerOperation, function_index, bi, ii);
+            if (inst.result != kNoValue && inst.result.id < fn->value_count && fn->values &&
+                !valid_type_shape(fn->values[inst.result.id].type))
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidIntegerOperation, function_index, bi, ii);
             if (!valid_integer_parse(*fn, inst))

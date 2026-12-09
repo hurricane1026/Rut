@@ -304,6 +304,10 @@ struct HirTupleShapeView {
     const HirTypeKind* types;
     const decltype(HirStruct::FieldDecl::tuple_len)* variant_indices;
     const decltype(HirStruct::FieldDecl::tuple_len)* struct_indices;
+    const bool* has_int_range = nullptr;
+    const IntRange* int_ranges = nullptr;
+    const i64* elem_shape_indices = nullptr;
+    i64 elem_shape_parent_index = -1;
 };
 
 [[nodiscard]] static bool type_shape_is_simple_importable(const HirTypeKind type,
@@ -379,6 +383,8 @@ static TextFileReadStatus read_text_file(const std::filesystem::path& path,
 
 static bool same_type_shape_node(const HirTypeShape& lhs, const HirTypeShape& rhs) {
     if (lhs.type != rhs.type) return false;
+    if (lhs.has_int_range != rhs.has_int_range) return false;
+    if (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)) return false;
     if (lhs.generic_index != rhs.generic_index) return false;
     if (lhs.variant_index != rhs.variant_index) return false;
     if (lhs.struct_index != rhs.struct_index) return false;
@@ -398,7 +404,9 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
                                                  i64 struct_index,
                                                  const HirTupleShapeView& tuple,
                                                  Span span,
-                                                 i64 array_elem_shape_index = 0xffffffffLL) {
+                                                 i64 array_elem_shape_index = 0xffffffffLL,
+                                                 bool has_int_range = false,
+                                                 IntRange int_range = {}) {
     // Normalize: HirExpr's variant_index defaults to 0 (not the 0xffffffffu
     // sentinel), so callers that pass `out.variant_index` for a non-Variant
     // type accidentally poison dedup. Force the index fields to sentinel
@@ -416,7 +424,19 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
         !tuple_count.try_set(tuple.len))
         return frontend_error(FrontendError::UnsupportedSyntax, span);
     HirTypeShape shape{};
+    if (integer_bits(type) && has_int_range) {
+        if (is_canonical_power_of_two(int_range)) {
+            type = storage_type_kind<HirTypeKind>(int_range.storage);
+            has_int_range = false;
+            int_range = {};
+        }
+    } else {
+        has_int_range = false;
+        int_range = {};
+    }
     shape.type = type;
+    shape.has_int_range = has_int_range;
+    shape.int_range = int_range;
     shape.generic_index = generic_slot.to<decltype(shape.generic_index)>();
     shape.variant_index = variant_slot.to<decltype(shape.variant_index)>();
     shape.struct_index = struct_slot.to<decltype(shape.struct_index)>();
@@ -449,13 +469,40 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
                 elem_type == HirTypeKind::Variant ? tuple.variant_indices[i] : 0xffffffffu;
             const i64 elem_struct_index =
                 elem_type == HirTypeKind::Struct ? tuple.struct_indices[i] : 0xffffffffu;
+            i64 explicit_shape = -1;
+            if (tuple.elem_shape_indices != nullptr) {
+                explicit_shape = tuple.elem_shape_indices[i];
+            } else if (tuple.elem_shape_parent_index >= 0 &&
+                       tuple.elem_shape_parent_index < range_int{mod->type_shapes.len}.index() &&
+                       mod->type_shapes[tuple.elem_shape_parent_index].type == HirTypeKind::Tuple) {
+                explicit_shape =
+                    mod->type_shapes[tuple.elem_shape_parent_index].tuple_elem_shape_indices[i];
+            }
+            if (explicit_shape >= 0 && explicit_shape != 0xffffffffLL) {
+                if (explicit_shape >= range_int{mod->type_shapes.len}.index())
+                    return frontend_error(FrontendError::UnsupportedSyntax, span);
+                range_int<0, UINT32_MAX + 1LL> elem_slot;
+                if (!elem_slot.try_set(explicit_shape))
+                    return frontend_error(FrontendError::UnsupportedSyntax, span);
+                shape.tuple_elem_shape_indices[i] = elem_slot.to<decltype(shape.generic_index)>();
+                if (!mod->type_shapes[explicit_shape].is_concrete) shape.is_concrete = false;
+                continue;
+            }
+            const bool elem_has_int_range =
+                tuple.has_int_range != nullptr ? tuple.has_int_range[i] : false;
+            const IntRange elem_int_range = (elem_has_int_range && tuple.int_ranges != nullptr)
+                                                ? tuple.int_ranges[i]
+                                                : IntRange{};
             auto elem_shape = intern_hir_type_shape(mod,
                                                     elem_type,
                                                     elem_generic_index,
                                                     elem_variant_index,
                                                     elem_struct_index,
                                                     {0, nullptr, nullptr, nullptr},
-                                                    span);
+                                                    span,
+                                                    0xffffffffLL,
+                                                    elem_has_int_range,
+                                                    elem_int_range);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
             shape.tuple_elem_shape_indices[i] = elem_shape.value();
             if (!mod->type_shapes[elem_shape.value()].is_concrete) shape.is_concrete = false;
@@ -490,6 +537,8 @@ enum class KnownValueState : u8 {
 struct MatchPayloadBinding {
     Str name{};
     HirTypeKind type = HirTypeKind::Unknown;
+    bool has_int_range = false;
+    IntRange int_range{};
     u32 generic_index = 0xffffffffu;
     bool generic_has_error_constraint = false;
     bool generic_has_eq_constraint = false;
@@ -516,6 +565,8 @@ struct RouteNamedErrorCase {
 struct ConstValue {
     WideIntegerBits wide_value{};
     HirTypeKind type = HirTypeKind::Unknown;
+    bool has_int_range = false;
+    IntRange int_range{};
     bool bool_value = false;
     i64 int_value = 0;
     Str str_value{};
@@ -532,6 +583,8 @@ struct KnownErrorCase {
 struct GenericBinding {
     bool bound = false;
     HirTypeKind type = HirTypeKind::Unknown;
+    bool has_int_range = false;
+    IntRange int_range{};
     u32 generic_index = 0xffffffffu;
     bool generic_has_error_constraint = false;
     bool generic_has_eq_constraint = false;
@@ -580,7 +633,9 @@ static FrontendResult<HirTypeKind> instantiate_deferred_named_type(
     i64 struct_index,
     const HirTupleShapeView& tuple,
     i64 shape_index,
-    Span span);
+    Span span,
+    bool has_int_range = false,
+    IntRange int_range = {});
 
 static bool resolve_alias_associated_binding(GenericBinding* out,
                                              const HirModule& mod,
@@ -863,6 +918,8 @@ static bool generic_binding_satisfies_ord_constraint(const HirModule& mod,
 
 static bool same_generic_binding_type_shape(const GenericBinding& lhs, const GenericBinding& rhs) {
     if (lhs.type != rhs.type) return false;
+    if (lhs.has_int_range != rhs.has_int_range) return false;
+    if (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)) return false;
     if (lhs.generic_index != rhs.generic_index) return false;
     if (lhs.variant_index != rhs.variant_index) return false;
     if (lhs.struct_index != rhs.struct_index) return false;
@@ -973,6 +1030,8 @@ static FrontendResult<u32> instantiate_variant(HirModule* mod,
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
             const u32 source_generic_index = case_decl.payload_generic_index;
             case_decl.payload_type = bindings[source_generic_index].type;
+            case_decl.payload_has_int_range = bindings[source_generic_index].has_int_range;
+            case_decl.payload_int_range = bindings[source_generic_index].int_range;
             case_decl.payload_generic_index =
                 bindings[source_generic_index].type == HirTypeKind::Generic
                     ? bindings[source_generic_index].generic_index
@@ -1012,7 +1071,10 @@ static FrontendResult<u32> instantiate_variant(HirModule* mod,
                                                         case_decl.payload_tuple_types,
                                                         case_decl.payload_tuple_variant_indices,
                                                         case_decl.payload_tuple_struct_indices},
-                                                       span);
+                                                       span,
+                                                       0xffffffffLL,
+                                                       case_decl.payload_has_int_range,
+                                                       case_decl.payload_int_range);
             if (!payload_shape) return core::make_unexpected(payload_shape.error());
             case_decl.payload_shape_index = payload_shape.value();
         }
@@ -1056,7 +1118,9 @@ static FrontendResult<HirTypeKind> instantiate_deferred_named_type(
                                                              type_args[i].tuple_variant_indices,
                                                              type_args[i].tuple_struct_indices},
                                                             type_args[i].shape_index,
-                                                            span);
+                                                            span,
+                                                            type_args[i].has_int_range,
+                                                            type_args[i].int_range);
         if (!filled) return core::make_unexpected(filled.error());
     }
     if (declared_kind == HirTypeKind::Variant) {
@@ -1175,6 +1239,8 @@ static FrontendResult<u32> instantiate_struct(HirModule* mod,
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
             const u32 source_generic_index = field.generic_index;
             field.type = bindings[source_generic_index].type;
+            field.has_int_range = bindings[source_generic_index].has_int_range;
+            field.int_range = bindings[source_generic_index].int_range;
             field.generic_index = bindings[source_generic_index].type == HirTypeKind::Generic
                                       ? bindings[source_generic_index].generic_index
                                       : 0xffffffffu;
@@ -1209,7 +1275,10 @@ static FrontendResult<u32> instantiate_struct(HirModule* mod,
                                                   field.tuple_types,
                                                   field.tuple_variant_indices,
                                                   field.tuple_struct_indices},
-                                                 span);
+                                                 span,
+                                                 0xffffffffLL,
+                                                 field.has_int_range,
+                                                 field.int_range);
         if (!field_shape) return core::make_unexpected(field_shape.error());
         field.shape_index = field_shape.value();
         if (!concrete.fields.push(field)) return frontend_error(FrontendError::TooManyItems, span);
@@ -1275,6 +1344,8 @@ static FrontendResult<void> refresh_concrete_struct_instances(HirModule* mod) {
                 if (field.generic_index >= binding_count)
                     return frontend_error(FrontendError::UnsupportedSyntax, refreshed.span);
                 field.type = bindings[field.generic_index].type;
+                field.has_int_range = bindings[field.generic_index].has_int_range;
+                field.int_range = bindings[field.generic_index].int_range;
                 field.generic_has_error_constraint =
                     bindings[field.generic_index].generic_has_error_constraint;
                 field.generic_has_eq_constraint =
@@ -1307,7 +1378,10 @@ static FrontendResult<void> refresh_concrete_struct_instances(HirModule* mod) {
                                                       field.tuple_types,
                                                       field.tuple_variant_indices,
                                                       field.tuple_struct_indices},
-                                                     refreshed.span);
+                                                     refreshed.span,
+                                                     0xffffffffLL,
+                                                     field.has_int_range,
+                                                     field.int_range);
             if (!field_shape) return core::make_unexpected(field_shape.error());
             field.shape_index = field_shape.value();
             if (!refreshed.fields.push(field))
@@ -1400,6 +1474,8 @@ static FrontendResult<void> refresh_concrete_variant_instances(HirModule* mod) {
                     return frontend_error(FrontendError::UnsupportedSyntax, refreshed.span);
                 const u32 source_generic_index = case_decl.payload_generic_index;
                 case_decl.payload_type = bindings[source_generic_index].type;
+                case_decl.payload_has_int_range = bindings[source_generic_index].has_int_range;
+                case_decl.payload_int_range = bindings[source_generic_index].int_range;
                 case_decl.payload_generic_index =
                     bindings[source_generic_index].type == HirTypeKind::Generic
                         ? bindings[source_generic_index].generic_index
@@ -1440,7 +1516,10 @@ static FrontendResult<void> refresh_concrete_variant_instances(HirModule* mod) {
                                                             case_decl.payload_tuple_types,
                                                             case_decl.payload_tuple_variant_indices,
                                                             case_decl.payload_tuple_struct_indices},
-                                                           refreshed.span);
+                                                           refreshed.span,
+                                                           0xffffffffLL,
+                                                           case_decl.payload_has_int_range,
+                                                           case_decl.payload_int_range);
                 if (!payload_shape) return core::make_unexpected(payload_shape.error());
                 case_decl.payload_shape_index = payload_shape.value();
             }
@@ -1510,10 +1589,38 @@ static const HirTypeAlias* find_type_alias(const HirModule& mod, Str name) {
     return nullptr;
 }
 
-static FrontendResult<AstTypeRef*> clone_type_alias_ref_tree(HirModule* mod,
-                                                             const AstTypeRef& ref) {
+[[nodiscard]] static FrontendResult<const AstExpr*> clone_range_bound_expr(HirModule* mod,
+                                                                           const AstExpr* expr) {
+    if (expr == nullptr) return nullptr;
+    AstExpr cloned = *expr;
+    if (cloned.lhs != nullptr) {
+        auto lhs = clone_range_bound_expr(mod, cloned.lhs);
+        if (!lhs) return core::make_unexpected(lhs.error());
+        cloned.lhs = const_cast<AstExpr*>(lhs.value());
+    }
+    if (cloned.rhs != nullptr) {
+        auto rhs = clone_range_bound_expr(mod, cloned.rhs);
+        if (!rhs) return core::make_unexpected(rhs.error());
+        cloned.rhs = const_cast<AstExpr*>(rhs.value());
+    }
+    mod->range_expr_storage.emplace_back(cloned);
+    return &mod->range_expr_storage.back();
+}
+
+[[nodiscard]] static FrontendResult<AstTypeRef*> clone_type_alias_ref_tree(HirModule* mod,
+                                                                           const AstTypeRef& ref) {
     mod->type_ref_storage.emplace_back(ref);
     auto* out = &mod->type_ref_storage.back();
+    if (out->range_lo != nullptr) {
+        auto cloned_lo = clone_range_bound_expr(mod, out->range_lo);
+        if (!cloned_lo) return core::make_unexpected(cloned_lo.error());
+        out->range_lo = cloned_lo.value();
+    }
+    if (out->range_hi != nullptr) {
+        auto cloned_hi = clone_range_bound_expr(mod, out->range_hi);
+        if (!cloned_hi) return core::make_unexpected(cloned_hi.error());
+        out->range_hi = cloned_hi.value();
+    }
     for (u32 i = 0; i < out->type_args.len; i++) {
         if (out->type_args[i] == nullptr) continue;
         auto cloned = clone_type_alias_ref_tree(mod, *out->type_args[i]);
@@ -1529,7 +1636,18 @@ static FrontendResult<AstTypeRef*> clone_type_alias_ref_tree(HirModule* mod,
     return out;
 }
 
-static FrontendResult<void> detach_type_alias_ref_pointers(HirModule* mod, AstTypeRef& ref) {
+[[nodiscard]] static FrontendResult<void> detach_type_alias_ref_pointers(HirModule* mod,
+                                                                         AstTypeRef& ref) {
+    if (ref.range_lo != nullptr) {
+        auto cloned_lo = clone_range_bound_expr(mod, ref.range_lo);
+        if (!cloned_lo) return core::make_unexpected(cloned_lo.error());
+        ref.range_lo = cloned_lo.value();
+    }
+    if (ref.range_hi != nullptr) {
+        auto cloned_hi = clone_range_bound_expr(mod, ref.range_hi);
+        if (!cloned_hi) return core::make_unexpected(cloned_hi.error());
+        ref.range_hi = cloned_hi.value();
+    }
     for (u32 i = 0; i < ref.type_args.len; i++) {
         if (ref.type_args[i] == nullptr) continue;
         auto cloned = clone_type_alias_ref_tree(mod, *ref.type_args[i]);
@@ -2041,7 +2159,182 @@ static FrontendResult<Str> make_impl_function_name(HirGeneratedNames*& store,
     return store_generated_name(&store, segments, 6);
 }
 
-static FrontendResult<Str> make_impl_target_name(const AstTypeRef& ref) {
+[[nodiscard]] static HirTypeKind integer_type_named(Str name) {
+    if (name.eq(lit_str("int"))) return HirTypeKind::Int;
+    if (name.eq(lit_str("i8"))) return HirTypeKind::I8;
+    if (name.eq(lit_str("u8"))) return HirTypeKind::U8;
+    if (name.eq(lit_str("i16"))) return HirTypeKind::I16;
+    if (name.eq(lit_str("u16"))) return HirTypeKind::U16;
+    if (name.eq(lit_str("i32"))) return HirTypeKind::I32;
+    if (name.eq(lit_str("u32"))) return HirTypeKind::U32;
+    if (name.eq(lit_str("i64"))) return HirTypeKind::I64;
+    if (name.eq(lit_str("u64"))) return HirTypeKind::U64;
+    return HirTypeKind::Unknown;
+}
+
+[[nodiscard]] static FrontendResult<__int128> eval_const_int_expr(const AstExpr* expr,
+                                                                  Span fallback_span,
+                                                                  i64 depth = 0) {
+    if (expr == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, fallback_span);
+    if (depth > 64) return frontend_error(FrontendError::TooManyItems, expr->span);
+    switch (expr->kind) {
+        case AstExprKind::IntLit:
+            return expr->int_value;
+        case AstExprKind::WideIntLit:
+            return expr->wide_value.value();
+        case AstExprKind::Add: {
+            auto lhs = eval_const_int_expr(expr->lhs, expr->span, depth + 1);
+            if (!lhs) return core::make_unexpected(lhs.error());
+            auto rhs = eval_const_int_expr(expr->rhs, expr->span, depth + 1);
+            if (!rhs) return core::make_unexpected(rhs.error());
+            __int128 out = 0;
+            if (add_overflow(lhs.value(), rhs.value(), &out))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr->span,
+                    lit_str("range integer bound overflows 128-bit signed integer"));
+            return out;
+        }
+        case AstExprKind::Sub: {
+            auto lhs = eval_const_int_expr(expr->lhs, expr->span, depth + 1);
+            if (!lhs) return core::make_unexpected(lhs.error());
+            auto rhs = eval_const_int_expr(expr->rhs, expr->span, depth + 1);
+            if (!rhs) return core::make_unexpected(rhs.error());
+            __int128 out = 0;
+            if (sub_overflow(lhs.value(), rhs.value(), &out))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr->span,
+                    lit_str("range integer bound overflows 128-bit signed integer"));
+            return out;
+        }
+        case AstExprKind::Mul: {
+            auto lhs = eval_const_int_expr(expr->lhs, expr->span, depth + 1);
+            if (!lhs) return core::make_unexpected(lhs.error());
+            auto rhs = eval_const_int_expr(expr->rhs, expr->span, depth + 1);
+            if (!rhs) return core::make_unexpected(rhs.error());
+            __int128 out = 0;
+            if (mul_overflow(lhs.value(), rhs.value(), &out))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr->span,
+                    lit_str("range integer bound overflows 128-bit signed integer"));
+            return out;
+        }
+        default:
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr->span,
+                lit_str("range integer bounds must be constant integer expressions"));
+    }
+}
+
+[[nodiscard]] static FrontendResult<HirTypeKind> resolve_range_int_type_ref(
+    const AstTypeRef& ref, Span span, bool* has_int_range_out, IntRange& int_range_out) {
+    if (has_int_range_out != nullptr) *has_int_range_out = false;
+    int_range_out = {};
+    if (!ref.is_range_int) return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
+    auto lo = eval_const_int_expr(ref.range_lo, span);
+    if (!lo) return core::make_unexpected(lo.error());
+    auto hi_raw = eval_const_int_expr(ref.range_hi, span);
+    if (!hi_raw) return core::make_unexpected(hi_raw.error());
+    __int128 hi = hi_raw.value();
+    if (ref.range_half_open) {
+        if (sub_overflow(hi, __int128{1}, &hi))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  span,
+                                  lit_str("half-open range upper bound underflows"));
+    }
+    if (lo.value() > hi)
+        return frontend_error(FrontendError::UnsupportedSyntax,
+                              span,
+                              lit_str("range integer lower bound exceeds upper bound"));
+    IntStorage storage = IntStorage::Int;
+    if (ref.name.eq(lit_str("Int"))) {
+        storage = select_int_storage(lo.value(), hi);
+    } else {
+        const auto base_kind = integer_type_named(ref.name);
+        if (base_kind == HirTypeKind::Unknown)
+            return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
+        storage = int_storage_from_kind(base_kind);
+        if (lo.value() < canonical_int_min(storage) || hi > canonical_int_max(storage))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  span,
+                                  lit_str("range integer bounds exceed base integer type"));
+    }
+    const IntRange range = make_int_range(lo.value(), hi, storage);
+    const auto resolved_kind = storage_type_kind<HirTypeKind>(storage);
+    if (!is_canonical_power_of_two(range)) {
+        if (has_int_range_out != nullptr) *has_int_range_out = true;
+        int_range_out = range;
+    }
+    return resolved_kind;
+}
+
+static void append_i128_decimal(std::string& out, __int128 value) {
+    if (value == 0) {
+        out += '0';
+        return;
+    }
+    if (value < 0) out += "neg";
+    auto digit_char = [](__int128 rem) -> char {
+        switch (rem < 0 ? -rem : rem) {
+            case 0:
+                return '0';
+            case 1:
+                return '1';
+            case 2:
+                return '2';
+            case 3:
+                return '3';
+            case 4:
+                return '4';
+            case 5:
+                return '5';
+            case 6:
+                return '6';
+            case 7:
+                return '7';
+            case 8:
+                return '8';
+            default:
+                return '9';
+        }
+    };
+    char digits[48]{};
+    std::size_t count = 0;
+    while (value != 0) {
+        digits[count++] = digit_char(value % 10);
+        value /= 10;
+    }
+    while (count != 0) out += digits[--count];
+}
+
+[[nodiscard]] static const char* int_storage_type_name(IntStorage storage) {
+    switch (storage) {
+        case IntStorage::I8:
+            return "i8";
+        case IntStorage::U8:
+            return "u8";
+        case IntStorage::I16:
+            return "i16";
+        case IntStorage::U16:
+            return "u16";
+        case IntStorage::I32:
+            return "i32";
+        case IntStorage::U32:
+            return "u32";
+        case IntStorage::I64:
+            return "i64";
+        case IntStorage::U64:
+            return "u64";
+        case IntStorage::Int:
+            return "int";
+    }
+    return "int";
+}
+
+[[nodiscard]] static FrontendResult<Str> make_impl_target_name(const AstTypeRef& ref) {
     std::function<std::string(const AstTypeRef&)> build =
         [&](const AstTypeRef& cur) -> std::string {
         if (cur.is_tuple) {
@@ -2054,6 +2347,20 @@ static FrontendResult<Str> make_impl_target_name(const AstTypeRef& ref) {
                     out += str_to_std_string(cur.tuple_elem_names[i]);
             }
             return out;
+        }
+        if (cur.is_range_int) {
+            bool has_range = false;
+            IntRange range{};
+            if (auto resolved = resolve_range_int_type_ref(cur, {}, &has_range, range); resolved) {
+                if (!has_range)
+                    return int_storage_type_name(int_storage_from_kind(resolved.value()));
+                std::string out = int_storage_type_name(range.storage);
+                out += "_range_";
+                append_i128_decimal(out, range.min.value());
+                out += "_";
+                append_i128_decimal(out, range.max.value());
+                return out;
+            }
         }
         std::string out;
         if (cur.namespace_name.len.value() != 0) {
@@ -2095,19 +2402,7 @@ static u32 find_generic_param_index(
     return type_params.len;
 }
 
-[[nodiscard]] static HirTypeKind integer_type_named(Str name) {
-    if (name.eq(lit_str("int"))) return HirTypeKind::Int;
-    if (name.eq(lit_str("i8"))) return HirTypeKind::I8;
-    if (name.eq(lit_str("u8"))) return HirTypeKind::U8;
-    if (name.eq(lit_str("i16"))) return HirTypeKind::I16;
-    if (name.eq(lit_str("u16"))) return HirTypeKind::U16;
-    if (name.eq(lit_str("i32"))) return HirTypeKind::I32;
-    if (name.eq(lit_str("u32"))) return HirTypeKind::U32;
-    if (name.eq(lit_str("i64"))) return HirTypeKind::I64;
-    if (name.eq(lit_str("u64"))) return HirTypeKind::U64;
-    return HirTypeKind::Unknown;
-}
-
+[[nodiscard]]
 static HirTypeKind resolve_named_type(const HirModule& mod,
                                       Str name,
                                       u32& variant_index,
@@ -2189,6 +2484,59 @@ static bool ast_type_ref_contains_response(const AstTypeRef& ref) {
     return out;
 }
 
+struct ResolvedTypeRefOut {
+    i64 generic_index = -1;
+    i64 variant_index = -1;
+    i64 struct_index = -1;
+    i64 tuple_len = 0;
+    HirTypeKind tuple_types[kMaxTupleSlots]{};
+    i64 tuple_variant_indices[kMaxTupleSlots]{};
+    i64 tuple_struct_indices[kMaxTupleSlots]{};
+    i64 array_elem_shape_index = -1;
+    Str associated_name{};
+    bool has_int_range = false;
+    IntRange int_range{};
+    i64 tuple_elem_shape_indices[kMaxTupleSlots]{};
+};
+
+[[nodiscard]] static decltype(HirExpr::variant_index) opt_index_to_u32(i64 value) {
+    if (value < 0) return 0xffffffffu;
+    range_int<0, UINT32_MAX + 1LL> slot;
+    if (!slot.try_set(value)) return 0xffffffffu;
+    return slot.to<decltype(HirExpr::variant_index)>();
+}
+
+[[nodiscard]] static decltype(HirExpr::tuple_len) tuple_count_to_u32(i64 value) {
+    range_int<0, range_constant<kMaxTupleSlots>().value() + 1> slot;
+    if (!slot.try_set(value)) return 0;
+    return slot.to<decltype(HirExpr::tuple_len)>();
+}
+
+template <typename TupleArr>
+static void copy_resolved_tuple_indices(const i64* src, i64 len, TupleArr& dst) {
+    for (i64 ti = 0; ti < len && ti < range_constant<kMaxTupleSlots>().value(); ti++) {
+        dst[ti] = opt_index_to_u32(src[ti]);
+    }
+}
+
+[[nodiscard]] static FrontendResult<HirTypeKind> resolve_func_type_ref_with_range(
+    const HirModule& mod,
+    const AstTypeRef& ref,
+    const FixedVec<HirFunction::TypeParamDecl, HirFunction::kMaxTypeParams>* type_params,
+    Span span,
+    bool allow_array,
+    ResolvedTypeRefOut* out,
+    FixedVec<Str, 16>* alias_stack = nullptr);
+
+[[nodiscard]] static FrontendResult<HirTypeKind> resolve_function_signature_type_ref_with_range(
+    const HirModule& mod,
+    const AstTypeRef& ref,
+    const FixedVec<HirFunction::TypeParamDecl, HirFunction::kMaxTypeParams>* type_params,
+    Span span,
+    bool allow_array,
+    ResolvedTypeRefOut* out);
+
+[[nodiscard]]
 static FrontendResult<HirTypeKind> resolve_func_type_ref(
     const HirModule& mod,
     const AstTypeRef& ref,
@@ -2204,19 +2552,52 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
     u32* array_elem_shape_index_out = nullptr,
     Str* associated_name_out = nullptr,
     FixedVec<Str, 16>* alias_stack = nullptr) {
+    ResolvedTypeRefOut resolved{};
+    auto kind = resolve_func_type_ref_with_range(
+        mod, ref, type_params, span, array_elem_shape_index_out != nullptr, &resolved, alias_stack);
+    if (!kind) return core::make_unexpected(kind.error());
+    if (generic_index != nullptr) *generic_index = opt_index_to_u32(resolved.generic_index);
+    if (associated_name_out != nullptr) *associated_name_out = resolved.associated_name;
+    variant_index = opt_index_to_u32(resolved.variant_index);
+    struct_index = opt_index_to_u32(resolved.struct_index);
+    tuple_len = tuple_count_to_u32(resolved.tuple_len);
+    for (i64 ti = 0; ti < resolved.tuple_len && ti < range_constant<kMaxTupleSlots>().value();
+         ti++) {
+        tuple_types[ti] = resolved.tuple_types[ti];
+        tuple_variant_indices[ti] = opt_index_to_u32(resolved.tuple_variant_indices[ti]);
+        tuple_struct_indices[ti] = opt_index_to_u32(resolved.tuple_struct_indices[ti]);
+    }
+    if (array_elem_shape_index_out != nullptr)
+        *array_elem_shape_index_out = opt_index_to_u32(resolved.array_elem_shape_index);
+    return kind.value();
+}
+
+[[nodiscard]] static FrontendResult<HirTypeKind> resolve_func_type_ref_with_range(
+    const HirModule& mod,
+    const AstTypeRef& ref,
+    const FixedVec<HirFunction::TypeParamDecl, HirFunction::kMaxTypeParams>* type_params,
+    Span span,
+    bool allow_array,
+    ResolvedTypeRefOut* out,
+    FixedVec<Str, 16>* alias_stack) {
     FixedVec<Str, 16> local_alias_stack;
     if (alias_stack == nullptr) alias_stack = &local_alias_stack;
-    if (generic_index) *generic_index = 0xffffffffu;
-    if (associated_name_out) *associated_name_out = {};
-    variant_index = 0xffffffffu;
-    struct_index = 0xffffffffu;
-    tuple_len = 0;
-    if (array_elem_shape_index_out) *array_elem_shape_index_out = 0xffffffffu;
+    *out = {};
+    for (i64 ti = 0; ti < range_constant<kMaxTupleSlots>().value(); ti++) {
+        out->tuple_variant_indices[ti] = -1;
+        out->tuple_struct_indices[ti] = -1;
+        out->tuple_elem_shape_indices[ti] = -1;
+    }
     if (!ref.is_tuple) {
+        if (ref.is_range_int) {
+            if (ref.namespace_name.len.value() != 0)
+                return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
+            return resolve_range_int_type_ref(ref, span, &out->has_int_range, out->int_range);
+        }
         Str resolved_name = ref.name;
         bool resolved_import_namespace_type = false;
         if (type_params != nullptr && ref.namespace_name.len.value() != 0) {
-            const u32 base_generic_index =
+            const decltype(HirExpr::generic_index) base_generic_index =
                 find_generic_param_index(*type_params, ref.namespace_name);
             if (base_generic_index < type_params->len) {
                 if (ref.type_arg_names.len != 0)
@@ -2224,8 +2605,8 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                 if (!type_param_constraints_have_associated_type(
                         mod, (*type_params)[base_generic_index], ref.name))
                     return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
-                if (generic_index) *generic_index = base_generic_index;
-                if (associated_name_out) *associated_name_out = ref.name;
+                out->generic_index = base_generic_index;
+                out->associated_name = ref.name;
                 return HirTypeKind::Associated;
             }
         }
@@ -2235,72 +2616,55 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                 return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
             resolved_import_namespace_type = true;
         }
-        // Array<T> detection — must come before the type-param / named-type
-        // checks because "Array" is a reserved builtin, not a user-defined
-        // struct or generic param. The element type is resolved recursively
-        // and interned so we can return a shape_index to the caller.
-        //
-        // Callers that don't support arrays pass array_elem_shape_index_out
-        // == nullptr. Those positions (protocol / function params, struct /
-        // variant fields — all of Phase 5's scope) cannot carry the array
-        // element shape, so silently accepting Array there would lose type
-        // info. Reject so users get a clear error at the declaration site.
         if (ref.namespace_name.len.value() == 0 &&
             (resolved_name.eq(Str{"Array", 5}) || resolved_name.eq(lit_str("Collected")))) {
-            if (array_elem_shape_index_out == nullptr)
+            if (!allow_array)
                 return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
             if (ref.type_arg_names.len != 1)
                 return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
-            u32 elem_variant_index = 0xffffffffu;
-            u32 elem_struct_index = 0xffffffffu;
-            u32 elem_tuple_len = 0;
-            HirTypeKind elem_tuple_types[kMaxTupleSlots]{};
-            u32 elem_tuple_variant_indices[kMaxTupleSlots]{};
-            u32 elem_tuple_struct_indices[kMaxTupleSlots]{};
-            u32 elem_nested_array_shape = 0xffffffffu;
+            ResolvedTypeRefOut elem_out{};
             AstTypeRef elem_ref = get_ast_type_arg_ref(ref, 0);
-            auto elem_kind = resolve_func_type_ref(mod,
-                                                   elem_ref,
-                                                   type_params,
-                                                   nullptr,
-                                                   elem_variant_index,
-                                                   elem_struct_index,
-                                                   elem_tuple_len,
-                                                   elem_tuple_types,
-                                                   elem_tuple_variant_indices,
-                                                   elem_tuple_struct_indices,
-                                                   span,
-                                                   &elem_nested_array_shape,
-                                                   nullptr,
-                                                   alias_stack);
+            auto elem_kind = resolve_func_type_ref_with_range(
+                mod, elem_ref, type_params, span, true, &elem_out, alias_stack);
             if (!elem_kind) return core::make_unexpected(elem_kind.error());
             if (elem_kind.value() == HirTypeKind::Associated)
                 return frontend_error(FrontendError::UnsupportedSyntax, span, elem_ref.name);
-            // Nested arrays (`[[Int]]`): element kind is itself Array, and
-            // its element shape lives in elem_nested_array_shape. Pass that
-            // through so intern_hir_type_shape builds the right nested shape.
-            auto elem_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
-                                                    elem_kind.value(),
-                                                    0xffffffffu,
-                                                    elem_variant_index,
-                                                    elem_struct_index,
-                                                    {elem_tuple_len,
-                                                     elem_tuple_types,
-                                                     elem_tuple_variant_indices,
-                                                     elem_tuple_struct_indices},
-                                                    span,
-                                                    elem_nested_array_shape);
+            decltype(HirExpr::tuple_variant_indices) elem_tuple_v{};
+            decltype(HirExpr::tuple_struct_indices) elem_tuple_s{};
+            copy_resolved_tuple_indices(
+                elem_out.tuple_variant_indices, elem_out.tuple_len, elem_tuple_v);
+            copy_resolved_tuple_indices(
+                elem_out.tuple_struct_indices, elem_out.tuple_len, elem_tuple_s);
+            auto elem_shape = intern_hir_type_shape(
+                const_cast<HirModule*>(&mod),
+                elem_kind.value(),
+                0xffffffffu,
+                opt_index_to_u32(elem_out.variant_index),
+                opt_index_to_u32(elem_out.struct_index),
+                {tuple_count_to_u32(elem_out.tuple_len),
+                 elem_out.tuple_types,
+                 elem_tuple_v,
+                 elem_tuple_s,
+                 nullptr,
+                 nullptr,
+                 elem_out.tuple_len != 0 ? elem_out.tuple_elem_shape_indices : nullptr},
+                span,
+                elem_out.array_elem_shape_index >= 0 ? elem_out.array_elem_shape_index
+                                                     : 0xffffffffLL,
+                elem_out.has_int_range,
+                elem_out.int_range);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
-            if (array_elem_shape_index_out) *array_elem_shape_index_out = elem_shape.value();
+            out->array_elem_shape_index = elem_shape.value();
             return resolved_name.eq(lit_str("Collected")) ? HirTypeKind::Collected
                                                           : HirTypeKind::Array;
         }
         if (type_params != nullptr && ref.namespace_name.len.value() == 0) {
-            const u32 type_param_index = find_generic_param_index(*type_params, resolved_name);
+            const decltype(HirExpr::generic_index) type_param_index =
+                find_generic_param_index(*type_params, resolved_name);
             if (type_param_index < type_params->len) {
                 if (ref.type_arg_names.len != 0)
                     return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
-                if (generic_index) *generic_index = type_param_index;
+                out->generic_index = type_param_index;
                 return HirTypeKind::Generic;
             }
         }
@@ -2319,127 +2683,121 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                 };
                 std::function<FrontendResult<AstTypeRef>(const AstTypeRef&)> substitute_ref =
                     [&](const AstTypeRef& input) -> FrontendResult<AstTypeRef> {
-                    if (!input.is_tuple && input.namespace_name.len.value() == 0 &&
-                        input.type_arg_names.len == 0) {
-                        for (u32 ai = 0; ai < alias->type_params.len; ai++) {
+                    if (!input.is_tuple && !input.is_range_int &&
+                        input.namespace_name.len.value() == 0 && input.type_arg_names.len == 0) {
+                        for (i64 ai = 0; ai < range_int{alias->type_params.len}.index(); ai++) {
                             if (input.name.eq(alias->type_params[ai]))
                                 return get_ast_type_arg_ref(ref, ai);
                         }
                     }
-                    AstTypeRef out = input;
-                    out.type_args.len = 0;
-                    out.tuple_elem_types.len = 0;
+                    AstTypeRef sub_out = input;
+                    sub_out.type_args.len = 0;
+                    sub_out.tuple_elem_types.len = 0;
                     if (input.is_tuple) {
-                        const u32 tuple_count =
+                        const i64 tuple_count =
                             input.tuple_elem_types.len > input.tuple_elem_names.len
-                                ? input.tuple_elem_types.len
-                                : input.tuple_elem_names.len;
-                        for (u32 ti = 0; ti < tuple_count; ti++) {
+                                ? range_int{input.tuple_elem_types.len}.index()
+                                : range_int{input.tuple_elem_names.len}.index();
+                        for (i64 ti = 0; ti < tuple_count; ti++) {
                             AstTypeRef elem_ref = get_ast_tuple_elem_ref(input, ti);
                             auto substituted = substitute_ref(elem_ref);
                             if (!substituted) return core::make_unexpected(substituted.error());
                             auto elem_ptr = push_scratch_ref(substituted.value());
                             if (!elem_ptr) return core::make_unexpected(elem_ptr.error());
-                            if (ti < out.tuple_elem_names.len)
-                                out.tuple_elem_names[ti] = substituted->name;
-                            else if (!out.tuple_elem_names.push(substituted->name))
+                            if (ti < range_int{sub_out.tuple_elem_names.len}.index())
+                                sub_out.tuple_elem_names[ti] = substituted->name;
+                            else if (!sub_out.tuple_elem_names.push(substituted->name))
                                 return frontend_error(FrontendError::TooManyItems, span, ref.name);
-                            if (!out.tuple_elem_types.push(elem_ptr.value()))
+                            if (!sub_out.tuple_elem_types.push(elem_ptr.value()))
                                 return frontend_error(FrontendError::TooManyItems, span, ref.name);
                         }
                     }
-                    const u32 arg_count = input.type_args.len > input.type_arg_names.len
-                                              ? input.type_args.len
-                                              : input.type_arg_names.len;
-                    for (u32 ai = 0; ai < arg_count; ai++) {
+                    const i64 arg_count = input.type_args.len > input.type_arg_names.len
+                                              ? range_int{input.type_args.len}.index()
+                                              : range_int{input.type_arg_names.len}.index();
+                    for (i64 ai = 0; ai < arg_count; ai++) {
                         AstTypeRef arg_ref = get_ast_type_arg_ref(input, ai);
                         auto substituted = substitute_ref(arg_ref);
                         if (!substituted) return core::make_unexpected(substituted.error());
                         auto arg_ptr = push_scratch_ref(substituted.value());
                         if (!arg_ptr) return core::make_unexpected(arg_ptr.error());
-                        if (ai < out.type_arg_namespaces.len)
-                            out.type_arg_namespaces[ai] = substituted->namespace_name;
-                        else if (!out.type_arg_namespaces.push(substituted->namespace_name))
+                        if (ai < range_int{sub_out.type_arg_namespaces.len}.index())
+                            sub_out.type_arg_namespaces[ai] = substituted->namespace_name;
+                        else if (!sub_out.type_arg_namespaces.push(substituted->namespace_name))
                             return frontend_error(FrontendError::TooManyItems, span, ref.name);
-                        if (ai < out.type_arg_names.len)
-                            out.type_arg_names[ai] = substituted->name;
-                        else if (!out.type_arg_names.push(substituted->name))
+                        if (ai < range_int{sub_out.type_arg_names.len}.index())
+                            sub_out.type_arg_names[ai] = substituted->name;
+                        else if (!sub_out.type_arg_names.push(substituted->name))
                             return frontend_error(FrontendError::TooManyItems, span, ref.name);
-                        if (!out.type_args.push(arg_ptr.value()))
+                        if (!sub_out.type_args.push(arg_ptr.value()))
                             return frontend_error(FrontendError::TooManyItems, span, ref.name);
                     }
-                    return out;
+                    return sub_out;
                 };
 
                 const AstTypeRef* selected_target = &alias->target;
                 if (alias->is_match) {
                     GenericBinding alias_bindings[HirTypeAlias::kMaxTypeParams]{};
-                    for (u32 bi = 0; bi < alias->type_params.len; bi++) {
+                    for (i64 bi = 0; bi < range_int{alias->type_params.len}.index(); bi++) {
                         AstTypeRef arg_ref = get_ast_type_arg_ref(ref, bi);
-                        u32 arg_generic_index = 0xffffffffu;
-                        u32 arg_variant_index = 0xffffffffu;
-                        u32 arg_struct_index = 0xffffffffu;
-                        u32 arg_tuple_len = 0;
-                        HirTypeKind arg_tuple_types[kMaxTupleSlots]{};
-                        u32 arg_tuple_variant_indices[kMaxTupleSlots]{};
-                        u32 arg_tuple_struct_indices[kMaxTupleSlots]{};
-                        auto arg_type = resolve_func_type_ref(mod,
-                                                              arg_ref,
-                                                              type_params,
-                                                              &arg_generic_index,
-                                                              arg_variant_index,
-                                                              arg_struct_index,
-                                                              arg_tuple_len,
-                                                              arg_tuple_types,
-                                                              arg_tuple_variant_indices,
-                                                              arg_tuple_struct_indices,
-                                                              span,
-                                                              nullptr,
-                                                              nullptr,
-                                                              alias_stack);
+                        ResolvedTypeRefOut arg_out{};
+                        auto arg_type = resolve_func_type_ref_with_range(
+                            mod, arg_ref, type_params, span, false, &arg_out, alias_stack);
                         if (!arg_type) return core::make_unexpected(arg_type.error());
                         if (arg_type.value() == HirTypeKind::Associated)
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, span, arg_ref.name);
-                        auto filled =
-                            fill_bound_binding_from_type_metadata(&alias_bindings[bi],
-                                                                  const_cast<HirModule*>(&mod),
-                                                                  arg_type.value(),
-                                                                  arg_generic_index,
-                                                                  arg_variant_index,
-                                                                  arg_struct_index,
-                                                                  {arg_tuple_len,
-                                                                   arg_tuple_types,
-                                                                   arg_tuple_variant_indices,
-                                                                   arg_tuple_struct_indices},
-                                                                  0xffffffffu,
-                                                                  span);
+                        decltype(HirExpr::tuple_variant_indices) arg_tuple_v{};
+                        decltype(HirExpr::tuple_struct_indices) arg_tuple_s{};
+                        copy_resolved_tuple_indices(
+                            arg_out.tuple_variant_indices, arg_out.tuple_len, arg_tuple_v);
+                        copy_resolved_tuple_indices(
+                            arg_out.tuple_struct_indices, arg_out.tuple_len, arg_tuple_s);
+                        auto filled = fill_bound_binding_from_type_metadata(
+                            &alias_bindings[bi],
+                            const_cast<HirModule*>(&mod),
+                            arg_type.value(),
+                            opt_index_to_u32(arg_out.generic_index),
+                            opt_index_to_u32(arg_out.variant_index),
+                            opt_index_to_u32(arg_out.struct_index),
+                            {tuple_count_to_u32(arg_out.tuple_len),
+                             arg_out.tuple_types,
+                             arg_tuple_v,
+                             arg_tuple_s,
+                             nullptr,
+                             nullptr,
+                             arg_out.tuple_len != 0 ? arg_out.tuple_elem_shape_indices : nullptr},
+                            0xffffffffu,
+                            span,
+                            arg_out.has_int_range,
+                            arg_out.int_range);
                         if (!filled) return core::make_unexpected(filled.error());
                         if (type_params != nullptr)
                             copy_binding_constraints_from_type_params(&alias_bindings[bi],
                                                                       *type_params);
                     }
-                    auto find_alias_param_index = [&](Str name) -> u32 {
-                        for (u32 bi = 0; bi < alias->type_params.len; bi++) {
+                    auto find_alias_param_index = [&](Str name) -> i64 {
+                        for (i64 bi = 0; bi < range_int{alias->type_params.len}.index(); bi++) {
                             if (alias->type_params[bi].eq(name)) return bi;
                         }
-                        return 0xffffffffu;
+                        return -1;
                     };
 
                     selected_target = nullptr;
-                    for (u32 ai = 0; ai < alias->arms.len; ai++) {
+                    for (i64 ai = 0; ai < range_int{alias->arms.len}.index(); ai++) {
                         const auto& arm = alias->arms[ai];
                         if (arm.is_wildcard) {
                             selected_target = &arm.type;
                             break;
                         }
-                        const u32 lhs_index = find_alias_param_index(arm.type_param);
-                        if (lhs_index >= alias->type_params.len)
+                        const i64 lhs_index = find_alias_param_index(arm.type_param);
+                        if (lhs_index < 0 || lhs_index >= range_int{alias->type_params.len}.index())
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, alias->span, arm.type_param);
                         if (arm.is_type_equality) {
-                            const u32 rhs_index = find_alias_param_index(arm.rhs_type_param);
-                            if (rhs_index >= alias->type_params.len)
+                            const i64 rhs_index = find_alias_param_index(arm.rhs_type_param);
+                            if (rhs_index < 0 ||
+                                rhs_index >= range_int{alias->type_params.len}.index())
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       alias->span,
                                                       arm.rhs_type_param);
@@ -2475,7 +2833,8 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                                 mod, arm.constraint_namespace, arm.constraint, protocol_name))
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, alias->span, arm.constraint);
-                        const u32 protocol_index = find_protocol_index(mod, protocol_name);
+                        const decltype(HirExpr::generic_protocol_index) protocol_index =
+                            find_protocol_index(mod, protocol_name);
                         if (protocol_index >= mod.protocols.len)
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, alias->span, protocol_name);
@@ -2508,142 +2867,124 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                 if (!substituted->is_tuple && substituted->namespace_name.len.value() == 0 &&
                     substituted->name.eq(alias->name))
                     return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
-                for (u32 si = 0; si < alias_stack->len; si++) {
+                for (i64 si = 0; si < range_int{alias_stack->len}.index(); si++) {
                     if ((*alias_stack)[si].eq(alias->name))
                         return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
                 }
                 if (!alias_stack->push(alias->name))
                     return frontend_error(FrontendError::TooManyItems, span, ref.name);
-                auto resolved = resolve_func_type_ref(mod,
-                                                      substituted.value(),
-                                                      type_params,
-                                                      generic_index,
-                                                      variant_index,
-                                                      struct_index,
-                                                      tuple_len,
-                                                      tuple_types,
-                                                      tuple_variant_indices,
-                                                      tuple_struct_indices,
-                                                      span,
-                                                      array_elem_shape_index_out,
-                                                      associated_name_out,
-                                                      alias_stack);
+                auto resolved = resolve_func_type_ref_with_range(
+                    mod, substituted.value(), type_params, span, allow_array, out, alias_stack);
                 alias_stack->len--;
                 return resolved;
             }
         }
-        const auto kind = resolve_named_type(mod, resolved_name, variant_index, struct_index);
+        decltype(HirExpr::variant_index) named_variant = 0xffffffffu;
+        decltype(HirExpr::struct_index) named_struct = 0xffffffffu;
+        const auto kind = resolve_named_type(mod, resolved_name, named_variant, named_struct);
         if (kind == HirTypeKind::Unknown)
             return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
-        if (kind == HirTypeKind::Variant && variant_index < mod.variants.len &&
-            mod.variants[variant_index].type_params.len != 0) {
-            if (ref.type_arg_names.len != mod.variants[variant_index].type_params.len)
+        out->variant_index = named_variant != 0xffffffffu ? range_int{named_variant}.index() : -1;
+        out->struct_index = named_struct != 0xffffffffu ? range_int{named_struct}.index() : -1;
+        if (kind == HirTypeKind::Variant && named_variant < mod.variants.len &&
+            mod.variants[named_variant].type_params.len != 0) {
+            if (ref.type_arg_names.len != mod.variants[named_variant].type_params.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
             GenericBinding bindings[HirVariant::kMaxTypeParams]{};
-            for (u32 i = 0; i < ref.type_arg_names.len; i++) {
-                u32 type_generic_index = 0xffffffffu;
-                u32 type_variant_index = 0xffffffffu;
-                u32 type_struct_index = 0xffffffffu;
-                u32 elem_tuple_len = 0;
-                HirTypeKind elem_tuple_types[kMaxTupleSlots]{};
-                u32 elem_tuple_variant_indices[kMaxTupleSlots]{};
-                u32 elem_tuple_struct_indices[kMaxTupleSlots]{};
+            for (i64 i = 0; i < range_int{ref.type_arg_names.len}.index(); i++) {
+                ResolvedTypeRefOut arg_out{};
                 AstTypeRef type_arg_ref = get_ast_type_arg_ref(ref, i);
-                auto type_arg = resolve_func_type_ref(mod,
-                                                      type_arg_ref,
-                                                      type_params,
-                                                      &type_generic_index,
-                                                      type_variant_index,
-                                                      type_struct_index,
-                                                      elem_tuple_len,
-                                                      elem_tuple_types,
-                                                      elem_tuple_variant_indices,
-                                                      elem_tuple_struct_indices,
-                                                      span,
-                                                      nullptr,
-                                                      nullptr,
-                                                      alias_stack);
+                auto type_arg = resolve_func_type_ref_with_range(
+                    mod, type_arg_ref, type_params, span, false, &arg_out, alias_stack);
                 if (!type_arg) return core::make_unexpected(type_arg.error());
                 if (type_arg.value() == HirTypeKind::Associated)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, span, type_arg_ref.name);
-                auto filled = fill_bound_binding_from_type_metadata(&bindings[i],
-                                                                    const_cast<HirModule*>(&mod),
-                                                                    type_arg.value(),
-                                                                    type_generic_index,
-                                                                    type_variant_index,
-                                                                    type_struct_index,
-                                                                    {elem_tuple_len,
-                                                                     elem_tuple_types,
-                                                                     elem_tuple_variant_indices,
-                                                                     elem_tuple_struct_indices},
-                                                                    0xffffffffu,
-                                                                    span);
+                decltype(HirExpr::tuple_variant_indices) arg_tuple_v{};
+                decltype(HirExpr::tuple_struct_indices) arg_tuple_s{};
+                copy_resolved_tuple_indices(
+                    arg_out.tuple_variant_indices, arg_out.tuple_len, arg_tuple_v);
+                copy_resolved_tuple_indices(
+                    arg_out.tuple_struct_indices, arg_out.tuple_len, arg_tuple_s);
+                auto filled = fill_bound_binding_from_type_metadata(
+                    &bindings[i],
+                    const_cast<HirModule*>(&mod),
+                    type_arg.value(),
+                    opt_index_to_u32(arg_out.generic_index),
+                    opt_index_to_u32(arg_out.variant_index),
+                    opt_index_to_u32(arg_out.struct_index),
+                    {tuple_count_to_u32(arg_out.tuple_len),
+                     arg_out.tuple_types,
+                     arg_tuple_v,
+                     arg_tuple_s,
+                     nullptr,
+                     nullptr,
+                     arg_out.tuple_len != 0 ? arg_out.tuple_elem_shape_indices : nullptr},
+                    0xffffffffu,
+                    span,
+                    arg_out.has_int_range,
+                    arg_out.int_range);
                 if (!filled) return core::make_unexpected(filled.error());
                 if (type_params != nullptr)
                     copy_binding_constraints_from_type_params(&bindings[i], *type_params);
             }
             auto concrete_index = instantiate_variant(const_cast<HirModule*>(&mod),
-                                                      variant_index,
+                                                      named_variant,
                                                       bindings,
                                                       ref.type_arg_names.len,
                                                       span);
             if (!concrete_index) return core::make_unexpected(concrete_index.error());
-            variant_index = concrete_index.value();
+            out->variant_index = concrete_index.value();
+            out->struct_index = -1;
             return HirTypeKind::Variant;
         }
-        if (kind == HirTypeKind::Struct && struct_index < mod.structs.len &&
-            mod.structs[struct_index].type_params.len != 0) {
-            if (ref.type_arg_names.len != mod.structs[struct_index].type_params.len)
+        if (kind == HirTypeKind::Struct && named_struct < mod.structs.len &&
+            mod.structs[named_struct].type_params.len != 0) {
+            if (ref.type_arg_names.len != mod.structs[named_struct].type_params.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, span, ref.name);
             GenericBinding bindings[HirStruct::kMaxTypeParams]{};
-            for (u32 i = 0; i < ref.type_arg_names.len; i++) {
-                u32 type_generic_index = 0xffffffffu;
-                u32 type_variant_index = 0xffffffffu;
-                u32 type_struct_index = 0xffffffffu;
-                u32 elem_tuple_len = 0;
-                HirTypeKind elem_tuple_types[kMaxTupleSlots]{};
-                u32 elem_tuple_variant_indices[kMaxTupleSlots]{};
-                u32 elem_tuple_struct_indices[kMaxTupleSlots]{};
+            for (i64 i = 0; i < range_int{ref.type_arg_names.len}.index(); i++) {
+                ResolvedTypeRefOut arg_out{};
                 AstTypeRef type_arg_ref = get_ast_type_arg_ref(ref, i);
-                auto type_arg = resolve_func_type_ref(mod,
-                                                      type_arg_ref,
-                                                      type_params,
-                                                      &type_generic_index,
-                                                      type_variant_index,
-                                                      type_struct_index,
-                                                      elem_tuple_len,
-                                                      elem_tuple_types,
-                                                      elem_tuple_variant_indices,
-                                                      elem_tuple_struct_indices,
-                                                      span,
-                                                      nullptr,
-                                                      nullptr,
-                                                      alias_stack);
+                auto type_arg = resolve_func_type_ref_with_range(
+                    mod, type_arg_ref, type_params, span, false, &arg_out, alias_stack);
                 if (!type_arg) return core::make_unexpected(type_arg.error());
                 if (type_arg.value() == HirTypeKind::Associated)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, span, type_arg_ref.name);
-                auto filled = fill_bound_binding_from_type_metadata(&bindings[i],
-                                                                    const_cast<HirModule*>(&mod),
-                                                                    type_arg.value(),
-                                                                    type_generic_index,
-                                                                    type_variant_index,
-                                                                    type_struct_index,
-                                                                    {elem_tuple_len,
-                                                                     elem_tuple_types,
-                                                                     elem_tuple_variant_indices,
-                                                                     elem_tuple_struct_indices},
-                                                                    0xffffffffu,
-                                                                    span);
+                decltype(HirExpr::tuple_variant_indices) arg_tuple_v{};
+                decltype(HirExpr::tuple_struct_indices) arg_tuple_s{};
+                copy_resolved_tuple_indices(
+                    arg_out.tuple_variant_indices, arg_out.tuple_len, arg_tuple_v);
+                copy_resolved_tuple_indices(
+                    arg_out.tuple_struct_indices, arg_out.tuple_len, arg_tuple_s);
+                auto filled = fill_bound_binding_from_type_metadata(
+                    &bindings[i],
+                    const_cast<HirModule*>(&mod),
+                    type_arg.value(),
+                    opt_index_to_u32(arg_out.generic_index),
+                    opt_index_to_u32(arg_out.variant_index),
+                    opt_index_to_u32(arg_out.struct_index),
+                    {tuple_count_to_u32(arg_out.tuple_len),
+                     arg_out.tuple_types,
+                     arg_tuple_v,
+                     arg_tuple_s,
+                     nullptr,
+                     nullptr,
+                     arg_out.tuple_len != 0 ? arg_out.tuple_elem_shape_indices : nullptr},
+                    0xffffffffu,
+                    span,
+                    arg_out.has_int_range,
+                    arg_out.int_range);
                 if (!filled) return core::make_unexpected(filled.error());
                 if (type_params != nullptr)
                     copy_binding_constraints_from_type_params(&bindings[i], *type_params);
             }
             auto concrete_index = instantiate_struct(
-                const_cast<HirModule*>(&mod), struct_index, bindings, ref.type_arg_names.len, span);
+                const_cast<HirModule*>(&mod), named_struct, bindings, ref.type_arg_names.len, span);
             if (!concrete_index) return core::make_unexpected(concrete_index.error());
-            struct_index = concrete_index.value();
+            out->struct_index = concrete_index.value();
+            out->variant_index = -1;
             return HirTypeKind::Struct;
         }
         if (ref.type_arg_names.len != 0)
@@ -2652,50 +2993,84 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
     }
     if (ref.tuple_elem_names.len < 2 && ref.tuple_elem_types.len < 2)
         return frontend_error(FrontendError::UnsupportedSyntax, span);
-    const u32 elem_count =
-        ref.tuple_elem_types.len != 0 ? ref.tuple_elem_types.len : ref.tuple_elem_names.len;
-    tuple_len = elem_count;
-    for (u32 i = 0; i < elem_count; i++) {
-        u32 elem_generic_index = 0xffffffffu;
-        u32 elem_variant_index = 0xffffffffu;
-        u32 elem_struct_index = 0xffffffffu;
-        u32 elem_tuple_len = 0;
-        HirTypeKind elem_tuple_types[kMaxTupleSlots]{};
-        u32 elem_tuple_variant_indices[kMaxTupleSlots]{};
-        u32 elem_tuple_struct_indices[kMaxTupleSlots]{};
+    const i64 elem_count = ref.tuple_elem_types.len != 0
+                               ? range_int{ref.tuple_elem_types.len}.index()
+                               : range_int{ref.tuple_elem_names.len}.index();
+    out->tuple_len = elem_count;
+    for (i64 i = 0; i < elem_count; i++) {
+        ResolvedTypeRefOut elem_out{};
         AstTypeRef elem_ref = get_ast_tuple_elem_ref(ref, i);
-        auto kind = resolve_func_type_ref(mod,
-                                          elem_ref,
-                                          type_params,
-                                          &elem_generic_index,
-                                          elem_variant_index,
-                                          elem_struct_index,
-                                          elem_tuple_len,
-                                          elem_tuple_types,
-                                          elem_tuple_variant_indices,
-                                          elem_tuple_struct_indices,
-                                          span,
-                                          nullptr,
-                                          nullptr,
-                                          alias_stack);
+        auto kind = resolve_func_type_ref_with_range(
+            mod, elem_ref, type_params, span, false, &elem_out, alias_stack);
         if (!kind) return core::make_unexpected(kind.error());
         if (kind.value() == HirTypeKind::Tuple || kind.value() == HirTypeKind::Associated)
             return frontend_error(FrontendError::UnsupportedSyntax, span, elem_ref.name);
-        tuple_types[i] = kind.value();
-        tuple_variant_indices[i] =
-            kind.value() == HirTypeKind::Variant ? elem_variant_index : 0xffffffffu;
-        tuple_struct_indices[i] =
+        out->tuple_types[i] = kind.value();
+        out->tuple_variant_indices[i] =
+            kind.value() == HirTypeKind::Variant ? elem_out.variant_index : -1;
+        out->tuple_struct_indices[i] =
             kind.value() == HirTypeKind::Struct
-                ? elem_struct_index
-                : (kind.value() == HirTypeKind::Generic ? elem_generic_index : 0xffffffffu);
+                ? elem_out.struct_index
+                : (kind.value() == HirTypeKind::Generic ? elem_out.generic_index : -1);
+        auto elem_shape = intern_hir_type_shape(
+            const_cast<HirModule*>(&mod),
+            kind.value(),
+            opt_index_to_u32(elem_out.generic_index),
+            opt_index_to_u32(out->tuple_variant_indices[i]),
+            opt_index_to_u32(out->tuple_struct_indices[i]),
+            {0, nullptr, nullptr, nullptr},
+            span,
+            elem_out.array_elem_shape_index >= 0 ? elem_out.array_elem_shape_index : 0xffffffffLL,
+            elem_out.has_int_range,
+            elem_out.int_range);
+        if (!elem_shape) return core::make_unexpected(elem_shape.error());
+        out->tuple_elem_shape_indices[i] = elem_shape.value();
     }
     return HirTypeKind::Tuple;
+}
+
+struct SimpleFuncTypeRef {
+    HirTypeKind type = HirTypeKind::Unknown;
+    bool has_int_range = false;
+    IntRange int_range{};
+};
+
+[[nodiscard]] static FrontendResult<SimpleFuncTypeRef> resolve_simple_func_type_ref(
+    const HirModule& mod, const AstTypeRef& ref, Span span) {
+    ResolvedTypeRefOut resolved_out{};
+    auto resolved = resolve_func_type_ref_with_range(mod, ref, nullptr, span, false, &resolved_out);
+    if (!resolved) return core::make_unexpected(resolved.error());
+    SimpleFuncTypeRef out{};
+    out.type = resolved.value();
+    out.has_int_range = resolved_out.has_int_range;
+    out.int_range = resolved_out.int_range;
+    return out;
+}
+
+[[nodiscard]] static FrontendResult<HirTypeKind> resolve_function_signature_type_ref_with_range(
+    const HirModule& mod,
+    const AstTypeRef& ref,
+    const FixedVec<HirFunction::TypeParamDecl, HirFunction::kMaxTypeParams>* type_params,
+    Span span,
+    bool allow_array,
+    ResolvedTypeRefOut* out) {
+    if (!ref.is_tuple && !ref.is_range_int && ref.namespace_name.len.value() == 0 &&
+        ref.type_arg_names.len == 0 && ref.type_args.len == 0 && ref.name.eq({"i64", 3})) {
+        *out = {};
+        for (i64 ti = 0; ti < range_constant<kMaxTupleSlots>().value(); ti++) {
+            out->tuple_variant_indices[ti] = -1;
+            out->tuple_struct_indices[ti] = -1;
+            out->tuple_elem_shape_indices[ti] = -1;
+        }
+        return HirTypeKind::I64;
+    }
+    return resolve_func_type_ref_with_range(mod, ref, type_params, span, allow_array, out);
 }
 
 // i64 is currently a function-signature-only carrier for wide runtime helper
 // lengths. Keep the shared type resolver closed over storage declarations and
 // make this exception explicit at the function parameter/result boundary.
-[[nodiscard]] static FrontendResult<HirTypeKind> resolve_function_signature_type_ref(
+[[nodiscard, maybe_unused]] static FrontendResult<HirTypeKind> resolve_function_signature_type_ref(
     const HirModule& mod,
     const AstTypeRef& ref,
     const FixedVec<HirFunction::TypeParamDecl, HirFunction::kMaxTypeParams>* type_params,
@@ -2709,29 +3084,135 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
     Span span,
     u32* array_elem_shape_index_out = nullptr,
     Str* associated_name_out = nullptr) {
-    if (!ref.is_tuple && ref.namespace_name.len.value() == 0 && ref.type_arg_names.len == 0 &&
-        ref.type_args.len == 0 && ref.name.eq({"i64", 3})) {
-        if (generic_index) *generic_index = 0xffffffffu;
-        *variant_index = 0xffffffffu;
-        *struct_index = 0xffffffffu;
-        *tuple_len = 0;
-        if (array_elem_shape_index_out) *array_elem_shape_index_out = 0xffffffffu;
-        if (associated_name_out) *associated_name_out = {};
-        return HirTypeKind::I64;
+    ResolvedTypeRefOut resolved{};
+    auto kind = resolve_function_signature_type_ref_with_range(
+        mod, ref, type_params, span, array_elem_shape_index_out != nullptr, &resolved);
+    if (!kind) return core::make_unexpected(kind.error());
+    if (generic_index != nullptr) *generic_index = opt_index_to_u32(resolved.generic_index);
+    if (associated_name_out != nullptr) *associated_name_out = resolved.associated_name;
+    *variant_index = opt_index_to_u32(resolved.variant_index);
+    *struct_index = opt_index_to_u32(resolved.struct_index);
+    *tuple_len = tuple_count_to_u32(resolved.tuple_len);
+    for (i64 ti = 0; ti < resolved.tuple_len && ti < range_constant<kMaxTupleSlots>().value();
+         ti++) {
+        tuple_types[ti] = resolved.tuple_types[ti];
+        tuple_variant_indices[ti] = opt_index_to_u32(resolved.tuple_variant_indices[ti]);
+        tuple_struct_indices[ti] = opt_index_to_u32(resolved.tuple_struct_indices[ti]);
     }
-    return resolve_func_type_ref(mod,
-                                 ref,
-                                 type_params,
-                                 generic_index,
-                                 *variant_index,
-                                 *struct_index,
-                                 *tuple_len,
-                                 tuple_types,
-                                 tuple_variant_indices,
-                                 tuple_struct_indices,
-                                 span,
-                                 array_elem_shape_index_out,
-                                 associated_name_out);
+    if (array_elem_shape_index_out != nullptr)
+        *array_elem_shape_index_out = opt_index_to_u32(resolved.array_elem_shape_index);
+    return kind.value();
+}
+
+template <typename TupleTypeArr, typename TupleVariantArr, typename TupleStructArr>
+static void copy_resolved_tuple_fields(const ResolvedTypeRefOut& src,
+                                       TupleTypeArr& dst_types,
+                                       TupleVariantArr& dst_variants,
+                                       TupleStructArr& dst_structs) {
+    for (i64 ti = 0; ti < src.tuple_len && ti < range_constant<kMaxTupleSlots>().value(); ti++) {
+        dst_types[ti] = src.tuple_types[ti];
+        dst_variants[ti] = opt_index_to_u32(src.tuple_variant_indices[ti]);
+        dst_structs[ti] = opt_index_to_u32(src.tuple_struct_indices[ti]);
+    }
+}
+
+template <typename TypeArgRefT>
+static void apply_resolved_to_type_arg(const ResolvedTypeRefOut& src,
+                                       HirTypeKind kind,
+                                       TypeArgRefT& dst) {
+    dst.type = kind;
+    dst.generic_index = opt_index_to_u32(src.generic_index);
+    dst.variant_index = opt_index_to_u32(src.variant_index);
+    dst.struct_index = opt_index_to_u32(src.struct_index);
+    dst.tuple_len = tuple_count_to_u32(src.tuple_len);
+    dst.has_int_range = src.has_int_range;
+    dst.int_range = src.int_range;
+    copy_resolved_tuple_fields(
+        src, dst.tuple_types, dst.tuple_variant_indices, dst.tuple_struct_indices);
+}
+
+[[nodiscard]] static FrontendResult<void> resolve_fn_return_type_with_range(HirModule& mod,
+                                                                            HirFunction& fn,
+                                                                            const AstTypeRef& ref,
+                                                                            Span span) {
+    ResolvedTypeRefOut resolved{};
+    auto ret_type = resolve_function_signature_type_ref_with_range(
+        mod, ref, &fn.type_params, span, ref.name.eq(lit_str("Collected")), &resolved);
+    if (!ret_type) return core::make_unexpected(ret_type.error());
+    fn.return_type = ret_type.value();
+    fn.return_generic_index = opt_index_to_u32(resolved.generic_index);
+    fn.return_variant_index = opt_index_to_u32(resolved.variant_index);
+    fn.return_struct_index = opt_index_to_u32(resolved.struct_index);
+    fn.return_tuple_len = tuple_count_to_u32(resolved.tuple_len);
+    fn.return_associated_name = resolved.associated_name;
+    fn.return_has_int_range = resolved.has_int_range;
+    fn.return_int_range = resolved.int_range;
+    copy_resolved_tuple_fields(resolved,
+                               fn.return_tuple_types,
+                               fn.return_tuple_variant_indices,
+                               fn.return_tuple_struct_indices);
+    if (fn.return_type == HirTypeKind::Collected) {
+        fn.return_shape_index = opt_index_to_u32(resolved.array_elem_shape_index);
+    } else if (fn.return_type == HirTypeKind::Tuple) {
+        auto rs = intern_hir_type_shape(&mod,
+                                        fn.return_type,
+                                        fn.return_generic_index,
+                                        fn.return_variant_index,
+                                        fn.return_struct_index,
+                                        {fn.return_tuple_len,
+                                         fn.return_tuple_types,
+                                         fn.return_tuple_variant_indices,
+                                         fn.return_tuple_struct_indices,
+                                         nullptr,
+                                         nullptr,
+                                         resolved.tuple_elem_shape_indices},
+                                        span);
+        if (!rs) return core::make_unexpected(rs.error());
+        fn.return_shape_index = rs.value();
+    }
+    return {};
+}
+
+[[nodiscard]] static FrontendResult<void> resolve_fn_param_type_with_range(
+    HirModule& mod,
+    const HirFunction& fn,
+    HirFunction::ParamDecl& param,
+    const AstTypeRef& ref,
+    Span span) {
+    ResolvedTypeRefOut resolved{};
+    auto param_type = resolve_function_signature_type_ref_with_range(
+        mod, ref, &fn.type_params, span, ref.name.eq(lit_str("Collected")), &resolved);
+    if (!param_type) return core::make_unexpected(param_type.error());
+    param.type = param_type.value();
+    param.generic_index = opt_index_to_u32(resolved.generic_index);
+    param.variant_index = opt_index_to_u32(resolved.variant_index);
+    param.struct_index = opt_index_to_u32(resolved.struct_index);
+    param.tuple_len = tuple_count_to_u32(resolved.tuple_len);
+    param.associated_name = resolved.associated_name;
+    param.has_int_range = resolved.has_int_range;
+    param.int_range = resolved.int_range;
+    copy_resolved_tuple_fields(
+        resolved, param.tuple_types, param.tuple_variant_indices, param.tuple_struct_indices);
+    if (param.type == HirTypeKind::Collected) {
+        param.shape_index = opt_index_to_u32(resolved.array_elem_shape_index);
+    } else if (param.type == HirTypeKind::Tuple) {
+        auto ps = intern_hir_type_shape(&mod,
+                                        param.type,
+                                        param.generic_index,
+                                        param.variant_index,
+                                        param.struct_index,
+                                        {param.tuple_len,
+                                         param.tuple_types,
+                                         param.tuple_variant_indices,
+                                         param.tuple_struct_indices,
+                                         nullptr,
+                                         nullptr,
+                                         resolved.tuple_elem_shape_indices},
+                                        span);
+        if (!ps) return core::make_unexpected(ps.error());
+        param.shape_index = ps.value();
+    }
+    return {};
 }
 
 static u32 collection_element_shape(const HirModule& mod, u32 index) {
@@ -2742,6 +3223,8 @@ static u32 collection_element_shape(const HirModule& mod, u32 index) {
 
 static bool same_hir_type_shape(const HirExpr& lhs, const HirExpr& rhs) {
     if (lhs.type != rhs.type) return false;
+    if (lhs.has_int_range != rhs.has_int_range) return false;
+    if (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)) return false;
     if (lhs.type == HirTypeKind::Generic) return lhs.generic_index == rhs.generic_index;
     if (lhs.type == HirTypeKind::Associated)
         return lhs.generic_index == rhs.generic_index &&
@@ -2790,6 +3273,8 @@ static bool same_hir_type_shape(const HirExpr& lhs, const HirExpr& rhs) {
     const auto& lhs = mod.type_shapes[lhs_index.index()];
     const auto& rhs = mod.type_shapes[rhs_index.index()];
     if (lhs.type != rhs.type) return false;
+    if (lhs.has_int_range != rhs.has_int_range) return false;
+    if (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)) return false;
     if (lhs.generic_index != rhs.generic_index) return false;
     if (lhs.variant_index != rhs.variant_index) return false;
     if (lhs.struct_index != rhs.struct_index) return false;
@@ -2810,8 +3295,10 @@ static bool same_hir_type_shape(const HirExpr& lhs, const HirExpr& rhs) {
 static bool same_hir_type_shape(const HirModule& mod, const HirExpr& lhs, const HirExpr& rhs) {
     if (lhs.type == HirTypeKind::Associated || rhs.type == HirTypeKind::Associated)
         return same_hir_type_shape(lhs, rhs);
-    if (lhs.shape_index != 0xffffffffu && rhs.shape_index != 0xffffffffu)
+    if (lhs.shape_index != 0xffffffffu && rhs.shape_index != 0xffffffffu) {
         if (same_hir_shape_index(mod, lhs.shape_index, rhs.shape_index)) return true;
+        if (lhs.type == HirTypeKind::Tuple && rhs.type == HirTypeKind::Tuple) return false;
+    }
     return same_hir_type_shape(lhs, rhs);
 }
 
@@ -2821,6 +3308,8 @@ static bool replace_protocol_self_associated_type(HirExpr* expected, const HirIm
     const auto* assoc = find_impl_associated_type(impl, expected->associated_name);
     if (assoc == nullptr) return false;
     expected->type = assoc->type;
+    expected->has_int_range = assoc->has_int_range;
+    expected->int_range = assoc->int_range;
     expected->generic_index = assoc->generic_index;
     expected->associated_name = {};
     expected->variant_index = assoc->variant_index;
@@ -2838,6 +3327,8 @@ static bool replace_protocol_self_associated_type(HirExpr* expected, const HirIm
 static HirExpr make_expected_param_expr(const HirFunction::ParamDecl& param) {
     HirExpr expected{};
     expected.type = param.type;
+    expected.has_int_range = param.has_int_range;
+    expected.int_range = param.int_range;
     expected.generic_index = param.generic_index;
     expected.associated_name = param.associated_name;
     expected.generic_has_error_constraint = param.generic_has_error_constraint;
@@ -2868,7 +3359,9 @@ static HirExpr make_expected_param_expr(const HirFunction::ParamDecl& param) {
     i64 struct_index,
     const HirTupleShapeView& tuple,
     i64 shape_index,
-    Span span) {
+    Span span,
+    bool has_int_range,
+    IntRange int_range) {
     range_int<0, UINT32_MAX + 1LL> generic_slot;
     range_int<0, UINT32_MAX + 1LL> variant_slot;
     range_int<0, UINT32_MAX + 1LL> struct_slot;
@@ -2878,8 +3371,24 @@ static HirExpr make_expected_param_expr(const HirFunction::ParamDecl& param) {
         !struct_slot.try_set(struct_index) || !shape_slot.try_set(shape_index) ||
         !count.try_set(tuple.len))
         return frontend_error(FrontendError::UnsupportedSyntax, span);
+    if (!has_int_range && shape_slot.index() != 0xffffffffLL &&
+        shape_slot.index() < range_int{mod->type_shapes.len}.index() &&
+        mod->type_shapes[shape_slot.index()].has_int_range) {
+        has_int_range = true;
+        int_range = mod->type_shapes[shape_slot.index()].int_range;
+    }
+    if (integer_bits(type) && has_int_range && is_canonical_power_of_two(int_range)) {
+        type = storage_type_kind<HirTypeKind>(int_range.storage);
+        has_int_range = false;
+        int_range = {};
+    } else if (!integer_bits(type) || !has_int_range) {
+        has_int_range = false;
+        int_range = {};
+    }
     binding->bound = true;
     binding->type = type;
+    binding->has_int_range = has_int_range;
+    binding->int_range = int_range;
     binding->generic_index = generic_slot.to<decltype(binding->generic_index)>();
     binding->variant_index = variant_slot.to<decltype(binding->variant_index)>();
     binding->struct_index = struct_slot.to<decltype(binding->struct_index)>();
@@ -2899,12 +3408,29 @@ static HirExpr make_expected_param_expr(const HirFunction::ParamDecl& param) {
                                                     {binding->tuple_len,
                                                      binding->tuple_types,
                                                      binding->tuple_variant_indices,
-                                                     binding->tuple_struct_indices},
-                                                    span);
+                                                     binding->tuple_struct_indices,
+                                                     tuple.has_int_range,
+                                                     tuple.int_ranges,
+                                                     tuple.elem_shape_indices,
+                                                     tuple.elem_shape_parent_index},
+                                                    span,
+                                                    0xffffffffLL,
+                                                    binding->has_int_range,
+                                                    binding->int_range);
         if (!computed_shape) return core::make_unexpected(computed_shape.error());
         binding->shape_index = computed_shape.value();
     }
     return {};
+}
+
+[[nodiscard]] static i64 tuple_parent_shape_index(const HirModule& mod,
+                                                  HirTypeKind type,
+                                                  i64 shape_index) {
+    if (type == HirTypeKind::Tuple && shape_index >= 0 &&
+        shape_index < range_int{mod.type_shapes.len}.index() &&
+        mod.type_shapes[shape_index].type == HirTypeKind::Tuple)
+        return shape_index;
+    return -1;
 }
 
 static FrontendResult<void> concretize_named_instance_shape(HirExpr* expr,
@@ -2991,6 +3517,7 @@ static FrontendResult<void> concretize_named_instance_shape(HirExpr* expr,
         return {};
     }
     if (expr->type != HirTypeKind::Unknown) {
+        const i64 parent_shape = tuple_parent_shape_index(mod, expr->type, expr->shape_index);
         auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
                                            expr->type,
                                            expr->generic_index,
@@ -2999,14 +3526,28 @@ static FrontendResult<void> concretize_named_instance_shape(HirExpr* expr,
                                            {expr->tuple_len,
                                             expr->tuple_types,
                                             expr->tuple_variant_indices,
-                                            expr->tuple_struct_indices},
-                                           expr->span);
+                                            expr->tuple_struct_indices,
+                                            nullptr,
+                                            nullptr,
+                                            nullptr,
+                                            parent_shape},
+                                           expr->span,
+                                           0xffffffffLL,
+                                           expr->has_int_range,
+                                           expr->int_range);
         if (!shape) return core::make_unexpected(shape.error());
         expr->shape_index = shape.value();
     }
     return {};
 }
 
+[[nodiscard]] static HirExpr with_int_range(HirExpr expr, bool has_int_range, IntRange int_range) {
+    expr.has_int_range = has_int_range;
+    expr.int_range = int_range;
+    return expr;
+}
+
+[[nodiscard]]
 static HirExpr make_expected_type_expr(HirTypeKind type,
                                        u32 variant_index,
                                        u32 struct_index,
@@ -3029,6 +3570,7 @@ static HirExpr make_expected_type_expr(HirTypeKind type,
     return expected;
 }
 
+[[nodiscard]]
 static HirExpr make_instance_arg_expr(HirTypeKind type,
                                       u32 generic_index,
                                       u32 variant_index,
@@ -3065,7 +3607,8 @@ static bool impl_matches_binding(const HirModule& mod,
 
 [[nodiscard]] static bool fill_binding_from_struct_instance_arg(GenericBinding* binding,
                                                                 const HirStruct& st,
-                                                                i64 arg_index) {
+                                                                i64 arg_index,
+                                                                const HirModule* mod = nullptr) {
     range_int<0, range_constant<HirStruct::kMaxTypeParams>().value()> index;
     if (!index.try_set(arg_index) || arg_index >= st.instance_type_arg_count) return false;
     range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
@@ -3075,6 +3618,8 @@ static bool impl_matches_binding(const HirModule& mod,
 
     binding->bound = true;
     binding->type = st.instance_type_args[index.index()];
+    binding->has_int_range = false;
+    binding->int_range = {};
     binding->generic_index = binding->type == HirTypeKind::Generic
                                  ? st.instance_generic_indices[index.index()]
                                  : 0xffffffffu;
@@ -3085,6 +3630,11 @@ static bool impl_matches_binding(const HirModule& mod,
                                 ? st.instance_struct_indices[index.index()]
                                 : 0xffffffffu;
     binding->shape_index = st.instance_shape_indices[index.index()];
+    if (mod != nullptr && binding->shape_index < mod->type_shapes.len &&
+        mod->type_shapes[binding->shape_index].has_int_range) {
+        binding->has_int_range = true;
+        binding->int_range = mod->type_shapes[binding->shape_index].int_range;
+    }
     binding->tuple_len =
         binding->type == HirTypeKind::Tuple ? st.instance_tuple_lens[index.index()] : 0;
     for (i64 ti = 0; ti < tuple_count.value(); ti++) {
@@ -3097,6 +3647,8 @@ static bool impl_matches_binding(const HirModule& mod,
 
 static void apply_binding_metadata_to_expr(HirExpr* out, const GenericBinding& binding) {
     out->type = binding.type;
+    out->has_int_range = binding.has_int_range;
+    out->int_range = binding.int_range;
     out->generic_index = binding.type == HirTypeKind::Generic ? binding.generic_index : 0xffffffffu;
     out->generic_has_error_constraint = binding.generic_has_error_constraint;
     out->generic_has_eq_constraint = binding.generic_has_eq_constraint;
@@ -3123,6 +3675,11 @@ static FrontendResult<void> concretize_tuple_associated_shape(
     const GenericBinding* generic_bindings,
     u32 generic_binding_count) {
     if (expr->type != HirTypeKind::Tuple) return {};
+    i64 elem_shapes[kMaxTupleSlots]{};
+    bool elem_has_int_range[kMaxTupleSlots]{};
+    IntRange elem_int_ranges[kMaxTupleSlots]{};
+    for (i64 ti = 0; ti < range_constant<kMaxTupleSlots>().value(); ti++) elem_shapes[ti] = -1;
+    const i64 orig_shape = expr->shape_index;
     for (u32 ti = 0; ti < expr->tuple_len; ti++) {
         HirExpr elem{};
         elem.span = expr->span;
@@ -3133,6 +3690,14 @@ static FrontendResult<void> concretize_tuple_associated_shape(
             elem.type == HirTypeKind::Variant ? expr->tuple_variant_indices[ti] : 0xffffffffu;
         elem.struct_index =
             elem.type == HirTypeKind::Struct ? expr->tuple_struct_indices[ti] : 0xffffffffu;
+        if (orig_shape < range_int{mod.type_shapes.len}.index() &&
+            mod.type_shapes[orig_shape].type == HirTypeKind::Tuple) {
+            elem.shape_index = mod.type_shapes[orig_shape].tuple_elem_shape_indices[ti];
+            if (elem.shape_index < mod.type_shapes.len) {
+                elem.has_int_range = mod.type_shapes[elem.shape_index].has_int_range;
+                elem.int_range = mod.type_shapes[elem.shape_index].int_range;
+            }
+        }
         if (elem.type == HirTypeKind::Generic) {
             if (elem.generic_index >= generic_binding_count ||
                 !generic_bindings[elem.generic_index].bound)
@@ -3152,6 +3717,9 @@ static FrontendResult<void> concretize_tuple_associated_shape(
             elem.type == HirTypeKind::Struct
                 ? elem.struct_index
                 : (elem.type == HirTypeKind::Generic ? elem.generic_index : 0xffffffffu);
+        elem_shapes[ti] = elem.shape_index;
+        elem_has_int_range[ti] = elem.has_int_range;
+        elem_int_ranges[ti] = elem.int_range;
     }
     auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
                                        expr->type,
@@ -3161,7 +3729,10 @@ static FrontendResult<void> concretize_tuple_associated_shape(
                                        {expr->tuple_len,
                                         expr->tuple_types,
                                         expr->tuple_variant_indices,
-                                        expr->tuple_struct_indices},
+                                        expr->tuple_struct_indices,
+                                        elem_has_int_range,
+                                        elem_int_ranges,
+                                        elem_shapes},
                                        expr->span);
     if (!shape) return core::make_unexpected(shape.error());
     expr->shape_index = shape.value();
@@ -3197,6 +3768,8 @@ static bool resolve_associated_binding_expr(HirExpr* out,
             HirExpr candidate{};
             candidate.span = expr.span;
             candidate.type = assoc->type;
+            candidate.has_int_range = assoc->has_int_range;
+            candidate.int_range = assoc->int_range;
             candidate.generic_index = assoc->generic_index;
             candidate.generic_has_error_constraint = false;
             candidate.generic_has_eq_constraint = false;
@@ -3222,7 +3795,7 @@ static bool resolve_associated_binding_expr(HirExpr* out,
                     if (!count.try_set(concrete.instance_type_arg_count)) return false;
                     for (i64 bi = 0; bi < count.value(); bi++)
                         if (!fill_binding_from_struct_instance_arg(
-                                &impl_bindings[bi], concrete, bi))
+                                &impl_bindings[bi], concrete, bi, &mod))
                             return false;
                     if (assoc->type == HirTypeKind::Generic &&
                         assoc->generic_index < concrete.instance_type_arg_count) {
@@ -3269,6 +3842,8 @@ static bool resolve_alias_associated_binding(GenericBinding* out,
         HirExpr resolved{};
         resolved.span = span;
         resolved.type = assoc->type;
+        resolved.has_int_range = assoc->has_int_range;
+        resolved.int_range = assoc->int_range;
         resolved.generic_index = assoc->generic_index;
         resolved.variant_index = assoc->variant_index;
         resolved.struct_index = assoc->struct_index;
@@ -3288,7 +3863,8 @@ static bool resolve_alias_associated_binding(GenericBinding* out,
                 range_int<0, range_constant<HirStruct::kMaxTypeParams>().value() + 1> count;
                 if (!count.try_set(concrete.instance_type_arg_count)) return false;
                 for (i64 bi = 0; bi < count.value(); bi++)
-                    if (!fill_binding_from_struct_instance_arg(&impl_bindings[bi], concrete, bi))
+                    if (!fill_binding_from_struct_instance_arg(
+                            &impl_bindings[bi], concrete, bi, &mod))
                         return false;
                 if (assoc->type == HirTypeKind::Generic &&
                     assoc->generic_index < concrete.instance_type_arg_count) {
@@ -3317,7 +3893,9 @@ static bool resolve_alias_associated_binding(GenericBinding* out,
                                                              resolved.tuple_variant_indices,
                                                              resolved.tuple_struct_indices},
                                                             resolved.shape_index,
-                                                            span);
+                                                            span,
+                                                            resolved.has_int_range,
+                                                            resolved.int_range);
         if (!filled) return false;
         if (found) return false;
         resolved_binding = *out;
@@ -3383,6 +3961,8 @@ static HirExpr apply_generic_binding_to_expr(const HirExpr& expr,
         generic_bindings[expr.generic_index].bound) {
         const auto& binding = generic_bindings[expr.generic_index];
         out.type = binding.type;
+        out.has_int_range = binding.has_int_range;
+        out.int_range = binding.int_range;
         out.generic_index =
             binding.type == HirTypeKind::Generic ? binding.generic_index : 0xffffffffu;
         out.generic_has_error_constraint = false;
@@ -3409,12 +3989,12 @@ static bool bind_generic_shape(GenericBinding* generic_bindings,
                                const HirExpr& actual) {
     if (generic_index >= generic_binding_count) return false;
     if (actual.type == HirTypeKind::Associated) return false;
-    // The generic integer payload carrier currently holds an i32.
-    if (integer_bits(actual.type) && actual.type != HirTypeKind::I32) return false;
     auto& binding = generic_bindings[generic_index];
     if (!binding.bound) {
         binding.bound = true;
         binding.type = actual.type;
+        binding.has_int_range = actual.has_int_range;
+        binding.int_range = actual.int_range;
         binding.generic_index =
             actual.type == HirTypeKind::Generic ? actual.generic_index : 0xffffffffu;
         binding.generic_has_error_constraint = actual.generic_has_error_constraint;
@@ -3439,6 +4019,8 @@ static bool bind_generic_shape(GenericBinding* generic_bindings,
     }
     HirExpr expected{};
     expected.type = binding.type;
+    expected.has_int_range = binding.has_int_range;
+    expected.int_range = binding.int_range;
     expected.generic_index = binding.generic_index;
     expected.generic_has_error_constraint = binding.generic_has_error_constraint;
     expected.generic_has_eq_constraint = binding.generic_has_eq_constraint;
@@ -3456,6 +4038,10 @@ static bool bind_generic_shape(GenericBinding* generic_bindings,
         expected.tuple_variant_indices[i] = binding.tuple_variant_indices[i];
         expected.tuple_struct_indices[i] = binding.tuple_struct_indices[i];
     }
+    if (actual.type == HirTypeKind::Tuple && expected.type == HirTypeKind::Tuple &&
+        actual.shape_index != 0xffffffffu && expected.shape_index != 0xffffffffu &&
+        actual.shape_index != expected.shape_index)
+        return false;
     return same_hir_type_shape(actual, expected);
 }
 
@@ -3544,10 +4130,19 @@ static bool bind_named_generic_shape(const HirModule& mod,
 
 [[nodiscard]] static FrontendResult<void> convert_integer(HirExpr& expr,
                                                           HirTypeKind target,
-                                                          HirRoute& route);
-[[nodiscard]] static FrontendResult<void> convert_fallible_integer_payload(HirExpr& expr,
-                                                                           HirTypeKind target,
-                                                                           HirRoute& route);
+                                                          HirRoute& route,
+                                                          bool target_has_int_range = false,
+                                                          IntRange target_int_range = {},
+                                                          bool allow_range_cast = false,
+                                                          const HirModule* mod = nullptr,
+                                                          bool* out_created_cast = nullptr);
+[[nodiscard]] static FrontendResult<void> convert_fallible_integer_payload(
+    HirExpr& expr,
+    HirTypeKind target,
+    HirRoute& route,
+    bool target_has_int_range = false,
+    IntRange target_int_range = {},
+    const HirModule* mod = nullptr);
 template <typename Value>
 [[nodiscard]] static __int128 integer_value(const Value& expr) {
     return expr.type == HirTypeKind::Int || expr.type == HirTypeKind::U64 ? expr.wide_value.value()
@@ -3562,7 +4157,10 @@ static void store_integer(Value& expr, HirTypeKind type, __int128 value) {
     if (try_narrow_integer(value, &narrow)) expr.int_value = narrow;
 }
 
-static void adopt_literal(HirExpr& expr, HirTypeKind type);
+static void adopt_literal(HirExpr& expr,
+                          HirTypeKind type,
+                          bool has_int_range = false,
+                          IntRange int_range = {});
 
 [[nodiscard]] static FrontendResult<void> apply_declared_type_to_expr(HirExpr* expr,
                                                                       const HirModule& mod,
@@ -3573,27 +4171,26 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type);
         expr->bare_integer = false;
         return {};
     }
-    u32 variant_index = 0xffffffffu;
-    u32 struct_index = 0xffffffffu;
-    u32 tuple_len = 0;
-    HirTypeKind tuple_types[kMaxTupleSlots]{};
-    u32 tuple_variant_indices[kMaxTupleSlots]{};
-    u32 tuple_struct_indices[kMaxTupleSlots]{};
-    u32 array_elem_shape_index = 0xffffffffu;
-    auto declared = resolve_func_type_ref(mod,
-                                          stmt.type,
-                                          nullptr,
-                                          nullptr,
-                                          variant_index,
-                                          struct_index,
-                                          tuple_len,
-                                          tuple_types,
-                                          tuple_variant_indices,
-                                          tuple_struct_indices,
-                                          stmt.span,
-                                          &array_elem_shape_index);
+    ResolvedTypeRefOut resolved_out{};
+    auto declared =
+        resolve_func_type_ref_with_range(mod, stmt.type, nullptr, stmt.span, true, &resolved_out);
     if (!declared) return core::make_unexpected(declared.error());
-    auto conversion = convert_fallible_integer_payload(*expr, declared.value(), route);
+    const decltype(HirExpr::variant_index) variant_index =
+        opt_index_to_u32(resolved_out.variant_index);
+    const decltype(HirExpr::struct_index) struct_index =
+        opt_index_to_u32(resolved_out.struct_index);
+    const decltype(HirExpr::tuple_len) tuple_len = tuple_count_to_u32(resolved_out.tuple_len);
+    decltype(HirExpr::tuple_types) tuple_types{};
+    decltype(HirExpr::tuple_variant_indices) tuple_variant_indices{};
+    decltype(HirExpr::tuple_struct_indices) tuple_struct_indices{};
+    copy_resolved_tuple_fields(
+        resolved_out, tuple_types, tuple_variant_indices, tuple_struct_indices);
+    const decltype(HirTypeShape::array_elem_shape_index) array_elem_shape_index =
+        opt_index_to_u32(resolved_out.array_elem_shape_index);
+    const bool declared_has_int_range = resolved_out.has_int_range;
+    const IntRange declared_int_range = resolved_out.int_range;
+    auto conversion = convert_fallible_integer_payload(
+        *expr, declared.value(), route, declared_has_int_range, declared_int_range, &mod);
     if (!conversion) return core::make_unexpected(conversion.error());
     expr->bare_integer = false;
     auto declared_shape =
@@ -3602,12 +4199,22 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type);
                               0xffffffffu,
                               variant_index,
                               struct_index,
-                              {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                              {tuple_len,
+                               tuple_types,
+                               tuple_variant_indices,
+                               tuple_struct_indices,
+                               nullptr,
+                               nullptr,
+                               tuple_len != 0 ? resolved_out.tuple_elem_shape_indices : nullptr},
                               stmt.span,
-                              array_elem_shape_index);
+                              array_elem_shape_index,
+                              declared_has_int_range,
+                              declared_int_range);
     if (!declared_shape) return core::make_unexpected(declared_shape.error());
     if (expr->type == HirTypeKind::Unknown && (expr->may_nil || expr->may_error)) {
         expr->type = declared.value();
+        expr->has_int_range = declared_has_int_range;
+        expr->int_range = declared_int_range;
         expr->variant_index = variant_index;
         expr->struct_index = struct_index;
         expr->shape_index = declared_shape.value();
@@ -3618,14 +4225,16 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type);
             expr->tuple_struct_indices[i] = tuple_struct_indices[i];
         }
     }
-    const auto expected = make_expected_type_expr(declared.value(),
-                                                  variant_index,
-                                                  struct_index,
-                                                  tuple_len,
-                                                  tuple_types,
-                                                  tuple_variant_indices,
-                                                  tuple_struct_indices,
-                                                  declared_shape.value());
+    const auto expected = with_int_range(make_expected_type_expr(declared.value(),
+                                                                 variant_index,
+                                                                 struct_index,
+                                                                 tuple_len,
+                                                                 tuple_types,
+                                                                 tuple_variant_indices,
+                                                                 tuple_struct_indices,
+                                                                 declared_shape.value()),
+                                         declared_has_int_range,
+                                         declared_int_range);
     if (!same_hir_type_shape(mod, *expr, expected))
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     return {};
@@ -4014,6 +4623,15 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         HirExpr slot{};
         slot.kind = HirExprKind::TupleSlot;
         slot.type = pipe_lhs->tuple_types[slot_index];
+        if (pipe_lhs->shape_index < mod.type_shapes.len &&
+            mod.type_shapes[pipe_lhs->shape_index].type == HirTypeKind::Tuple) {
+            const auto elem_shape_idx =
+                mod.type_shapes[pipe_lhs->shape_index].tuple_elem_shape_indices[slot_index];
+            if (elem_shape_idx < mod.type_shapes.len) {
+                slot.has_int_range = mod.type_shapes[elem_shape_idx].has_int_range;
+                slot.int_range = mod.type_shapes[elem_shape_idx].int_range;
+            }
+        }
         if (slot.type == HirTypeKind::Generic)
             slot.generic_index = pipe_lhs->tuple_struct_indices[slot_index];
         else if (slot.type == HirTypeKind::Struct)
@@ -4029,7 +4647,10 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
                                             slot.tuple_types,
                                             slot.tuple_variant_indices,
                                             slot.tuple_struct_indices},
-                                           arg.span);
+                                           arg.span,
+                                           0xffffffffLL,
+                                           slot.has_int_range,
+                                           slot.int_range);
         if (!shape) return core::make_unexpected(shape.error());
         slot.shape_index = shape.value();
         slot.span = arg.span;
@@ -4075,8 +4696,8 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         rhs_expr = rhs.value();
     }
     const i64 rhs_guard_end = route->guards.len;
-    if (is_flip && unsigned_integer(lhs->type))
-        store_integer(rhs_expr, lhs->type, (__int128{1} << integer_bits(lhs->type)) - 1);
+    if (is_flip && unsigned_integer(lhs->type) && supports_bitwise(resolved_int_range(*lhs)))
+        store_integer(rhs_expr, lhs->type, canonical_int_max(int_storage_from_kind(lhs->type)));
     if (lhs->bare_integer && rhs_expr.bare_integer) {
         // Preserve the established bit width of literal-only bit patterns.
         auto width =
@@ -4086,8 +4707,10 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
     } else {
         adopt_int_literal_type(&lhs.value(), &rhs_expr);
     }
-    if (!integer_bits(lhs->type) || !integer_bits(rhs_expr.type) || lhs->may_nil ||
-        lhs->may_error || rhs_expr.may_nil || rhs_expr.may_error)
+    if (!integer_bits(lhs->type) || !integer_bits(rhs_expr.type) ||
+        !supports_bitwise(resolved_int_range(*lhs)) ||
+        !supports_bitwise(resolved_int_range(rhs_expr)) || lhs->may_nil || lhs->may_error ||
+        rhs_expr.may_nil || rhs_expr.may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kBitwiseOperandDetail);
     if (lhs->type != rhs_expr.type)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
@@ -4204,21 +4827,96 @@ template <typename T>
     return result;
 }
 
-static void adopt_literal(HirExpr& expr, HirTypeKind type) {
-    if (!integer_bits(type) || expr.kind != HirExprKind::IntLit || !expr.bare_integer) return;
-    if (expr.may_nil || expr.may_error) return;
-    if (expr.type == type) return;
-    auto value = integer_value(expr);
-    if (!integer_fits(type, value)) return;
-    store_integer(expr, type, value);
+[[nodiscard]] static bool can_adopt_literal(const HirExpr& expr,
+                                            HirTypeKind type,
+                                            bool has_int_range = false,
+                                            IntRange int_range = {}) {
+    if (!integer_bits(type)) return false;
+    if (expr.type == HirTypeKind::Unknown && (expr.may_nil || expr.may_error)) return true;
+    if (!expr.bare_integer) return false;
+    if (has_int_range && is_canonical_power_of_two(int_range)) {
+        type = storage_type_kind<HirTypeKind>(int_range.storage);
+        has_int_range = false;
+        int_range = {};
+    } else if (!has_int_range) {
+        int_range = {};
+    }
+    if (expr.kind == HirExprKind::IntLit) {
+        if (expr.may_nil || expr.may_error) return false;
+        const auto value = integer_value(expr);
+        return has_int_range ? range_contains(int_range, value) : integer_fits(type, value);
+    }
+    if (expr.kind == HirExprKind::IfElse) {
+        return expr.rhs != nullptr && expr.args.len >= 1 && expr.args[0] != nullptr &&
+               can_adopt_literal(*expr.rhs, type, has_int_range, int_range) &&
+               can_adopt_literal(*expr.args[0], type, has_int_range, int_range);
+    }
+    if (expr.kind == HirExprKind::LetIn || expr.kind == HirExprKind::RespondGuardThen) {
+        return expr.rhs != nullptr && can_adopt_literal(*expr.rhs, type, has_int_range, int_range);
+    }
+    return false;
+}
+
+static void apply_adopt_literal(HirExpr& expr,
+                                HirTypeKind type,
+                                bool has_int_range,
+                                IntRange int_range) {
+    if (expr.type == HirTypeKind::Unknown && (expr.may_nil || expr.may_error)) return;
+    if (expr.kind == HirExprKind::IntLit) {
+        if (expr.type == type && expr.has_int_range == has_int_range &&
+            (!has_int_range || ranges_equal(expr.int_range, int_range))) {
+            return;
+        }
+        store_integer(expr, type, integer_value(expr));
+        expr.has_int_range = has_int_range;
+        expr.int_range = int_range;
+        expr.shape_index = 0xffffffffu;
+        return;
+    }
+    if (expr.kind == HirExprKind::IfElse) {
+        apply_adopt_literal(*expr.rhs, type, has_int_range, int_range);
+        apply_adopt_literal(*expr.args[0], type, has_int_range, int_range);
+    } else if (expr.kind == HirExprKind::LetIn || expr.kind == HirExprKind::RespondGuardThen) {
+        apply_adopt_literal(*expr.rhs, type, has_int_range, int_range);
+    }
+    expr.type = type;
+    expr.has_int_range = has_int_range;
+    expr.int_range = int_range;
     expr.shape_index = 0xffffffffu;
+}
+
+static void adopt_literal(HirExpr& expr, HirTypeKind type, bool has_int_range, IntRange int_range) {
+    if (!can_adopt_literal(expr, type, has_int_range, int_range)) return;
+    if (has_int_range && is_canonical_power_of_two(int_range)) {
+        type = storage_type_kind<HirTypeKind>(int_range.storage);
+        has_int_range = false;
+        int_range = {};
+    } else if (!has_int_range) {
+        int_range = {};
+    }
+    apply_adopt_literal(expr, type, has_int_range, int_range);
 }
 
 // A boundary converts the completed value. Its destination never changes the
 // width of an operator inside the expression being stored.
 [[nodiscard]] static FrontendResult<void> convert_integer(HirExpr& expr,
                                                           HirTypeKind target,
-                                                          HirRoute& route) {
+                                                          HirRoute& route,
+                                                          bool target_has_int_range,
+                                                          IntRange target_int_range,
+                                                          bool allow_range_cast,
+                                                          const HirModule* mod,
+                                                          bool* out_created_cast) {
+    if (out_created_cast != nullptr) *out_created_cast = false;
+    if (integer_bits(target) && target_has_int_range &&
+        is_canonical_power_of_two(target_int_range)) {
+        target = storage_type_kind<HirTypeKind>(target_int_range.storage);
+        target_has_int_range = false;
+        target_int_range = {};
+    } else if (!integer_bits(target) || !target_has_int_range) {
+        target_has_int_range = false;
+        target_int_range = {};
+    }
     if (expr.checked_arithmetic) {
         if (!expr.checked_arithmetic_safe)
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -4233,6 +4931,19 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type) {
             HirExpr projection{};
             projection.kind = HirExprKind::TupleSlot;
             projection.type = carrier->tuple_types[0];
+            if (mod != nullptr && carrier->shape_index < mod->type_shapes.len &&
+                mod->type_shapes[carrier->shape_index].type == HirTypeKind::Tuple) {
+                const auto elem0_shape =
+                    mod->type_shapes[carrier->shape_index].tuple_elem_shape_indices[0];
+                if (elem0_shape < mod->type_shapes.len) {
+                    projection.has_int_range = mod->type_shapes[elem0_shape].has_int_range;
+                    projection.int_range = mod->type_shapes[elem0_shape].int_range;
+                    projection.shape_index = elem0_shape;
+                }
+            } else if (carrier->args.len >= 1 && carrier->args[0] != nullptr) {
+                projection.has_int_range = carrier->args[0]->has_int_range;
+                projection.int_range = carrier->args[0]->int_range;
+            }
             projection.span = carrier->span;
             projection.int_value = 0;
             projection.lhs = carrier;
@@ -4241,22 +4952,48 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type) {
     }
     if (!integer_bits(target) || !integer_bits(expr.type) || expr.may_nil || expr.may_error)
         return {};
-    if (expr.kind == HirExprKind::IntLit) {
-        auto value = integer_value(expr);
-        if (!integer_fits(target, value))
+    const bool same_target =
+        expr.type == target && expr.has_int_range == target_has_int_range &&
+        (!target_has_int_range || ranges_equal(expr.int_range, target_int_range));
+    if (same_target) {
+        if (expr.bare_integer) expr.bare_integer = false;
+        return {};
+    }
+    if (expr.kind != HirExprKind::IntLit && expr.bare_integer) {
+        if (!can_adopt_literal(expr, target, target_has_int_range, target_int_range)) {
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.span, kArithOverflowDetail);
-        if (expr.type != target) expr.shape_index = 0xffffffffu;
-        store_integer(expr, target, value);
+        }
+        adopt_literal(expr, target, target_has_int_range, target_int_range);
         expr.bare_integer = false;
-    } else if (expr.type != target) {
+        return {};
+    }
+    if (expr.kind == HirExprKind::IntLit) {
+        if (!allow_range_cast && !expr.bare_integer && (target_has_int_range || expr.has_int_range))
+            return {};
+        auto value = integer_value(expr);
+        const bool fits = target_has_int_range ? range_contains(target_int_range, value)
+                                               : integer_fits(target, value);
+        if (!fits)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, expr.span, kArithOverflowDetail);
+        expr.shape_index = 0xffffffffu;
+        store_integer(expr, target, value);
+        expr.has_int_range = target_has_int_range;
+        expr.int_range = target_int_range;
+        expr.bare_integer = false;
+    } else {
+        if (!allow_range_cast && (target_has_int_range || expr.has_int_range)) return {};
         if (!route.exprs.push(expr)) return frontend_error(FrontendError::OutOfMemory, expr.span);
         auto* operand = &route.exprs[route.exprs.len - 1];
         expr = {};
         expr.kind = HirExprKind::IntegerCast;
         expr.type = target;
+        expr.has_int_range = target_has_int_range;
+        expr.int_range = target_int_range;
         expr.span = operand->span;
         expr.lhs = operand;
+        if (out_created_cast != nullptr) *out_created_cast = true;
     }
     return {};
 }
@@ -4266,29 +5003,76 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b) {
         adopt_literal(*a, HirTypeKind::Int);
         adopt_literal(*b, HirTypeKind::Int);
     } else if (a->bare_integer)
-        adopt_literal(*a, b->type);
+        adopt_literal(*a, b->type, b->has_int_range, b->int_range);
     else if (b->bare_integer)
-        adopt_literal(*b, a->type);
+        adopt_literal(*b, a->type, a->has_int_range, a->int_range);
 }
 
 // Arithmetic operators on same-width operands.
 template <typename T>
 [[nodiscard]] static bool fold_arith(HirExprKind kind, T a, T b, T* out);
 
-struct IntegerRange {
-    __int128 lo = 0;
-    __int128 hi = 0;
-    bool known = false;
-};
+using IntegerRange = IntInterval;
+
+static void checked_arith_value_range(const HirModule* mod,
+                                      const HirExpr& checked_expr,
+                                      bool* out_has_range,
+                                      IntRange* out_range) {
+    if (out_has_range != nullptr) *out_has_range = false;
+    if (out_range != nullptr) *out_range = {};
+    if (mod != nullptr && checked_expr.shape_index < mod->type_shapes.len &&
+        mod->type_shapes[checked_expr.shape_index].type == HirTypeKind::Tuple) {
+        const auto elem0_shape =
+            mod->type_shapes[checked_expr.shape_index].tuple_elem_shape_indices[0];
+        if (elem0_shape < mod->type_shapes.len && mod->type_shapes[elem0_shape].has_int_range) {
+            if (out_has_range != nullptr) *out_has_range = true;
+            if (out_range != nullptr) *out_range = mod->type_shapes[elem0_shape].int_range;
+            return;
+        }
+    }
+    if (checked_expr.has_int_range) {
+        if (out_has_range != nullptr) *out_has_range = true;
+        if (out_range != nullptr) *out_range = checked_expr.int_range;
+        return;
+    }
+    if (checked_expr.args.len >= 1 && checked_expr.args[0] != nullptr &&
+        checked_expr.args[0]->has_int_range) {
+        if (out_has_range != nullptr) *out_has_range = true;
+        if (out_range != nullptr) *out_range = checked_expr.args[0]->int_range;
+        return;
+    }
+}
+
+[[nodiscard]] static FrontendResult<void> unwrap_safe_checked_arithmetic(HirExpr& expr,
+                                                                         HirRoute& route,
+                                                                         const HirModule& mod) {
+    if (!expr.checked_arithmetic) return {};
+    if (!expr.checked_arithmetic_safe || expr.tuple_len != 2 ||
+        !integer_bits(expr.tuple_types[0])) {
+        return frontend_error(FrontendError::UnsupportedSyntax,
+                              expr.span,
+                              lit_str("checked arithmetic value requires a successful guard"));
+    }
+    bool elem0_has_range = false;
+    IntRange elem0_range{};
+    checked_arith_value_range(&mod, expr, &elem0_has_range, &elem0_range);
+    return convert_integer(
+        expr, expr.tuple_types[0], route, elem0_has_range, elem0_range, true, &mod);
+}
 
 [[nodiscard]] static bool arithmetic_range_safe(HirExprKind kind,
                                                 HirTypeKind type,
                                                 IntegerRange lhs,
-                                                IntegerRange rhs);
+                                                IntegerRange rhs,
+                                                bool has_int_range = false,
+                                                IntRange int_range = {});
 
-[[nodiscard]] static IntegerRange integer_type_range(HirTypeKind type) {
+[[nodiscard]] static IntegerRange integer_type_range(HirTypeKind type,
+                                                     bool has_int_range = false,
+                                                     IntRange int_range = {}) {
     const i64 bits = integer_bits(type);
     if (!bits) return {};
+    if (has_int_range) return {int_range.min.value(), int_range.max.value(), true};
     const __int128 one{1};
     IntegerRange result{};
     if (bits == 128 && !unsigned_integer(type)) {
@@ -4311,16 +5095,35 @@ struct IntegerRange {
     return result;
 }
 
+[[nodiscard]] static bool hir_arith_to_interval_op(HirExprKind kind, IntervalArithOp* out) {
+    if (out == nullptr) return false;
+    switch (kind) {
+        case HirExprKind::Add:
+            *out = IntervalArithOp::Add;
+            return true;
+        case HirExprKind::Sub:
+            *out = IntervalArithOp::Sub;
+            return true;
+        case HirExprKind::Mul:
+            *out = IntervalArithOp::Mul;
+            return true;
+        case HirExprKind::Div:
+            *out = IntervalArithOp::Div;
+            return true;
+        case HirExprKind::Mod:
+            *out = IntervalArithOp::Mod;
+            return true;
+        default:
+            return false;
+    }
+}
+
 [[nodiscard]] static IntegerRange integer_range(const HirExpr& expr,
                                                 const HirLocal* locals,
                                                 i64 local_count,
                                                 i64 depth = 0,
                                                 const MatchPayloadBinding* binding = nullptr) {
-    if (depth > 16 || (!integer_bits(expr.type) && !expr.checked_arithmetic) ||
-        (integer_bits(expr.type) > 64 && expr.kind != HirExprKind::IntLit &&
-         expr.kind != HirExprKind::LocalRef && expr.kind != HirExprKind::IntegerCast &&
-         expr.kind != HirExprKind::WidenI64))
-        return integer_type_range(expr.type);
+    if (depth > 16 || (!integer_bits(expr.type) && !expr.checked_arithmetic)) return {};
     if (expr.checked_arithmetic && expr.checked_arithmetic_folded &&
         expr.kind != HirExprKind::LocalRef) {
         if (!expr.checked_arithmetic_safe || expr.args.len < 1 || expr.args[0] == nullptr)
@@ -4330,6 +5133,8 @@ struct IntegerRange {
     if (expr.checked_arithmetic && expr.tuple_len == 2 && expr.args.len >= 2 &&
         expr.args[0] != nullptr && expr.args[1] != nullptr) {
         const HirTypeKind value_type = expr.tuple_types[0];
+        const bool value_has_int_range = expr.has_int_range;
+        const IntRange value_int_range = expr.int_range;
         const auto lhs = integer_range(*expr.args[0], locals, local_count, depth + 1, binding);
         const auto rhs = integer_range(*expr.args[1], locals, local_count, depth + 1, binding);
         const HirExprKind kind = expr.int_value == 0   ? HirExprKind::Add
@@ -4337,49 +5142,99 @@ struct IntegerRange {
                                  : expr.int_value == 2 ? HirExprKind::Mul
                                  : expr.int_value == 3 ? HirExprKind::Div
                                                        : HirExprKind::Mod;
-        if (!arithmetic_range_safe(kind, value_type, lhs, rhs)) return {};
-        IntegerRange result{};
-        result.known = true;
-        if (kind == HirExprKind::Add) {
-            if (add_overflow(lhs.lo, rhs.lo, &result.lo) ||
-                add_overflow(lhs.hi, rhs.hi, &result.hi))
-                return {};
-        } else if (kind == HirExprKind::Sub) {
-            if (sub_overflow(lhs.lo, rhs.hi, &result.lo) ||
-                sub_overflow(lhs.hi, rhs.lo, &result.hi))
-                return {};
-        } else if (kind == HirExprKind::Mul) {
-            __int128 products[4]{};
-            if (mul_overflow(lhs.lo, rhs.lo, &products[0]) ||
-                mul_overflow(lhs.lo, rhs.hi, &products[1]) ||
-                mul_overflow(lhs.hi, rhs.lo, &products[2]) ||
-                mul_overflow(lhs.hi, rhs.hi, &products[3]))
-                return {};
-            result.lo = result.hi = products[0];
-            for (i64 i = 1; i < 4; ++i) {
-                if (products[i] < result.lo) result.lo = products[i];
-                if (products[i] > result.hi) result.hi = products[i];
-            }
-        } else {
+        if (!arithmetic_range_safe(
+                kind, value_type, lhs, rhs, value_has_int_range, value_int_range))
             return {};
-        }
-        return result;
+        IntervalArithOp op = IntervalArithOp::Add;
+        if (!hir_arith_to_interval_op(kind, &op)) return {};
+        const auto arith_res = compute_interval_arith(op, lhs, rhs);
+        if (!arith_res.ok || arith_res.may_div_zero) return {};
+        const IntInterval result{arith_res.lo, arith_res.hi, true};
+        const IntInterval declared =
+            integer_type_range(value_type, value_has_int_range, value_int_range);
+        return declared.known ? interval_intersect(result, declared) : result;
     }
-    IntegerRange result = integer_type_range(expr.type);
+    IntegerRange result = integer_type_range(expr.type, expr.has_int_range, expr.int_range);
     switch (expr.kind) {
         case HirExprKind::IntLit:
             result.lo = result.hi = integer_value(expr);
             result.known = true;
             return result;
+        case HirExprKind::BoundValue:
+            return expr.lhs ? integer_range(*expr.lhs, locals, local_count, depth + 1, binding)
+                            : IntegerRange{};
+        case HirExprKind::TupleSlot: {
+            if (expr.int_value != 0 || expr.lhs == nullptr) return result;
+            if (expr.lhs->kind == HirExprKind::LocalRef) {
+                for (i64 i = local_count; i != 0; --i) {
+                    const HirLocal& local = locals[i - 1];
+                    if (local.ref_index == expr.lhs->local_index && !local.is_mutable) {
+                        if (local.integer_range_known)
+                            return {local.integer_range_lo, local.integer_range_hi, true};
+                        break;
+                    }
+                }
+            }
+            const auto inner = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
+            if (!inner.known) return result;
+            return result.known ? interval_intersect(inner, result) : inner;
+        }
         case HirExprKind::IntegerCast:
         case HirExprKind::WidenI64: {
             if (!expr.lhs) return {};
             auto source = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
             if (!integer_bits(expr.lhs->type)) return {};
-            if (!source.known) source = integer_type_range(expr.lhs->type);
+            if (!source.known)
+                source = integer_type_range(
+                    expr.lhs->type, expr.lhs->has_int_range, expr.lhs->int_range);
             if (source.known && result.known && source.lo >= result.lo && source.hi <= result.hi)
                 return source;
             return result;
+        }
+        case HirExprKind::Add:
+        case HirExprKind::Sub:
+        case HirExprKind::Mul:
+        case HirExprKind::Div:
+        case HirExprKind::Mod: {
+            if (expr.wrapping_arithmetic || !expr.lhs || !expr.rhs) return result;
+            const auto lhs = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
+            const auto rhs = integer_range(*expr.rhs, locals, local_count, depth + 1, binding);
+            IntervalArithOp op = IntervalArithOp::Add;
+            if (!hir_arith_to_interval_op(expr.kind, &op)) return result;
+            const auto arith_res = compute_interval_arith(op, lhs, rhs);
+            if (!arith_res.ok || arith_res.may_div_zero) return result;
+            if ((op == IntervalArithOp::Div || op == IntervalArithOp::Mod) &&
+                !unsigned_integer(expr.type) &&
+                lhs.lo == canonical_int_min(int_storage_from_kind(expr.type)) && rhs.lo <= -1 &&
+                rhs.hi >= -1) {
+                return result;
+            }
+            const IntInterval iv{arith_res.lo, arith_res.hi, true};
+            return result.known ? interval_intersect(iv, result) : iv;
+        }
+        case HirExprKind::MinInt:
+        case HirExprKind::MaxInt: {
+            if (!expr.lhs || !expr.rhs) return result;
+            const auto lhs = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
+            const auto rhs = integer_range(*expr.rhs, locals, local_count, depth + 1, binding);
+            if (!lhs.known || !rhs.known) return result;
+            const __int128 lo = expr.kind == HirExprKind::MinInt
+                                    ? (lhs.lo < rhs.lo ? lhs.lo : rhs.lo)
+                                    : (lhs.lo > rhs.lo ? lhs.lo : rhs.lo);
+            const __int128 hi = expr.kind == HirExprKind::MinInt
+                                    ? (lhs.hi < rhs.hi ? lhs.hi : rhs.hi)
+                                    : (lhs.hi > rhs.hi ? lhs.hi : rhs.hi);
+            const IntInterval iv{lo, hi, true};
+            return result.known ? interval_intersect(iv, result) : iv;
+        }
+        case HirExprKind::IfElse: {
+            if (!expr.rhs || expr.args.len < 1 || !expr.args[0]) return result;
+            const auto then_iv = integer_range(*expr.rhs, locals, local_count, depth + 1, binding);
+            const auto else_iv =
+                integer_range(*expr.args[0], locals, local_count, depth + 1, binding);
+            const auto merged = interval_union(then_iv, else_iv);
+            if (!merged.known) return result;
+            return result.known ? interval_intersect(merged, result) : merged;
         }
         case HirExprKind::LocalRef:
             for (i64 i = local_count; i != 0; --i) {
@@ -4387,12 +5242,29 @@ struct IntegerRange {
                 if (local.ref_index == expr.local_index && !local.is_mutable) {
                     if (local.integer_range_known)
                         return {local.integer_range_lo, local.integer_range_hi, true};
+                    if (local.type == HirTypeKind::Tuple && local.init.checked_arithmetic) {
+                        if (local.init.checked_arithmetic_safe) {
+                            const auto init =
+                                integer_range(local.init, locals, local_count, depth + 1, binding);
+                            if (init.known) return init;
+                            return integer_type_range(local.init.tuple_types[0],
+                                                      local.init.has_int_range,
+                                                      local.init.int_range);
+                        }
+                        if (local.checked_arithmetic_success) {
+                            return integer_type_range(local.init.tuple_types[0],
+                                                      local.init.has_int_range,
+                                                      local.init.int_range);
+                        }
+                        return {};
+                    }
                     if (local.init.kind == HirExprKind::LocalRef &&
                         local.init.local_index == local.ref_index)
                         return result;
                     const auto init =
                         integer_range(local.init, locals, local_count, depth + 1, binding);
-                    return init.known ? init : result;
+                    if (!init.known) return result;
+                    return result.known ? interval_intersect(init, result) : init;
                 }
             }
             return result;
@@ -4410,6 +5282,18 @@ struct IntegerRange {
                 }
                 if (!initializer || initializer == source) break;
                 source = initializer;
+            }
+            if (source && source->kind == HirExprKind::TryIntegerCast) {
+                const auto dst_iv = interval_from_range(resolved_int_range(*source));
+                if (source->lhs) {
+                    const auto src_iv =
+                        integer_range(*source->lhs, locals, local_count, depth + 1, binding);
+                    if (src_iv.known) {
+                        const auto narrowed = interval_intersect(src_iv, dst_iv);
+                        if (narrowed.known) return narrowed;
+                    }
+                }
+                return dst_iv;
             }
             if (!source || source->kind != HirExprKind::JsonOp ||
                 source->int_value != u8(json::Op::BytesFind) || source->args.len != 3 ||
@@ -4465,57 +5349,52 @@ struct IntegerRange {
 [[nodiscard]] static bool arithmetic_range_safe(HirExprKind kind,
                                                 HirTypeKind type,
                                                 IntegerRange lhs,
-                                                IntegerRange rhs) {
+                                                IntegerRange rhs,
+                                                bool has_int_range,
+                                                IntRange int_range) {
     const i64 bits = integer_bits(type);
     if (!lhs.known || !rhs.known || !bits) return false;
+    const IntegerRange target_range = integer_type_range(type, has_int_range, int_range);
+    if (!target_range.known) return false;
+    IntervalArithOp op = IntervalArithOp::Add;
+    if (!hir_arith_to_interval_op(kind, &op)) return false;
+    const auto res = compute_interval_arith(op, lhs, rhs);
+    if (!res.ok || res.may_div_zero) return false;
+    if ((op == IntervalArithOp::Div || op == IntervalArithOp::Mod) && !unsigned_integer(type) &&
+        lhs.lo == canonical_int_min(int_storage_from_kind(type)) && rhs.lo <= -1 && rhs.hi >= -1)
+        return false;
+    return res.lo >= target_range.lo && res.hi <= target_range.hi;
+}
+
+[[nodiscard]] static bool arith_fits_i64_execution(HirExprKind kind,
+                                                   IntegerRange lhs,
+                                                   IntegerRange rhs,
+                                                   IntegerRange result) {
+    if (!interval_fits_i64(lhs) || !interval_fits_i64(rhs) || !interval_fits_i64(result))
+        return false;
     if (kind == HirExprKind::Div || kind == HirExprKind::Mod) {
-        if (bits > 64 || (rhs.lo <= 0 && rhs.hi >= 0)) return false;
-        if (unsigned_integer(type)) return true;
-        if (lhs.lo == -(__int128{1} << (bits - 1)) && rhs.lo <= -1 && rhs.hi >= -1) return false;
-        return true;
+        if (rhs.lo <= 0 && rhs.hi >= 0) return false;
+        if (lhs.lo == INT64_MIN && rhs.lo <= -1 && rhs.hi >= -1) return false;
     }
-    if (unsigned_integer(type)) {
-        if (bits > 64) return false;
-        const __int128 max_value = (__int128{1} << bits) - 1;
-        if (kind == HirExprKind::Add) {
-            __int128 out = 0;
-            return !add_overflow(lhs.hi, rhs.hi, &out) && out <= max_value;
+    return true;
+}
+
+[[nodiscard]] static IntegerRange seed_local_arithmetic_range(const HirLocal& local,
+                                                              const HirLocal* locals,
+                                                              i64 local_count) {
+    if (local.integer_range_known) return {local.integer_range_lo, local.integer_range_hi, true};
+    if (local.type == HirTypeKind::Tuple && local.init.checked_arithmetic) {
+        if (local.init.checked_arithmetic_safe) {
+            const auto inferred = integer_range(local.init, locals, local_count);
+            if (inferred.known) return inferred;
         }
-        if (kind == HirExprKind::Sub) return lhs.lo >= rhs.hi;
-        if (lhs.hi == 0 || rhs.hi == 0) return true;
-        __int128 product = 0;
-        return !mul_overflow(lhs.hi, rhs.hi, &product) && product <= max_value;
-    }
-    if (bits == 128) {
-        __int128 out = 0;
-        if (kind == HirExprKind::Add)
-            return !add_overflow(lhs.lo, rhs.lo, &out) && !add_overflow(lhs.hi, rhs.hi, &out);
-        if (kind == HirExprKind::Sub)
-            return !sub_overflow(lhs.lo, rhs.hi, &out) && !sub_overflow(lhs.hi, rhs.lo, &out);
-        return !mul_overflow(lhs.lo, rhs.lo, &out) && !mul_overflow(lhs.lo, rhs.hi, &out) &&
-               !mul_overflow(lhs.hi, rhs.lo, &out) && !mul_overflow(lhs.hi, rhs.hi, &out);
-    }
-    __int128 lo = 0;
-    __int128 hi = 0;
-    if (kind == HirExprKind::Add) {
-        lo = lhs.lo + rhs.lo;
-        hi = lhs.hi + rhs.hi;
-    } else if (kind == HirExprKind::Sub) {
-        lo = lhs.lo - rhs.hi;
-        hi = lhs.hi - rhs.lo;
-    } else {
-        const __int128 values[] = {
-            lhs.lo * rhs.lo, lhs.lo * rhs.hi, lhs.hi * rhs.lo, lhs.hi * rhs.hi};
-        lo = values[0];
-        hi = values[0];
-        for (i64 i = 1; i < 4; ++i) {
-            if (values[i] < lo) lo = values[i];
-            if (values[i] > hi) hi = values[i];
+        if (local.init.checked_arithmetic_safe || local.checked_arithmetic_success) {
+            return integer_type_range(
+                local.init.tuple_types[0], local.init.has_int_range, local.init.int_range);
         }
+        return {};
     }
-    const __int128 min_value = -(__int128{1} << (bits - 1));
-    const __int128 max_value = (__int128{1} << (bits - 1)) - 1;
-    return lo >= min_value && hi <= max_value;
+    return integer_type_range(local.type, local.has_int_range, local.int_range);
 }
 
 [[nodiscard]] static bool adjust_integer_guard_endpoint(__int128 endpoint,
@@ -4551,6 +5430,14 @@ static void install_arithmetic_facts(
             if (local.ref_index == condition.lhs->local_index && !local.is_mutable &&
                 local.init.checked_arithmetic) {
                 local.checked_arithmetic_success = true;
+                if (!local.integer_range_known) {
+                    const auto seeded = seed_local_arithmetic_range(local, locals, local_count);
+                    if (seeded.known) {
+                        local.integer_range_known = true;
+                        local.integer_range_lo = seeded.lo;
+                        local.integer_range_hi = seeded.hi;
+                    }
+                }
                 return;
             }
         }
@@ -4571,19 +5458,48 @@ static void install_arithmetic_facts(
         return;
     }
 
-    auto* reference = condition.lhs;
-    auto* literal = condition.rhs;
+    auto extract_local_ref = [](const HirExpr* expr) -> const HirExpr* {
+        if (expr == nullptr) return nullptr;
+        if (expr->kind == HirExprKind::LocalRef) return expr;
+        if (expr->kind == HirExprKind::TupleSlot && expr->int_value == 0 && expr->lhs &&
+            expr->lhs->kind == HirExprKind::LocalRef)
+            return expr->lhs;
+        return nullptr;
+    };
+
+    const HirExpr* raw_ref = condition.lhs;
+    const HirExpr* literal = condition.rhs;
     bool upper = kind == HirExprKind::Lt;
-    if (reference->kind != HirExprKind::LocalRef) {
-        reference = condition.rhs;
+    if (extract_local_ref(raw_ref) == nullptr) {
+        raw_ref = condition.rhs;
         literal = condition.lhs;
         upper = !upper;
     }
-    if (reference->kind != HirExprKind::LocalRef || reference->may_nil || reference->may_error ||
+    const HirExpr* reference = extract_local_ref(raw_ref);
+    if (reference == nullptr || raw_ref->may_nil || raw_ref->may_error ||
         literal->kind != HirExprKind::IntLit)
         return;
-    if (kind == HirExprKind::Eq && !truth) return;
     const auto endpoint = integer_value(*literal);
+    if (kind == HirExprKind::Eq && !truth) {
+        for (i64 i = 0; i < local_count; ++i) {
+            auto& local = locals[i];
+            if (local.ref_index != reference->local_index || local.is_mutable) continue;
+            auto current = seed_local_arithmetic_range(local, locals, local_count);
+            if (!current.known) return;
+            if (endpoint == current.lo && current.lo < current.hi) {
+                current.lo = endpoint + 1;
+            } else if (endpoint == current.hi && current.lo < current.hi) {
+                current.hi = endpoint - 1;
+            } else {
+                return;
+            }
+            local.integer_range_known = true;
+            local.integer_range_lo = current.lo;
+            local.integer_range_hi = current.hi;
+            return;
+        }
+        return;
+    }
     auto adjusted = endpoint;
     if (kind != HirExprKind::Eq && truth &&
         !adjust_integer_guard_endpoint(endpoint, upper, &adjusted))
@@ -4592,9 +5508,7 @@ static void install_arithmetic_facts(
     for (i64 i = 0; i < local_count; ++i) {
         auto& local = locals[i];
         if (local.ref_index != reference->local_index || local.is_mutable) continue;
-        auto current = local.integer_range_known
-                           ? IntegerRange{local.integer_range_lo, local.integer_range_hi, true}
-                           : integer_type_range(local.type);
+        auto current = seed_local_arithmetic_range(local, locals, local_count);
         if (!current.known) return;
         if ((upper || kind == HirExprKind::Eq) && adjusted < current.hi) current.hi = adjusted;
         if ((!upper || kind == HirExprKind::Eq) && adjusted > current.lo) current.lo = adjusted;
@@ -4744,62 +5658,271 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
     if ((lhs_checked && (lhs->tuple_len != 2 || lhs->tuple_types[1] != HirTypeKind::Bool)) ||
         (rhs_checked && (rhs->tuple_len != 2 || rhs->tuple_types[1] != HirTypeKind::Bool)))
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
-    if (!lhs_checked && !rhs_checked) {
-        adopt_int_literal_type(&lhs.value(), &rhs.value());
-    } else {
-        if (lhs_checked && rhs->kind == HirExprKind::IntLit)
-            adopt_literal(rhs.value(), lhs->tuple_types[0]);
-        if (rhs_checked && lhs->kind == HirExprKind::IntLit)
-            adopt_literal(lhs.value(), rhs->tuple_types[0]);
-    }
+    bool lhs_has_int_range = lhs->has_int_range;
+    IntRange lhs_int_range = lhs->int_range;
+    if (lhs_checked) checked_arith_value_range(&mod, *lhs, &lhs_has_int_range, &lhs_int_range);
+    bool rhs_has_int_range = rhs->has_int_range;
+    IntRange rhs_int_range = rhs->int_range;
+    if (rhs_checked) checked_arith_value_range(&mod, *rhs, &rhs_has_int_range, &rhs_int_range);
     const HirTypeKind lhs_type = lhs_checked ? lhs->tuple_types[0] : lhs->type;
     const HirTypeKind rhs_type = rhs_checked ? rhs->tuple_types[0] : rhs->type;
     const bool int_typed = integer_bits(lhs_type) && integer_bits(rhs_type);
     if (!int_typed || lhs->may_nil || lhs->may_error || rhs->may_nil || rhs->may_error)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithOperandDetail);
-    if (lhs_type != rhs_type)
-        return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
-    if (wrapping && (lhs_checked || rhs_checked))
+    const bool range_bounded_inference = !wrapping && (lhs_has_int_range || rhs_has_int_range);
+    if (!range_bounded_inference) {
+        if (!lhs_checked && !rhs_checked) {
+            adopt_int_literal_type(&lhs.value(), &rhs.value());
+            lhs_has_int_range = lhs->has_int_range;
+            lhs_int_range = lhs->int_range;
+            rhs_has_int_range = rhs->has_int_range;
+            rhs_int_range = rhs->int_range;
+        } else {
+            if (lhs_checked && rhs->kind == HirExprKind::IntLit) {
+                adopt_literal(rhs.value(), lhs->tuple_types[0], lhs_has_int_range, lhs_int_range);
+                rhs_has_int_range = rhs->has_int_range;
+                rhs_int_range = rhs->int_range;
+            }
+            if (rhs_checked && lhs->kind == HirExprKind::IntLit) {
+                adopt_literal(lhs.value(), rhs->tuple_types[0], rhs_has_int_range, rhs_int_range);
+                lhs_has_int_range = lhs->has_int_range;
+                lhs_int_range = lhs->int_range;
+            }
+        }
+        const HirTypeKind adopted_lhs_type = lhs_checked ? lhs->tuple_types[0] : lhs->type;
+        const HirTypeKind adopted_rhs_type = rhs_checked ? rhs->tuple_types[0] : rhs->type;
+        if (adopted_lhs_type != adopted_rhs_type || lhs_has_int_range != rhs_has_int_range ||
+            (lhs_has_int_range && !ranges_equal(lhs_int_range, rhs_int_range)))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
+        const IntRange lhs_resolved_range =
+            lhs_has_int_range ? lhs_int_range
+                              : canonical_int_range(int_storage_from_kind(adopted_lhs_type));
+        if (wrapping && !supports_wrapping(lhs_resolved_range))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("wrapping arithmetic is not supported on range-bounded integers"));
+        if (wrapping && (lhs_checked || rhs_checked))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("wrapping arithmetic requires an explicit checked value"));
+        if (wrapping && (arith_kind == HirExprKind::Div || arith_kind == HirExprKind::Mod))
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        auto embedded = embed_operands();
+        if (!embedded) return core::make_unexpected(embedded.error());
+        if (wrapping && lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
+            const __int128 result = fold_wrapping_arith(
+                arith_kind, adopted_lhs_type, integer_value(*lhs), integer_value(*rhs));
+            HirExpr out{};
+            out.kind = HirExprKind::IntLit;
+            out.type = adopted_lhs_type;
+            out.span = expr.span;
+            store_integer(out, adopted_lhs_type, result);
+            return out;
+        }
+        if (wrapping) {
+            HirExpr out{};
+            out.kind = arith_kind;
+            out.type = adopted_lhs_type;
+            out.wrapping_arithmetic = true;
+            out.span = expr.span;
+            if (!route->exprs.push(lhs.value()) || !route->exprs.push(rhs.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs[route->exprs.len - 2];
+            out.rhs = &route->exprs[route->exprs.len - 1];
+            return out;
+        }
+        const bool elem_has_int_range[2]{lhs_has_int_range, false};
+        const IntRange elem_int_ranges[2]{lhs_int_range, {}};
+        if (!lhs_checked && !rhs_checked && lhs->kind == HirExprKind::IntLit &&
+            rhs->kind == HirExprKind::IntLit) {
+            __int128 result = 0;
+            const bool folded_ok =
+                fold_arith(arith_kind, integer_value(*lhs), integer_value(*rhs), &result);
+            const bool in_bounds = lhs_has_int_range ? range_contains(lhs_int_range, result)
+                                                     : integer_fits(lhs->type, result);
+            const bool successful = folded_ok && in_bounds;
+            HirExpr value{};
+            value.kind = HirExprKind::IntLit;
+            value.type = adopted_lhs_type;
+            value.has_int_range = lhs_has_int_range;
+            value.int_range = lhs_int_range;
+            value.span = expr.span;
+            store_integer(value,
+                          adopted_lhs_type,
+                          successful
+                              ? result
+                              : (lhs_has_int_range ? lhs_int_range.min.value() : __int128{0}));
+            HirExpr failed{};
+            failed.kind = HirExprKind::BoolLit;
+            failed.type = HirTypeKind::Bool;
+            failed.span = expr.span;
+            failed.bool_value = !successful;
+            HirExpr out{};
+            out.kind = HirExprKind::Tuple;
+            out.type = HirTypeKind::Tuple;
+            out.has_int_range = lhs_has_int_range;
+            out.int_range = lhs_int_range;
+            out.tuple_len = 2;
+            out.tuple_types[0] = adopted_lhs_type;
+            out.tuple_types[1] = HirTypeKind::Bool;
+            out.checked_arithmetic = true;
+            out.checked_arithmetic_safe = successful;
+            out.checked_arithmetic_folded = true;
+            out.int_value = arith_kind == HirExprKind::Add   ? 0
+                            : arith_kind == HirExprKind::Sub ? 1
+                            : arith_kind == HirExprKind::Mul ? 2
+                            : arith_kind == HirExprKind::Div ? 3
+                                                             : 4;
+            out.span = expr.span;
+            if (!route->exprs.push(value) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
+                !route->exprs.push(failed) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
+                                               HirTypeKind::Tuple,
+                                               0xffffffffu,
+                                               0xffffffffu,
+                                               0xffffffffu,
+                                               {out.tuple_len,
+                                                out.tuple_types,
+                                                out.tuple_variant_indices,
+                                                out.tuple_struct_indices,
+                                                elem_has_int_range,
+                                                elem_int_ranges},
+                                               expr.span);
+            if (!shape) return core::make_unexpected(shape.error());
+            out.shape_index = shape.value();
+            return out;
+        }
+        HirExpr out{};
+        out.kind = HirExprKind::Tuple;
+        out.type = HirTypeKind::Tuple;
+        out.has_int_range = lhs_has_int_range;
+        out.int_range = lhs_int_range;
+        out.tuple_len = 2;
+        out.tuple_types[0] = adopted_lhs_type;
+        out.tuple_types[1] = HirTypeKind::Bool;
+        out.checked_arithmetic = true;
+        out.int_value = arith_kind == HirExprKind::Add   ? 0
+                        : arith_kind == HirExprKind::Sub ? 1
+                        : arith_kind == HirExprKind::Mul ? 2
+                        : arith_kind == HirExprKind::Div ? 3
+                                                         : 4;
+        out.span = expr.span;
+        IntegerRange lhs_range = integer_range(*lhs, locals, local_count, 0, binding);
+        IntegerRange rhs_range = integer_range(*rhs, locals, local_count, 0, binding);
+        if (!lhs_range.known && lhs_checked && lhs->checked_arithmetic_safe)
+            lhs_range = integer_type_range(adopted_lhs_type, lhs_has_int_range, lhs_int_range);
+        if (!rhs_range.known && rhs_checked && rhs->checked_arithmetic_safe)
+            rhs_range = integer_type_range(adopted_rhs_type, rhs_has_int_range, rhs_int_range);
+        out.checked_arithmetic_proven_safe = arithmetic_range_safe(
+            arith_kind, adopted_lhs_type, lhs_range, rhs_range, lhs_has_int_range, lhs_int_range);
+        if (out.checked_arithmetic_proven_safe) {
+            out.checked_arithmetic_safe = true;
+            if (adopted_lhs_type == HirTypeKind::Int) {
+                IntervalArithOp op = IntervalArithOp::Add;
+                if (hir_arith_to_interval_op(arith_kind, &op)) {
+                    const auto res_iv = compute_interval_arith(op, lhs_range, rhs_range);
+                    if (res_iv.ok && !res_iv.may_div_zero) {
+                        out.compute_in_i64 = arith_fits_i64_execution(
+                            arith_kind, lhs_range, rhs_range, {res_iv.lo, res_iv.hi, true});
+                    }
+                }
+            }
+        }
+        if (!route->exprs.push(lhs.value()) ||
+            !out.args.push(&route->exprs[route->exprs.len - 1]) ||
+            !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
+                                           HirTypeKind::Tuple,
+                                           0xffffffffu,
+                                           0xffffffffu,
+                                           0xffffffffu,
+                                           {out.tuple_len,
+                                            out.tuple_types,
+                                            out.tuple_variant_indices,
+                                            out.tuple_struct_indices,
+                                            elem_has_int_range,
+                                            elem_int_ranges},
+                                           expr.span);
+        if (!shape) return core::make_unexpected(shape.error());
+        out.shape_index = shape.value();
+        return out;
+    }
+
+    if ((lhs_checked && !lhs->checked_arithmetic_safe) ||
+        (rhs_checked && !rhs->checked_arithmetic_safe))
         return frontend_error(FrontendError::UnsupportedSyntax,
                               expr.span,
-                              lit_str("wrapping arithmetic requires an explicit checked value"));
-    if (wrapping && (arith_kind == HirExprKind::Div || arith_kind == HirExprKind::Mod))
-        return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+                              lit_str("checked arithmetic value requires a successful guard"));
     auto embedded = embed_operands();
     if (!embedded) return core::make_unexpected(embedded.error());
-    if (wrapping && lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
-        const __int128 result =
-            fold_wrapping_arith(arith_kind, lhs_type, integer_value(*lhs), integer_value(*rhs));
-        HirExpr out{};
-        out.kind = HirExprKind::IntLit;
-        out.type = lhs_type;
-        out.span = expr.span;
-        store_integer(out, lhs_type, result);
-        return out;
+
+    auto operand_type_interval = [&](const HirExpr& operand,
+                                     bool is_checked,
+                                     HirTypeKind scalar_type,
+                                     bool has_range,
+                                     const IntRange& range) -> IntInterval {
+        if (!is_checked && operand.kind == HirExprKind::IntLit && operand.bare_integer) {
+            const __int128 value = integer_value(operand);
+            return {value, value, true};
+        }
+        if (has_range) return interval_from_range(range);
+        return integer_type_range(scalar_type, false, {});
+    };
+
+    const IntInterval type_lhs =
+        operand_type_interval(*lhs, lhs_checked, lhs_type, lhs_has_int_range, lhs_int_range);
+    const IntInterval type_rhs =
+        operand_type_interval(*rhs, rhs_checked, rhs_type, rhs_has_int_range, rhs_int_range);
+    IntervalArithOp arith_op = IntervalArithOp::Add;
+    if (!hir_arith_to_interval_op(arith_kind, &arith_op))
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+    const IntervalArithResult type_res = compute_interval_arith(arith_op, type_lhs, type_rhs);
+
+    HirTypeKind res_type = HirTypeKind::Int;
+    bool res_has_int_range = false;
+    IntRange res_int_range{};
+    IntStorage comp_storage = IntStorage::Int;
+    if (type_res.ok && !type_res.always_div_zero) {
+        const IntStorage res_storage = select_int_storage(type_res.lo, type_res.hi);
+        const IntRange raw_range = make_int_range(type_res.lo, type_res.hi, res_storage);
+        res_type = storage_type_kind<HirTypeKind>(res_storage);
+        if (!is_canonical_power_of_two(raw_range)) {
+            res_has_int_range = true;
+            res_int_range = raw_range;
+        }
+        const __int128 min_lhs_rhs = type_lhs.lo < type_rhs.lo ? type_lhs.lo : type_rhs.lo;
+        const __int128 max_lhs_rhs = type_lhs.hi > type_rhs.hi ? type_lhs.hi : type_rhs.hi;
+        const __int128 comp_lo = min_lhs_rhs < type_res.lo ? min_lhs_rhs : type_res.lo;
+        const __int128 comp_hi = max_lhs_rhs > type_res.hi ? max_lhs_rhs : type_res.hi;
+        comp_storage = select_int_storage(comp_lo, comp_hi);
     }
-    if (wrapping) {
-        HirExpr out{};
-        out.kind = arith_kind;
-        out.type = lhs_type;
-        out.wrapping_arithmetic = true;
-        out.span = expr.span;
-        if (!route->exprs.push(lhs.value()) || !route->exprs.push(rhs.value()))
-            return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 2];
-        out.rhs = &route->exprs[route->exprs.len - 1];
-        return out;
-    }
+    const HirTypeKind comp_kind = storage_type_kind<HirTypeKind>(comp_storage);
+    const bool elem_has_int_range[2]{res_has_int_range, false};
+    const IntRange elem_int_ranges[2]{res_int_range, {}};
+
     if (!lhs_checked && !rhs_checked && lhs->kind == HirExprKind::IntLit &&
         rhs->kind == HirExprKind::IntLit) {
         __int128 result = 0;
-        const bool successful =
-            fold_arith(arith_kind, integer_value(*lhs), integer_value(*rhs), &result) &&
-            integer_fits(lhs->type, result);
+        const bool folded_ok =
+            fold_arith(arith_kind, integer_value(*lhs), integer_value(*rhs), &result);
+        const bool in_bounds = res_has_int_range ? range_contains(res_int_range, result)
+                                                 : integer_fits(res_type, result);
+        const bool successful = folded_ok && in_bounds;
         HirExpr value{};
         value.kind = HirExprKind::IntLit;
-        value.type = lhs_type;
+        value.type = res_type;
+        value.has_int_range = res_has_int_range;
+        value.int_range = res_int_range;
         value.span = expr.span;
-        store_integer(value, lhs_type, successful ? result : 0);
+        store_integer(
+            value,
+            res_type,
+            successful ? result : (res_has_int_range ? res_int_range.min.value() : __int128{0}));
         HirExpr failed{};
         failed.kind = HirExprKind::BoolLit;
         failed.type = HirTypeKind::Bool;
@@ -4808,8 +5931,10 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         HirExpr out{};
         out.kind = HirExprKind::Tuple;
         out.type = HirTypeKind::Tuple;
+        out.has_int_range = res_has_int_range;
+        out.int_range = res_int_range;
         out.tuple_len = 2;
-        out.tuple_types[0] = lhs_type;
+        out.tuple_types[0] = res_type;
         out.tuple_types[1] = HirTypeKind::Bool;
         out.checked_arithmetic = true;
         out.checked_arithmetic_safe = successful;
@@ -4823,51 +5948,100 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         if (!route->exprs.push(value) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
             !route->exprs.push(failed) || !out.args.push(&route->exprs[route->exprs.len - 1]))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        auto shape = intern_hir_type_shape(
-            const_cast<HirModule*>(&mod),
-            HirTypeKind::Tuple,
-            0xffffffffu,
-            0xffffffffu,
-            0xffffffffu,
-            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
-            expr.span);
+        auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
+                                           HirTypeKind::Tuple,
+                                           0xffffffffu,
+                                           0xffffffffu,
+                                           0xffffffffu,
+                                           {out.tuple_len,
+                                            out.tuple_types,
+                                            out.tuple_variant_indices,
+                                            out.tuple_struct_indices,
+                                            elem_has_int_range,
+                                            elem_int_ranges},
+                                           expr.span);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         return out;
     }
+
+    IntegerRange flow_lhs = integer_range(*lhs, locals, local_count, 0, binding);
+    if (!flow_lhs.known)
+        flow_lhs = type_lhs;
+    else {
+        const auto intersected = interval_intersect(flow_lhs, type_lhs);
+        if (intersected.known) flow_lhs = intersected;
+    }
+    IntegerRange flow_rhs = integer_range(*rhs, locals, local_count, 0, binding);
+    if (!flow_rhs.known)
+        flow_rhs = type_rhs;
+    else {
+        const auto intersected = interval_intersect(flow_rhs, type_rhs);
+        if (intersected.known) flow_rhs = intersected;
+    }
+    const IntervalArithResult flow_res = compute_interval_arith(arith_op, flow_lhs, flow_rhs);
+    bool proven_safe = type_res.ok && !type_res.always_div_zero && flow_res.ok &&
+                       !flow_res.may_div_zero && flow_res.lo >= type_res.lo &&
+                       flow_res.hi <= type_res.hi;
+    if (proven_safe && (arith_kind == HirExprKind::Div || arith_kind == HirExprKind::Mod) &&
+        !int_storage_unsigned(comp_storage) && flow_lhs.lo == canonical_int_min(comp_storage) &&
+        flow_rhs.lo <= -1 && flow_rhs.hi >= -1) {
+        proven_safe = false;
+    }
+
+    auto prepare_comp_operand = [&](HirExpr& operand, bool is_checked) -> FrontendResult<void> {
+        if (is_checked) {
+            auto unwrapped = unwrap_safe_checked_arithmetic(operand, *route, mod);
+            if (!unwrapped) return core::make_unexpected(unwrapped.error());
+        }
+        bool created_cast = false;
+        auto converted =
+            convert_integer(operand, comp_kind, *route, false, {}, true, &mod, &created_cast);
+        if (!converted) return core::make_unexpected(converted.error());
+        if (created_cast) operand.proven_safe_arithmetic = true;
+        return {};
+    };
+    auto prep_lhs = prepare_comp_operand(lhs.value(), lhs_checked);
+    if (!prep_lhs) return core::make_unexpected(prep_lhs.error());
+    auto prep_rhs = prepare_comp_operand(rhs.value(), rhs_checked);
+    if (!prep_rhs) return core::make_unexpected(prep_rhs.error());
+
     HirExpr out{};
     out.kind = HirExprKind::Tuple;
     out.type = HirTypeKind::Tuple;
+    out.has_int_range = res_has_int_range;
+    out.int_range = res_int_range;
     out.tuple_len = 2;
-    out.tuple_types[0] = lhs_type;
+    out.tuple_types[0] = res_type;
     out.tuple_types[1] = HirTypeKind::Bool;
     out.checked_arithmetic = true;
+    out.checked_arithmetic_proven_safe = proven_safe;
+    out.checked_arithmetic_safe = proven_safe;
+    if (proven_safe && comp_kind == HirTypeKind::Int) {
+        out.compute_in_i64 = arith_fits_i64_execution(
+            arith_kind, flow_lhs, flow_rhs, {flow_res.lo, flow_res.hi, true});
+    }
     out.int_value = arith_kind == HirExprKind::Add   ? 0
                     : arith_kind == HirExprKind::Sub ? 1
                     : arith_kind == HirExprKind::Mul ? 2
                     : arith_kind == HirExprKind::Div ? 3
                                                      : 4;
     out.span = expr.span;
-    IntegerRange lhs_range = integer_range(*lhs, locals, local_count, 0, binding);
-    IntegerRange rhs_range = integer_range(*rhs, locals, local_count, 0, binding);
-    if (!lhs_range.known && lhs_checked && lhs->checked_arithmetic_safe)
-        lhs_range = integer_type_range(lhs_type);
-    if (!rhs_range.known && rhs_checked && rhs->checked_arithmetic_safe)
-        rhs_range = integer_type_range(rhs_type);
-    out.checked_arithmetic_proven_safe =
-        arithmetic_range_safe(arith_kind, lhs_type, lhs_range, rhs_range);
-    if (out.checked_arithmetic_proven_safe) out.checked_arithmetic_safe = true;
     if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
         !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
         return frontend_error(FrontendError::OutOfMemory, expr.span);
-    auto shape = intern_hir_type_shape(
-        const_cast<HirModule*>(&mod),
-        HirTypeKind::Tuple,
-        0xffffffffu,
-        0xffffffffu,
-        0xffffffffu,
-        {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
-        expr.span);
+    auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
+                                       HirTypeKind::Tuple,
+                                       0xffffffffu,
+                                       0xffffffffu,
+                                       0xffffffffu,
+                                       {out.tuple_len,
+                                        out.tuple_types,
+                                        out.tuple_variant_indices,
+                                        out.tuple_struct_indices,
+                                        elem_has_int_range,
+                                        elem_int_ranges},
+                                       expr.span);
     if (!shape) return core::make_unexpected(shape.error());
     out.shape_index = shape.value();
     return out;
@@ -5172,6 +6346,8 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
                 local.ref_index =
                     next_local_ref_index(route, route->locals.data, route->locals.len);
                 local.type = value.type;
+                local.has_int_range = value.has_int_range;
+                local.int_range = value.int_range;
                 local.may_nil = value.may_nil;
                 local.may_error = value.may_error;
                 local.variant_index = value.variant_index;
@@ -5210,6 +6386,8 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
             HirExpr projected{};
             projected.kind = HirExprKind::Field;
             projected.type = field.type;
+            projected.has_int_range = field.has_int_range;
+            projected.int_range = field.int_range;
             projected.span = value.span;
             projected.str_value = field.name;
             projected.generic_index = field.generic_index;
@@ -5268,9 +6446,17 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
     json::Op op;
     if (json_value.type == HirTypeKind::Str)
         op = json::Op::Quote;
-    else if (integer_bits(json_value.type)) {
-        if (json_value.type != HirTypeKind::I32 && json_value.type != HirTypeKind::I64) {
-            auto converted = convert_integer(json_value, HirTypeKind::Int, *route);
+    else if (integer_bits(json_value.type) ||
+             (json_value.checked_arithmetic && json_value.checked_arithmetic_safe &&
+              json_value.tuple_len == 2 && integer_bits(json_value.tuple_types[0]))) {
+        if (json_value.checked_arithmetic) {
+            auto unwrapped = unwrap_safe_checked_arithmetic(json_value, *route, mod);
+            if (!unwrapped) return core::make_unexpected(unwrapped.error());
+        }
+        if (json_value.has_int_range ||
+            (json_value.type != HirTypeKind::I32 && json_value.type != HirTypeKind::I64)) {
+            auto converted =
+                convert_integer(json_value, HirTypeKind::Int, *route, false, {}, true, &mod);
             if (!converted) return core::make_unexpected(converted.error());
         }
         op = json::Op::Integer;
@@ -5314,7 +6500,7 @@ static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
                     embed_operand_guards(value.value(), *route, mod, guard_begin, guard_end);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 value.value() = wrapped.value();
-                while (route->guards.len > guard_begin) route->guards.len--;
+                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
             }
             HirExpr key{};
             key.kind = HirExprKind::StrLit;
@@ -5365,9 +6551,13 @@ static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
     json::Op op;
     if (value->type == HirTypeKind::Str)
         op = json::Op::Quote;
-    else if (integer_bits(value->type)) {
-        if (value->type != HirTypeKind::I32 && value->type != HirTypeKind::I64) {
-            auto converted = convert_integer(*value, HirTypeKind::Int, *route);
+    else if (integer_bits(value->type) ||
+             (value->checked_arithmetic && value->checked_arithmetic_safe &&
+              value->tuple_len == 2 && integer_bits(value->tuple_types[0]))) {
+        if (value->checked_arithmetic || value->has_int_range ||
+            (value->type != HirTypeKind::I32 && value->type != HirTypeKind::I64)) {
+            auto converted =
+                convert_integer(*value, HirTypeKind::Int, *route, false, {}, true, &mod);
             if (!converted) return core::make_unexpected(converted.error());
         }
         op = json::Op::Integer;
@@ -5401,6 +6591,8 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
         local.span = span;
         local.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
         local.type = source.type;
+        local.has_int_range = source.has_int_range;
+        local.int_range = source.int_range;
         local.is_runtime_synthetic = true;
         local.init = source;
         if (!route->locals.push(local)) return frontend_error(FrontendError::TooManyItems, span);
@@ -5461,11 +6653,16 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
                 op = json::Op::AsString;
             else if (field.type == HirTypeKind::Bool)
                 op = json::Op::AsBool;
-            else if (field.type == HirTypeKind::I32)
-                op = json::Op::AsI32;
-            else if (field.type == HirTypeKind::I64)
-                op = json::Op::AsInt;
-            else if (field.type == HirTypeKind::Json)
+            else if (integer_bits(field.type)) {
+                const IntRange field_range = resolved_int_range(field);
+                if (field_range.min.value() < INT64_MIN || field_range.max.value() > INT64_MAX)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        span,
+                        lit_str("JSON decode integer field exceeds 64-bit signed range"));
+                op = (field.type == HirTypeKind::I32 && !field.has_int_range) ? json::Op::AsI32
+                                                                              : json::Op::AsInt;
+            } else if (field.type == HirTypeKind::Json)
                 op = json::Op::Parse;
             else
                 return frontend_error(
@@ -5475,6 +6672,11 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
                         "JSON decode fields require str, bool, integer, Json or nested structs"));
             decoded = make_json_op(
                 op, field.type, true, &selected.value(), nullptr, nullptr, span, route);
+            if (decoded && integer_bits(field.type)) {
+                decoded->has_int_range = field.has_int_range;
+                decoded->int_range = field.int_range;
+                decoded->shape_index = field.shape_index;
+            }
         }
         if (!decoded) return decoded;
         if (!route->exprs.push(decoded.value()))
@@ -6195,7 +7397,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 receiver.value() = wrapped_receiver.value();
                 first.value() = wrapped_first.value();
                 last = wrapped_last.value();
-                while (route->guards.len > guard_begin) route->guards.len--;
+                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
             }
             return make_json_op(kSlicing ? json::Op::BytesSlice : json::Op::BytesFind,
                                 kSlicing ? receiver->type : HirTypeKind::I32,
@@ -6259,7 +7461,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 if (!wrapped_offset) return core::make_unexpected(wrapped_offset.error());
                 receiver.value() = wrapped_receiver.value();
                 offset.value() = wrapped_offset.value();
-                while (route->guards.len > guard_begin) route->guards.len--;
+                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
             }
             const auto spec = json::bytes_read_spec(reader.operation);
             return make_json_op(reader.operation,
@@ -7047,7 +8249,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 if (!arg) return core::make_unexpected(arg.error());
                 if (arg->may_nil || arg->may_error)
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
-                HirExpr expected =
+                HirExpr expected = with_int_range(
                     make_expected_type_expr(matched_req->params[i].type,
                                             matched_req->params[i].variant_index,
                                             matched_req->params[i].struct_index,
@@ -7055,7 +8257,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                             matched_req->params[i].tuple_types,
                                             matched_req->params[i].tuple_variant_indices,
                                             matched_req->params[i].tuple_struct_indices,
-                                            matched_req->params[i].shape_index);
+                                            matched_req->params[i].shape_index),
+                    matched_req->params[i].has_int_range,
+                    matched_req->params[i].int_range);
                 expected.generic_index = matched_req->params[i].generic_index;
                 expected.associated_name = matched_req->params[i].associated_name;
                 bind_req_self_associated(&expected);
@@ -7072,6 +8276,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
             if (matched_req->has_return_type) {
                 out.type = matched_req->return_type;
+                out.has_int_range = matched_req->return_has_int_range;
+                out.int_range = matched_req->return_int_range;
                 out.generic_index = matched_req->return_generic_index;
                 out.associated_name = matched_req->return_associated_name;
                 out.variant_index = matched_req->return_variant_index;
@@ -7255,6 +8461,8 @@ static FrontendResult<HirLocal> make_if_let_local(
     local.name = name;
     local.ref_index = ref_index;
     local.type = bound.type;
+    local.has_int_range = bound.has_int_range;
+    local.int_range = bound.int_range;
     local.generic_index = bound.generic_index;
     local.associated_name = bound.associated_name;
     local.generic_has_error_constraint = bound.generic_has_error_constraint;
@@ -7531,8 +8739,154 @@ static FrontendResult<HirExpr> analyze_match_pattern(const AstExpr& pattern_expr
     }
 
     auto pattern = analyze_expr(pattern_expr, route, mod, locals, local_count, nullptr);
-    if (pattern) adopt_literal(pattern.value(), subject.type);
+    if (pattern)
+        adopt_literal(pattern.value(), subject.type, subject.has_int_range, subject.int_range);
     return pattern;
+}
+
+[[nodiscard]] static FrontendResult<void> eval_match_range_bounds(const AstExpr& pattern_expr,
+                                                                  const HirExpr& subject,
+                                                                  __int128* out_lo,
+                                                                  __int128* out_hi) {
+    if (pattern_expr.kind != AstExprKind::Range || !pattern_expr.lhs || !pattern_expr.rhs)
+        return frontend_error(FrontendError::UnsupportedSyntax, pattern_expr.span);
+    auto lo_res = eval_const_int_expr(pattern_expr.lhs, pattern_expr.span);
+    if (!lo_res) return core::make_unexpected(lo_res.error());
+    auto hi_res = eval_const_int_expr(pattern_expr.rhs, pattern_expr.span);
+    if (!hi_res) return core::make_unexpected(hi_res.error());
+    const __int128 lo = lo_res.value();
+    __int128 hi = hi_res.value();
+    if (!pattern_expr.bool_value) {
+        if (sub_overflow(hi, __int128{1}, &hi))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  pattern_expr.span,
+                                  lit_str("range integer bound overflows 128-bit signed integer"));
+    }
+    if (lo > hi)
+        return frontend_error(
+            FrontendError::UnsupportedSyntax,
+            pattern_expr.span,
+            lit_str("match range pattern upper bound must not be less than lower bound"));
+    if (!integer_bits(subject.type))
+        return frontend_error(FrontendError::UnsupportedSyntax, pattern_expr.span);
+    const IntRange subject_range = resolved_int_range(subject);
+    if (!range_contains(subject_range, lo) || !range_contains(subject_range, hi)) {
+        return frontend_error(FrontendError::UnsupportedSyntax,
+                              pattern_expr.span,
+                              lit_str("match range pattern bounds fall outside subject domain"));
+    }
+    if (out_lo != nullptr) *out_lo = lo;
+    if (out_hi != nullptr) *out_hi = hi;
+    return {};
+}
+
+[[nodiscard]] static FrontendResult<HirExpr> build_match_range_condition(
+    HirRoute& route, const HirExpr& subject, __int128 lo, __int128 hi, Span span) {
+    auto push_expr = [&](const HirExpr& e) -> FrontendResult<HirExpr*> {
+        if (!route.exprs.push(e)) return frontend_error(FrontendError::OutOfMemory, span);
+        return &route.exprs[route.exprs.len - 1];
+    };
+    auto make_bound_lit = [&](__int128 v) {
+        HirExpr lit{};
+        lit.kind = HirExprKind::IntLit;
+        lit.span = span;
+        store_integer(lit, subject.type, v);
+        lit.has_int_range = subject.has_int_range;
+        lit.int_range = subject.int_range;
+        lit.shape_index = subject.shape_index;
+        return lit;
+    };
+    if (lo == hi) {
+        HirExpr eq{};
+        eq.kind = HirExprKind::Eq;
+        eq.type = HirTypeKind::Bool;
+        eq.span = span;
+        auto lhs_ptr = push_expr(subject);
+        if (!lhs_ptr) return core::make_unexpected(lhs_ptr.error());
+        auto rhs_ptr = push_expr(make_bound_lit(lo));
+        if (!rhs_ptr) return core::make_unexpected(rhs_ptr.error());
+        eq.lhs = lhs_ptr.value();
+        eq.rhs = rhs_ptr.value();
+        return eq;
+    }
+    auto make_cmp_negated = [&](HirExprKind cmp_kind, __int128 bound) -> FrontendResult<HirExpr> {
+        HirExpr cmp{};
+        cmp.kind = cmp_kind;
+        cmp.type = HirTypeKind::Bool;
+        cmp.span = span;
+        auto lhs_ptr = push_expr(subject);
+        if (!lhs_ptr) return core::make_unexpected(lhs_ptr.error());
+        auto rhs_ptr = push_expr(make_bound_lit(bound));
+        if (!rhs_ptr) return core::make_unexpected(rhs_ptr.error());
+        cmp.lhs = lhs_ptr.value();
+        cmp.rhs = rhs_ptr.value();
+
+        HirExpr bool_false{};
+        bool_false.kind = HirExprKind::BoolLit;
+        bool_false.type = HirTypeKind::Bool;
+        bool_false.bool_value = false;
+        bool_false.span = span;
+
+        HirExpr neg{};
+        neg.kind = HirExprKind::Eq;
+        neg.type = HirTypeKind::Bool;
+        neg.span = span;
+        auto cmp_ptr = push_expr(cmp);
+        if (!cmp_ptr) return core::make_unexpected(cmp_ptr.error());
+        auto false_ptr = push_expr(bool_false);
+        if (!false_ptr) return core::make_unexpected(false_ptr.error());
+        neg.lhs = cmp_ptr.value();
+        neg.rhs = false_ptr.value();
+        return neg;
+    };
+    auto ge = make_cmp_negated(HirExprKind::Lt, lo);
+    if (!ge) return core::make_unexpected(ge.error());
+    auto le = make_cmp_negated(HirExprKind::Gt, hi);
+    if (!le) return core::make_unexpected(le.error());
+
+    HirExpr fallback_false{};
+    fallback_false.kind = HirExprKind::BoolLit;
+    fallback_false.type = HirTypeKind::Bool;
+    fallback_false.bool_value = false;
+    fallback_false.span = span;
+
+    HirExpr cond{};
+    cond.kind = HirExprKind::IfElse;
+    cond.type = HirTypeKind::Bool;
+    cond.span = span;
+    auto ge_ptr = push_expr(ge.value());
+    if (!ge_ptr) return core::make_unexpected(ge_ptr.error());
+    auto le_ptr = push_expr(le.value());
+    if (!le_ptr) return core::make_unexpected(le_ptr.error());
+    auto false_ptr = push_expr(fallback_false);
+    if (!false_ptr) return core::make_unexpected(false_ptr.error());
+    cond.lhs = ge_ptr.value();
+    cond.rhs = le_ptr.value();
+    if (!cond.args.push(false_ptr.value()))
+        return frontend_error(FrontendError::TooManyItems, span);
+    return cond;
+}
+
+static void refine_match_arm_subject_local(const HirExpr& subject_expr,
+                                           HirLocal* arm_locals,
+                                           i64 arm_local_count,
+                                           __int128 lo,
+                                           __int128 hi) {
+    if (subject_expr.kind != HirExprKind::LocalRef || subject_expr.may_nil ||
+        subject_expr.may_error)
+        return;
+    for (i64 i = 0; i < arm_local_count; ++i) {
+        auto& local = arm_locals[i];
+        if (local.ref_index != subject_expr.local_index || local.is_mutable) continue;
+        const auto current = seed_local_arithmetic_range(local, arm_locals, arm_local_count);
+        if (!current.known) return;
+        const IntInterval narrowed = interval_intersect(current, {lo, hi, true});
+        if (!narrowed.known) return;
+        local.integer_range_known = true;
+        local.integer_range_lo = narrowed.lo;
+        local.integer_range_hi = narrowed.hi;
+        return;
+    }
 }
 
 static void bind_match_payload(MatchPayloadBinding* binding,
@@ -7542,6 +8896,8 @@ static void bind_match_payload(MatchPayloadBinding* binding,
                                const HirExpr* subject) {
     binding->name = name;
     binding->type = case_decl.payload_type;
+    binding->has_int_range = case_decl.payload_has_int_range;
+    binding->int_range = case_decl.payload_int_range;
     binding->generic_index = case_decl.payload_generic_index;
     binding->generic_has_error_constraint = case_decl.payload_generic_has_error_constraint;
     binding->generic_has_eq_constraint = case_decl.payload_generic_has_eq_constraint;
@@ -7781,7 +9137,8 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
         return true;
     if (value.kind == HirExprKind::Add || value.kind == HirExprKind::Sub ||
         value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
-        value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast)
+        value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast ||
+        value.kind == HirExprKind::TryIntegerCast)
         return true;
     switch (value.kind) {
         case HirExprKind::BoolLit:
@@ -7805,6 +9162,7 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
         case HirExprKind::BitShr:
         case HirExprKind::WidenI64:
         case HirExprKind::IntegerCast:
+        case HirExprKind::TryIntegerCast:
         case HirExprKind::MaxInt:
         case HirExprKind::MinInt:
         case HirExprKind::Or:
@@ -7891,11 +9249,39 @@ struct LexicalCallArguments {
 };
 
 // Convert the selected payload after evaluating the helper result once.
-[[nodiscard]] static FrontendResult<void> convert_fallible_integer_payload(HirExpr& expr,
-                                                                           HirTypeKind target,
-                                                                           HirRoute& route) {
-    if (!(expr.may_nil || expr.may_error)) return convert_integer(expr, target, route);
-    if (!integer_bits(target) || !integer_bits(expr.type) || expr.type == target) return {};
+[[nodiscard]] static FrontendResult<void> convert_fallible_integer_payload(
+    HirExpr& expr,
+    HirTypeKind target,
+    HirRoute& route,
+    bool target_has_int_range,
+    IntRange target_int_range,
+    const HirModule* mod) {
+    if (integer_bits(target) && target_has_int_range &&
+        is_canonical_power_of_two(target_int_range)) {
+        target = storage_type_kind<HirTypeKind>(target_int_range.storage);
+        target_has_int_range = false;
+        target_int_range = {};
+    } else if (!integer_bits(target) || !target_has_int_range) {
+        target_has_int_range = false;
+        target_int_range = {};
+    }
+    if (!(expr.may_nil || expr.may_error))
+        return convert_integer(
+            expr, target, route, target_has_int_range, target_int_range, false, mod);
+    if (!integer_bits(target) || !integer_bits(expr.type)) return {};
+    if (expr.bare_integer) {
+        if (!can_adopt_literal(expr, target, target_has_int_range, target_int_range)) {
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, expr.span, kArithOverflowDetail);
+        }
+        adopt_literal(expr, target, target_has_int_range, target_int_range);
+        expr.bare_integer = false;
+        return {};
+    }
+    if (expr.type == target && expr.has_int_range == target_has_int_range &&
+        (!target_has_int_range || ranges_equal(expr.int_range, target_int_range)))
+        return {};
+    if (target_has_int_range || expr.has_int_range) return {};
     if (expr.may_error && target != HirTypeKind::I32 && target != HirTypeKind::Int)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
 
@@ -7985,7 +9371,18 @@ struct LexicalCallArguments {
                                             checked_generic_binding_count.value(),
                                             bindings);
     if (!result) return core::make_unexpected(result.error());
-    auto conversion = convert_fallible_integer_payload(result.value(), fn.return_type, *route);
+    HirTypeKind ret_type = fn.return_type;
+    bool ret_has_int_range = fn.return_has_int_range;
+    IntRange ret_int_range = fn.return_int_range;
+    if (ret_type == HirTypeKind::Generic &&
+        range_int{fn.return_generic_index}.index() < checked_generic_binding_count.value() &&
+        generic_bindings[fn.return_generic_index].bound) {
+        ret_type = generic_bindings[fn.return_generic_index].type;
+        ret_has_int_range = generic_bindings[fn.return_generic_index].has_int_range;
+        ret_int_range = generic_bindings[fn.return_generic_index].int_range;
+    }
+    auto conversion = convert_fallible_integer_payload(
+        result.value(), ret_type, *route, ret_has_int_range, ret_int_range, &mod);
     if (!conversion) return core::make_unexpected(conversion.error());
     return evaluated.finish(result.value());
 }
@@ -8204,7 +9601,9 @@ struct LexicalCallArguments {
                                                                  recv->tuple_variant_indices,
                                                                  recv->tuple_struct_indices},
                                                                 recv->shape_index,
-                                                                expr.span);
+                                                                expr.span,
+                                                                recv->has_int_range,
+                                                                recv->int_range);
             if (!filled) return core::make_unexpected(filled.error());
         }
         if (fn.respond_guards.len != 0)
@@ -8223,6 +9622,8 @@ struct LexicalCallArguments {
             (inlined->kind == HirExprKind::Nil || inlined->kind == HirExprKind::Error)) {
             HirExpr expected{};
             expected.type = fn.return_type;
+            expected.has_int_range = fn.return_has_int_range;
+            expected.int_range = fn.return_int_range;
             expected.generic_index = fn.return_generic_index;
             expected.associated_name = fn.return_associated_name;
             expected.shape_index = fn.return_shape_index;
@@ -8257,6 +9658,8 @@ struct LexicalCallArguments {
                 concretize_named_instance_shape(&concrete, mod, impl_bindings, impl_binding_count);
             if (!concretized) return core::make_unexpected(concretized.error());
             inlined->type = concrete.type;
+            inlined->has_int_range = concrete.has_int_range;
+            inlined->int_range = concrete.int_range;
             inlined->generic_index = concrete.generic_index;
             inlined->associated_name = concrete.associated_name;
             inlined->generic_has_error_constraint = concrete.generic_has_error_constraint;
@@ -8306,6 +9709,16 @@ struct LexicalCallArguments {
             return out_elem;
         }
         HirExpr out_slot = expr;
+        if (lhs->shape_index < mod.type_shapes.len &&
+            mod.type_shapes[lhs->shape_index].type == HirTypeKind::Tuple) {
+            const auto elem_shape =
+                mod.type_shapes[lhs->shape_index].tuple_elem_shape_indices[slot];
+            if (elem_shape < mod.type_shapes.len) {
+                out_slot.has_int_range = mod.type_shapes[elem_shape].has_int_range;
+                out_slot.int_range = mod.type_shapes[elem_shape].int_range;
+                out_slot.shape_index = elem_shape;
+            }
+        }
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         out_slot.lhs = &route->exprs[route->exprs.len - 1];
@@ -8821,6 +10234,14 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                                                           u32 local_count,
                                                           const MatchPayloadBinding* binding,
                                                           bool allow_respond_guards) {
+    auto unwrap_branch_for_merge = [&](HirExpr* expr) -> FrontendResult<void> {
+        if (expr != nullptr && expr->type == HirTypeKind::Tuple && expr->checked_arithmetic &&
+            expr->checked_arithmetic_safe && expr->tuple_len == 2 &&
+            integer_bits(expr->tuple_types[0])) {
+            return unwrap_safe_checked_arithmetic(*expr, *scratch, mod);
+        }
+        return {};
+    };
     auto merge_expr_shape = [&](const HirExpr& lhs, const HirExpr& rhs, HirExpr* out) -> bool {
         // A checked arithmetic carrier cannot be erased by merging it into an
         // ordinary tuple shape.  Preserve the existing explicit projection
@@ -8829,6 +10250,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             (rhs.type == HirTypeKind::Tuple && hir_contains_checked_carrier(rhs)))
             return false;
         HirTypeKind merged_type = lhs.type;
+        bool merged_has_int_range = lhs.has_int_range;
+        IntRange merged_int_range = lhs.int_range;
+        bool merged_bare_integer = lhs.bare_integer;
         u32 merged_generic_index = lhs.generic_index;
         u32 merged_shape_index = lhs.shape_index;
         bool merged_generic_has_error_constraint = lhs.generic_has_error_constraint;
@@ -8846,6 +10270,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         }
         if (lhs.type == HirTypeKind::Unknown) {
             merged_type = rhs.type;
+            merged_has_int_range = rhs.has_int_range;
+            merged_int_range = rhs.int_range;
+            merged_bare_integer = rhs.bare_integer;
             merged_generic_index = rhs.generic_index;
             merged_shape_index = rhs.shape_index;
             merged_generic_has_error_constraint = rhs.generic_has_error_constraint;
@@ -8860,6 +10287,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             }
         } else if (rhs.type != HirTypeKind::Unknown) {
             if (!same_hir_type_shape(mod, lhs, rhs)) return false;
+            merged_bare_integer = lhs.bare_integer && rhs.bare_integer;
         }
         u32 merged_error_struct = lhs.error_struct_index;
         u32 merged_error_variant = lhs.error_variant_index;
@@ -8877,6 +10305,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         }
 
         out->type = merged_type;
+        out->has_int_range = merged_has_int_range;
+        out->int_range = merged_int_range;
         out->generic_index = merged_generic_index;
         out->shape_index = merged_shape_index;
         out->generic_has_error_constraint = merged_generic_has_error_constraint;
@@ -8904,7 +10334,34 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         out->may_error = lhs.may_error || rhs.may_error;
         out->error_struct_index = merged_error_struct;
         out->error_variant_index = merged_error_variant;
+        out->bare_integer = merged_bare_integer;
         return true;
+    };
+    auto merge_branch_expr_shape =
+        [&](HirExpr* lhs, HirExpr* rhs, HirExpr* out, Span span) -> FrontendResult<void> {
+        if (!unwrap_branch_for_merge(lhs) || !unwrap_branch_for_merge(rhs))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        if (lhs->type != HirTypeKind::Unknown && rhs->type != HirTypeKind::Unknown &&
+            integer_bits(lhs->type) && integer_bits(rhs->type)) {
+            if (lhs->bare_integer && !rhs->bare_integer) {
+                adopt_literal(*lhs, rhs->type, rhs->has_int_range, rhs->int_range);
+            } else if (!lhs->bare_integer && rhs->bare_integer) {
+                adopt_literal(*rhs, lhs->type, lhs->has_int_range, lhs->int_range);
+            } else if (lhs->bare_integer && rhs->bare_integer &&
+                       !same_hir_type_shape(mod, *lhs, *rhs)) {
+                if (can_adopt_literal(*lhs, rhs->type, rhs->has_int_range, rhs->int_range)) {
+                    adopt_literal(*lhs, rhs->type, rhs->has_int_range, rhs->int_range);
+                } else if (can_adopt_literal(*rhs, lhs->type, lhs->has_int_range, lhs->int_range)) {
+                    adopt_literal(*rhs, lhs->type, lhs->has_int_range, lhs->int_range);
+                } else {
+                    adopt_literal(*lhs, HirTypeKind::Int);
+                    adopt_literal(*rhs, HirTypeKind::Int);
+                }
+            }
+        }
+        if (!merge_expr_shape(*lhs, *rhs, out))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        return {};
     };
 
     auto analyze_function_guard_match_expr =
@@ -8960,8 +10417,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             }
 
             HirExpr merged_shape{};
-            if (!merge_expr_shape(body.value(), result, &merged_shape))
-                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+            auto merged = merge_branch_expr_shape(&body.value(), &result, &merged_shape, arm.span);
+            if (!merged) return core::make_unexpected(merged.error());
 
             HirExpr code_field{};
             code_field.kind = HirExprKind::Field;
@@ -8992,6 +10449,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             HirExpr out{};
             out.kind = HirExprKind::IfElse;
             out.type = merged_shape.type;
+            out.has_int_range = merged_shape.has_int_range;
+            out.int_range = merged_shape.int_range;
+            out.bare_integer = merged_shape.bare_integer;
             out.generic_index = merged_shape.generic_index;
             out.generic_has_error_constraint = merged_shape.generic_has_error_constraint;
             out.generic_has_eq_constraint = merged_shape.generic_has_eq_constraint;
@@ -9317,8 +10777,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     *stmt.else_stmt, scratch, mod, locals, local_count, binding, false);
                 if (!live_else) return core::make_unexpected(live_else.error());
                 HirExpr merged_shape{};
-                if (!merge_expr_shape(dead_then.value(), live_else.value(), &merged_shape))
-                    return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+                auto merged = merge_branch_expr_shape(
+                    &dead_then.value(), &live_else.value(), &merged_shape, stmt.span);
+                if (!merged) return core::make_unexpected(merged.error());
                 return live_else.value();
             }
         } else {
@@ -9338,8 +10799,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             *stmt.else_stmt, scratch, mod, then_scoped, local_count, binding, false);
         if (!else_expr) return core::make_unexpected(else_expr.error());
         HirExpr merged_shape{};
-        if (!merge_expr_shape(then_expr.value(), else_expr.value(), &merged_shape))
-            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+        auto merged = merge_branch_expr_shape(
+            &then_expr.value(), &else_expr.value(), &merged_shape, stmt.span);
+        if (!merged) return core::make_unexpected(merged.error());
 
         // A value-position `if let x = v { x } else { … }` lowers to an IfElse
         // MirValue, which the RIR expr lowerer materializes eagerly: BOTH arms
@@ -9357,6 +10819,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         HirExpr out{};
         out.kind = HirExprKind::IfElse;
         out.type = merged_shape.type;
+        out.has_int_range = merged_shape.has_int_range;
+        out.int_range = merged_shape.int_range;
+        out.bare_integer = merged_shape.bare_integer;
         out.generic_index = merged_shape.generic_index;
         out.generic_has_error_constraint = merged_shape.generic_has_error_constraint;
         out.generic_has_eq_constraint = merged_shape.generic_has_eq_constraint;
@@ -9470,9 +10935,22 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
     if (stmt.kind == AstStmtKind::Match) {
         auto subject = analyze_function_expr(stmt.expr, locals, local_count, nullptr);
         if (!subject) return core::make_unexpected(subject.error());
+        if (subject->checked_arithmetic && subject->checked_arithmetic_safe &&
+            subject->tuple_len == 2 && integer_bits(subject->tuple_types[0])) {
+            auto unwrapped = unwrap_safe_checked_arithmetic(subject.value(), *scratch, mod);
+            if (!unwrapped) return core::make_unexpected(unwrapped.error());
+        }
         if (subject->may_nil || subject->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
-        if (subject->type == HirTypeKind::I64)
+        bool has_range_arm = false;
+        for (i64 ai = 0; ai < range_int{stmt.match_arms.len}.index(); ai++) {
+            if (!stmt.match_arms[ai].is_wildcard && stmt.match_arms[ai].pattern != nullptr &&
+                stmt.match_arms[ai].pattern->kind == AstExprKind::Range) {
+                has_range_arm = true;
+                break;
+            }
+        }
+        if (subject->type == HirTypeKind::I64 && !has_range_arm)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.expr.span, kMatchI64Detail);
 
@@ -9493,14 +10971,17 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         bool have_result = false;
         auto make_ifelse_expr = [&](Span span,
                                     const HirExpr& cond,
-                                    const HirExpr& then_expr,
-                                    const HirExpr& else_expr) -> FrontendResult<HirExpr> {
+                                    HirExpr then_expr,
+                                    HirExpr else_expr) -> FrontendResult<HirExpr> {
             HirExpr merged_shape{};
-            if (!merge_expr_shape(then_expr, else_expr, &merged_shape))
-                return frontend_error(FrontendError::UnsupportedSyntax, span);
+            auto merged = merge_branch_expr_shape(&then_expr, &else_expr, &merged_shape, span);
+            if (!merged) return core::make_unexpected(merged.error());
             HirExpr out{};
             out.kind = HirExprKind::IfElse;
             out.type = merged_shape.type;
+            out.has_int_range = merged_shape.has_int_range;
+            out.int_range = merged_shape.int_range;
+            out.bare_integer = merged_shape.bare_integer;
             out.generic_index = merged_shape.generic_index;
             out.generic_has_error_constraint = merged_shape.generic_has_error_constraint;
             out.generic_has_eq_constraint = merged_shape.generic_has_eq_constraint;
@@ -9589,18 +11070,41 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 continue;
             }
 
-            auto pattern =
-                analyze_function_match_pattern(*arm.pattern, subject.value(), locals, local_count);
-            if (!pattern) return core::make_unexpected(pattern.error());
-            if (!is_match_pattern(pattern.value()))
-                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-            if (pattern->type != subject->type)
-                return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-            if (pattern->type == HirTypeKind::Variant) {
-                if (pattern->variant_index != subject->variant_index)
+            HirLocal arm_locals[HirRoute::kMaxLocals]{};
+            for (i64 li = 0; li < range_int{local_count}.index(); li++) arm_locals[li] = locals[li];
+            bool is_range_pattern = false;
+            __int128 range_lo = 0;
+            __int128 range_hi = 0;
+            HirExpr pattern_val{};
+            if (arm.pattern != nullptr && arm.pattern->kind == AstExprKind::Range) {
+                if (!integer_bits(subject->type))
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-                const u32 case_index = static_cast<u32>(pattern->int_value);
-                if (case_index >= HirVariant::kMaxCases)
+                auto bounds =
+                    eval_match_range_bounds(*arm.pattern, subject.value(), &range_lo, &range_hi);
+                if (!bounds) return core::make_unexpected(bounds.error());
+                is_range_pattern = true;
+                refine_match_arm_subject_local(
+                    *subject_ptr, arm_locals, range_int{local_count}.index(), range_lo, range_hi);
+            } else {
+                auto pattern = analyze_function_match_pattern(
+                    *arm.pattern, subject.value(), locals, local_count);
+                if (!pattern) return core::make_unexpected(pattern.error());
+                if (!is_match_pattern(pattern.value()))
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                if (pattern->type != subject->type)
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                pattern_val = pattern.value();
+                if (pattern_val.kind == HirExprKind::IntLit && integer_bits(subject->type)) {
+                    const __int128 k = integer_value(pattern_val);
+                    refine_match_arm_subject_local(
+                        *subject_ptr, arm_locals, range_int{local_count}.index(), k, k);
+                }
+            }
+            if (!is_range_pattern && pattern_val.type == HirTypeKind::Variant) {
+                if (pattern_val.variant_index != subject->variant_index)
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                const i64 case_index = pattern_val.int_value;
+                if (case_index < 0 || case_index >= range_constant<HirVariant::kMaxCases>().value())
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                 if (seen_variant_cases[case_index] && !arm.has_guard)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
@@ -9608,31 +11112,38 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     seen_variant_cases[case_index] = true;
                     seen_variant_case_count++;
                 }
-            } else if (pattern->type == HirTypeKind::Bool || is_ws_enum_type(pattern->type)) {
+            } else if (!is_range_pattern && (pattern_val.type == HirTypeKind::Bool ||
+                                             is_ws_enum_type(pattern_val.type))) {
                 const bool kSeenBoolCase =
-                    binary_match_case_value(pattern.value()) ? seen_bool_true : seen_bool_false;
+                    binary_match_case_value(pattern_val) ? seen_bool_true : seen_bool_false;
                 if (kSeenBoolCase && !arm.has_guard)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-                if (binary_match_case_value(pattern.value()) && !kSeenBoolCase)
+                if (binary_match_case_value(pattern_val) && !kSeenBoolCase)
                     seen_bool_true = true;
-                else if (!binary_match_case_value(pattern.value()) && !kSeenBoolCase)
+                else if (!binary_match_case_value(pattern_val) && !kSeenBoolCase)
                     seen_bool_false = true;
             }
 
             MatchPayloadBinding arm_binding{};
             const MatchPayloadBinding* arm_binding_ptr = binding;
-            if (pattern->type == HirTypeKind::Variant) {
-                const u32 case_index = static_cast<u32>(pattern->int_value);
-                const auto& case_decl = mod.variants[pattern->variant_index].cases[case_index];
+            if (!is_range_pattern && pattern_val.type == HirTypeKind::Variant) {
+                const i64 case_index = pattern_val.int_value;
+                const auto& case_decl = mod.variants[pattern_val.variant_index].cases[case_index];
                 if (case_decl.has_payload && arm.pattern->lhs != nullptr) {
-                    bind_match_payload(
-                        &arm_binding, arm.pattern->lhs->name, case_decl, case_index, subject_ptr);
+                    range_int<0, HirVariant::kMaxCases> bound_case;
+                    if (!bound_case.try_set(case_index))
+                        return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                    bind_match_payload(&arm_binding,
+                                       arm.pattern->lhs->name,
+                                       case_decl,
+                                       bound_case.to<decltype(MatchPayloadBinding::case_index)>(),
+                                       subject_ptr);
                     arm_binding_ptr = &arm_binding;
                 }
             }
 
             auto body = analyze_function_body_stmt(
-                *arm.stmt, scratch, mod, locals, local_count, arm_binding_ptr, false);
+                *arm.stmt, scratch, mod, arm_locals, local_count, arm_binding_ptr, false);
             if (!body) return core::make_unexpected(body.error());
             HirExpr body_expr = body.value();
             if (arm.has_guard) {
@@ -9641,8 +11152,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                 const bool saved_allow_respond_effects = scratch->allow_respond_effects;
                 scratch->allow_respond_effects = false;
-                auto guard =
-                    analyze_expr(*arm.guard, scratch, mod, locals, local_count, arm_binding_ptr);
+                auto guard = analyze_expr(
+                    *arm.guard, scratch, mod, arm_locals, local_count, arm_binding_ptr);
                 scratch->allow_respond_effects = saved_allow_respond_effects;
                 if (!guard) return core::make_unexpected(guard.error());
                 if (guard->type != HirTypeKind::Bool || guard->may_nil || guard->may_error)
@@ -9658,7 +11169,10 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 continue;
             }
 
-            auto cond = make_match_condition(arm.span, *subject_ptr, pattern.value());
+            auto cond = is_range_pattern
+                            ? build_match_range_condition(
+                                  *scratch, *subject_ptr, range_lo, range_hi, arm.span)
+                            : make_match_condition(arm.span, *subject_ptr, pattern_val);
             if (!cond) return core::make_unexpected(cond.error());
 
             auto out = make_ifelse_expr(stmt.span, cond.value(), body_expr, result);
@@ -9755,6 +11269,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 local.name = inner.name;
                 local.ref_index = next_local_ref_index(scratch, cur_locals, cur_local_count);
                 local.type = init->type;
+                local.has_int_range = init->has_int_range;
+                local.int_range = init->int_range;
                 local.generic_index = init->generic_index;
                 local.generic_has_error_constraint = init->generic_has_error_constraint;
                 local.generic_has_eq_constraint = init->generic_has_eq_constraint;
@@ -10043,6 +11559,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     local.name = inner.name;
                     local.ref_index = next_local_ref_index(scratch, cur_locals, cur_local_count);
                     local.type = bound->type;
+                    local.has_int_range = bound->has_int_range;
+                    local.int_range = bound->int_range;
                     local.generic_index = bound->generic_index;
                     local.associated_name = bound->associated_name;
                     local.generic_has_error_constraint = bound->generic_has_error_constraint;
@@ -10181,12 +11699,16 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 }
                 if (!else_expr) return core::make_unexpected(else_expr.error());
                 HirExpr merged_shape{};
-                if (!merge_expr_shape(then_expr.value(), else_expr.value(), &merged_shape))
-                    return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
+                auto merged = merge_branch_expr_shape(
+                    &then_expr.value(), &else_expr.value(), &merged_shape, inner.span);
+                if (!merged) return core::make_unexpected(merged.error());
 
                 HirExpr out{};
                 out.kind = HirExprKind::IfElse;
                 out.type = merged_shape.type;
+                out.has_int_range = merged_shape.has_int_range;
+                out.int_range = merged_shape.int_range;
+                out.bare_integer = merged_shape.bare_integer;
                 out.generic_index = merged_shape.generic_index;
                 out.generic_has_error_constraint = merged_shape.generic_has_error_constraint;
                 out.generic_has_eq_constraint = merged_shape.generic_has_eq_constraint;
@@ -10516,6 +12038,10 @@ static bool ws_infallible_binding(const HirExpr& expr, u32 depth = 0) {
                ws_infallible_binding(*expr.args[0], depth + 1);
     }
     if (expr.kind == HirExprKind::IntegerCast && expr.lhs) {
+        if (expr.has_int_range || expr.lhs->has_int_range) {
+            return range_is_subset(resolved_int_range(*expr.lhs), resolved_int_range(expr)) &&
+                   ws_infallible_binding(*expr.lhs, depth + 1);
+        }
         const auto from = expr.lhs->type, to = expr.type;
         const bool lossless = (unsigned_integer(from) == unsigned_integer(to) &&
                                integer_bits(from) <= integer_bits(to)) ||
@@ -10653,6 +12179,8 @@ static FrontendResult<void> ws_publish_value_binding(const WsJsonBinding& bindin
     local.span = binding.value->span;
     local.ref_index = scope.locals.len;
     local.type = binding.value->type;
+    local.has_int_range = binding.value->has_int_range;
+    local.int_range = binding.value->int_range;
     local.shape_index = binding.value->shape_index;
     local.init = *binding.value;
     if (!scope.locals.push(local))
@@ -11830,6 +13358,8 @@ static FrontendResult<void> analyze_ws_binding(const AstStatement& stmt,
     local.span = stmt.span;
     local.ref_index = scope.locals.len;
     local.type = value->type;
+    local.has_int_range = value->has_int_range;
+    local.int_range = value->int_range;
     local.shape_index = value->shape_index;
     local.init = value.value();
     if (!scope.locals.push(local)) return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -12040,6 +13570,8 @@ static FrontendResult<HirExpr> analyze_ws_proven_value(const AstExpr& expr,
             local.span = expr.span;
             local.ref_index = scope.locals.len;
             local.type = value->type;
+            local.has_int_range = value->has_int_range;
+            local.int_range = value->int_range;
             local.shape_index = value->shape_index;
             local.init = value.value();
             if (!scope.locals.push(local))
@@ -13283,7 +14815,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!wrapped_index) return core::make_unexpected(wrapped_index.error());
             receiver.value() = wrapped_receiver.value();
             index.value() = wrapped_index.value();
-            while (route->guards.len > guard_begin) route->guards.len--;
+            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
         }
         return make_json_op(json::Op::BytesAt,
                             HirTypeKind::I32,
@@ -13330,34 +14862,32 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
             if (expr.type_args.len != 0) {
                 for (u32 i = 0; i < expr.type_args.len; i++) {
-                    u32 type_variant_index = 0xffffffffu;
-                    u32 type_struct_index = 0xffffffffu;
-                    u32 tuple_len = 0;
-                    HirTypeKind tuple_types[kMaxTupleSlots]{};
-                    u32 tuple_variant_indices[kMaxTupleSlots]{};
-                    u32 tuple_struct_indices[kMaxTupleSlots]{};
-                    auto type_arg = resolve_func_type_ref(mod,
-                                                          expr.type_args[i],
-                                                          nullptr,
-                                                          nullptr,
-                                                          type_variant_index,
-                                                          type_struct_index,
-                                                          tuple_len,
-                                                          tuple_types,
-                                                          tuple_variant_indices,
-                                                          tuple_struct_indices,
-                                                          expr.span);
+                    ResolvedTypeRefOut arg_out{};
+                    auto type_arg = resolve_func_type_ref_with_range(
+                        mod, expr.type_args[i], nullptr, expr.span, false, &arg_out);
                     if (!type_arg) return core::make_unexpected(type_arg.error());
+                    decltype(HirExpr::tuple_variant_indices) tuple_variant_indices{};
+                    decltype(HirExpr::tuple_struct_indices) tuple_struct_indices{};
+                    copy_resolved_tuple_fields(
+                        arg_out, arg_out.tuple_types, tuple_variant_indices, tuple_struct_indices);
                     auto filled = fill_bound_binding_from_type_metadata(
                         &bindings[i],
                         const_cast<HirModule*>(&mod),
                         type_arg.value(),
                         0xffffffffu,
-                        type_variant_index,
-                        type_struct_index,
-                        {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                        opt_index_to_u32(arg_out.variant_index),
+                        opt_index_to_u32(arg_out.struct_index),
+                        {tuple_count_to_u32(arg_out.tuple_len),
+                         arg_out.tuple_types,
+                         tuple_variant_indices,
+                         tuple_struct_indices,
+                         nullptr,
+                         nullptr,
+                         arg_out.tuple_len != 0 ? arg_out.tuple_elem_shape_indices : nullptr},
                         0xffffffffu,
-                        expr.span);
+                        expr.span,
+                        arg_out.has_int_range,
+                        arg_out.int_range);
                     if (!filled) return core::make_unexpected(filled.error());
                 }
             } else {
@@ -13395,14 +14925,16 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     } else if (field_decl.template_variant_index != 0xffffffffu ||
                                field_decl.template_struct_index != 0xffffffffu) {
                         const auto expected =
-                            make_expected_type_expr(field_decl.type,
-                                                    field_decl.variant_index,
-                                                    field_decl.struct_index,
-                                                    field_decl.tuple_len,
-                                                    field_decl.tuple_types,
-                                                    field_decl.tuple_variant_indices,
-                                                    field_decl.tuple_struct_indices,
-                                                    field_decl.shape_index);
+                            with_int_range(make_expected_type_expr(field_decl.type,
+                                                                   field_decl.variant_index,
+                                                                   field_decl.struct_index,
+                                                                   field_decl.tuple_len,
+                                                                   field_decl.tuple_types,
+                                                                   field_decl.tuple_variant_indices,
+                                                                   field_decl.tuple_struct_indices,
+                                                                   field_decl.shape_index),
+                                           field_decl.has_int_range,
+                                           field_decl.int_range);
                         bound = bind_named_generic_shape(mod,
                                                          bindings,
                                                          mod.structs[struct_index].type_params.len,
@@ -13469,7 +15001,13 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 analyze_expr(*expr.field_inits[fi].value, route, mod, locals, local_count, binding);
             if (!field_value) return core::make_unexpected(field_value.error());
             const i64 guard_end = route->guards.len;
-            auto conversion = convert_integer(*field_value, field_decl.type, *route);
+            auto conversion = convert_integer(*field_value,
+                                              field_decl.type,
+                                              *route,
+                                              field_decl.has_int_range,
+                                              field_decl.int_range,
+                                              false,
+                                              &mod);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (field_value->checked_arithmetic)
                 return frontend_error(
@@ -13479,14 +15017,17 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (field_value->may_nil || field_value->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.field_inits[fi].value->span);
-            const auto expected = make_expected_type_expr(field_decl.type,
-                                                          field_decl.variant_index,
-                                                          field_decl.struct_index,
-                                                          field_decl.tuple_len,
-                                                          field_decl.tuple_types,
-                                                          field_decl.tuple_variant_indices,
-                                                          field_decl.tuple_struct_indices,
-                                                          field_decl.shape_index);
+            const auto expected =
+                with_int_range(make_expected_type_expr(field_decl.type,
+                                                       field_decl.variant_index,
+                                                       field_decl.struct_index,
+                                                       field_decl.tuple_len,
+                                                       field_decl.tuple_types,
+                                                       field_decl.tuple_variant_indices,
+                                                       field_decl.tuple_struct_indices,
+                                                       field_decl.shape_index),
+                               field_decl.has_int_range,
+                               field_decl.int_range);
             if (!same_hir_type_shape(mod, field_value.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.field_inits[fi].value->span);
@@ -13495,7 +15036,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     embed_operand_guards(field_value.value(), *route, mod, guard_begin, guard_end);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 field_value.value() = wrapped.value();
-                while (route->guards.len > guard_begin) route->guards.len--;
+                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
             }
             if (!route->exprs.push(field_value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -13698,6 +15239,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         HirExpr out{};
         out.kind = HirExprKind::TupleSlot;
         out.type = elem_shape != nullptr ? elem_shape->type : tuple->tuple_types[slot_index];
+        if (elem_shape != nullptr) {
+            out.has_int_range = elem_shape->has_int_range;
+            out.int_range = elem_shape->int_range;
+        }
         out.generic_index = elem_shape != nullptr ? elem_shape->generic_index
                                                   : tuple->tuple_struct_indices[slot_index];
         if (out.type == HirTypeKind::Struct) {
@@ -13733,8 +15278,21 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.generic_index,
             out.variant_index,
             out.struct_index,
-            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
-            expr.span);
+            {out.tuple_len,
+             out.tuple_types,
+             out.tuple_variant_indices,
+             out.tuple_struct_indices,
+             nullptr,
+             nullptr,
+             nullptr,
+             tuple_parent_shape_index(
+                 mod,
+                 elem_shape != nullptr ? elem_shape->type : HirTypeKind::Unknown,
+                 elem_shape_index)},
+            expr.span,
+            0xffffffffLL,
+            out.has_int_range,
+            out.int_range);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = expr.span;
@@ -13783,6 +15341,22 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 HirExpr out{};
                 out.kind = HirExprKind::TupleSlot;
                 out.type = checked->tuple_types[slot];
+                if (slot == 0) {
+                    if (checked->shape_index < mod.type_shapes.len &&
+                        mod.type_shapes[checked->shape_index].type == HirTypeKind::Tuple) {
+                        const auto elem0_shape =
+                            mod.type_shapes[checked->shape_index].tuple_elem_shape_indices[0];
+                        if (elem0_shape < mod.type_shapes.len &&
+                            mod.type_shapes[elem0_shape].has_int_range) {
+                            out.has_int_range = true;
+                            out.int_range = mod.type_shapes[elem0_shape].int_range;
+                        }
+                    } else if (checked->args.len >= 1 && checked->args[0] != nullptr &&
+                               checked->args[0]->has_int_range) {
+                        out.has_int_range = true;
+                        out.int_range = checked->args[0]->int_range;
+                    }
+                }
                 out.span = expr.span;
                 out.int_value = slot;
                 if (!route->exprs.push(checked.value()))
@@ -13794,7 +15368,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                    0xffffffffu,
                                                    0xffffffffu,
                                                    {0, nullptr, nullptr, nullptr},
-                                                   expr.span);
+                                                   expr.span,
+                                                   0xffffffffLL,
+                                                   out.has_int_range,
+                                                   out.int_range);
                 if (!shape) return core::make_unexpected(shape.error());
                 out.shape_index = shape.value();
                 return out;
@@ -14078,6 +15655,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.kind = HirExprKind::Field;
             out.span = expr.span;
             out.type = field->type;
+            out.has_int_range = field->has_int_range;
+            out.int_range = field->int_range;
             out.generic_index = field->generic_index;
             out.generic_has_error_constraint = field->generic_has_error_constraint;
             out.generic_has_eq_constraint = field->generic_has_eq_constraint;
@@ -14137,6 +15716,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.kind = HirExprKind::Field;
         out.span = expr.span;
         out.type = field->type;
+        out.has_int_range = field->has_int_range;
+        out.int_range = field->int_range;
         out.generic_index = field->generic_index;
         out.generic_has_error_constraint = field->generic_has_error_constraint;
         out.generic_has_eq_constraint = field->generic_has_eq_constraint;
@@ -14190,34 +15771,32 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             const auto& template_case_decl = mod.variants[variant_index].cases[template_case_index];
             if (expr.type_args.len != 0) {
                 for (u32 i = 0; i < expr.type_args.len; i++) {
-                    u32 type_variant_index = 0xffffffffu;
-                    u32 type_struct_index = 0xffffffffu;
-                    u32 tuple_len = 0;
-                    HirTypeKind tuple_types[kMaxTupleSlots]{};
-                    u32 tuple_variant_indices[kMaxTupleSlots]{};
-                    u32 tuple_struct_indices[kMaxTupleSlots]{};
-                    auto type_arg = resolve_func_type_ref(mod,
-                                                          expr.type_args[i],
-                                                          nullptr,
-                                                          nullptr,
-                                                          type_variant_index,
-                                                          type_struct_index,
-                                                          tuple_len,
-                                                          tuple_types,
-                                                          tuple_variant_indices,
-                                                          tuple_struct_indices,
-                                                          expr.span);
+                    ResolvedTypeRefOut arg_out{};
+                    auto type_arg = resolve_func_type_ref_with_range(
+                        mod, expr.type_args[i], nullptr, expr.span, false, &arg_out);
                     if (!type_arg) return core::make_unexpected(type_arg.error());
+                    decltype(HirExpr::tuple_variant_indices) tuple_variant_indices{};
+                    decltype(HirExpr::tuple_struct_indices) tuple_struct_indices{};
+                    copy_resolved_tuple_fields(
+                        arg_out, arg_out.tuple_types, tuple_variant_indices, tuple_struct_indices);
                     auto filled = fill_bound_binding_from_type_metadata(
                         &bindings[i],
                         const_cast<HirModule*>(&mod),
                         type_arg.value(),
                         0xffffffffu,
-                        type_variant_index,
-                        type_struct_index,
-                        {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+                        opt_index_to_u32(arg_out.variant_index),
+                        opt_index_to_u32(arg_out.struct_index),
+                        {tuple_count_to_u32(arg_out.tuple_len),
+                         arg_out.tuple_types,
+                         tuple_variant_indices,
+                         tuple_struct_indices,
+                         nullptr,
+                         nullptr,
+                         arg_out.tuple_len != 0 ? arg_out.tuple_elem_shape_indices : nullptr},
                         0xffffffffu,
-                        expr.span);
+                        expr.span,
+                        arg_out.has_int_range,
+                        arg_out.int_range);
                     if (!filled) return core::make_unexpected(filled.error());
                 }
             } else {
@@ -14239,7 +15818,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                payload.value());
                 } else if (template_case_decl.payload_template_variant_index != 0xffffffffu ||
                            template_case_decl.payload_template_struct_index != 0xffffffffu) {
-                    const auto expected =
+                    const auto expected = with_int_range(
                         make_expected_type_expr(template_case_decl.payload_type,
                                                 template_case_decl.payload_variant_index,
                                                 template_case_decl.payload_struct_index,
@@ -14247,7 +15826,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                 template_case_decl.payload_tuple_types,
                                                 template_case_decl.payload_tuple_variant_indices,
                                                 template_case_decl.payload_tuple_struct_indices,
-                                                template_case_decl.payload_shape_index);
+                                                template_case_decl.payload_shape_index),
+                        template_case_decl.payload_has_int_range,
+                        template_case_decl.payload_int_range);
                     bound = bind_named_generic_shape(mod,
                                                      bindings,
                                                      mod.variants[variant_index].type_params.len,
@@ -14288,19 +15869,28 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!payload) return core::make_unexpected(payload.error());
             if (payload->may_nil || payload->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+            if (payload->checked_arithmetic && payload->checked_arithmetic_safe &&
+                payload->tuple_len == 2 && integer_bits(payload->tuple_types[0]) &&
+                integer_bits(case_decl.payload_type)) {
+                auto unwrapped = unwrap_safe_checked_arithmetic(payload.value(), *route, mod);
+                if (!unwrapped) return core::make_unexpected(unwrapped.error());
+            }
             if (payload->checked_arithmetic)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     expr.span,
                     lit_str("checked arithmetic results cannot escape through a variant payload"));
-            const auto expected = make_expected_type_expr(case_decl.payload_type,
-                                                          case_decl.payload_variant_index,
-                                                          case_decl.payload_struct_index,
-                                                          case_decl.payload_tuple_len,
-                                                          case_decl.payload_tuple_types,
-                                                          case_decl.payload_tuple_variant_indices,
-                                                          case_decl.payload_tuple_struct_indices,
-                                                          case_decl.payload_shape_index);
+            const auto expected =
+                with_int_range(make_expected_type_expr(case_decl.payload_type,
+                                                       case_decl.payload_variant_index,
+                                                       case_decl.payload_struct_index,
+                                                       case_decl.payload_tuple_len,
+                                                       case_decl.payload_tuple_types,
+                                                       case_decl.payload_tuple_variant_indices,
+                                                       case_decl.payload_tuple_struct_indices,
+                                                       case_decl.payload_shape_index),
+                               case_decl.payload_has_int_range,
+                               case_decl.payload_int_range);
             if (!same_hir_type_shape(mod, payload.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
             if (!route->exprs.push(payload.value()))
@@ -14354,6 +15944,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             // tuple layout across the array.
             if (elem->type == HirTypeKind::Unknown || elem->may_error || elem->may_nil)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
+            if (elem->checked_arithmetic && elem->checked_arithmetic_safe && elem->tuple_len == 2 &&
+                integer_bits(elem->tuple_types[0])) {
+                auto unwrapped = unwrap_safe_checked_arithmetic(elem.value(), *route, mod);
+                if (!unwrapped) return core::make_unexpected(unwrapped.error());
+            }
             if (elem->checked_arithmetic)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -14366,10 +15961,16 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         }
         HirExpr first_elem_snapshot = *out.args[0];
         HirTypeKind integer_target = HirTypeKind::Unknown;
+        bool integer_target_has_int_range = false;
+        IntRange integer_target_int_range{};
         for (i64 i = 0; i < out.args.len; i++) {
             auto* elem = out.args[i];
             if (integer_bits(elem->type) && !elem->bare_integer) {
-                if (integer_target == HirTypeKind::Unknown) integer_target = elem->type;
+                if (integer_target == HirTypeKind::Unknown) {
+                    integer_target = elem->type;
+                    integer_target_has_int_range = elem->has_int_range;
+                    integer_target_int_range = elem->int_range;
+                }
             }
         }
         if (integer_target == HirTypeKind::Unknown && integer_bits(first_elem_snapshot.type)) {
@@ -14382,7 +15983,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         }
         if (integer_target != HirTypeKind::Unknown) {
             for (i64 i = 0; i < out.args.len; i++) {
-                if (out.args[i]->bare_integer) adopt_literal(*out.args[i], integer_target);
+                if (out.args[i]->bare_integer)
+                    adopt_literal(*out.args[i],
+                                  integer_target,
+                                  integer_target_has_int_range,
+                                  integer_target_int_range);
             }
             first_elem_snapshot = *out.args[0];
         }
@@ -14406,7 +16011,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                      first_elem_snapshot.tuple_types,
                                                      first_elem_snapshot.tuple_variant_indices,
                                                      first_elem_snapshot.tuple_struct_indices},
-                                                    expr.span);
+                                                    expr.span,
+                                                    0xffffffffLL,
+                                                    first_elem_snapshot.has_int_range,
+                                                    first_elem_snapshot.int_range);
             if (!elem_shape) return core::make_unexpected(elem_shape.error());
             first_elem_shape_index = elem_shape.value();
         }
@@ -14427,11 +16035,21 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.kind = HirExprKind::Tuple;
         out.type = HirTypeKind::Tuple;
         out.tuple_len = expr.args.len;
+        bool elem_has_int_range[kMaxTupleSlots]{};
+        IntRange elem_int_ranges[kMaxTupleSlots]{};
+        i64 elem_shape_indices[kMaxTupleSlots]{};
+        for (i64 ti = 0; ti < range_constant<kMaxTupleSlots>().value(); ti++)
+            elem_shape_indices[ti] = -1;
         for (u32 i = 0; i < expr.args.len; i++) {
             const i64 guard_begin = route->guards.len;
             auto elem = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!elem) return core::make_unexpected(elem.error());
             const i64 guard_end = route->guards.len;
+            if (elem->checked_arithmetic && elem->checked_arithmetic_safe && elem->tuple_len == 2 &&
+                integer_bits(elem->tuple_types[0])) {
+                auto unwrapped = unwrap_safe_checked_arithmetic(elem.value(), *route, mod);
+                if (!unwrapped) return core::make_unexpected(unwrapped.error());
+            }
             if (elem->may_nil || elem->may_error || elem->type == HirTypeKind::Unknown ||
                 elem->type == HirTypeKind::Tuple)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
@@ -14440,7 +16058,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     embed_operand_guards(elem.value(), *route, mod, guard_begin, guard_end);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 elem.value() = wrapped.value();
-                while (route->guards.len > guard_begin) route->guards.len--;
+                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
             }
             out.tuple_types[i] = elem->type;
             out.tuple_variant_indices[i] =
@@ -14449,19 +16067,27 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 elem->type == HirTypeKind::Struct
                     ? elem->struct_index
                     : (elem->type == HirTypeKind::Generic ? elem->generic_index : 0xffffffffu);
+            elem_has_int_range[i] = elem->has_int_range;
+            elem_int_ranges[i] = elem->int_range;
+            elem_shape_indices[i] = elem->shape_index;
             if (!route->exprs.push(elem.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             if (!out.args.push(&route->exprs[route->exprs.len - 1]))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
-        auto tuple_shape = intern_hir_type_shape(
-            const_cast<HirModule*>(&mod),
-            out.type,
-            out.generic_index,
-            out.variant_index,
-            out.struct_index,
-            {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
-            expr.span);
+        auto tuple_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
+                                                 out.type,
+                                                 out.generic_index,
+                                                 out.variant_index,
+                                                 out.struct_index,
+                                                 {out.tuple_len,
+                                                  out.tuple_types,
+                                                  out.tuple_variant_indices,
+                                                  out.tuple_struct_indices,
+                                                  elem_has_int_range,
+                                                  elem_int_ranges,
+                                                  elem_shape_indices},
+                                                 expr.span);
         if (!tuple_shape) return core::make_unexpected(tuple_shape.error());
         out.shape_index = tuple_shape.value();
         return out;
@@ -14560,19 +16186,28 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     *expr.field_inits[fi].value, route, mod, locals, local_count, binding);
                 if (!field_value) return core::make_unexpected(field_value.error());
                 const i64 guard_end = route->guards.len;
-                auto conversion = convert_integer(*field_value, field_decl.type, *route);
+                auto conversion = convert_integer(*field_value,
+                                                  field_decl.type,
+                                                  *route,
+                                                  field_decl.has_int_range,
+                                                  field_decl.int_range,
+                                                  false,
+                                                  &mod);
                 if (!conversion) return core::make_unexpected(conversion.error());
                 if (field_value->may_nil || field_value->may_error)
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           expr.field_inits[fi].value->span);
-                const auto expected = make_expected_type_expr(field_decl.type,
-                                                              field_decl.variant_index,
-                                                              field_decl.struct_index,
-                                                              field_decl.tuple_len,
-                                                              field_decl.tuple_types,
-                                                              field_decl.tuple_variant_indices,
-                                                              field_decl.tuple_struct_indices,
-                                                              field_decl.shape_index);
+                const auto expected =
+                    with_int_range(make_expected_type_expr(field_decl.type,
+                                                           field_decl.variant_index,
+                                                           field_decl.struct_index,
+                                                           field_decl.tuple_len,
+                                                           field_decl.tuple_types,
+                                                           field_decl.tuple_variant_indices,
+                                                           field_decl.tuple_struct_indices,
+                                                           field_decl.shape_index),
+                                   field_decl.has_int_range,
+                                   field_decl.int_range);
                 if (!same_hir_type_shape(mod, field_value.value(), expected))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           expr.field_inits[fi].value->span);
@@ -14581,7 +16216,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                         field_value.value(), *route, mod, guard_begin, guard_end);
                     if (!wrapped) return core::make_unexpected(wrapped.error());
                     field_value.value() = wrapped.value();
-                    while (route->guards.len > guard_begin) route->guards.len--;
+                    while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
                 }
                 if (!route->exprs.push(field_value.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -14856,7 +16491,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
             if (!wrapped) return core::make_unexpected(wrapped.error());
             lhs.value() = wrapped.value();
-            while (route->guards.len > guard_begin) route->guards.len--;
+            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
         }
         if (expr.rhs->kind == AstExprKind::MethodCall && expr.rhs->lhs != nullptr &&
             expr.rhs->lhs->kind == AstExprKind::Placeholder && expr.rhs->lhs->int_value != 1) {
@@ -15233,12 +16868,31 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 HirExpr literal{};
                 literal.kind = HirExprKind::IntLit;
                 literal.type = known.type;
+                literal.has_int_range = known.has_int_range;
+                literal.int_range = known.int_range;
                 literal.span = value.span;
                 store_integer(literal, known.type, integer_value(known));
                 value = literal;
                 return {};
             }
-            return convert_integer(value, value.tuple_types[0], *route);
+            bool elem0_has_range = false;
+            IntRange elem0_range{};
+            if (value.shape_index < mod.type_shapes.len &&
+                mod.type_shapes[value.shape_index].type == HirTypeKind::Tuple) {
+                const auto elem0_shape =
+                    mod.type_shapes[value.shape_index].tuple_elem_shape_indices[0];
+                if (elem0_shape < mod.type_shapes.len &&
+                    mod.type_shapes[elem0_shape].has_int_range) {
+                    elem0_has_range = true;
+                    elem0_range = mod.type_shapes[elem0_shape].int_range;
+                }
+            } else if (value.args.len >= 1 && value.args[0] != nullptr &&
+                       value.args[0]->has_int_range) {
+                elem0_has_range = true;
+                elem0_range = value.args[0]->int_range;
+            }
+            return convert_integer(
+                value, value.tuple_types[0], *route, elem0_has_range, elem0_range, false, &mod);
         };
         auto lhs_projection = project_safe_checked(lhs.value());
         if (!lhs_projection) return core::make_unexpected(lhs_projection.error());
@@ -15260,7 +16914,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                   lit_str("compare message fields, not borrowed messages"));
         if (expr.kind != AstExprKind::Eq && (lhs_maybe_missing || rhs_maybe_missing))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
-        if (lhs->type != rhs->type) {
+        const bool int_range_mismatch =
+            integer_bits(lhs->type) && integer_bits(rhs->type) &&
+            (lhs->has_int_range != rhs->has_int_range ||
+             (lhs->has_int_range && !ranges_equal(lhs->int_range, rhs->int_range)));
+        if (lhs->type != rhs->type || int_range_mismatch) {
             const bool mixed_int = integer_bits(lhs->type) && integer_bits(rhs->type);
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
@@ -15298,7 +16956,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!right) return core::make_unexpected(right.error());
             lhs.value() = left.value();
             rhs.value() = right.value();
-            while (route->guards.len > guard_begin) route->guards.len--;
+            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
         }
         if (expr.kind == AstExprKind::Eq && (lhs_maybe_missing || rhs_maybe_missing)) {
             LexicalCallArguments evaluated{route, {}};
@@ -15516,6 +17174,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     lit_str("array locals are only supported as static for-loop iterators"));
             out.kind = HirExprKind::LocalRef;
             out.type = locals[i].type;
+            out.has_int_range = locals[i].has_int_range;
+            out.int_range = locals[i].int_range;
             out.checked_arithmetic = locals[i].init.checked_arithmetic;
             out.checked_arithmetic_safe = locals[i].init.checked_arithmetic_safe;
             out.checked_arithmetic_folded = locals[i].init.checked_arithmetic_folded;
@@ -15556,6 +17216,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     if (binding && binding->subject && expr.name.eq(binding->name)) {
         out.kind = HirExprKind::MatchPayload;
         out.type = binding->type;
+        out.has_int_range = binding->has_int_range;
+        out.int_range = binding->int_range;
         out.generic_index = binding->generic_index;
         out.generic_has_error_constraint = binding->generic_has_error_constraint;
         out.generic_has_eq_constraint = binding->generic_has_eq_constraint;
@@ -16167,6 +17829,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
     const auto copy_hir_shape = [](HirExpr* dst, const HirExpr& src) {
         dst->type = src.type;
+        dst->has_int_range = src.has_int_range;
+        dst->int_range = src.int_range;
         dst->generic_index = src.generic_index;
         dst->associated_name = src.associated_name;
         dst->generic_has_error_constraint = src.generic_has_error_constraint;
@@ -17240,10 +18904,23 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             auto rhs = analyze_builtin_arg(*expr.args[1]);
             if (!rhs) return core::make_unexpected(rhs.error());
             const i64 rhs_guard_end = route->guards.len;
+            if (lhs->checked_arithmetic && lhs->checked_arithmetic_safe && lhs->tuple_len == 2 &&
+                integer_bits(lhs->tuple_types[0])) {
+                auto unwrapped = unwrap_safe_checked_arithmetic(lhs.value(), *route, mod);
+                if (!unwrapped) return core::make_unexpected(unwrapped.error());
+            }
+            if (rhs->checked_arithmetic && rhs->checked_arithmetic_safe && rhs->tuple_len == 2 &&
+                integer_bits(rhs->tuple_types[0])) {
+                auto unwrapped = unwrap_safe_checked_arithmetic(rhs.value(), *route, mod);
+                if (!unwrapped) return core::make_unexpected(unwrapped.error());
+            }
             adopt_int_literal_type(&lhs.value(), &rhs.value());
             const bool int_typed = integer_bits(lhs->type) && integer_bits(rhs->type);
+            const bool range_mismatch =
+                lhs->has_int_range != rhs->has_int_range ||
+                (lhs->has_int_range && !ranges_equal(lhs->int_range, rhs->int_range));
             if (!int_typed || lhs->may_nil || lhs->may_error || rhs->may_nil || rhs->may_error ||
-                lhs->type != rhs->type)
+                lhs->type != rhs->type || range_mismatch)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kMinMaxDetail);
             if (rhs_guard_end != guard_begin) {
                 auto lhs_wrapped =
@@ -17254,12 +18931,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 if (!rhs_wrapped) return core::make_unexpected(rhs_wrapped.error());
                 lhs.value() = lhs_wrapped.value();
                 rhs.value() = rhs_wrapped.value();
-                while (route->guards.len > guard_begin) route->guards.len--;
+                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
             }
             if (lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
                 HirExpr out{};
                 out.kind = HirExprKind::IntLit;
                 out.type = lhs->type;
+                out.has_int_range = lhs->has_int_range;
+                out.int_range = lhs->int_range;
+                out.shape_index = lhs->shape_index;
                 out.span = expr.span;
                 const auto a = integer_value(*lhs), b = integer_value(*rhs);
                 store_integer(out, lhs->type, is_max ? (a > b ? a : b) : (a < b ? a : b));
@@ -17268,6 +18948,9 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             HirExpr out{};
             out.kind = is_max ? HirExprKind::MaxInt : HirExprKind::MinInt;
             out.type = lhs->type;
+            out.has_int_range = lhs->has_int_range;
+            out.int_range = lhs->int_range;
+            out.shape_index = lhs->shape_index;
             out.span = expr.span;
             if (!route->exprs.push(lhs.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -17288,6 +18971,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         auto value = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
         if (!value) return core::make_unexpected(value.error());
+        if (!kBytes && value->checked_arithmetic && value->checked_arithmetic_safe &&
+            value->tuple_len == 2 && integer_bits(value->tuple_types[0])) {
+            auto unwrapped = unwrap_safe_checked_arithmetic(value.value(), *route, mod);
+            if (!unwrapped) return core::make_unexpected(unwrapped.error());
+        }
         if (value->may_nil || value->may_error ||
             (kBytes ? value->type != HirTypeKind::Str && value->type != HirTypeKind::Bytes
                     : !integer_bits(value->type)))
@@ -17298,9 +18986,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             value->type = HirTypeKind::Bytes;
             return value.value();
         }
-        if (!kBytes && value->type != HirTypeKind::Int && value->type != HirTypeKind::I32 &&
-            value->type != HirTypeKind::I64) {
-            auto converted = convert_integer(value.value(), HirTypeKind::Int, *route);
+        if (!kBytes && (value->has_int_range ||
+                        (value->type != HirTypeKind::Int && value->type != HirTypeKind::I32 &&
+                         value->type != HirTypeKind::I64))) {
+            auto converted =
+                convert_integer(value.value(), HirTypeKind::Int, *route, false, {}, true, &mod);
             if (!converted) return core::make_unexpected(converted.error());
         }
         return make_json_op(kBytes ? json::Op::BytesFromString : json::Op::FormatInt,
@@ -17383,7 +19073,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         const auto& step = mod.functions[function_index];
         if (step.params.len == 2 && initial->type == HirTypeKind::Int &&
             integer_bits(step.params[1].type)) {
-            auto converted = convert_integer(initial.value(), step.params[1].type, *route);
+            auto converted = convert_integer(initial.value(),
+                                             step.params[1].type,
+                                             *route,
+                                             step.params[1].has_int_range,
+                                             step.params[1].int_range,
+                                             false,
+                                             &mod);
             if (!converted) return core::make_unexpected(converted.error());
         }
         if (initial_guard_end != guard_begin) {
@@ -17395,10 +19091,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (!wrapped_initial) return core::make_unexpected(wrapped_initial.error());
             input.value() = wrapped_input.value();
             initial.value() = wrapped_initial.value();
-            while (route->guards.len > guard_begin) route->guards.len--;
+            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
         }
         if (step.type_params.len || step.params.len != 2 ||
             step.params[0].type != HirTypeKind::Bytes || step.params[1].type != initial->type ||
+            step.params[1].has_int_range != initial->has_int_range ||
+            (initial->has_int_range &&
+             !ranges_equal(step.params[1].int_range, initial->int_range)) ||
             (initial->type == HirTypeKind::Struct &&
              step.params[1].struct_index != initial->struct_index) ||
             step.uses_http_values || step.has_non_response_statement_effect ||
@@ -17501,13 +19200,14 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (value.kind == HirExprKind::IntegerCast) {
                 if (!value.lhs || !integer_bits(value.lhs->type) || !integer_bits(value.type))
                     return false;
-                const bool source_unsigned = unsigned_integer(value.lhs->type);
-                const bool target_unsigned = unsigned_integer(value.type);
                 const bool lossless =
-                    source_unsigned == target_unsigned
-                        ? integer_bits(value.lhs->type) <= integer_bits(value.type)
-                        : source_unsigned && !target_unsigned &&
-                              integer_bits(value.lhs->type) < integer_bits(value.type);
+                    (value.has_int_range || value.lhs->has_int_range)
+                        ? range_is_subset(resolved_int_range(*value.lhs), resolved_int_range(value))
+                        : (unsigned_integer(value.lhs->type) == unsigned_integer(value.type)
+                               ? integer_bits(value.lhs->type) <= integer_bits(value.type)
+                               : unsigned_integer(value.lhs->type) &&
+                                     !unsigned_integer(value.type) &&
+                                     integer_bits(value.lhs->type) < integer_bits(value.type));
                 if (!lossless) return false;
             }
             if (value.kind == HirExprKind::BoundValue) return true;
@@ -17621,6 +19321,147 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             route);
     }
 
+    auto perform_range_target_cast = [&](HirTypeKind dst_type,
+                                         bool dst_has_range,
+                                         IntRange dst_range_val) -> FrontendResult<HirExpr> {
+        if (expr.args.len != 1 || !expr.args[0])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
+        const i64 guard_begin = route->guards.len;
+        auto arg = analyze_builtin_arg(*expr.args[0]);
+        if (!arg) return core::make_unexpected(arg.error());
+        const i64 guard_end = route->guards.len;
+        if (arg->checked_arithmetic) {
+            if (!arg->checked_arithmetic_safe)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("checked arithmetic value requires a successful guard"));
+            auto unwrapped = unwrap_safe_checked_arithmetic(arg.value(), *route, mod);
+            if (!unwrapped) return core::make_unexpected(unwrapped.error());
+        }
+        if (!integer_bits(arg->type) || arg->may_nil || arg->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
+        if (guard_end != guard_begin) {
+            auto wrapped = embed_operand_guards(arg.value(), *route, mod, guard_begin, guard_end);
+            if (!wrapped) return core::make_unexpected(wrapped.error());
+            arg.value() = wrapped.value();
+            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+        }
+        if (integer_bits(dst_type) && dst_has_range && is_canonical_power_of_two(dst_range_val)) {
+            dst_type = storage_type_kind<HirTypeKind>(dst_range_val.storage);
+            dst_has_range = false;
+            dst_range_val = {};
+        } else if (!dst_has_range) {
+            dst_range_val = {};
+        }
+        auto target_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
+                                                  dst_type,
+                                                  0xffffffffu,
+                                                  0xffffffffu,
+                                                  0xffffffffu,
+                                                  {0, nullptr, nullptr, nullptr},
+                                                  expr.span,
+                                                  0xffffffffLL,
+                                                  dst_has_range,
+                                                  dst_range_val);
+        if (!target_shape) return core::make_unexpected(target_shape.error());
+        const IntRange dst_range =
+            dst_has_range ? dst_range_val : canonical_int_range(int_storage_from_kind(dst_type));
+        if (arg->kind == HirExprKind::IntLit) {
+            const __int128 val = integer_value(*arg);
+            if (!range_contains(dst_range, val))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("integer literal is outside target range bounds"));
+            HirExpr out{};
+            out.kind = HirExprKind::IntLit;
+            out.span = expr.span;
+            store_integer(out, dst_type, val);
+            out.has_int_range = dst_has_range;
+            out.int_range = dst_range_val;
+            out.shape_index = target_shape.value();
+            out.bare_integer = false;
+            return pipe_input.finish(out);
+        }
+        const IntRange decl_range = resolved_int_range(*arg);
+        const IntInterval decl_iv = interval_from_range(decl_range);
+        const IntInterval flow_iv = integer_range(*arg, locals, local_count, 0, binding);
+        const IntInterval intersected =
+            flow_iv.known ? interval_intersect(flow_iv, decl_iv) : decl_iv;
+        const IntInterval effective_iv = intersected.known ? intersected : decl_iv;
+        const IntRange src_range =
+            make_int_range(effective_iv.lo, effective_iv.hi, decl_range.storage);
+        if (range_is_subset(src_range, dst_range)) {
+            if (ranges_equal(decl_range, dst_range) && arg->type == dst_type &&
+                arg->has_int_range == dst_has_range) {
+                arg->shape_index = target_shape.value();
+                arg->bare_integer = false;
+                return pipe_input.finish(arg.value());
+            }
+            if (!route->exprs.push(arg.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            HirExpr out{};
+            out.kind = HirExprKind::IntegerCast;
+            out.type = dst_type;
+            out.has_int_range = dst_has_range;
+            out.int_range = dst_range_val;
+            out.shape_index = target_shape.value();
+            out.may_nil = false;
+            out.proven_safe_arithmetic = true;
+            out.span = expr.span;
+            out.lhs = &route->exprs[route->exprs.len - 1];
+            return pipe_input.finish(out);
+        }
+        if (range_is_disjoint(src_range, dst_range)) {
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("integer conversion source and target ranges are disjoint"));
+        }
+        if (!route->exprs.push(arg.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        HirExpr out{};
+        out.kind = HirExprKind::TryIntegerCast;
+        out.type = dst_type;
+        out.has_int_range = dst_has_range;
+        out.int_range = dst_range_val;
+        out.shape_index = target_shape.value();
+        out.may_nil = true;
+        out.skip_lower_bound_check = effective_iv.lo >= dst_range.min.value();
+        out.skip_upper_bound_check = effective_iv.hi <= dst_range.max.value();
+        out.span = expr.span;
+        out.lhs = &route->exprs[route->exprs.len - 1];
+        return pipe_input.finish(out);
+    };
+
+    if (expr.range_call_type != nullptr) {
+        bool dst_has_range = false;
+        IntRange dst_range{};
+        auto dst_type =
+            resolve_range_int_type_ref(*expr.range_call_type, expr.span, &dst_has_range, dst_range);
+        if (!dst_type) return core::make_unexpected(dst_type.error());
+        return perform_range_target_cast(dst_type.value(), dst_has_range, dst_range);
+    }
+
+    {
+        bool shadowed_by_value_or_fn =
+            (binding && binding->subject && expr.name.eq(binding->name)) ||
+            find_function_index(mod, expr.name) < mod.functions.len;
+        for (i64 li = 0; li < local_count && !shadowed_by_value_or_fn; ++li) {
+            if (locals[li].name.eq(expr.name)) shadowed_by_value_or_fn = true;
+        }
+        const HirTypeAlias* ctor_alias =
+            !shadowed_by_value_or_fn ? find_type_alias(mod, expr.name) : nullptr;
+        if (ctor_alias != nullptr && !ctor_alias->is_match && ctor_alias->type_params.len == 0 &&
+            expr.type_args.len == 0) {
+            auto resolved_alias = resolve_simple_func_type_ref(mod, ctor_alias->target, expr.span);
+            if (resolved_alias && integer_bits(resolved_alias->type)) {
+                return perform_range_target_cast(
+                    resolved_alias->type, resolved_alias->has_int_range, resolved_alias->int_range);
+            }
+        }
+    }
+
     const auto target_integer = integer_type_named(expr.name);
     if (integer_bits(target_integer) &&
         !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
@@ -17630,16 +19471,37 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         auto arg = analyze_builtin_arg(*expr.args[0]);
         if (!arg) return core::make_unexpected(arg.error());
         const i64 guard_end = route->guards.len;
+        if (arg->checked_arithmetic) {
+            if (!arg->checked_arithmetic_safe)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("checked arithmetic value requires a successful guard"));
+            auto unwrapped = unwrap_safe_checked_arithmetic(arg.value(), *route, mod);
+            if (!unwrapped) return core::make_unexpected(unwrapped.error());
+        }
         if (!integer_bits(arg->type) || arg->may_nil || arg->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
         if (guard_end != guard_begin) {
             auto wrapped = embed_operand_guards(arg.value(), *route, mod, guard_begin, guard_end);
             if (!wrapped) return core::make_unexpected(wrapped.error());
             arg.value() = wrapped.value();
-            while (route->guards.len > guard_begin) route->guards.len--;
+            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
         }
-        auto converted = convert_integer(arg.value(), target_integer, *route);
+        const IntRange decl_range = resolved_int_range(*arg);
+        const IntInterval decl_iv = interval_from_range(decl_range);
+        const IntInterval flow_iv = integer_range(*arg, locals, local_count, 0, binding);
+        const IntInterval intersected =
+            flow_iv.known ? interval_intersect(flow_iv, decl_iv) : decl_iv;
+        const IntInterval effective_iv = intersected.known ? intersected : decl_iv;
+        const IntRange dst_canon = canonical_int_range(int_storage_from_kind(target_integer));
+        const bool proven_subset =
+            effective_iv.lo >= dst_canon.min.value() && effective_iv.hi <= dst_canon.max.value();
+        bool created_cast = false;
+        auto converted = convert_integer(
+            arg.value(), target_integer, *route, false, {}, true, &mod, &created_cast);
         if (!converted) return core::make_unexpected(converted.error());
+        if (created_cast && proven_subset) arg->proven_safe_arithmetic = true;
         return arg.value();
     }
 
@@ -17704,34 +19566,32 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         return fail_with_name(expr.span, "type argument count mismatch");
     GenericBinding generic_bindings[HirFunction::kMaxTypeParams]{};
     for (u32 i = 0; i < expr.type_args.len; i++) {
-        u32 variant_index = 0xffffffffu;
-        u32 struct_index = 0xffffffffu;
-        u32 tuple_len = 0;
-        HirTypeKind tuple_types[kMaxTupleSlots]{};
-        u32 tuple_variant_indices[kMaxTupleSlots]{};
-        u32 tuple_struct_indices[kMaxTupleSlots]{};
-        auto type_arg = resolve_func_type_ref(mod,
-                                              expr.type_args[i],
-                                              nullptr,
-                                              nullptr,
-                                              variant_index,
-                                              struct_index,
-                                              tuple_len,
-                                              tuple_types,
-                                              tuple_variant_indices,
-                                              tuple_struct_indices,
-                                              expr.span);
+        ResolvedTypeRefOut arg_out{};
+        auto type_arg = resolve_func_type_ref_with_range(
+            mod, expr.type_args[i], nullptr, expr.span, false, &arg_out);
         if (!type_arg) return core::make_unexpected(type_arg.error());
+        decltype(HirExpr::tuple_variant_indices) tuple_variant_indices{};
+        decltype(HirExpr::tuple_struct_indices) tuple_struct_indices{};
+        copy_resolved_tuple_fields(
+            arg_out, arg_out.tuple_types, tuple_variant_indices, tuple_struct_indices);
         auto filled = fill_bound_binding_from_type_metadata(
             &generic_bindings[i],
             const_cast<HirModule*>(&mod),
             type_arg.value(),
             0xffffffffu,
-            variant_index,
-            struct_index,
-            {tuple_len, tuple_types, tuple_variant_indices, tuple_struct_indices},
+            opt_index_to_u32(arg_out.variant_index),
+            opt_index_to_u32(arg_out.struct_index),
+            {tuple_count_to_u32(arg_out.tuple_len),
+             arg_out.tuple_types,
+             tuple_variant_indices,
+             tuple_struct_indices,
+             nullptr,
+             nullptr,
+             arg_out.tuple_len != 0 ? arg_out.tuple_elem_shape_indices : nullptr},
             0xffffffffu,
-            expr.span);
+            expr.span,
+            arg_out.has_int_range,
+            arg_out.int_range);
         if (!filled) return core::make_unexpected(filled.error());
         if (fn.type_params[i].has_error_constraint &&
             !generic_binding_satisfies_error_constraint(mod, generic_bindings[i]))
@@ -17750,6 +19610,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         }
         HirExpr expected{};
         expected.type = fn.return_type;
+        expected.has_int_range = fn.return_has_int_range;
+        expected.int_range = fn.return_int_range;
         expected.generic_index = fn.return_generic_index;
         expected.associated_name = fn.return_associated_name;
         expected.shape_index = fn.return_shape_index;
@@ -17794,6 +19656,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return core::make_unexpected(mismatch.error());
         }
         target.type = ret->type;
+        target.has_int_range = ret->has_int_range;
+        target.int_range = ret->int_range;
         target.associated_name = ret->associated_name;
         target.generic_index = ret->generic_index;
         target.generic_has_error_constraint = ret->generic_has_error_constraint;
@@ -17836,6 +19700,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         HirExpr out{};
         out.kind = HirExprKind::TupleSlot;
         out.type = source.tuple_types[slot_index];
+        if (source.shape_index < mod.type_shapes.len &&
+            mod.type_shapes[source.shape_index].type == HirTypeKind::Tuple) {
+            const auto elem_shape =
+                mod.type_shapes[source.shape_index].tuple_elem_shape_indices[slot_index];
+            if (elem_shape < mod.type_shapes.len && mod.type_shapes[elem_shape].has_int_range) {
+                out.has_int_range = true;
+                out.int_range = mod.type_shapes[elem_shape].int_range;
+            }
+        }
         if (out.type == HirTypeKind::Generic)
             out.generic_index = source.tuple_struct_indices[slot_index];
         else if (out.type == HirTypeKind::Struct)
@@ -17849,7 +19722,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             out.variant_index,
             out.struct_index,
             {out.tuple_len, out.tuple_types, out.tuple_variant_indices, out.tuple_struct_indices},
-            span);
+            span,
+            0xffffffffLL,
+            out.has_int_range,
+            out.int_range);
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = span;
@@ -17868,7 +19744,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     };
     auto check_call_arg =
         [&](i64 param_index, HirExpr& analyzed_arg, Span span) -> FrontendResult<void> {
-        auto conversion = convert_integer(analyzed_arg, fn.params[param_index].type, *route);
+        auto conversion = convert_integer(analyzed_arg,
+                                          fn.params[param_index].type,
+                                          *route,
+                                          fn.params[param_index].has_int_range,
+                                          fn.params[param_index].int_range,
+                                          false,
+                                          &mod);
         if (!conversion) return core::make_unexpected(conversion.error());
         if (fn.params[param_index].type == HirTypeKind::Generic) {
             if (!bind_generic_shape(generic_bindings,
@@ -19225,13 +21107,19 @@ static bool const_eval_expr(
         }
         if (!carrier->checked_arithmetic || carrier->tuple_len != 2 || carrier->args.len < 2)
             return false;
+        if (expr.int_value == 1 && carrier->checked_arithmetic_proven_safe) {
+            out->type = HirTypeKind::Bool;
+            out->bool_value = false;
+            return true;
+        }
         if (!carrier->checked_arithmetic_folded) {
             if (carrier->args[0] == nullptr || carrier->args[1] == nullptr) return false;
             ConstValue lhs{};
             ConstValue rhs{};
             if (!const_eval_expr(*carrier->args[0], locals, local_count, &lhs, depth + 1) ||
                 !const_eval_expr(*carrier->args[1], locals, local_count, &rhs, depth + 1) ||
-                lhs.type != rhs.type)
+                lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
+                (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
                 return false;
             __int128 result = 0;
             const HirExprKind kind = carrier->int_value == 0   ? HirExprKind::Add
@@ -19239,17 +21127,23 @@ static bool const_eval_expr(
                                      : carrier->int_value == 2 ? HirExprKind::Mul
                                      : carrier->int_value == 3 ? HirExprKind::Div
                                                                : HirExprKind::Mod;
+            const HirTypeKind res_type = carrier->tuple_types[0];
+            const bool res_has_int_range = carrier->has_int_range;
+            const IntRange res_int_range = carrier->int_range;
             const bool success =
-                integer_bits(lhs.type) &&
+                integer_bits(lhs.type) && integer_bits(res_type) &&
                 fold_arith(kind, integer_value(lhs), integer_value(rhs), &result) &&
-                integer_fits(lhs.type, result);
+                (res_has_int_range ? range_contains(res_int_range, result)
+                                   : integer_fits(res_type, result));
             if (expr.int_value == 1) {
                 out->type = HirTypeKind::Bool;
                 out->bool_value = !success;
                 return true;
             }
             if (!success || expr.int_value != 0) return false;
-            store_integer(*out, lhs.type, result);
+            store_integer(*out, res_type, result);
+            out->has_int_range = res_has_int_range;
+            out->int_range = res_int_range;
             return true;
         }
         if (carrier->args[1] == nullptr || carrier->args[1]->kind != HirExprKind::BoolLit)
@@ -19277,7 +21171,8 @@ static bool const_eval_expr(
         ConstValue rhs{};
         if (!const_eval_expr(*expr.args[0], locals, local_count, &lhs, depth + 1) ||
             !const_eval_expr(*expr.args[1], locals, local_count, &rhs, depth + 1) ||
-            lhs.type != rhs.type)
+            lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
+            (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
             return false;
         __int128 result = 0;
         const HirExprKind kind = expr.int_value == 0   ? HirExprKind::Add
@@ -19285,11 +21180,17 @@ static bool const_eval_expr(
                                  : expr.int_value == 2 ? HirExprKind::Mul
                                  : expr.int_value == 3 ? HirExprKind::Div
                                                        : HirExprKind::Mod;
-        if (!integer_bits(lhs.type) ||
+        const HirTypeKind res_type = expr.tuple_types[0];
+        const bool res_has_int_range = expr.has_int_range;
+        const IntRange res_int_range = expr.int_range;
+        if (!integer_bits(lhs.type) || !integer_bits(res_type) ||
             !fold_arith(kind, integer_value(lhs), integer_value(rhs), &result) ||
-            !integer_fits(lhs.type, result))
+            !(res_has_int_range ? range_contains(res_int_range, result)
+                                : integer_fits(res_type, result)))
             return false;
-        store_integer(*out, lhs.type, result);
+        store_integer(*out, res_type, result);
+        out->has_int_range = res_has_int_range;
+        out->int_range = res_int_range;
         return true;
     }
     if (expr.kind == HirExprKind::LetIn && expr.lhs != nullptr && expr.rhs != nullptr) {
@@ -19304,6 +21205,8 @@ static bool const_eval_expr(
     }
     if (expr.kind == HirExprKind::IntLit) {
         out->type = expr.type;
+        out->has_int_range = expr.has_int_range;
+        out->int_range = expr.int_range;
         out->wide_value = expr.wide_value;
         out->int_value = expr.int_value;
         return true;
@@ -19360,8 +21263,12 @@ static bool const_eval_expr(
         ConstValue operand{};
         if (!const_eval_expr(*expr.lhs, locals, local_count, &operand, depth + 1)) return false;
         const auto value = integer_value(operand);
-        if (!integer_fits(expr.type, value)) return false;
+        if (expr.has_int_range ? !range_contains(expr.int_range, value)
+                               : !integer_fits(expr.type, value))
+            return false;
         store_integer(*out, expr.type, value);
+        out->has_int_range = expr.has_int_range;
+        out->int_range = expr.int_range;
         return true;
     }
     if (expr.kind == HirExprKind::WidenI64 && expr.lhs != nullptr) {
@@ -19378,7 +21285,9 @@ static bool const_eval_expr(
         ConstValue rhs{};
         if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
         if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
-        if (lhs.type != rhs.type) return false;
+        if (lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
+            (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
+            return false;
         if (expr.wrapping_arithmetic &&
             (expr.kind == HirExprKind::Add || expr.kind == HirExprKind::Sub ||
              expr.kind == HirExprKind::Mul)) {
@@ -19391,9 +21300,12 @@ static bool const_eval_expr(
         __int128 result;
         if (!integer_bits(lhs.type) ||
             !fold_arith(expr.kind, integer_value(lhs), integer_value(rhs), &result) ||
-            !integer_fits(lhs.type, result))
+            !(lhs.has_int_range ? range_contains(lhs.int_range, result)
+                                : integer_fits(lhs.type, result)))
             return false;
         store_integer(*out, lhs.type, result);
+        out->has_int_range = lhs.has_int_range;
+        out->int_range = lhs.int_range;
         return true;
     }
     if ((expr.kind == HirExprKind::MaxInt || expr.kind == HirExprKind::MinInt) &&
@@ -19404,11 +21316,15 @@ static bool const_eval_expr(
         ConstValue rhs{};
         if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
         if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
-        if (lhs.type != rhs.type) return false;
+        if (lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
+            (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
+            return false;
         if (!integer_bits(lhs.type)) return false;
         const auto a = integer_value(lhs), b = integer_value(rhs);
         store_integer(
             *out, lhs.type, expr.kind == HirExprKind::MaxInt ? (a > b ? a : b) : (a < b ? a : b));
+        out->has_int_range = lhs.has_int_range;
+        out->int_range = lhs.int_range;
         return true;
     }
     if ((expr.kind == HirExprKind::Eq || expr.kind == HirExprKind::Lt ||
@@ -19418,7 +21334,9 @@ static bool const_eval_expr(
         ConstValue rhs{};
         if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
         if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
-        if (lhs.type != rhs.type) return false;
+        if (lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
+            (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
+            return false;
         out->type = HirTypeKind::Bool;
         if (integer_bits(lhs.type)) {
             const auto a = integer_value(lhs), b = integer_value(rhs);
@@ -19747,6 +21665,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
         subject_local.span = stmt.expr.span;
         subject_local.ref_index = subject_ref;
         subject_local.type = subject->type;
+        subject_local.has_int_range = subject->has_int_range;
+        subject_local.int_range = subject->int_range;
         subject_local.generic_index = subject->generic_index;
         subject_local.generic_has_error_constraint = subject->generic_has_error_constraint;
         subject_local.generic_has_eq_constraint = subject->generic_has_eq_constraint;
@@ -19977,6 +21897,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                 if (!typed) return core::make_unexpected(typed.error());
                 local.type = init->type;
+                local.has_int_range = init->has_int_range;
+                local.int_range = init->int_range;
                 local.is_runtime_synthetic = init->type == HirTypeKind::Tuple;
                 local.generic_index = init->generic_index;
                 local.generic_has_error_constraint = init->generic_has_error_constraint;
@@ -20148,6 +22070,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     local.ref_index =
                         next_local_ref_index(route, scoped_locals.data, scoped_locals.len);
                     local.type = bound->type;
+                    local.has_int_range = bound->has_int_range;
+                    local.int_range = bound->int_range;
                     local.generic_index = bound->generic_index;
                     local.associated_name = bound->associated_name;
                     local.generic_has_error_constraint = bound->generic_has_error_constraint;
@@ -20329,6 +22253,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
             subject_local.span = stmt.expr.span;
             subject_local.ref_index = subject_ref;
             subject_local.type = decision->subject.type;
+            subject_local.has_int_range = decision->subject.has_int_range;
+            subject_local.int_range = decision->subject.int_range;
             subject_local.generic_index = decision->subject.generic_index;
             subject_local.generic_has_error_constraint =
                 decision->subject.generic_has_error_constraint;
@@ -20496,11 +22422,20 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
             cond_expr = cond.value();
         }
         arm->cond = cond_expr;
+        FixedVec<HirLocal, HirRoute::kMaxLocals> then_locals;
+        FixedVec<HirLocal, HirRoute::kMaxLocals> else_locals;
+        if (!seed_scoped_locals(locals, legacy_local_count, &then_locals, stmt.span) ||
+            !seed_scoped_locals(locals, legacy_local_count, &else_locals, stmt.span))
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        if (!stmt.bind_value) {
+            install_arithmetic_facts(cond_expr, true, then_locals.data, then_locals.len);
+            install_arithmetic_facts(cond_expr, false, else_locals.data, else_locals.len);
+        }
         auto then_term =
-            analyze_term(*stmt.then_stmt, mod, route, locals, legacy_local_count, binding);
+            analyze_term(*stmt.then_stmt, mod, route, then_locals.data, then_locals.len, binding);
         if (!then_term) return core::make_unexpected(then_term.error());
         auto else_term =
-            analyze_term(*stmt.else_stmt, mod, route, locals, legacy_local_count, binding);
+            analyze_term(*stmt.else_stmt, mod, route, else_locals.data, else_locals.len, binding);
         if (!else_term) return core::make_unexpected(else_term.error());
         arm->then_term = then_term.value();
         arm->else_term = else_term.value();
@@ -20560,6 +22495,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (!typed) return core::make_unexpected(typed.error());
                 body->lexical_checked_locals |= hir_has_checked_arithmetic(init.value());
                 local.type = init->type;
+                local.has_int_range = init->has_int_range;
+                local.int_range = init->int_range;
                 local.generic_index = init->generic_index;
                 local.generic_has_error_constraint = init->generic_has_error_constraint;
                 local.generic_has_eq_constraint = init->generic_has_eq_constraint;
@@ -20907,11 +22844,20 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             }
             route->control.kind = HirControlKind::If;
             route->control.cond = cond_expr;
-            auto then_term =
-                analyze_term(*stmt.then_stmt, mod, route, locals, local_count, binding);
+            FixedVec<HirLocal, HirRoute::kMaxLocals> then_locals;
+            FixedVec<HirLocal, HirRoute::kMaxLocals> else_locals;
+            if (!seed_scoped_locals(locals, local_count, &then_locals, stmt.span) ||
+                !seed_scoped_locals(locals, local_count, &else_locals, stmt.span))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+            if (!stmt.bind_value) {
+                install_arithmetic_facts(cond_expr, true, then_locals.data, then_locals.len);
+                install_arithmetic_facts(cond_expr, false, else_locals.data, else_locals.len);
+            }
+            auto then_term = analyze_term(
+                *stmt.then_stmt, mod, route, then_locals.data, then_locals.len, binding);
             if (!then_term) return core::make_unexpected(then_term.error());
-            auto else_term =
-                analyze_term(*stmt.else_stmt, mod, route, locals, local_count, binding);
+            auto else_term = analyze_term(
+                *stmt.else_stmt, mod, route, else_locals.data, else_locals.len, binding);
             if (!else_term) return core::make_unexpected(else_term.error());
             route->control.then_term = then_term.value();
             route->control.else_term = else_term.value();
@@ -21098,9 +23044,137 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
     if (stmt.kind == AstStmtKind::Match) {
         auto subject = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
         if (!subject) return core::make_unexpected(subject.error());
-        if (subject->type == HirTypeKind::I64)
+        if (subject->checked_arithmetic && subject->checked_arithmetic_safe &&
+            subject->tuple_len == 2 && integer_bits(subject->tuple_types[0])) {
+            auto unwrapped = unwrap_safe_checked_arithmetic(subject.value(), *route, mod);
+            if (!unwrapped) return core::make_unexpected(unwrapped.error());
+        }
+        bool has_range_arm = false;
+        for (i64 ai = 0; ai < range_int{stmt.match_arms.len}.index(); ai++) {
+            if (!stmt.match_arms[ai].is_wildcard && stmt.match_arms[ai].pattern != nullptr &&
+                stmt.match_arms[ai].pattern->kind == AstExprKind::Range) {
+                has_range_arm = true;
+                break;
+            }
+        }
+        if (subject->type == HirTypeKind::I64 && !has_range_arm)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.expr.span, kMatchI64Detail);
+        if (has_range_arm) {
+            if (subject->may_nil || subject->may_error || !integer_bits(subject->type))
+                return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
+            HirExpr subject_ref_expr = subject.value();
+            if (subject_ref_expr.kind != HirExprKind::LocalRef) {
+                HirLocal synth{};
+                synth.span = stmt.expr.span;
+                synth.ref_index = next_local_ref_index(route, locals, local_count);
+                synth.type = subject->type;
+                synth.has_int_range = subject->has_int_range;
+                synth.int_range = subject->int_range;
+                synth.shape_index = subject->shape_index;
+                synth.init = subject.value();
+                if (!route->locals.push(synth))
+                    return frontend_error(FrontendError::TooManyItems, stmt.expr.span);
+                subject_ref_expr = {};
+                subject_ref_expr.kind = HirExprKind::LocalRef;
+                subject_ref_expr.type = synth.type;
+                subject_ref_expr.has_int_range = synth.has_int_range;
+                subject_ref_expr.int_range = synth.int_range;
+                subject_ref_expr.shape_index = synth.shape_index;
+                subject_ref_expr.local_index = synth.ref_index;
+                subject_ref_expr.span = stmt.expr.span;
+            }
+            HirExpr true_lit{};
+            true_lit.kind = HirExprKind::BoolLit;
+            true_lit.type = HirTypeKind::Bool;
+            true_lit.bool_value = true;
+            true_lit.span = stmt.span;
+            route->control.kind = HirControlKind::Match;
+            route->control.match_expr = true_lit;
+            route->control.match_arms.len = 0;
+            bool range_seen_wildcard = false;
+            for (i64 ai = 0; ai < range_int{stmt.match_arms.len}.index(); ai++) {
+                const auto& arm = stmt.match_arms[ai];
+                if (range_seen_wildcard)
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                if (arm.is_wildcard && arm.has_guard)
+                    return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                HirMatchArm hir_arm{};
+                hir_arm.span = arm.span;
+                hir_arm.is_wildcard = arm.is_wildcard;
+                HirLocal arm_locals[HirRoute::kMaxLocals]{};
+                for (i64 li = 0; li < range_int{local_count}.index(); li++)
+                    arm_locals[li] = locals[li];
+                if (!arm.is_wildcard) {
+                    __int128 range_lo = 0;
+                    __int128 range_hi = 0;
+                    if (arm.pattern != nullptr && arm.pattern->kind == AstExprKind::Range) {
+                        auto bounds = eval_match_range_bounds(
+                            *arm.pattern, subject.value(), &range_lo, &range_hi);
+                        if (!bounds) return core::make_unexpected(bounds.error());
+                    } else {
+                        auto pattern = analyze_match_pattern(
+                            *arm.pattern, subject.value(), route, mod, locals, local_count);
+                        if (!pattern) return core::make_unexpected(pattern.error());
+                        if (pattern->kind != HirExprKind::IntLit ||
+                            pattern->type != subject->type ||
+                            pattern->has_int_range != subject->has_int_range ||
+                            (pattern->has_int_range &&
+                             !ranges_equal(pattern->int_range, subject->int_range))) {
+                            return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                        }
+                        range_lo = range_hi = integer_value(pattern.value());
+                    }
+                    refine_match_arm_subject_local(
+                        subject.value(), arm_locals, local_count, range_lo, range_hi);
+                    auto range_cond = build_match_range_condition(
+                        *route, subject_ref_expr, range_lo, range_hi, arm.span);
+                    if (!range_cond) return core::make_unexpected(range_cond.error());
+                    hir_arm.pattern = true_lit;
+                    hir_arm.has_arm_guard = true;
+                    hir_arm.arm_guard = range_cond.value();
+                    if (arm.has_guard) {
+                        if (arm.guard == nullptr)
+                            return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                        auto extra_guard =
+                            analyze_expr(*arm.guard, route, mod, arm_locals, local_count, binding);
+                        if (!extra_guard) return core::make_unexpected(extra_guard.error());
+                        if (extra_guard->type != HirTypeKind::Bool || extra_guard->may_nil ||
+                            extra_guard->may_error)
+                            return frontend_error(FrontendError::UnsupportedSyntax,
+                                                  arm.guard->span);
+                        HirExpr false_lit{};
+                        false_lit.kind = HirExprKind::BoolLit;
+                        false_lit.type = HirTypeKind::Bool;
+                        false_lit.bool_value = false;
+                        false_lit.span = arm.span;
+                        HirExpr conjoined{};
+                        conjoined.kind = HirExprKind::IfElse;
+                        conjoined.type = HirTypeKind::Bool;
+                        conjoined.span = arm.span;
+                        if (!route->exprs.push(hir_arm.arm_guard) ||
+                            !route->exprs.push(extra_guard.value()) ||
+                            !route->exprs.push(false_lit))
+                            return frontend_error(FrontendError::OutOfMemory, arm.span);
+                        conjoined.lhs = &route->exprs[route->exprs.len - 3];
+                        conjoined.rhs = &route->exprs[route->exprs.len - 2];
+                        if (!conjoined.args.push(&route->exprs[route->exprs.len - 1]))
+                            return frontend_error(FrontendError::TooManyItems, arm.span);
+                        hir_arm.arm_guard = conjoined;
+                    }
+                } else {
+                    range_seen_wildcard = true;
+                }
+                auto body = analyze_match_arm_body(
+                    *arm.stmt, &hir_arm, route, mod, arm_locals, local_count, binding);
+                if (!body) return core::make_unexpected(body.error());
+                if (!route->control.match_arms.push(hir_arm))
+                    return frontend_error(FrontendError::TooManyItems, arm.span);
+            }
+            if (!range_seen_wildcard)
+                return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+            return {};
+        }
         const auto state = known_value_state(subject.value(), locals, local_count, 0);
         const auto err_name = known_error_name(subject.value(), locals, local_count, 0);
         const bool subject_is_error_kind =
@@ -21538,6 +23612,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                         hir_arm.bind_payload = true;
                         hir_arm.bind_name = arm.pattern->lhs->name;
                         hir_arm.bind_type = case_decl.payload_type;
+                        hir_arm.bind_has_int_range = case_decl.payload_has_int_range;
+                        hir_arm.bind_int_range = case_decl.payload_int_range;
                         hir_arm.bind_variant_index = case_decl.payload_variant_index;
                         hir_arm.bind_struct_index = case_decl.payload_struct_index;
                         hir_arm.bind_tuple_len = case_decl.payload_tuple_len;
@@ -21550,6 +23626,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                         }
                         arm_binding.name = hir_arm.bind_name;
                         arm_binding.type = hir_arm.bind_type;
+                        arm_binding.has_int_range = hir_arm.bind_has_int_range;
+                        arm_binding.int_range = hir_arm.bind_int_range;
                         arm_binding.generic_index = case_decl.payload_generic_index;
                         arm_binding.generic_has_error_constraint =
                             case_decl.payload_generic_has_error_constraint;
@@ -21584,11 +23662,19 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             } else {
                 seen_wildcard = true;
             }
+            HirLocal arm_locals[HirRoute::kMaxLocals]{};
+            for (i64 li = 0; li < range_int{local_count}.index(); li++) arm_locals[li] = locals[li];
+            if (!arm.is_wildcard && hir_arm.pattern.kind == HirExprKind::IntLit &&
+                integer_bits(subject->type)) {
+                const __int128 k = integer_value(hir_arm.pattern);
+                refine_match_arm_subject_local(
+                    subject.value(), arm_locals, range_int{local_count}.index(), k, k);
+            }
             if (arm.has_guard) {
                 if (arm.guard == nullptr)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                 auto guard =
-                    analyze_expr(*arm.guard, route, mod, locals, local_count, arm_binding_ptr);
+                    analyze_expr(*arm.guard, route, mod, arm_locals, local_count, arm_binding_ptr);
                 if (!guard) return core::make_unexpected(guard.error());
                 if (guard->type != HirTypeKind::Bool || guard->may_nil || guard->may_error)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.guard->span);
@@ -21597,7 +23683,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 seen_guarded_arm = true;
             }
             auto body = analyze_match_arm_body(
-                *arm.stmt, &hir_arm, route, mod, locals, local_count, arm_binding_ptr);
+                *arm.stmt, &hir_arm, route, mod, arm_locals, local_count, arm_binding_ptr);
             if (!body) return core::make_unexpected(body.error());
             if (!route->control.match_arms.push(hir_arm))
                 return frontend_error(FrontendError::TooManyItems, arm.span);
@@ -22199,7 +24285,10 @@ static FrontendResult<void> merge_imported_functions(
                                                     param.type_args[ai].tuple_types,
                                                     param.type_args[ai].tuple_variant_indices,
                                                     param.type_args[ai].tuple_struct_indices},
-                                                   span);
+                                                   span,
+                                                   0xffffffffLL,
+                                                   param.type_args[ai].has_int_range,
+                                                   param.type_args[ai].int_range);
                 if (!shape) return core::make_unexpected(shape.error());
                 param.type_args[ai].shape_index = shape.value();
             }
@@ -22212,7 +24301,10 @@ static FrontendResult<void> merge_imported_functions(
                                                 param.tuple_types,
                                                 param.tuple_variant_indices,
                                                 param.tuple_struct_indices},
-                                               span);
+                                               span,
+                                               0xffffffffLL,
+                                               param.has_int_range,
+                                               param.int_range);
             if (!shape) return core::make_unexpected(shape.error());
             param.shape_index = shape.value();
         }
@@ -22226,7 +24318,10 @@ static FrontendResult<void> merge_imported_functions(
                                                 fn->return_type_args[ai].tuple_types,
                                                 fn->return_type_args[ai].tuple_variant_indices,
                                                 fn->return_type_args[ai].tuple_struct_indices},
-                                               span);
+                                               span,
+                                               0xffffffffLL,
+                                               fn->return_type_args[ai].has_int_range,
+                                               fn->return_type_args[ai].int_range);
             if (!shape) return core::make_unexpected(shape.error());
             fn->return_type_args[ai].shape_index = shape.value();
         }
@@ -22246,7 +24341,10 @@ static FrontendResult<void> merge_imported_functions(
                                                 fn->return_tuple_types,
                                                 fn->return_tuple_variant_indices,
                                                 fn->return_tuple_struct_indices},
-                                               span);
+                                               span,
+                                               0xffffffffLL,
+                                               fn->return_has_int_range,
+                                               fn->return_int_range);
             if (!shape) return core::make_unexpected(shape.error());
             fn->return_shape_index = shape.value();
         }
@@ -22287,7 +24385,10 @@ static FrontendResult<void> merge_imported_functions(
                                             expr->tuple_types,
                                             expr->tuple_variant_indices,
                                             expr->tuple_struct_indices},
-                                           span);
+                                           span,
+                                           0xffffffffLL,
+                                           expr->has_int_range,
+                                           expr->int_range);
         if (!shape) return core::make_unexpected(shape.error());
         expr->shape_index = shape.value();
         return {};
@@ -22403,7 +24504,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                             arg->tuple_types,
                                             arg->tuple_variant_indices,
                                             arg->tuple_struct_indices},
-                                           span);
+                                           span,
+                                           0xffffffffLL,
+                                           arg->has_int_range,
+                                           arg->int_range);
         if (!shape) return core::make_unexpected(shape.error());
         arg->shape_index = shape.value();
         return {};
@@ -22475,7 +24579,7 @@ static FrontendResult<void> merge_imported_simple_decls(
         remap_imported_alias_type_ref = [&](AstTypeRef& ref,
                                             const ImportedModuleInfo& imported,
                                             const HirTypeAlias& alias) -> FrontendResult<void> {
-        if (!ref.is_tuple) {
+        if (!ref.is_tuple && !ref.is_range_int) {
             Str ns = ref.namespace_name;
             Str visible = ref.name;
             if (remap_imported_alias_symbol(ns, ref.name, imported, alias, visible, &ns)) {
@@ -22578,7 +24682,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                         method.params[ai].tuple_types,
                                                         method.params[ai].tuple_variant_indices,
                                                         method.params[ai].tuple_struct_indices},
-                                                       imported.span);
+                                                       imported.span,
+                                                       0xffffffffLL,
+                                                       method.params[ai].has_int_range,
+                                                       method.params[ai].int_range);
                     if (!shape) return core::make_unexpected(shape.error());
                     method.params[ai].shape_index = shape.value();
                 }
@@ -22592,7 +24699,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                         method.return_tuple_types,
                                                         method.return_tuple_variant_indices,
                                                         method.return_tuple_struct_indices},
-                                                       imported.span);
+                                                       imported.span,
+                                                       0xffffffffLL,
+                                                       method.return_has_int_range,
+                                                       method.return_int_range);
                     if (!shape) return core::make_unexpected(shape.error());
                     method.return_shape_index = shape.value();
                 }
@@ -22635,7 +24745,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                            imported_struct.fields[fi].tuple_types,
                                            imported_struct.fields[fi].tuple_variant_indices,
                                            imported_struct.fields[fi].tuple_struct_indices},
-                                          imported.span);
+                                          imported.span,
+                                          0xffffffffLL,
+                                          imported_struct.fields[fi].has_int_range,
+                                          imported_struct.fields[fi].int_range);
                 if (!shape) return core::make_unexpected(shape.error());
                 imported_struct.fields[fi].shape_index = shape.value();
             }
@@ -22693,7 +24806,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                            imported_variant.cases[ci].payload_tuple_types,
                                            imported_variant.cases[ci].payload_tuple_variant_indices,
                                            imported_variant.cases[ci].payload_tuple_struct_indices},
-                                          imported.span);
+                                          imported.span,
+                                          0xffffffffLL,
+                                          imported_variant.cases[ci].payload_has_int_range,
+                                          imported_variant.cases[ci].payload_int_range);
                 if (!shape) return core::make_unexpected(shape.error());
                 imported_variant.cases[ci].payload_shape_index = shape.value();
             }
@@ -22782,7 +24898,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                     field.tuple_types,
                                                     field.tuple_variant_indices,
                                                     field.tuple_struct_indices},
-                                                   imported.span);
+                                                   imported.span,
+                                                   0xffffffffLL,
+                                                   field.has_int_range,
+                                                   field.int_range);
                 if (!shape) return core::make_unexpected(shape.error());
                 field.shape_index = shape.value();
             }
@@ -22815,7 +24934,10 @@ static FrontendResult<void> merge_imported_simple_decls(
                                                     c.payload_tuple_types,
                                                     c.payload_tuple_variant_indices,
                                                     c.payload_tuple_struct_indices},
-                                                   imported.span);
+                                                   imported.span,
+                                                   0xffffffffLL,
+                                                   c.payload_has_int_range,
+                                                   c.payload_int_range);
                 if (!shape) return core::make_unexpected(shape.error());
                 c.payload_shape_index = shape.value();
             }
@@ -23893,6 +26015,7 @@ static bool static_for_init_repeatable(const HirExpr& expr) {
         case HirExprKind::Mod:
         case HirExprKind::WidenI64:
         case HirExprKind::IntegerCast:
+        case HirExprKind::TryIntegerCast:
         case HirExprKind::MaxInt:
         case HirExprKind::MinInt:
         case HirExprKind::Or:
@@ -24040,6 +26163,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
         elem_shape_ptr = &mod.type_shapes[iter_shape.array_elem_shape_index];
         fl.iter_expr = iter.value();
         fl.loop_var_type = elem_shape_ptr->type;
+        fl.loop_var_has_int_range = elem_shape_ptr->has_int_range;
+        fl.loop_var_int_range = elem_shape_ptr->int_range;
         fl.loop_var_variant_index = elem_shape_ptr->variant_index;
         fl.loop_var_struct_index = elem_shape_ptr->struct_index;
         fl.loop_var_shape_index = iter_shape.array_elem_shape_index;
@@ -24062,6 +26187,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     loop_var.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
     fl.loop_var_ref_index = loop_var.ref_index;
     loop_var.type = fl.loop_var_type;
+    loop_var.has_int_range = fl.loop_var_has_int_range;
+    loop_var.int_range = fl.loop_var_int_range;
     loop_var.variant_index = fl.loop_var_variant_index;
     loop_var.struct_index = fl.loop_var_struct_index;
     loop_var.shape_index = fl.loop_var_shape_index;
@@ -24085,6 +26212,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     loop_var.init.kind = HirExprKind::LocalRef;
     loop_var.init.local_index = loop_var.ref_index;
     loop_var.init.type = fl.loop_var_type;
+    loop_var.init.has_int_range = fl.loop_var_has_int_range;
+    loop_var.init.int_range = fl.loop_var_int_range;
     loop_var.init.variant_index = fl.loop_var_variant_index;
     loop_var.init.struct_index = fl.loop_var_struct_index;
     loop_var.init.shape_index = fl.loop_var_shape_index;
@@ -24208,10 +26337,20 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto rhs = analyze_expr(
                 bstmt.expr, route, mod, route->locals.data, route->locals.len, nullptr);
             if (!rhs) return core::make_unexpected(rhs.error());
-            auto conversion =
-                rhs->may_nil && !rhs->may_error && target->may_nil
-                    ? convert_fallible_integer_payload(rhs.value(), target->type, *route)
-                    : convert_integer(rhs.value(), target->type, *route);
+            auto conversion = rhs->may_nil && !rhs->may_error && target->may_nil
+                                  ? convert_fallible_integer_payload(rhs.value(),
+                                                                     target->type,
+                                                                     *route,
+                                                                     target->has_int_range,
+                                                                     target->int_range,
+                                                                     &mod)
+                                  : convert_integer(rhs.value(),
+                                                    target->type,
+                                                    *route,
+                                                    target->has_int_range,
+                                                    target->int_range,
+                                                    false,
+                                                    &mod);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (rhs->may_error || rhs->type != target->type ||
                 !same_hir_type_shape(mod, target->init, rhs.value()) ||
@@ -24344,6 +26483,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     HirExpr slot{};
                     slot.kind = HirExprKind::TupleSlot;
                     slot.type = elem_shape != nullptr ? elem_shape->type : init->tuple_types[ni];
+                    if (elem_shape != nullptr) {
+                        slot.has_int_range = elem_shape->has_int_range;
+                        slot.int_range = elem_shape->int_range;
+                    }
                     if (slot.type == HirTypeKind::Generic) {
                         slot.generic_index = elem_shape != nullptr ? elem_shape->generic_index
                                                                    : init->tuple_struct_indices[ni];
@@ -24364,7 +26507,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                                              slot.tuple_types,
                                                              slot.tuple_variant_indices,
                                                              slot.tuple_struct_indices},
-                                                            bstmt.span);
+                                                            bstmt.span,
+                                                            0xffffffffLL,
+                                                            slot.has_int_range,
+                                                            slot.int_range);
                     if (!slot_shape) return core::make_unexpected(slot_shape.error());
                     slot.shape_index = slot_shape.value();
                     slot.int_value = static_cast<i32>(ni);
@@ -24376,6 +26522,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     local.ref_index =
                         next_local_ref_index(route, route->locals.data, route->locals.len);
                     local.type = slot.type;
+                    local.has_int_range = slot.has_int_range;
+                    local.int_range = slot.int_range;
                     local.generic_index = slot.generic_index;
                     local.variant_index = slot.variant_index;
                     local.struct_index = slot.struct_index;
@@ -24477,6 +26625,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     lit_str("static for-loop body bindings must be non-allocating; bind the "
                             "value before the loop"));
             local.type = init->type;
+            local.has_int_range = init->has_int_range;
+            local.int_range = init->int_range;
             local.is_wait_result = init->is_wait_result;
             local.wait_event_kind = init->wait_event_kind;
             local.wait_payload = init->wait_payload;
@@ -24671,6 +26821,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 local.ref_index =
                     next_local_ref_index(route, route->locals.data, route->locals.len);
                 local.type = bound_expr.type;
+                local.has_int_range = bound_expr.has_int_range;
+                local.int_range = bound_expr.int_range;
                 local.generic_index = bound_expr.generic_index;
                 local.associated_name = bound_expr.associated_name;
                 local.generic_has_error_constraint = bound_expr.generic_has_error_constraint;
@@ -24890,10 +27042,20 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 auto rhs = analyze_expr(
                     branch.expr, route, mod, route->locals.data, route->locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
-                auto conversion =
-                    rhs->may_nil && !rhs->may_error && target->may_nil
-                        ? convert_fallible_integer_payload(rhs.value(), target->type, *route)
-                        : convert_integer(rhs.value(), target->type, *route);
+                auto conversion = rhs->may_nil && !rhs->may_error && target->may_nil
+                                      ? convert_fallible_integer_payload(rhs.value(),
+                                                                         target->type,
+                                                                         *route,
+                                                                         target->has_int_range,
+                                                                         target->int_range,
+                                                                         &mod)
+                                      : convert_integer(rhs.value(),
+                                                        target->type,
+                                                        *route,
+                                                        target->has_int_range,
+                                                        target->int_range,
+                                                        false,
+                                                        &mod);
                 if (!conversion) return core::make_unexpected(conversion.error());
                 if (rhs->may_error || rhs->type != target->type ||
                     !same_hir_type_shape(mod, target->init, rhs.value()) ||
@@ -25319,6 +27481,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             arm.bind_payload = true;
                             arm.bind_name = ast_arm.pattern->lhs->name;
                             arm.bind_type = case_decl.payload_type;
+                            arm.bind_has_int_range = case_decl.payload_has_int_range;
+                            arm.bind_int_range = case_decl.payload_int_range;
                             arm.bind_variant_index = case_decl.payload_variant_index;
                             arm.bind_struct_index = case_decl.payload_struct_index;
                             arm.bind_tuple_len = case_decl.payload_tuple_len;
@@ -25463,6 +27627,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                     lit_str("static for-loop body bindings must be non-allocating; "
                                             "bind the value before the loop"));
                             local.type = init->type;
+                            local.has_int_range = init->has_int_range;
+                            local.int_range = init->int_range;
                             local.is_wait_result = init->is_wait_result;
                             local.wait_event_kind = init->wait_event_kind;
                             local.wait_payload = init->wait_payload;
@@ -25591,6 +27757,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                 local.ref_index = next_local_ref_index(
                                     route, arm_scoped_locals.data, arm_scoped_locals.len);
                                 local.type = bound->type;
+                                local.has_int_range = bound->has_int_range;
+                                local.int_range = bound->int_range;
                                 local.generic_index = bound->generic_index;
                                 local.associated_name = bound->associated_name;
                                 local.generic_has_error_constraint =
@@ -27207,6 +29375,29 @@ static FrontendResult<HirModule*> analyze_file_internal(
             return frontend_error(FrontendError::TooManyItems, item.variant.span);
     }
 
+    std::function<FrontendResult<void>(const AstTypeRef&, Span)> validate_range_int_ast_refs =
+        [&](const AstTypeRef& ref, Span span) -> FrontendResult<void> {
+        if (ref.is_range_int) {
+            bool has_range = false;
+            IntRange range{};
+            auto resolved = resolve_range_int_type_ref(ref, span, &has_range, range);
+            if (!resolved) return core::make_unexpected(resolved.error());
+        }
+        for (i64 ai = 0; ai < range_int{ref.type_args.len}.index(); ai++) {
+            if (ref.type_args[ai] != nullptr) {
+                auto ok = validate_range_int_ast_refs(*ref.type_args[ai], span);
+                if (!ok) return ok;
+            }
+        }
+        for (i64 ti = 0; ti < range_int{ref.tuple_elem_types.len}.index(); ti++) {
+            if (ref.tuple_elem_types[ti] != nullptr) {
+                auto ok = validate_range_int_ast_refs(*ref.tuple_elem_types[ti], span);
+                if (!ok) return ok;
+            }
+        }
+        return {};
+    };
+
     for (u32 i = 0; i < file.items.len; i++) {
         const auto& item = file.items[i];
         if (item.kind != AstItemKind::TypeAlias) continue;
@@ -27270,6 +29461,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                   lit_str("Response is only supported as a chain after parameter"));
         auto detached_target = detach_type_alias_ref_pointers(&mod, alias.target);
         if (!detached_target) return core::make_unexpected(detached_target.error());
+        auto valid_target = validate_range_int_ast_refs(alias.target, item.type_alias.span);
+        if (!valid_target) return core::make_unexpected(valid_target.error());
         for (u32 ai = 0; ai < item.type_alias.arms.len; ai++) {
             HirTypeAlias::ArmDecl arm{};
             arm.is_wildcard = item.type_alias.arms[ai].is_wildcard;
@@ -27288,11 +29481,22 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     lit_str("Response is only supported as a chain after parameter"));
             auto detached_arm = detach_type_alias_ref_pointers(&mod, arm.type);
             if (!detached_arm) return core::make_unexpected(detached_arm.error());
+            auto valid_arm = validate_range_int_ast_refs(arm.type, item.type_alias.span);
+            if (!valid_arm) return core::make_unexpected(valid_arm.error());
             if (!alias.arms.push(arm))
                 return frontend_error(FrontendError::TooManyItems, item.type_alias.span);
         }
         if (!mod.type_aliases.push(alias))
             return frontend_error(FrontendError::TooManyItems, item.type_alias.span);
+    }
+    for (i64 ai = 0; ai < range_int{mod.type_aliases.len}.index(); ai++) {
+        auto& alias = mod.type_aliases[ai];
+        if (alias.is_match || alias.type_params.len != 0) continue;
+        auto resolved = resolve_simple_func_type_ref(mod, alias.target, alias.span);
+        if (resolved && integer_bits(resolved->type) && resolved->has_int_range) {
+            alias.has_int_range = true;
+            alias.int_range = resolved->int_range;
+        }
     }
 
     for (u32 i = 0; i < file.items.len; i++) {
@@ -27305,37 +29509,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
         HirProtocol& proto = mod.protocols[protocol_index];
         auto resolve_protocol_method_type_ref =
             [&](const AstTypeRef& ref,
-                u32* generic_index,
-                Str* associated_name,
-                u32& variant_index,
-                u32& struct_index,
-                u32& tuple_len,
-                HirTypeKind* tuple_types,
-                u32* tuple_variant_indices,
-                u32* tuple_struct_indices) -> FrontendResult<HirTypeKind> {
+                ResolvedTypeRefOut* resolved_out) -> FrontendResult<HirTypeKind> {
+            *resolved_out = {};
             if (!ref.is_tuple && ref.namespace_name.len.value() == 0 &&
                 ref.type_arg_names.len == 0 &&
                 find_protocol_associated_type(proto, ref.name) != nullptr) {
-                if (generic_index) *generic_index = 0xffffffffu;
-                if (associated_name) *associated_name = ref.name;
-                variant_index = 0xffffffffu;
-                struct_index = 0xffffffffu;
-                tuple_len = 0;
+                resolved_out->associated_name = ref.name;
                 return HirTypeKind::Associated;
             }
-            return resolve_function_signature_type_ref(mod,
-                                                       ref,
-                                                       nullptr,
-                                                       generic_index,
-                                                       &variant_index,
-                                                       &struct_index,
-                                                       &tuple_len,
-                                                       tuple_types,
-                                                       tuple_variant_indices,
-                                                       tuple_struct_indices,
-                                                       item.protocol.span,
-                                                       nullptr,
-                                                       associated_name);
+            return resolve_function_signature_type_ref_with_range(
+                mod, ref, nullptr, item.protocol.span, false, resolved_out);
         };
         for (u32 mi = 0; mi < item.protocol.methods.len; mi++) {
             HirProtocol::MethodDecl method{};
@@ -27343,28 +29526,39 @@ static FrontendResult<HirModule*> analyze_file_internal(
             for (u32 pi = 0; pi < item.protocol.methods[mi].params.len; pi++) {
                 HirProtocol::MethodDecl::ParamDecl param{};
                 param.type_name = item.protocol.methods[mi].params[pi].type.name;
-                auto param_type =
-                    resolve_protocol_method_type_ref(item.protocol.methods[mi].params[pi].type,
-                                                     &param.generic_index,
-                                                     &param.associated_name,
-                                                     param.variant_index,
-                                                     param.struct_index,
-                                                     param.tuple_len,
-                                                     param.tuple_types,
-                                                     param.tuple_variant_indices,
-                                                     param.tuple_struct_indices);
+                ResolvedTypeRefOut param_out{};
+                auto param_type = resolve_protocol_method_type_ref(
+                    item.protocol.methods[mi].params[pi].type, &param_out);
                 if (!param_type) return core::make_unexpected(param_type.error());
                 param.type = param_type.value();
-                auto param_shape = intern_hir_type_shape(&mod,
-                                                         param.type,
-                                                         param.generic_index,
-                                                         param.variant_index,
-                                                         param.struct_index,
-                                                         {param.tuple_len,
-                                                          param.tuple_types,
-                                                          param.tuple_variant_indices,
-                                                          param.tuple_struct_indices},
-                                                         item.protocol.span);
+                param.generic_index = opt_index_to_u32(param_out.generic_index);
+                param.associated_name = param_out.associated_name;
+                param.variant_index = opt_index_to_u32(param_out.variant_index);
+                param.struct_index = opt_index_to_u32(param_out.struct_index);
+                param.tuple_len = tuple_count_to_u32(param_out.tuple_len);
+                param.has_int_range = param_out.has_int_range;
+                param.int_range = param_out.int_range;
+                copy_resolved_tuple_fields(param_out,
+                                           param.tuple_types,
+                                           param.tuple_variant_indices,
+                                           param.tuple_struct_indices);
+                auto param_shape = intern_hir_type_shape(
+                    &mod,
+                    param.type,
+                    param.generic_index,
+                    param.variant_index,
+                    param.struct_index,
+                    {param.tuple_len,
+                     param.tuple_types,
+                     param.tuple_variant_indices,
+                     param.tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     param.tuple_len != 0 ? param_out.tuple_elem_shape_indices : nullptr},
+                    item.protocol.span,
+                    0xffffffffLL,
+                    param.has_int_range,
+                    param.int_range);
                 if (!param_shape) return core::make_unexpected(param_shape.error());
                 param.shape_index = param_shape.value();
                 if (!method.params.push(param))
@@ -27373,28 +29567,39 @@ static FrontendResult<HirModule*> analyze_file_internal(
             method.has_return_type = item.protocol.methods[mi].has_return_type;
             method.return_type_name = item.protocol.methods[mi].return_type.name;
             if (method.has_return_type) {
-                auto return_type =
-                    resolve_protocol_method_type_ref(item.protocol.methods[mi].return_type,
-                                                     &method.return_generic_index,
-                                                     &method.return_associated_name,
-                                                     method.return_variant_index,
-                                                     method.return_struct_index,
-                                                     method.return_tuple_len,
-                                                     method.return_tuple_types,
-                                                     method.return_tuple_variant_indices,
-                                                     method.return_tuple_struct_indices);
+                ResolvedTypeRefOut ret_out{};
+                auto return_type = resolve_protocol_method_type_ref(
+                    item.protocol.methods[mi].return_type, &ret_out);
                 if (!return_type) return core::make_unexpected(return_type.error());
                 method.return_type = return_type.value();
-                auto return_shape = intern_hir_type_shape(&mod,
-                                                          method.return_type,
-                                                          method.return_generic_index,
-                                                          method.return_variant_index,
-                                                          method.return_struct_index,
-                                                          {method.return_tuple_len,
-                                                           method.return_tuple_types,
-                                                           method.return_tuple_variant_indices,
-                                                           method.return_tuple_struct_indices},
-                                                          item.protocol.span);
+                method.return_generic_index = opt_index_to_u32(ret_out.generic_index);
+                method.return_associated_name = ret_out.associated_name;
+                method.return_variant_index = opt_index_to_u32(ret_out.variant_index);
+                method.return_struct_index = opt_index_to_u32(ret_out.struct_index);
+                method.return_tuple_len = tuple_count_to_u32(ret_out.tuple_len);
+                method.return_has_int_range = ret_out.has_int_range;
+                method.return_int_range = ret_out.int_range;
+                copy_resolved_tuple_fields(ret_out,
+                                           method.return_tuple_types,
+                                           method.return_tuple_variant_indices,
+                                           method.return_tuple_struct_indices);
+                auto return_shape = intern_hir_type_shape(
+                    &mod,
+                    method.return_type,
+                    method.return_generic_index,
+                    method.return_variant_index,
+                    method.return_struct_index,
+                    {method.return_tuple_len,
+                     method.return_tuple_types,
+                     method.return_tuple_variant_indices,
+                     method.return_tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     method.return_tuple_len != 0 ? ret_out.tuple_elem_shape_indices : nullptr},
+                    item.protocol.span,
+                    0xffffffffLL,
+                    method.return_has_int_range,
+                    method.return_int_range);
                 if (!return_shape) return core::make_unexpected(return_shape.error());
                 method.return_shape_index = return_shape.value();
             }
@@ -27458,20 +29663,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         case_decl.payload_type_arg_count = payload_ref.type_arg_names.len;
                         for (u32 ai = 0; ai < payload_ref.type_arg_names.len; ai++) {
                             AstTypeRef arg_ref = get_ast_type_arg_ref(payload_ref, ai);
-                            auto arg_type = resolve_func_type_ref(
-                                mod,
-                                arg_ref,
-                                &variant_type_params,
-                                &case_decl.payload_type_args[ai].generic_index,
-                                case_decl.payload_type_args[ai].variant_index,
-                                case_decl.payload_type_args[ai].struct_index,
-                                case_decl.payload_type_args[ai].tuple_len,
-                                case_decl.payload_type_args[ai].tuple_types,
-                                case_decl.payload_type_args[ai].tuple_variant_indices,
-                                case_decl.payload_type_args[ai].tuple_struct_indices,
-                                item.variant.span);
+                            ResolvedTypeRefOut arg_out{};
+                            auto arg_type = resolve_func_type_ref_with_range(mod,
+                                                                             arg_ref,
+                                                                             &variant_type_params,
+                                                                             item.variant.span,
+                                                                             false,
+                                                                             &arg_out);
                             if (!arg_type) return core::make_unexpected(arg_type.error());
-                            case_decl.payload_type_args[ai].type = arg_type.value();
+                            apply_resolved_to_type_arg(
+                                arg_out, arg_type.value(), case_decl.payload_type_args[ai]);
                             auto arg_shape = intern_hir_type_shape(
                                 &mod,
                                 case_decl.payload_type_args[ai].type,
@@ -27481,8 +29682,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                 {case_decl.payload_type_args[ai].tuple_len,
                                  case_decl.payload_type_args[ai].tuple_types,
                                  case_decl.payload_type_args[ai].tuple_variant_indices,
-                                 case_decl.payload_type_args[ai].tuple_struct_indices},
-                                item.variant.span);
+                                 case_decl.payload_type_args[ai].tuple_struct_indices,
+                                 nullptr,
+                                 nullptr,
+                                 case_decl.payload_type_args[ai].tuple_len != 0
+                                     ? arg_out.tuple_elem_shape_indices
+                                     : nullptr},
+                                item.variant.span,
+                                0xffffffffLL,
+                                case_decl.payload_type_args[ai].has_int_range,
+                                case_decl.payload_type_args[ai].int_range);
                             if (!arg_shape) return core::make_unexpected(arg_shape.error());
                             case_decl.payload_type_args[ai].shape_index = arg_shape.value();
                             if (arg_type.value() == HirTypeKind::Generic) has_generic_arg = true;
@@ -27502,7 +29711,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                      case_decl.payload_type_args[ai].tuple_variant_indices,
                                      case_decl.payload_type_args[ai].tuple_struct_indices},
                                     case_decl.payload_type_args[ai].shape_index,
-                                    item.variant.span);
+                                    item.variant.span,
+                                    case_decl.payload_type_args[ai].has_int_range,
+                                    case_decl.payload_type_args[ai].int_range);
                                 if (!filled) return core::make_unexpected(filled.error());
                             }
                             if (named_kind == HirTypeKind::Variant) {
@@ -27544,34 +29755,45 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         }
                     }
                 }
-                auto payload_type = resolve_func_type_ref(mod,
-                                                          payload_ref,
-                                                          &variant_type_params,
-                                                          &case_decl.payload_generic_index,
-                                                          case_decl.payload_variant_index,
-                                                          case_decl.payload_struct_index,
-                                                          case_decl.payload_tuple_len,
-                                                          case_decl.payload_tuple_types,
-                                                          case_decl.payload_tuple_variant_indices,
-                                                          case_decl.payload_tuple_struct_indices,
-                                                          item.variant.span);
+                ResolvedTypeRefOut payload_out{};
+                auto payload_type = resolve_func_type_ref_with_range(
+                    mod, payload_ref, &variant_type_params, item.variant.span, false, &payload_out);
                 if (!payload_type) return core::make_unexpected(payload_type.error());
-                if (integer_bits(payload_type.value()) && payload_type.value() != HirTypeKind::I32)
+                if (integer_bits(payload_type.value()) &&
+                    (payload_type.value() != HirTypeKind::I32 || payload_out.has_int_range))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           item.variant.span,
                                           lit_str("direct integer variant payloads require i32; "
                                                   "use a struct field for other widths"));
                 case_decl.payload_type = payload_type.value();
-                auto payload_shape = intern_hir_type_shape(&mod,
-                                                           case_decl.payload_type,
-                                                           case_decl.payload_generic_index,
-                                                           case_decl.payload_variant_index,
-                                                           case_decl.payload_struct_index,
-                                                           {case_decl.payload_tuple_len,
-                                                            case_decl.payload_tuple_types,
-                                                            case_decl.payload_tuple_variant_indices,
-                                                            case_decl.payload_tuple_struct_indices},
-                                                           item.variant.span);
+                case_decl.payload_generic_index = opt_index_to_u32(payload_out.generic_index);
+                case_decl.payload_variant_index = opt_index_to_u32(payload_out.variant_index);
+                case_decl.payload_struct_index = opt_index_to_u32(payload_out.struct_index);
+                case_decl.payload_tuple_len = tuple_count_to_u32(payload_out.tuple_len);
+                case_decl.payload_has_int_range = payload_out.has_int_range;
+                case_decl.payload_int_range = payload_out.int_range;
+                copy_resolved_tuple_fields(payload_out,
+                                           case_decl.payload_tuple_types,
+                                           case_decl.payload_tuple_variant_indices,
+                                           case_decl.payload_tuple_struct_indices);
+                auto payload_shape = intern_hir_type_shape(
+                    &mod,
+                    case_decl.payload_type,
+                    case_decl.payload_generic_index,
+                    case_decl.payload_variant_index,
+                    case_decl.payload_struct_index,
+                    {case_decl.payload_tuple_len,
+                     case_decl.payload_tuple_types,
+                     case_decl.payload_tuple_variant_indices,
+                     case_decl.payload_tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     case_decl.payload_tuple_len != 0 ? payload_out.tuple_elem_shape_indices
+                                                      : nullptr},
+                    item.variant.span,
+                    0xffffffffLL,
+                    case_decl.payload_has_int_range,
+                    case_decl.payload_int_range);
                 if (!payload_shape) return core::make_unexpected(payload_shape.error());
                 case_decl.payload_shape_index = payload_shape.value();
             }
@@ -27638,20 +29860,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         field.type_arg_count = type_ref.type_arg_names.len;
                         for (u32 ai = 0; ai < type_ref.type_arg_names.len; ai++) {
                             AstTypeRef arg_ref = get_ast_type_arg_ref(type_ref, ai);
-                            auto arg_type =
-                                resolve_func_type_ref(mod,
-                                                      arg_ref,
-                                                      &struct_type_params,
-                                                      &field.type_args[ai].generic_index,
-                                                      field.type_args[ai].variant_index,
-                                                      field.type_args[ai].struct_index,
-                                                      field.type_args[ai].tuple_len,
-                                                      field.type_args[ai].tuple_types,
-                                                      field.type_args[ai].tuple_variant_indices,
-                                                      field.type_args[ai].tuple_struct_indices,
-                                                      item.struct_decl.span);
+                            ResolvedTypeRefOut arg_out{};
+                            auto arg_type = resolve_func_type_ref_with_range(mod,
+                                                                             arg_ref,
+                                                                             &struct_type_params,
+                                                                             item.struct_decl.span,
+                                                                             false,
+                                                                             &arg_out);
                             if (!arg_type) return core::make_unexpected(arg_type.error());
-                            field.type_args[ai].type = arg_type.value();
+                            apply_resolved_to_type_arg(
+                                arg_out, arg_type.value(), field.type_args[ai]);
                             auto arg_shape =
                                 intern_hir_type_shape(&mod,
                                                       field.type_args[ai].type,
@@ -27661,8 +29879,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                       {field.type_args[ai].tuple_len,
                                                        field.type_args[ai].tuple_types,
                                                        field.type_args[ai].tuple_variant_indices,
-                                                       field.type_args[ai].tuple_struct_indices},
-                                                      item.struct_decl.span);
+                                                       field.type_args[ai].tuple_struct_indices,
+                                                       nullptr,
+                                                       nullptr,
+                                                       field.type_args[ai].tuple_len != 0
+                                                           ? arg_out.tuple_elem_shape_indices
+                                                           : nullptr},
+                                                      item.struct_decl.span,
+                                                      0xffffffffLL,
+                                                      field.type_args[ai].has_int_range,
+                                                      field.type_args[ai].int_range);
                             if (!arg_shape) return core::make_unexpected(arg_shape.error());
                             field.type_args[ai].shape_index = arg_shape.value();
                             if (arg_type.value() == HirTypeKind::Generic) has_generic_arg = true;
@@ -27682,7 +29908,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                      field.type_args[ai].tuple_variant_indices,
                                      field.type_args[ai].tuple_struct_indices},
                                     field.type_args[ai].shape_index,
-                                    item.struct_decl.span);
+                                    item.struct_decl.span,
+                                    field.type_args[ai].has_int_range,
+                                    field.type_args[ai].int_range);
                                 if (!filled) return core::make_unexpected(filled.error());
                             }
                             if (named_kind == HirTypeKind::Variant) {
@@ -27712,25 +29940,27 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         }
                     }
                 }
-                u32 variant_index = 0xffffffffu;
-                u32 struct_index = 0xffffffffu;
-                u32 tuple_len = 0;
-                HirTypeKind tuple_types[kMaxTupleSlots]{};
-                u32 tuple_variant_indices[kMaxTupleSlots]{};
-                u32 tuple_struct_indices[kMaxTupleSlots]{};
-                auto resolved = resolve_func_type_ref(mod,
-                                                      type_ref,
-                                                      &struct_type_params,
-                                                      &field.generic_index,
-                                                      variant_index,
-                                                      struct_index,
-                                                      tuple_len,
-                                                      tuple_types,
-                                                      tuple_variant_indices,
-                                                      tuple_struct_indices,
-                                                      item.struct_decl.span);
+                ResolvedTypeRefOut field_out{};
+                auto resolved = resolve_func_type_ref_with_range(
+                    mod, type_ref, &struct_type_params, item.struct_decl.span, false, &field_out);
                 if (!resolved) return core::make_unexpected(resolved.error());
                 field.type = resolved.value();
+                field.generic_index = opt_index_to_u32(field_out.generic_index);
+                const decltype(HirExpr::variant_index) variant_index =
+                    opt_index_to_u32(field_out.variant_index);
+                const decltype(HirExpr::struct_index) struct_index =
+                    opt_index_to_u32(field_out.struct_index);
+                const decltype(HirExpr::tuple_len) tuple_len =
+                    tuple_count_to_u32(field_out.tuple_len);
+                decltype(HirExpr::tuple_types) tuple_types{};
+                decltype(HirExpr::tuple_variant_indices) tuple_variant_indices{};
+                decltype(HirExpr::tuple_struct_indices) tuple_struct_indices{};
+                copy_resolved_tuple_fields(
+                    field_out, tuple_types, tuple_variant_indices, tuple_struct_indices);
+                field.has_int_range = field_out.has_int_range;
+                field.int_range = field_out.int_range;
+                const auto* field_tuple_shapes =
+                    field_out.tuple_len != 0 ? field_out.tuple_elem_shape_indices : nullptr;
                 if (field.type == HirTypeKind::Generic &&
                     field.generic_index < struct_type_params.len) {
                     field.generic_has_error_constraint =
@@ -27758,20 +29988,27 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     field.tuple_variant_indices[ti] = tuple_variant_indices[ti];
                     field.tuple_struct_indices[ti] = tuple_struct_indices[ti];
                 }
-            }
-            if (!field.is_error_type) {
-                auto field_shape = intern_hir_type_shape(&mod,
-                                                         field.type,
-                                                         field.generic_index,
-                                                         field.variant_index,
-                                                         field.struct_index,
-                                                         {field.tuple_len,
-                                                          field.tuple_types,
-                                                          field.tuple_variant_indices,
-                                                          field.tuple_struct_indices},
-                                                         item.struct_decl.span);
-                if (!field_shape) return core::make_unexpected(field_shape.error());
-                field.shape_index = field_shape.value();
+                if (!field.is_error_type) {
+                    auto field_shape =
+                        intern_hir_type_shape(&mod,
+                                              field.type,
+                                              field.generic_index,
+                                              field.variant_index,
+                                              field.struct_index,
+                                              {field.tuple_len,
+                                               field.tuple_types,
+                                               field.tuple_variant_indices,
+                                               field.tuple_struct_indices,
+                                               nullptr,
+                                               nullptr,
+                                               field.tuple_len != 0 ? field_tuple_shapes : nullptr},
+                                              item.struct_decl.span,
+                                              0xffffffffLL,
+                                              field.has_int_range,
+                                              field.int_range);
+                    if (!field_shape) return core::make_unexpected(field_shape.error());
+                    field.shape_index = field_shape.value();
+                }
             }
             if (!decl.fields.push(field))
                 return frontend_error(FrontendError::TooManyItems, item.struct_decl.span);
@@ -27992,59 +30229,18 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             fn.return_struct_index = concrete.value();
                         }
                     } else {
-                        auto ret_type = resolve_function_signature_type_ref(
-                            mod,
-                            ret_ref,
-                            &fn.type_params,
-                            &fn.return_generic_index,
-                            &fn.return_variant_index,
-                            &fn.return_struct_index,
-                            &fn.return_tuple_len,
-                            fn.return_tuple_types,
-                            fn.return_tuple_variant_indices,
-                            fn.return_tuple_struct_indices,
-                            span,
-                            ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index
-                                                                  : nullptr,
-                            &fn.return_associated_name);
-                        if (!ret_type) return core::make_unexpected(ret_type.error());
-                        fn.return_type = ret_type.value();
+                        auto resolved_ret =
+                            resolve_fn_return_type_with_range(mod, fn, ret_ref, span);
+                        if (!resolved_ret) return core::make_unexpected(resolved_ret.error());
                     }
                 } else {
-                    auto ret_type = resolve_function_signature_type_ref(
-                        mod,
-                        ret_ref,
-                        &fn.type_params,
-                        &fn.return_generic_index,
-                        &fn.return_variant_index,
-                        &fn.return_struct_index,
-                        &fn.return_tuple_len,
-                        fn.return_tuple_types,
-                        fn.return_tuple_variant_indices,
-                        fn.return_tuple_struct_indices,
-                        span,
-                        ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index : nullptr,
-                        &fn.return_associated_name);
-                    if (!ret_type) return core::make_unexpected(ret_type.error());
-                    fn.return_type = ret_type.value();
+                    auto resolved_ret = resolve_fn_return_type_with_range(mod, fn, ret_ref, span);
+                    if (!resolved_ret) return core::make_unexpected(resolved_ret.error());
                 }
             } else {
-                auto ret_type = resolve_function_signature_type_ref(
-                    mod,
-                    ast_func.return_type,
-                    &fn.type_params,
-                    &fn.return_generic_index,
-                    &fn.return_variant_index,
-                    &fn.return_struct_index,
-                    &fn.return_tuple_len,
-                    fn.return_tuple_types,
-                    fn.return_tuple_variant_indices,
-                    fn.return_tuple_struct_indices,
-                    span,
-                    ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index : nullptr,
-                    &fn.return_associated_name);
-                if (!ret_type) return core::make_unexpected(ret_type.error());
-                fn.return_type = ret_type.value();
+                auto resolved_ret =
+                    resolve_fn_return_type_with_range(mod, fn, ast_func.return_type, span);
+                if (!resolved_ret) return core::make_unexpected(resolved_ret.error());
             }
         }
         for (u32 pi = 0; pi < ast_func.params.len; pi++) {
@@ -28088,31 +30284,29 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     param.type_arg_count = param_ref.type_arg_names.len;
                     for (u32 ai = 0; ai < param_ref.type_arg_names.len; ai++) {
                         AstTypeRef arg_ref = get_ast_type_arg_ref(param_ref, ai);
-                        auto arg_type =
-                            resolve_func_type_ref(mod,
-                                                  arg_ref,
-                                                  &fn.type_params,
-                                                  &param.type_args[ai].generic_index,
-                                                  param.type_args[ai].variant_index,
-                                                  param.type_args[ai].struct_index,
-                                                  param.type_args[ai].tuple_len,
-                                                  param.type_args[ai].tuple_types,
-                                                  param.type_args[ai].tuple_variant_indices,
-                                                  param.type_args[ai].tuple_struct_indices,
-                                                  span);
+                        ResolvedTypeRefOut arg_out{};
+                        auto arg_type = resolve_func_type_ref_with_range(
+                            mod, arg_ref, &fn.type_params, span, false, &arg_out);
                         if (!arg_type) return core::make_unexpected(arg_type.error());
-                        param.type_args[ai].type = arg_type.value();
-                        auto arg_shape =
-                            intern_hir_type_shape(&mod,
-                                                  param.type_args[ai].type,
-                                                  param.type_args[ai].generic_index,
-                                                  param.type_args[ai].variant_index,
-                                                  param.type_args[ai].struct_index,
-                                                  {param.type_args[ai].tuple_len,
-                                                   param.type_args[ai].tuple_types,
-                                                   param.type_args[ai].tuple_variant_indices,
-                                                   param.type_args[ai].tuple_struct_indices},
-                                                  span);
+                        apply_resolved_to_type_arg(arg_out, arg_type.value(), param.type_args[ai]);
+                        auto arg_shape = intern_hir_type_shape(
+                            &mod,
+                            param.type_args[ai].type,
+                            param.type_args[ai].generic_index,
+                            param.type_args[ai].variant_index,
+                            param.type_args[ai].struct_index,
+                            {param.type_args[ai].tuple_len,
+                             param.type_args[ai].tuple_types,
+                             param.type_args[ai].tuple_variant_indices,
+                             param.type_args[ai].tuple_struct_indices,
+                             nullptr,
+                             nullptr,
+                             param.type_args[ai].tuple_len != 0 ? arg_out.tuple_elem_shape_indices
+                                                                : nullptr},
+                            span,
+                            0xffffffffLL,
+                            param.type_args[ai].has_int_range,
+                            param.type_args[ai].int_range);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         param.type_args[ai].shape_index = arg_shape.value();
                         auto filled = fill_bound_binding_from_type_metadata(
@@ -28127,7 +30321,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                              param.type_args[ai].tuple_variant_indices,
                              param.type_args[ai].tuple_struct_indices},
                             param.type_args[ai].shape_index,
-                            span);
+                            span,
+                            param.type_args[ai].has_int_range,
+                            param.type_args[ai].int_range);
                         if (!filled) return core::make_unexpected(filled.error());
                         copy_binding_constraints_from_type_params(&bindings[ai], fn.type_params);
                         if (arg_type.value() == HirTypeKind::Generic) has_generic_arg = true;
@@ -28151,58 +30347,19 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             param.struct_index = concrete.value();
                         }
                     } else {
-                        auto param_type = resolve_function_signature_type_ref(
-                            mod,
-                            param_ref,
-                            &fn.type_params,
-                            &param.generic_index,
-                            &param.variant_index,
-                            &param.struct_index,
-                            &param.tuple_len,
-                            param.tuple_types,
-                            param.tuple_variant_indices,
-                            param.tuple_struct_indices,
-                            span,
-                            param_ref.name.eq(lit_str("Collected")) ? &param.shape_index : nullptr,
-                            &param.associated_name);
-                        if (!param_type) return core::make_unexpected(param_type.error());
-                        param.type = param_type.value();
+                        auto resolved_param =
+                            resolve_fn_param_type_with_range(mod, fn, param, param_ref, span);
+                        if (!resolved_param) return core::make_unexpected(resolved_param.error());
                     }
                 } else {
-                    auto param_type = resolve_function_signature_type_ref(
-                        mod,
-                        param_ref,
-                        &fn.type_params,
-                        &param.generic_index,
-                        &param.variant_index,
-                        &param.struct_index,
-                        &param.tuple_len,
-                        param.tuple_types,
-                        param.tuple_variant_indices,
-                        param.tuple_struct_indices,
-                        span,
-                        param_ref.name.eq(lit_str("Collected")) ? &param.shape_index : nullptr,
-                        &param.associated_name);
-                    if (!param_type) return core::make_unexpected(param_type.error());
-                    param.type = param_type.value();
+                    auto resolved_param =
+                        resolve_fn_param_type_with_range(mod, fn, param, param_ref, span);
+                    if (!resolved_param) return core::make_unexpected(resolved_param.error());
                 }
             } else {
-                auto param_type = resolve_function_signature_type_ref(
-                    mod,
-                    param_ref,
-                    &fn.type_params,
-                    &param.generic_index,
-                    &param.variant_index,
-                    &param.struct_index,
-                    &param.tuple_len,
-                    param.tuple_types,
-                    param.tuple_variant_indices,
-                    param.tuple_struct_indices,
-                    span,
-                    param_ref.name.eq(lit_str("Collected")) ? &param.shape_index : nullptr,
-                    &param.associated_name);
-                if (!param_type) return core::make_unexpected(param_type.error());
-                param.type = param_type.value();
+                auto resolved_param =
+                    resolve_fn_param_type_with_range(mod, fn, param, param_ref, span);
+                if (!resolved_param) return core::make_unexpected(resolved_param.error());
             }
             if ((param.type == HirTypeKind::Generic || param.type == HirTypeKind::Associated) &&
                 param.generic_index < fn.type_params.len)
@@ -28227,6 +30384,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
             if (!fn.params.push(param)) return frontend_error(FrontendError::TooManyItems, span);
         }
         if (fn.return_type != HirTypeKind::Unknown) {
+            const i64 ret_parent_shape =
+                tuple_parent_shape_index(mod, fn.return_type, fn.return_shape_index);
             auto return_shape =
                 intern_hir_type_shape(&mod,
                                       fn.return_type,
@@ -28236,15 +30395,23 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       {fn.return_tuple_len,
                                        fn.return_tuple_types,
                                        fn.return_tuple_variant_indices,
-                                       fn.return_tuple_struct_indices},
+                                       fn.return_tuple_struct_indices,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       ret_parent_shape},
                                       span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
-                                          : 0xffffffffu);
+                                          : 0xffffffffu,
+                                      fn.return_has_int_range,
+                                      fn.return_int_range);
             if (!return_shape) return core::make_unexpected(return_shape.error());
             fn.return_shape_index = return_shape.value();
         }
         for (u32 pi = 0; pi < fn.params.len; pi++) {
+            const i64 param_parent_shape =
+                tuple_parent_shape_index(mod, fn.params[pi].type, fn.params[pi].shape_index);
             auto param_shape = intern_hir_type_shape(&mod,
                                                      fn.params[pi].type,
                                                      fn.params[pi].generic_index,
@@ -28253,8 +30420,15 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                      {fn.params[pi].tuple_len,
                                                       fn.params[pi].tuple_types,
                                                       fn.params[pi].tuple_variant_indices,
-                                                      fn.params[pi].tuple_struct_indices},
-                                                     span);
+                                                      fn.params[pi].tuple_struct_indices,
+                                                      nullptr,
+                                                      nullptr,
+                                                      nullptr,
+                                                      param_parent_shape},
+                                                     span,
+                                                     0xffffffffLL,
+                                                     fn.params[pi].has_int_range,
+                                                     fn.params[pi].int_range);
             if (!param_shape) return core::make_unexpected(param_shape.error());
             fn.params[pi].shape_index = param_shape.value();
         }
@@ -28293,6 +30467,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
             param_locals[pi].name = fn.params[pi].name;
             param_locals[pi].ref_index = pi;
             param_locals[pi].type = fn.params[pi].type;
+            param_locals[pi].has_int_range = fn.params[pi].has_int_range;
+            param_locals[pi].int_range = fn.params[pi].int_range;
             param_locals[pi].generic_index = fn.params[pi].generic_index;
             param_locals[pi].associated_name = fn.params[pi].associated_name;
             param_locals[pi].generic_has_error_constraint =
@@ -28316,6 +30492,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             param_locals[pi].init.kind = HirExprKind::LocalRef;
             param_locals[pi].init.type = fn.params[pi].type;
+            param_locals[pi].init.has_int_range = fn.params[pi].has_int_range;
+            param_locals[pi].init.int_range = fn.params[pi].int_range;
             param_locals[pi].init.generic_index = fn.params[pi].generic_index;
             param_locals[pi].init.associated_name = fn.params[pi].associated_name;
             param_locals[pi].init.generic_has_error_constraint =
@@ -28391,10 +30569,21 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (fn.return_type == HirTypeKind::Unknown) {
             if (body->type == HirTypeKind::Unknown)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_func.body->span);
-            adopt_literal(body.value(), HirTypeKind::Int);
+            if (body->checked_arithmetic && body->checked_arithmetic_safe && body->tuple_len == 2 &&
+                integer_bits(body->tuple_types[0])) {
+                auto unwrapped = unwrap_safe_checked_arithmetic(body.value(), *scratch, mod);
+                if (!unwrapped) return core::make_unexpected(unwrapped.error());
+            }
+            if (body->kind == HirExprKind::IntLit)
+                adopt_literal(body.value(), HirTypeKind::Int);
+            else
+                body->bare_integer = false;
             fn.return_type = body->type;
+            fn.return_has_int_range = body->has_int_range;
+            fn.return_int_range = body->int_range;
             fn.return_generic_index = body->generic_index;
-            if (body->type == HirTypeKind::Collected) fn.return_shape_index = body->shape_index;
+            if (body->type == HirTypeKind::Collected || body->type == HirTypeKind::Tuple)
+                fn.return_shape_index = body->shape_index;
             if (body->type == HirTypeKind::Variant) fn.return_variant_index = body->variant_index;
             if (body->type == HirTypeKind::Struct) fn.return_struct_index = body->struct_index;
             if (body->type == HirTypeKind::Tuple) {
@@ -28408,6 +30597,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
         } else {
             if (body->type == HirTypeKind::Unknown && (body->may_nil || body->may_error)) {
                 body->type = fn.return_type;
+                body->has_int_range = fn.return_has_int_range;
+                body->int_range = fn.return_int_range;
                 body->generic_index = fn.return_generic_index;
                 body->associated_name = fn.return_associated_name;
                 body->shape_index = fn.return_shape_index;
@@ -28441,14 +30632,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     }
                 }
             }
-            auto expected = make_expected_type_expr(fn.return_type,
-                                                    fn.return_variant_index,
-                                                    fn.return_struct_index,
-                                                    fn.return_tuple_len,
-                                                    fn.return_tuple_types,
-                                                    fn.return_tuple_variant_indices,
-                                                    fn.return_tuple_struct_indices,
-                                                    fn.return_shape_index);
+            auto expected = with_int_range(make_expected_type_expr(fn.return_type,
+                                                                   fn.return_variant_index,
+                                                                   fn.return_struct_index,
+                                                                   fn.return_tuple_len,
+                                                                   fn.return_tuple_types,
+                                                                   fn.return_tuple_variant_indices,
+                                                                   fn.return_tuple_struct_indices,
+                                                                   fn.return_shape_index),
+                                           fn.return_has_int_range,
+                                           fn.return_int_range);
             expected.generic_index = fn.return_generic_index;
             expected.associated_name = fn.return_associated_name;
             if (fn.return_generic_index < fn.type_params.len) {
@@ -28468,8 +30661,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     expected.generic_protocol_indices[cpi] =
                         fn.type_params[fn.return_generic_index].custom_protocol_indices[cpi];
             }
-            auto conversion =
-                convert_fallible_integer_payload(body.value(), expected.type, *scratch);
+            auto conversion = convert_fallible_integer_payload(body.value(),
+                                                               expected.type,
+                                                               *scratch,
+                                                               expected.has_int_range,
+                                                               expected.int_range,
+                                                               &mod);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (!same_hir_type_shape(mod, body.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_func.body->span);
@@ -28478,6 +30675,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_func.body->span);
         }
         if (fn.return_type != HirTypeKind::Unknown) {
+            const i64 ret_parent_shape =
+                tuple_parent_shape_index(mod, fn.return_type, fn.return_shape_index);
             auto return_shape =
                 intern_hir_type_shape(&mod,
                                       fn.return_type,
@@ -28487,11 +30686,17 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       {fn.return_tuple_len,
                                        fn.return_tuple_types,
                                        fn.return_tuple_variant_indices,
-                                       fn.return_tuple_struct_indices},
+                                       fn.return_tuple_struct_indices,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       ret_parent_shape},
                                       span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
-                                          : 0xffffffffu);
+                                          : 0xffffffffu,
+                                      fn.return_has_int_range,
+                                      fn.return_int_range);
             if (!return_shape) return core::make_unexpected(return_shape.error());
             fn.return_shape_index = return_shape.value();
         }
@@ -28724,40 +30929,41 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 if (is_template_variant || is_template_struct) {
                     GenericBinding bindings[HirFunction::kMaxTypeParams]{};
                     for (u32 arg_i = 0; arg_i < assoc_ast.type.type_arg_names.len; arg_i++) {
-                        u32 arg_generic_index = 0xffffffffu;
-                        u32 arg_variant_index = 0xffffffffu;
-                        u32 arg_struct_index = 0xffffffffu;
-                        u32 arg_tuple_len = 0;
-                        HirTypeKind arg_tuple_types[kMaxTupleSlots]{};
-                        u32 arg_tuple_variant_indices[kMaxTupleSlots]{};
-                        u32 arg_tuple_struct_indices[kMaxTupleSlots]{};
                         AstTypeRef arg_ref = get_ast_type_arg_ref(assoc_ast.type, arg_i);
-                        auto arg_type = resolve_func_type_ref(mod,
-                                                              arg_ref,
-                                                              &impl_target_type_params,
-                                                              &arg_generic_index,
-                                                              arg_variant_index,
-                                                              arg_struct_index,
-                                                              arg_tuple_len,
-                                                              arg_tuple_types,
-                                                              arg_tuple_variant_indices,
-                                                              arg_tuple_struct_indices,
-                                                              item.impl_decl.span);
+                        ResolvedTypeRefOut arg_out{};
+                        auto arg_type = resolve_func_type_ref_with_range(mod,
+                                                                         arg_ref,
+                                                                         &impl_target_type_params,
+                                                                         item.impl_decl.span,
+                                                                         false,
+                                                                         &arg_out);
                         if (!arg_type) return core::make_unexpected(arg_type.error());
+                        decltype(HirExpr::tuple_variant_indices) tuple_variant_indices{};
+                        decltype(HirExpr::tuple_struct_indices) tuple_struct_indices{};
+                        copy_resolved_tuple_fields(arg_out,
+                                                   arg_out.tuple_types,
+                                                   tuple_variant_indices,
+                                                   tuple_struct_indices);
                         auto filled = fill_bound_binding_from_type_metadata(
                             &bindings[arg_i],
                             &mod,
                             arg_type.value(),
-                            arg_type.value() == HirTypeKind::Generic ? arg_generic_index
-                                                                     : 0xffffffffu,
-                            arg_variant_index,
-                            arg_struct_index,
-                            {arg_tuple_len,
-                             arg_tuple_types,
-                             arg_tuple_variant_indices,
-                             arg_tuple_struct_indices},
+                            arg_type.value() == HirTypeKind::Generic
+                                ? opt_index_to_u32(arg_out.generic_index)
+                                : 0xffffffffu,
+                            opt_index_to_u32(arg_out.variant_index),
+                            opt_index_to_u32(arg_out.struct_index),
+                            {tuple_count_to_u32(arg_out.tuple_len),
+                             arg_out.tuple_types,
+                             tuple_variant_indices,
+                             tuple_struct_indices,
+                             nullptr,
+                             nullptr,
+                             arg_out.tuple_len != 0 ? arg_out.tuple_elem_shape_indices : nullptr},
                             0xffffffffu,
-                            item.impl_decl.span);
+                            item.impl_decl.span,
+                            arg_out.has_int_range,
+                            arg_out.int_range);
                         if (!filled) return core::make_unexpected(filled.error());
                     }
                     if (is_template_variant) {
@@ -28783,32 +30989,58 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 }
             }
             if (!assoc_type_resolved) {
-                auto assoc_type = resolve_func_type_ref(mod,
-                                                        assoc_ast.type,
-                                                        &impl_target_type_params,
-                                                        &assoc.generic_index,
-                                                        assoc.variant_index,
-                                                        assoc.struct_index,
-                                                        assoc.tuple_len,
-                                                        assoc.tuple_types,
-                                                        assoc.tuple_variant_indices,
-                                                        assoc.tuple_struct_indices,
-                                                        item.impl_decl.span);
+                ResolvedTypeRefOut assoc_out{};
+                auto assoc_type = resolve_func_type_ref_with_range(mod,
+                                                                   assoc_ast.type,
+                                                                   &impl_target_type_params,
+                                                                   item.impl_decl.span,
+                                                                   false,
+                                                                   &assoc_out);
                 if (!assoc_type) return core::make_unexpected(assoc_type.error());
                 assoc.type = assoc_type.value();
+                assoc.generic_index = opt_index_to_u32(assoc_out.generic_index);
+                assoc.variant_index = opt_index_to_u32(assoc_out.variant_index);
+                assoc.struct_index = opt_index_to_u32(assoc_out.struct_index);
+                assoc.tuple_len = tuple_count_to_u32(assoc_out.tuple_len);
+                assoc.has_int_range = assoc_out.has_int_range;
+                assoc.int_range = assoc_out.int_range;
+                copy_resolved_tuple_fields(assoc_out,
+                                           assoc.tuple_types,
+                                           assoc.tuple_variant_indices,
+                                           assoc.tuple_struct_indices);
+                auto assoc_shape = intern_hir_type_shape(
+                    &mod,
+                    assoc.type,
+                    assoc.generic_index,
+                    assoc.variant_index,
+                    assoc.struct_index,
+                    {assoc.tuple_len,
+                     assoc.tuple_types,
+                     assoc.tuple_variant_indices,
+                     assoc.tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     assoc.tuple_len != 0 ? assoc_out.tuple_elem_shape_indices : nullptr},
+                    item.impl_decl.span,
+                    0xffffffffLL,
+                    assoc.has_int_range,
+                    assoc.int_range);
+                if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
+                assoc.shape_index = assoc_shape.value();
+            } else {
+                auto assoc_shape = intern_hir_type_shape(&mod,
+                                                         assoc.type,
+                                                         assoc.generic_index,
+                                                         assoc.variant_index,
+                                                         assoc.struct_index,
+                                                         {assoc.tuple_len,
+                                                          assoc.tuple_types,
+                                                          assoc.tuple_variant_indices,
+                                                          assoc.tuple_struct_indices},
+                                                         item.impl_decl.span);
+                if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
+                assoc.shape_index = assoc_shape.value();
             }
-            auto assoc_shape = intern_hir_type_shape(&mod,
-                                                     assoc.type,
-                                                     assoc.generic_index,
-                                                     assoc.variant_index,
-                                                     assoc.struct_index,
-                                                     {assoc.tuple_len,
-                                                      assoc.tuple_types,
-                                                      assoc.tuple_variant_indices,
-                                                      assoc.tuple_struct_indices},
-                                                     item.impl_decl.span);
-            if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
-            assoc.shape_index = assoc_shape.value();
             if (!impl->associated_types.push(assoc))
                 return frontend_error(FrontendError::TooManyItems, item.impl_decl.span);
         }
@@ -28906,20 +31138,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     fn.return_type_arg_count = ret_ref.type_arg_names.len;
                     for (u32 ai = 0; ai < ret_ref.type_arg_names.len; ai++) {
                         AstTypeRef arg_ref = get_ast_type_arg_ref(ret_ref, ai);
-                        auto arg_type =
-                            resolve_func_type_ref(mod,
-                                                  arg_ref,
-                                                  &fn.type_params,
-                                                  &fn.return_type_args[ai].generic_index,
-                                                  fn.return_type_args[ai].variant_index,
-                                                  fn.return_type_args[ai].struct_index,
-                                                  fn.return_type_args[ai].tuple_len,
-                                                  fn.return_type_args[ai].tuple_types,
-                                                  fn.return_type_args[ai].tuple_variant_indices,
-                                                  fn.return_type_args[ai].tuple_struct_indices,
-                                                  item.func.span);
+                        ResolvedTypeRefOut arg_out{};
+                        auto arg_type = resolve_func_type_ref_with_range(
+                            mod, arg_ref, &fn.type_params, item.func.span, false, &arg_out);
                         if (!arg_type) return core::make_unexpected(arg_type.error());
-                        fn.return_type_args[ai].type = arg_type.value();
+                        apply_resolved_to_type_arg(
+                            arg_out, arg_type.value(), fn.return_type_args[ai]);
                         auto arg_shape =
                             intern_hir_type_shape(&mod,
                                                   fn.return_type_args[ai].type,
@@ -28929,8 +31153,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                   {fn.return_type_args[ai].tuple_len,
                                                    fn.return_type_args[ai].tuple_types,
                                                    fn.return_type_args[ai].tuple_variant_indices,
-                                                   fn.return_type_args[ai].tuple_struct_indices},
-                                                  item.func.span);
+                                                   fn.return_type_args[ai].tuple_struct_indices,
+                                                   nullptr,
+                                                   nullptr,
+                                                   fn.return_type_args[ai].tuple_len != 0
+                                                       ? arg_out.tuple_elem_shape_indices
+                                                       : nullptr},
+                                                  item.func.span,
+                                                  0xffffffffLL,
+                                                  fn.return_type_args[ai].has_int_range,
+                                                  fn.return_type_args[ai].int_range);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         fn.return_type_args[ai].shape_index = arg_shape.value();
                         auto filled = fill_bound_binding_from_type_metadata(
@@ -28945,7 +31177,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                              fn.return_type_args[ai].tuple_variant_indices,
                              fn.return_type_args[ai].tuple_struct_indices},
                             fn.return_type_args[ai].shape_index,
-                            item.func.span);
+                            item.func.span,
+                            fn.return_type_args[ai].has_int_range,
+                            fn.return_type_args[ai].int_range);
                         if (!filled) return core::make_unexpected(filled.error());
                         copy_binding_constraints_from_type_params(&bindings[ai], fn.type_params);
                         if (arg_type.value() == HirTypeKind::Generic) has_generic_arg = true;
@@ -28969,59 +31203,19 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             fn.return_struct_index = concrete.value();
                         }
                     } else {
-                        auto ret_type = resolve_function_signature_type_ref(
-                            mod,
-                            ret_ref,
-                            &fn.type_params,
-                            &fn.return_generic_index,
-                            &fn.return_variant_index,
-                            &fn.return_struct_index,
-                            &fn.return_tuple_len,
-                            fn.return_tuple_types,
-                            fn.return_tuple_variant_indices,
-                            fn.return_tuple_struct_indices,
-                            item.func.span,
-                            ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index
-                                                                  : nullptr,
-                            &fn.return_associated_name);
-                        if (!ret_type) return core::make_unexpected(ret_type.error());
-                        fn.return_type = ret_type.value();
+                        auto resolved_ret =
+                            resolve_fn_return_type_with_range(mod, fn, ret_ref, item.func.span);
+                        if (!resolved_ret) return core::make_unexpected(resolved_ret.error());
                     }
                 } else {
-                    auto ret_type = resolve_function_signature_type_ref(
-                        mod,
-                        ret_ref,
-                        &fn.type_params,
-                        &fn.return_generic_index,
-                        &fn.return_variant_index,
-                        &fn.return_struct_index,
-                        &fn.return_tuple_len,
-                        fn.return_tuple_types,
-                        fn.return_tuple_variant_indices,
-                        fn.return_tuple_struct_indices,
-                        item.func.span,
-                        ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index : nullptr,
-                        &fn.return_associated_name);
-                    if (!ret_type) return core::make_unexpected(ret_type.error());
-                    fn.return_type = ret_type.value();
+                    auto resolved_ret =
+                        resolve_fn_return_type_with_range(mod, fn, ret_ref, item.func.span);
+                    if (!resolved_ret) return core::make_unexpected(resolved_ret.error());
                 }
             } else {
-                auto ret_type = resolve_function_signature_type_ref(
-                    mod,
-                    ret_ref,
-                    &fn.type_params,
-                    &fn.return_generic_index,
-                    &fn.return_variant_index,
-                    &fn.return_struct_index,
-                    &fn.return_tuple_len,
-                    fn.return_tuple_types,
-                    fn.return_tuple_variant_indices,
-                    fn.return_tuple_struct_indices,
-                    item.func.span,
-                    ret_ref.name.eq(lit_str("Collected")) ? &fn.return_shape_index : nullptr,
-                    &fn.return_associated_name);
-                if (!ret_type) return core::make_unexpected(ret_type.error());
-                fn.return_type = ret_type.value();
+                auto resolved_ret =
+                    resolve_fn_return_type_with_range(mod, fn, ret_ref, item.func.span);
+                if (!resolved_ret) return core::make_unexpected(resolved_ret.error());
             }
         }
         for (u32 pi = 0; pi < item.func.params.len; pi++) {
@@ -29066,31 +31260,29 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     param.type_arg_count = param_ref.type_arg_names.len;
                     for (u32 ai = 0; ai < param_ref.type_arg_names.len; ai++) {
                         AstTypeRef arg_ref = get_ast_type_arg_ref(param_ref, ai);
-                        auto arg_type =
-                            resolve_func_type_ref(mod,
-                                                  arg_ref,
-                                                  &fn.type_params,
-                                                  &param.type_args[ai].generic_index,
-                                                  param.type_args[ai].variant_index,
-                                                  param.type_args[ai].struct_index,
-                                                  param.type_args[ai].tuple_len,
-                                                  param.type_args[ai].tuple_types,
-                                                  param.type_args[ai].tuple_variant_indices,
-                                                  param.type_args[ai].tuple_struct_indices,
-                                                  item.func.span);
+                        ResolvedTypeRefOut arg_out{};
+                        auto arg_type = resolve_func_type_ref_with_range(
+                            mod, arg_ref, &fn.type_params, item.func.span, false, &arg_out);
                         if (!arg_type) return core::make_unexpected(arg_type.error());
-                        param.type_args[ai].type = arg_type.value();
-                        auto arg_shape =
-                            intern_hir_type_shape(&mod,
-                                                  param.type_args[ai].type,
-                                                  param.type_args[ai].generic_index,
-                                                  param.type_args[ai].variant_index,
-                                                  param.type_args[ai].struct_index,
-                                                  {param.type_args[ai].tuple_len,
-                                                   param.type_args[ai].tuple_types,
-                                                   param.type_args[ai].tuple_variant_indices,
-                                                   param.type_args[ai].tuple_struct_indices},
-                                                  item.func.span);
+                        apply_resolved_to_type_arg(arg_out, arg_type.value(), param.type_args[ai]);
+                        auto arg_shape = intern_hir_type_shape(
+                            &mod,
+                            param.type_args[ai].type,
+                            param.type_args[ai].generic_index,
+                            param.type_args[ai].variant_index,
+                            param.type_args[ai].struct_index,
+                            {param.type_args[ai].tuple_len,
+                             param.type_args[ai].tuple_types,
+                             param.type_args[ai].tuple_variant_indices,
+                             param.type_args[ai].tuple_struct_indices,
+                             nullptr,
+                             nullptr,
+                             param.type_args[ai].tuple_len != 0 ? arg_out.tuple_elem_shape_indices
+                                                                : nullptr},
+                            item.func.span,
+                            0xffffffffLL,
+                            param.type_args[ai].has_int_range,
+                            param.type_args[ai].int_range);
                         if (!arg_shape) return core::make_unexpected(arg_shape.error());
                         param.type_args[ai].shape_index = arg_shape.value();
                         auto filled = fill_bound_binding_from_type_metadata(
@@ -29105,7 +31297,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                              param.type_args[ai].tuple_variant_indices,
                              param.type_args[ai].tuple_struct_indices},
                             param.type_args[ai].shape_index,
-                            item.func.span);
+                            item.func.span,
+                            param.type_args[ai].has_int_range,
+                            param.type_args[ai].int_range);
                         if (!filled) return core::make_unexpected(filled.error());
                         copy_binding_constraints_from_type_params(&bindings[ai], fn.type_params);
                         if (arg_type.value() == HirTypeKind::Generic) has_generic_arg = true;
@@ -29129,58 +31323,19 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             param.struct_index = concrete.value();
                         }
                     } else {
-                        auto param_type = resolve_function_signature_type_ref(
-                            mod,
-                            param_ref,
-                            &fn.type_params,
-                            &param.generic_index,
-                            &param.variant_index,
-                            &param.struct_index,
-                            &param.tuple_len,
-                            param.tuple_types,
-                            param.tuple_variant_indices,
-                            param.tuple_struct_indices,
-                            item.func.span,
-                            param_ref.name.eq(lit_str("Collected")) ? &param.shape_index : nullptr,
-                            &param.associated_name);
-                        if (!param_type) return core::make_unexpected(param_type.error());
-                        param.type = param_type.value();
+                        auto resolved_param = resolve_fn_param_type_with_range(
+                            mod, fn, param, param_ref, item.func.span);
+                        if (!resolved_param) return core::make_unexpected(resolved_param.error());
                     }
                 } else {
-                    auto param_type = resolve_function_signature_type_ref(
-                        mod,
-                        param_ref,
-                        &fn.type_params,
-                        &param.generic_index,
-                        &param.variant_index,
-                        &param.struct_index,
-                        &param.tuple_len,
-                        param.tuple_types,
-                        param.tuple_variant_indices,
-                        param.tuple_struct_indices,
-                        item.func.span,
-                        param_ref.name.eq(lit_str("Collected")) ? &param.shape_index : nullptr,
-                        &param.associated_name);
-                    if (!param_type) return core::make_unexpected(param_type.error());
-                    param.type = param_type.value();
+                    auto resolved_param =
+                        resolve_fn_param_type_with_range(mod, fn, param, param_ref, item.func.span);
+                    if (!resolved_param) return core::make_unexpected(resolved_param.error());
                 }
             } else {
-                auto param_type = resolve_function_signature_type_ref(
-                    mod,
-                    param_ref,
-                    &fn.type_params,
-                    &param.generic_index,
-                    &param.variant_index,
-                    &param.struct_index,
-                    &param.tuple_len,
-                    param.tuple_types,
-                    param.tuple_variant_indices,
-                    param.tuple_struct_indices,
-                    item.func.span,
-                    param_ref.name.eq(lit_str("Collected")) ? &param.shape_index : nullptr,
-                    &param.associated_name);
-                if (!param_type) return core::make_unexpected(param_type.error());
-                param.type = param_type.value();
+                auto resolved_param =
+                    resolve_fn_param_type_with_range(mod, fn, param, param_ref, item.func.span);
+                if (!resolved_param) return core::make_unexpected(resolved_param.error());
             }
             if ((param.type == HirTypeKind::Generic || param.type == HirTypeKind::Associated) &&
                 param.generic_index < fn.type_params.len)
@@ -29202,6 +31357,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     param.generic_protocol_indices[cpi] =
                         fn.type_params[param.generic_index].custom_protocol_indices[cpi];
             }
+            const i64 param_parent_shape =
+                tuple_parent_shape_index(mod, param.type, param.shape_index);
             auto param_shape =
                 intern_hir_type_shape(&mod,
                                       param.type,
@@ -29211,17 +31368,25 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       {param.tuple_len,
                                        param.tuple_types,
                                        param.tuple_variant_indices,
-                                       param.tuple_struct_indices},
+                                       param.tuple_struct_indices,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       param_parent_shape},
                                       item.func.span,
                                       param.type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, param.shape_index)
-                                          : 0xffffffffu);
+                                          : 0xffffffffu,
+                                      param.has_int_range,
+                                      param.int_range);
             if (!param_shape) return core::make_unexpected(param_shape.error());
             param.shape_index = param_shape.value();
             if (!fn.params.push(param))
                 return frontend_error(FrontendError::TooManyItems, item.func.span);
         }
         if (fn.return_type != HirTypeKind::Unknown) {
+            const i64 ret_parent_shape =
+                tuple_parent_shape_index(mod, fn.return_type, fn.return_shape_index);
             auto return_shape =
                 intern_hir_type_shape(&mod,
                                       fn.return_type,
@@ -29231,11 +31396,17 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                       {fn.return_tuple_len,
                                        fn.return_tuple_types,
                                        fn.return_tuple_variant_indices,
-                                       fn.return_tuple_struct_indices},
+                                       fn.return_tuple_struct_indices,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       ret_parent_shape},
                                       item.func.span,
                                       fn.return_type == HirTypeKind::Collected
                                           ? collection_element_shape(mod, fn.return_shape_index)
-                                          : 0xffffffffu);
+                                          : 0xffffffffu,
+                                      fn.return_has_int_range,
+                                      fn.return_int_range);
             if (!return_shape) return core::make_unexpected(return_shape.error());
             fn.return_shape_index = return_shape.value();
         }
@@ -29615,32 +31786,58 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 }
             }
             if (!assoc_type_resolved) {
-                auto assoc_type = resolve_func_type_ref(mod,
-                                                        assoc_ast.type,
-                                                        &impl_target_type_params,
-                                                        &assoc.generic_index,
-                                                        assoc.variant_index,
-                                                        assoc.struct_index,
-                                                        assoc.tuple_len,
-                                                        assoc.tuple_types,
-                                                        assoc.tuple_variant_indices,
-                                                        assoc.tuple_struct_indices,
-                                                        item.impl_decl.span);
+                ResolvedTypeRefOut assoc_out{};
+                auto assoc_type = resolve_func_type_ref_with_range(mod,
+                                                                   assoc_ast.type,
+                                                                   &impl_target_type_params,
+                                                                   item.impl_decl.span,
+                                                                   false,
+                                                                   &assoc_out);
                 if (!assoc_type) return core::make_unexpected(assoc_type.error());
                 assoc.type = assoc_type.value();
+                assoc.generic_index = opt_index_to_u32(assoc_out.generic_index);
+                assoc.variant_index = opt_index_to_u32(assoc_out.variant_index);
+                assoc.struct_index = opt_index_to_u32(assoc_out.struct_index);
+                assoc.tuple_len = tuple_count_to_u32(assoc_out.tuple_len);
+                assoc.has_int_range = assoc_out.has_int_range;
+                assoc.int_range = assoc_out.int_range;
+                copy_resolved_tuple_fields(assoc_out,
+                                           assoc.tuple_types,
+                                           assoc.tuple_variant_indices,
+                                           assoc.tuple_struct_indices);
+                auto assoc_shape = intern_hir_type_shape(
+                    &mod,
+                    assoc.type,
+                    assoc.generic_index,
+                    assoc.variant_index,
+                    assoc.struct_index,
+                    {assoc.tuple_len,
+                     assoc.tuple_types,
+                     assoc.tuple_variant_indices,
+                     assoc.tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     assoc.tuple_len != 0 ? assoc_out.tuple_elem_shape_indices : nullptr},
+                    item.impl_decl.span,
+                    0xffffffffLL,
+                    assoc.has_int_range,
+                    assoc.int_range);
+                if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
+                assoc.shape_index = assoc_shape.value();
+            } else {
+                auto assoc_shape = intern_hir_type_shape(&mod,
+                                                         assoc.type,
+                                                         assoc.generic_index,
+                                                         assoc.variant_index,
+                                                         assoc.struct_index,
+                                                         {assoc.tuple_len,
+                                                          assoc.tuple_types,
+                                                          assoc.tuple_variant_indices,
+                                                          assoc.tuple_struct_indices},
+                                                         item.impl_decl.span);
+                if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
+                assoc.shape_index = assoc_shape.value();
             }
-            auto assoc_shape = intern_hir_type_shape(&mod,
-                                                     assoc.type,
-                                                     assoc.generic_index,
-                                                     assoc.variant_index,
-                                                     assoc.struct_index,
-                                                     {assoc.tuple_len,
-                                                      assoc.tuple_types,
-                                                      assoc.tuple_variant_indices,
-                                                      assoc.tuple_struct_indices},
-                                                     item.impl_decl.span);
-            if (!assoc_shape) return core::make_unexpected(assoc_shape.error());
-            assoc.shape_index = assoc_shape.value();
             if (!impl.associated_types.push(assoc))
                 return frontend_error(FrontendError::TooManyItems, item.impl_decl.span);
         }
@@ -29687,28 +31884,39 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 HirTypeKind method_tuple_types[kMaxTupleSlots]{};
                 u32 method_tuple_variant_indices[kMaxTupleSlots]{};
                 u32 method_tuple_struct_indices[kMaxTupleSlots]{};
-                auto method_type = resolve_func_type_ref(mod,
-                                                         method_ast.params[pi + 1].type,
-                                                         &impl_target_type_params,
-                                                         &method_generic_index,
-                                                         method_variant_index,
-                                                         method_struct_index,
-                                                         method_tuple_len,
-                                                         method_tuple_types,
-                                                         method_tuple_variant_indices,
-                                                         method_tuple_struct_indices,
-                                                         method_ast.span);
+                ResolvedTypeRefOut method_out{};
+                auto method_type = resolve_func_type_ref_with_range(mod,
+                                                                    method_ast.params[pi + 1].type,
+                                                                    &impl_target_type_params,
+                                                                    method_ast.span,
+                                                                    false,
+                                                                    &method_out);
                 if (!method_type) return core::make_unexpected(method_type.error());
-                auto method_shape = intern_hir_type_shape(&mod,
-                                                          method_type.value(),
-                                                          method_generic_index,
-                                                          method_variant_index,
-                                                          method_struct_index,
-                                                          {method_tuple_len,
-                                                           method_tuple_types,
-                                                           method_tuple_variant_indices,
-                                                           method_tuple_struct_indices},
-                                                          method_ast.span);
+                method_generic_index = opt_index_to_u32(method_out.generic_index);
+                method_variant_index = opt_index_to_u32(method_out.variant_index);
+                method_struct_index = opt_index_to_u32(method_out.struct_index);
+                method_tuple_len = tuple_count_to_u32(method_out.tuple_len);
+                copy_resolved_tuple_fields(method_out,
+                                           method_tuple_types,
+                                           method_tuple_variant_indices,
+                                           method_tuple_struct_indices);
+                auto method_shape = intern_hir_type_shape(
+                    &mod,
+                    method_type.value(),
+                    method_generic_index,
+                    method_variant_index,
+                    method_struct_index,
+                    {method_tuple_len,
+                     method_tuple_types,
+                     method_tuple_variant_indices,
+                     method_tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     method_tuple_len != 0 ? method_out.tuple_elem_shape_indices : nullptr},
+                    method_ast.span,
+                    0xffffffffLL,
+                    method_out.has_int_range,
+                    method_out.int_range);
                 if (!method_shape) return core::make_unexpected(method_shape.error());
                 HirExpr actual{};
                 actual.type = method_type.value();
@@ -29716,6 +31924,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 actual.variant_index = method_variant_index;
                 actual.struct_index = method_struct_index;
                 actual.shape_index = method_shape.value();
+                actual.has_int_range = method_out.has_int_range;
+                actual.int_range = method_out.int_range;
                 actual.tuple_len = method_tuple_len;
                 for (u32 ti = 0; ti < method_tuple_len; ti++) {
                     actual.tuple_types[ti] = method_tuple_types[ti];
@@ -29728,6 +31938,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 expected.variant_index = req->params[pi].variant_index;
                 expected.struct_index = req->params[pi].struct_index;
                 expected.shape_index = req->params[pi].shape_index;
+                expected.has_int_range = req->params[pi].has_int_range;
+                expected.int_range = req->params[pi].int_range;
                 expected.tuple_len = req->params[pi].tuple_len;
                 expected.associated_name = req->params[pi].associated_name;
                 for (u32 ti = 0; ti < req->params[pi].tuple_len; ti++) {
@@ -29753,28 +31965,39 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 HirTypeKind method_tuple_types[kMaxTupleSlots]{};
                 u32 method_tuple_variant_indices[kMaxTupleSlots]{};
                 u32 method_tuple_struct_indices[kMaxTupleSlots]{};
-                auto method_type = resolve_func_type_ref(mod,
-                                                         method_ast.return_type,
-                                                         &impl_target_type_params,
-                                                         &method_generic_index,
-                                                         method_variant_index,
-                                                         method_struct_index,
-                                                         method_tuple_len,
-                                                         method_tuple_types,
-                                                         method_tuple_variant_indices,
-                                                         method_tuple_struct_indices,
-                                                         method_ast.span);
+                ResolvedTypeRefOut method_out{};
+                auto method_type = resolve_func_type_ref_with_range(mod,
+                                                                    method_ast.return_type,
+                                                                    &impl_target_type_params,
+                                                                    method_ast.span,
+                                                                    false,
+                                                                    &method_out);
                 if (!method_type) return core::make_unexpected(method_type.error());
-                auto method_shape = intern_hir_type_shape(&mod,
-                                                          method_type.value(),
-                                                          method_generic_index,
-                                                          method_variant_index,
-                                                          method_struct_index,
-                                                          {method_tuple_len,
-                                                           method_tuple_types,
-                                                           method_tuple_variant_indices,
-                                                           method_tuple_struct_indices},
-                                                          method_ast.span);
+                method_generic_index = opt_index_to_u32(method_out.generic_index);
+                method_variant_index = opt_index_to_u32(method_out.variant_index);
+                method_struct_index = opt_index_to_u32(method_out.struct_index);
+                method_tuple_len = tuple_count_to_u32(method_out.tuple_len);
+                copy_resolved_tuple_fields(method_out,
+                                           method_tuple_types,
+                                           method_tuple_variant_indices,
+                                           method_tuple_struct_indices);
+                auto method_shape = intern_hir_type_shape(
+                    &mod,
+                    method_type.value(),
+                    method_generic_index,
+                    method_variant_index,
+                    method_struct_index,
+                    {method_tuple_len,
+                     method_tuple_types,
+                     method_tuple_variant_indices,
+                     method_tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     method_tuple_len != 0 ? method_out.tuple_elem_shape_indices : nullptr},
+                    method_ast.span,
+                    0xffffffffLL,
+                    method_out.has_int_range,
+                    method_out.int_range);
                 if (!method_shape) return core::make_unexpected(method_shape.error());
                 HirExpr actual{};
                 actual.type = method_type.value();
@@ -29782,6 +32005,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 actual.variant_index = method_variant_index;
                 actual.struct_index = method_struct_index;
                 actual.shape_index = method_shape.value();
+                actual.has_int_range = method_out.has_int_range;
+                actual.int_range = method_out.int_range;
                 actual.tuple_len = method_tuple_len;
                 for (u32 ti = 0; ti < method_tuple_len; ti++) {
                     actual.tuple_types[ti] = method_tuple_types[ti];
@@ -29794,6 +32019,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 expected.variant_index = req->return_variant_index;
                 expected.struct_index = req->return_struct_index;
                 expected.shape_index = req->return_shape_index;
+                expected.has_int_range = req->return_has_int_range;
+                expected.int_range = req->return_int_range;
                 expected.tuple_len = req->return_tuple_len;
                 expected.associated_name = req->return_associated_name;
                 for (u32 ti = 0; ti < req->return_tuple_len; ti++) {
@@ -29910,6 +32137,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
             param_locals[pi].name = fn.params[pi].name;
             param_locals[pi].ref_index = pi;
             param_locals[pi].type = fn.params[pi].type;
+            param_locals[pi].has_int_range = fn.params[pi].has_int_range;
+            param_locals[pi].int_range = fn.params[pi].int_range;
             param_locals[pi].is_magic_request_proxy =
                 is_route_decorator_function_name(fn.name) && pi == 0 &&
                 fn.params[pi].has_underscore_label && fn.params[pi].name.eq({"req", 3});
@@ -29936,6 +32165,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             param_locals[pi].init.kind = HirExprKind::LocalRef;
             param_locals[pi].init.type = fn.params[pi].type;
+            param_locals[pi].init.has_int_range = fn.params[pi].has_int_range;
+            param_locals[pi].init.int_range = fn.params[pi].int_range;
             param_locals[pi].init.generic_index = fn.params[pi].generic_index;
             param_locals[pi].init.associated_name = fn.params[pi].associated_name;
             param_locals[pi].init.generic_has_error_constraint =
@@ -30011,10 +32242,21 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (fn.return_type == HirTypeKind::Unknown) {
             if (body->type == HirTypeKind::Unknown)
                 return frontend_error(FrontendError::UnsupportedSyntax, item.func.body->span);
-            adopt_literal(body.value(), HirTypeKind::Int);
+            if (body->checked_arithmetic && body->checked_arithmetic_safe && body->tuple_len == 2 &&
+                integer_bits(body->tuple_types[0])) {
+                auto unwrapped = unwrap_safe_checked_arithmetic(body.value(), scratch, mod);
+                if (!unwrapped) return core::make_unexpected(unwrapped.error());
+            }
+            if (body->kind == HirExprKind::IntLit)
+                adopt_literal(body.value(), HirTypeKind::Int);
+            else
+                body->bare_integer = false;
             fn.return_type = body->type;
+            fn.return_has_int_range = body->has_int_range;
+            fn.return_int_range = body->int_range;
             fn.return_generic_index = body->generic_index;
-            if (body->type == HirTypeKind::Collected) fn.return_shape_index = body->shape_index;
+            if (body->type == HirTypeKind::Collected || body->type == HirTypeKind::Tuple)
+                fn.return_shape_index = body->shape_index;
             if (body->type == HirTypeKind::Variant) fn.return_variant_index = body->variant_index;
             if (body->type == HirTypeKind::Struct) fn.return_struct_index = body->struct_index;
             if (body->type == HirTypeKind::Tuple) {
@@ -30028,6 +32270,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
         } else {
             if (body->type == HirTypeKind::Unknown && (body->may_nil || body->may_error)) {
                 body->type = fn.return_type;
+                body->has_int_range = fn.return_has_int_range;
+                body->int_range = fn.return_int_range;
                 body->generic_index = fn.return_generic_index;
                 body->associated_name = fn.return_associated_name;
                 body->shape_index = fn.return_shape_index;
@@ -30061,14 +32305,16 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     }
                 }
             }
-            auto expected = make_expected_type_expr(fn.return_type,
-                                                    fn.return_variant_index,
-                                                    fn.return_struct_index,
-                                                    fn.return_tuple_len,
-                                                    fn.return_tuple_types,
-                                                    fn.return_tuple_variant_indices,
-                                                    fn.return_tuple_struct_indices,
-                                                    fn.return_shape_index);
+            auto expected = with_int_range(make_expected_type_expr(fn.return_type,
+                                                                   fn.return_variant_index,
+                                                                   fn.return_struct_index,
+                                                                   fn.return_tuple_len,
+                                                                   fn.return_tuple_types,
+                                                                   fn.return_tuple_variant_indices,
+                                                                   fn.return_tuple_struct_indices,
+                                                                   fn.return_shape_index),
+                                           fn.return_has_int_range,
+                                           fn.return_int_range);
             expected.generic_index = fn.return_generic_index;
             expected.associated_name = fn.return_associated_name;
             if (fn.return_generic_index < fn.type_params.len) {
@@ -30088,8 +32334,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     expected.generic_protocol_indices[cpi] =
                         fn.type_params[fn.return_generic_index].custom_protocol_indices[cpi];
             }
-            auto conversion =
-                convert_fallible_integer_payload(body.value(), expected.type, scratch);
+            auto conversion = convert_fallible_integer_payload(body.value(),
+                                                               expected.type,
+                                                               scratch,
+                                                               expected.has_int_range,
+                                                               expected.int_range,
+                                                               &mod);
             if (!conversion) return core::make_unexpected(conversion.error());
             if (!same_hir_type_shape(mod, body.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax, item.func.body->span);
@@ -30873,6 +33123,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     local.ref_index =
                         next_local_ref_index(&route, route.locals.data, route.locals.len);
                     local.type = value->type;
+                    local.has_int_range = value->has_int_range;
+                    local.int_range = value->int_range;
                     local.init = value.value();
                     if (!route.locals.push(local))
                         return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -30921,6 +33173,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 local.name = Str{};
                 local.ref_index = next_local_ref_index(&route, route.locals.data, route.locals.len);
                 local.type = value->type;
+                local.has_int_range = value->has_int_range;
+                local.int_range = value->int_range;
                 local.shape_index = value->shape_index;
                 local.init = value.value();
                 if (!route.locals.push(local))
@@ -31062,6 +33316,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         slot.kind = HirExprKind::TupleSlot;
                         slot.type =
                             elem_shape != nullptr ? elem_shape->type : init->tuple_types[ni];
+                        if (elem_shape != nullptr) {
+                            slot.has_int_range = elem_shape->has_int_range;
+                            slot.int_range = elem_shape->int_range;
+                        }
                         if (slot.type == HirTypeKind::Generic) {
                             slot.generic_index = elem_shape != nullptr
                                                      ? elem_shape->generic_index
@@ -31084,7 +33342,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                                  slot.tuple_types,
                                                                  slot.tuple_variant_indices,
                                                                  slot.tuple_struct_indices},
-                                                                stmt.span);
+                                                                stmt.span,
+                                                                0xffffffffLL,
+                                                                slot.has_int_range,
+                                                                slot.int_range);
                         if (!slot_shape) return core::make_unexpected(slot_shape.error());
                         slot.shape_index = slot_shape.value();
                         slot.int_value = static_cast<i32>(ni);
@@ -31096,6 +33357,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         local.ref_index =
                             next_local_ref_index(&route, route.locals.data, route.locals.len);
                         local.type = slot.type;
+                        local.has_int_range = slot.has_int_range;
+                        local.int_range = slot.int_range;
                         local.generic_index = slot.generic_index;
                         local.variant_index = slot.variant_index;
                         local.struct_index = slot.struct_index;
@@ -31237,6 +33500,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     }
                 }
                 local.type = init->type;
+                local.has_int_range = init->has_int_range;
+                local.int_range = init->int_range;
                 local.is_mutable = stmt.is_mutable;
                 if (stmt.is_mutable &&
                     (init->kind == HirExprKind::WaitResult || init->type == HirTypeKind::Array ||
@@ -31302,10 +33567,20 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 auto rhs = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
                 if (!rhs) return core::make_unexpected(rhs.error());
-                auto conversion =
-                    rhs->may_nil && !rhs->may_error && target->may_nil
-                        ? convert_fallible_integer_payload(rhs.value(), target->type, route)
-                        : convert_integer(rhs.value(), target->type, route);
+                auto conversion = rhs->may_nil && !rhs->may_error && target->may_nil
+                                      ? convert_fallible_integer_payload(rhs.value(),
+                                                                         target->type,
+                                                                         route,
+                                                                         target->has_int_range,
+                                                                         target->int_range,
+                                                                         &mod)
+                                      : convert_integer(rhs.value(),
+                                                        target->type,
+                                                        route,
+                                                        target->has_int_range,
+                                                        target->int_range,
+                                                        false,
+                                                        &mod);
                 if (!conversion) return core::make_unexpected(conversion.error());
                 if (rhs->may_error || rhs->type != target->type ||
                     !same_hir_type_shape(mod, target->init, rhs.value()) ||
@@ -31400,6 +33675,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     local.ref_index =
                         next_local_ref_index(&route, route.locals.data, route.locals.len);
                     local.type = bound->type;
+                    local.has_int_range = bound->has_int_range;
+                    local.int_range = bound->int_range;
                     local.generic_index = bound->generic_index;
                     local.associated_name = bound->associated_name;
                     local.generic_has_error_constraint = bound->generic_has_error_constraint;
