@@ -68,6 +68,8 @@ static i32 diagnostic_length(Str text) {
     return test::format_precision(text.len.value());
 }
 
+static Str lit(const char* s);
+
 TEST(jit, range_protocol_conformance_preserves_parameter_and_return_bounds) {
     const char* matching = R"rut(
 protocol Bounded { func value(x: Int<1...10>) -> Int<1...10> }
@@ -91,7 +93,7 @@ Box impl Bounded {
 }
 )rut";
     for (const char* source : {matching, bad_return, bad_param}) {
-        auto tokens = lex({source, static_cast<i64>(strlen(source))});
+        auto tokens = lex(lit(source));
         REQUIRE(tokens);
         auto ast = parse_file(tokens.value());
         REQUIRE(ast);
@@ -126,11 +128,12 @@ struct Box { marker: i32 }
 Box impl Bounded { func value(self: Box) -> (i32<20,30>, i32<1,10>) => (20, 1) }
 )rut";
     auto parses_and_analyzes = [](const char* source) {
-        auto tokens = lex({source, static_cast<i64>(strlen(source))});
+        auto tokens = lex(lit(source));
         if (!tokens) return false;
         auto ast = parse_file(tokens.value());
         if (!ast) return false;
-        return static_cast<bool>(analyze_file(*ast.value()));
+        auto hir = analyze_file(*ast.value());
+        return hir.has_value();
     };
     CHECK(parses_and_analyzes(matching));
     CHECK(!parses_and_analyzes(erased_return));
@@ -318,7 +321,7 @@ route GET "/wide" {
     }
 }
 )rut";
-    auto tokens = lex({source, static_cast<i64>(strlen(source))});
+    auto tokens = lex(lit(source));
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
@@ -331,11 +334,11 @@ route GET "/wide" {
     REQUIRE(rir::verify_module(rir.module).ok);
     i64 proven_divisions = 0;
     i64 proven_remainders = 0;
-    for (i64 fi = 0; fi < static_cast<i64>(rir.module.func_count); ++fi) {
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
         const auto& function = rir.module.functions[fi];
-        for (i64 bi = 0; bi < static_cast<i64>(function.block_count); ++bi) {
+        for (i64 bi = 0; bi < function.block_count; ++bi) {
             const auto& block = function.blocks[bi];
-            for (i64 ii = 0; ii < static_cast<i64>(block.inst_count); ++ii) {
+            for (i64 ii = 0; ii < block.inst_count; ++ii) {
                 const auto& inst = block.insts[ii];
                 if (inst.op != rir::Opcode::Div && inst.op != rir::Opcode::Mod) continue;
                 CHECK(inst.proven_safe_arithmetic);
