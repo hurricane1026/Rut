@@ -298,8 +298,30 @@ static const rir::Type* payload_opt_type(const VariantLoweringInfo& info, MirTyp
     return &scalar_infos.canonical[3];
 }
 
-static Str error_payload_field_name();
-static Str error_field_name();
+[[nodiscard]] static Str error_payload_field_name();
+[[nodiscard]] static Str error_field_name();
+
+[[nodiscard]] static FrontendResult<ErrorLoweringInfo> make_error_info(
+    rir::Builder& builder, Str name, const rir::Type* error_type, const rir::Type* payload_inner) {
+    ErrorLoweringInfo info{};
+    auto error_opt_ty = builder.make_type(rir::TypeKind::Optional, error_type);
+    if (!error_opt_ty) return frontend_error(FrontendError::OutOfMemory);
+    auto payload_opt_ty = builder.make_type(rir::TypeKind::Optional, payload_inner);
+    if (!payload_opt_ty) return frontend_error(FrontendError::OutOfMemory);
+    rir::FieldDef fields[2] = {{error_field_name(), error_opt_ty.value()},
+                               {error_payload_field_name(), payload_opt_ty.value()}};
+    auto sd = builder.create_struct(name, fields, 2);
+    if (!sd) return frontend_error(FrontendError::OutOfMemory);
+    auto struct_ty = builder.make_type(rir::TypeKind::Struct, nullptr, sd.value());
+    if (!struct_ty) return frontend_error(FrontendError::OutOfMemory);
+    info.struct_type = struct_ty.value();
+    info.error_type = error_type;
+    info.error_opt_type = error_opt_ty.value();
+    info.payload_inner_type = payload_inner;
+    info.payload_opt_type = payload_opt_ty.value();
+    info.struct_def = sd.value();
+    return info;
+}
 
 [[nodiscard]] static ErrorLoweringInfo* error_info_for(const FlatMirShape& shape,
                                                        i64 error_struct_index,
@@ -308,6 +330,13 @@ static Str error_field_name();
                                                        ErrorLoweringInfo* struct_infos) {
     if (error_struct_index == 0xffffffffLL && shape.has_int_range &&
         (shape.type == MirTypeKind::I32 || shape.type == MirTypeKind::Int)) {
+        if (is_canonical_power_of_two(shape.int_range))
+            return error_info_for(shape.type,
+                                  shape.variant_index,
+                                  error_struct_index,
+                                  scalar_infos,
+                                  variant_infos,
+                                  struct_infos);
         for (auto* entry = scalar_infos.ranges; entry; entry = entry->next) {
             const auto& a = entry->range;
             const auto& b = shape.int_range;
@@ -318,26 +347,14 @@ static Str error_field_name();
         if (!payload) return nullptr;
         auto error_type = scalar_infos.canonical[0].error_type;
         if (!error_type) return nullptr;
-        auto error_opt = scalar_infos.builder->make_type(rir::TypeKind::Optional, error_type);
-        auto payload_opt =
-            scalar_infos.builder->make_type(rir::TypeKind::Optional, payload.value());
-        if (!error_opt || !payload_opt) return nullptr;
-        rir::FieldDef fields[] = {{error_field_name(), error_opt.value()},
-                                  {error_payload_field_name(), payload_opt.value()}};
-        auto sd = scalar_infos.builder->create_struct(lit("__error_range"), fields, 2);
-        if (!sd) return nullptr;
-        auto carrier = scalar_infos.builder->make_type(rir::TypeKind::Struct, nullptr, sd.value());
-        if (!carrier) return nullptr;
+        auto info = make_error_info(
+            *scalar_infos.builder, lit("__error_range"), error_type, payload.value());
+        if (!info) return nullptr;
         auto* entry = scalar_infos.builder->mod->arena->alloc_t<ScalarErrorRangeEntry>();
         if (!entry) return nullptr;
         entry->kind = shape.type;
         entry->range = shape.int_range;
-        entry->info = {carrier.value(),
-                       error_type,
-                       error_opt.value(),
-                       payload.value(),
-                       payload_opt.value(),
-                       sd.value()};
+        entry->info = info.value();
         entry->next = scalar_infos.ranges;
         scalar_infos.ranges = entry;
         return &entry->info;
@@ -3060,12 +3077,15 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         const auto lhs_shape = resolved_shape(mir, *value.lhs);
-        auto* err_info = error_info_for(lhs_shape,
-                                        value.lhs->error_struct_index,
-                                        error_scalar_infos,
-                                        error_variant_infos,
-                                        error_struct_infos);
-        if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
+        ErrorLoweringInfo* err_info = nullptr;
+        if (value.lhs->may_error) {
+            err_info = error_info_for(lhs_shape,
+                                      value.lhs->error_struct_index,
+                                      error_scalar_infos,
+                                      error_variant_infos,
+                                      error_struct_infos);
+            if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
+        }
         if (value.lhs->may_error && (value.str_value.eq(error_code_field_name()) ||
                                      value.str_value.eq(error_msg_field_name()) ||
                                      value.str_value.eq(error_file_field_name()) ||
@@ -3199,8 +3219,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         auto inner = make_inner_type(value_shape);
         if (!inner) return core::make_unexpected(inner.error());
         if (value.lhs->may_error) {
-            auto* err_info = error_info_for(value_shape,
-                                            value.error_struct_index,
+            const auto lhs_shape = resolved_shape(mir, *value.lhs);
+            auto* err_info = error_info_for(lhs_shape,
+                                            value.lhs->error_struct_index,
                                             error_scalar_infos,
                                             error_variant_infos,
                                             error_struct_infos);
@@ -3654,9 +3675,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                      race_ctx);
         if (!lhs) return core::make_unexpected(lhs.error());
         if (value.lhs->may_error) {
-            const auto value_shape = resolved_shape(mir, value);
-            auto* err_info = error_info_for(value_shape,
-                                            value.error_struct_index,
+            const auto lhs_shape = resolved_shape(mir, *value.lhs);
+            auto* err_info = error_info_for(lhs_shape,
+                                            value.lhs->error_struct_index,
                                             error_scalar_infos,
                                             error_variant_infos,
                                             error_struct_infos);
@@ -5546,16 +5567,39 @@ template <typename Predicate>
     });
 }
 
-static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
-                                              FrontendRirModule& out,
-                                              bool internal_strict_local_response_propagation) {
+[[nodiscard]] static FrontendResult<void> lower_to_rir_impl(
+    const MirModule& mir, FrontendRirModule& out, bool internal_strict_local_response_propagation) {
     for (u32 i = 0; i < mir.functions.len; ++i)
         if (!mir.functions[i].values.ok()) return frontend_error(FrontendError::OutOfMemory);
-    // Reserve the complete tuple-lowering table as well as user types and
-    // their error carriers. Several differently typed collectors can share
-    // one module; tuple materialization must not exhaust an eight-slot tail.
-    if (!out.init(mir.functions.len == 0 ? 1 : mir.functions.len,
-                  mir.variants.len * 2 + mir.structs.len * 2 + mir.type_shapes.len + 64 + 8))
+    // Reserve space for user types, tuple carriers, and scalar error carriers.
+    // A local can add its initializer shape, and each block has up to three
+    // inline terminator values that need not have entries in function.values.
+    i64 scalar_error_carrier_cap = mir.type_shapes.len;
+    const i64 function_count = range_int{mir.functions.len}.value();
+    for (i64 i = 0; i < function_count; i++) {
+        i64 local_slots = 0;
+        i64 terminator_slots = 0;
+        if (mul_overflow(mir.functions[i].locals.len, 2, &local_slots) ||
+            mul_overflow(mir.functions[i].blocks.len, 3, &terminator_slots) ||
+            !try_add_to(&scalar_error_carrier_cap, mir.functions[i].values.len) ||
+            !try_add_to(&scalar_error_carrier_cap, local_slots) ||
+            !try_add_to(&scalar_error_carrier_cap, terminator_slots) ||
+            !try_add_to(&scalar_error_carrier_cap, 1))
+            return frontend_error(FrontendError::TooManyItems);
+    }
+    i64 variant_carrier_cap = 0;
+    i64 user_struct_carrier_cap = 0;
+    if (mul_overflow(mir.variants.len, 2, &variant_carrier_cap) ||
+        mul_overflow(mir.structs.len, 2, &user_struct_carrier_cap))
+        return frontend_error(FrontendError::TooManyItems);
+    i64 struct_cap_value = scalar_error_carrier_cap;
+    if (!try_add_to(&struct_cap_value, variant_carrier_cap) ||
+        !try_add_to(&struct_cap_value, user_struct_carrier_cap) ||
+        !try_add_to(&struct_cap_value, 64) || !try_add_to(&struct_cap_value, 8))
+        return frontend_error(FrontendError::TooManyItems);
+    range_int<0, 0x1'0000'0000LL> struct_cap;
+    if (!struct_cap.try_set(struct_cap_value)) return frontend_error(FrontendError::TooManyItems);
+    if (!out.init(mir.functions.len == 0 ? 1 : mir.functions.len, struct_cap.value()))
         return frontend_error(FrontendError::OutOfMemory);
 
     rir::Builder b;
@@ -6196,48 +6240,28 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
         }
     }
 
-    auto make_error_info =
-        [&](Str name, const rir::Type* payload_inner) -> FrontendResult<ErrorLoweringInfo> {
-        ErrorLoweringInfo info{};
-        auto error_opt_ty = b.make_type(rir::TypeKind::Optional, error_struct_ty.value());
-        if (!error_opt_ty) return frontend_error(FrontendError::OutOfMemory);
-        auto payload_opt_ty = b.make_type(rir::TypeKind::Optional, payload_inner);
-        if (!payload_opt_ty) return frontend_error(FrontendError::OutOfMemory);
-        rir::FieldDef fields[2] = {
-            {error_field_name(), error_opt_ty.value()},
-            {error_payload_field_name(), payload_opt_ty.value()},
-        };
-        auto sd = b.create_struct(name, fields, 2);
-        if (!sd) return frontend_error(FrontendError::OutOfMemory);
-        auto struct_ty = b.make_type(rir::TypeKind::Struct, nullptr, sd.value());
-        if (!struct_ty) return frontend_error(FrontendError::OutOfMemory);
-        info.struct_type = struct_ty.value();
-        info.error_type = error_struct_ty.value();
-        info.error_opt_type = error_opt_ty.value();
-        info.payload_inner_type = payload_inner;
-        info.payload_opt_type = payload_opt_ty.value();
-        info.struct_def = sd.value();
-        return info;
+    auto make_scalar_error_info = [&](Str name, const rir::Type* payload_inner) {
+        return make_error_info(b, name, error_struct_ty.value(), payload_inner);
     };
 
     {
         auto bool_ty = b.make_type(rir::TypeKind::Bool);
         if (!bool_ty) return frontend_error(FrontendError::OutOfMemory);
-        auto err_bool = make_error_info(lit("__error_bool"), bool_ty.value());
+        auto err_bool = make_scalar_error_info(lit("__error_bool"), bool_ty.value());
         if (!err_bool) return core::make_unexpected(err_bool.error());
         error_scalar_infos.canonical[0] = err_bool.value();
-        auto err_i32 = make_error_info(lit("__error_i32"), i32_ty.value());
+        auto err_i32 = make_scalar_error_info(lit("__error_i32"), i32_ty.value());
         if (!err_i32) return core::make_unexpected(err_i32.error());
         error_scalar_infos.canonical[1] = err_i32.value();
-        auto err_str = make_error_info(lit("__error_str"), str_ty.value());
+        auto err_str = make_scalar_error_info(lit("__error_str"), str_ty.value());
         if (!err_str) return core::make_unexpected(err_str.error());
         error_scalar_infos.canonical[2] = err_str.value();
-        auto err_unknown = make_error_info(lit("__error_unknown"), i32_ty.value());
+        auto err_unknown = make_scalar_error_info(lit("__error_unknown"), i32_ty.value());
         if (!err_unknown) return core::make_unexpected(err_unknown.error());
         error_scalar_infos.canonical[3] = err_unknown.value();
         auto int_ty = b.make_type(rir::TypeKind::Int);
         if (!int_ty) return frontend_error(FrontendError::OutOfMemory);
-        auto err_int = make_error_info(lit("__error_int"), int_ty.value());
+        auto err_int = make_scalar_error_info(lit("__error_int"), int_ty.value());
         if (!err_int) return core::make_unexpected(err_int.error());
         error_scalar_infos.canonical[4] = err_int.value();
     }
@@ -6277,7 +6301,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             n = tmp_index;
             pos = out_index + range_constant<1>();
         }
-        auto err_variant = make_error_info({buf, pos.value()}, payload_inner);
+        auto err_variant = make_scalar_error_info({buf, pos.value()}, payload_inner);
         if (!err_variant) return core::make_unexpected(err_variant.error());
         error_variant_infos[vi] = err_variant.value();
     }
@@ -6296,7 +6320,7 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
             buf[out_index.index()] = mir.structs[si].name.ptr[i];
             pos = out_index + range_constant<1>();
         }
-        auto err_struct = make_error_info({buf, pos.value()}, struct_ty.value());
+        auto err_struct = make_scalar_error_info({buf, pos.value()}, struct_ty.value());
         if (!err_struct) return core::make_unexpected(err_struct.error());
         error_struct_infos[si] = err_struct.value();
     }
