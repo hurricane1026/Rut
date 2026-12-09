@@ -8403,8 +8403,34 @@ static FrontendResult<void> lower_to_rir_impl(const MirModule& mir,
                         out.destroy();
                         return frontend_error(FrontendError::OutOfMemory, loop.span);
                     }
-                    loop_start_snapshot[header] = start.value();
-                    loop_end_snapshot[header] = end.value();
+                    const bool loop_is_int_type =
+                        loop.lhs.type == MirTypeKind::Int || loop.rhs.type == MirTypeKind::Int;
+                    const bool loop_is_i64_type =
+                        !loop_is_int_type &&
+                        (loop.lhs.type == MirTypeKind::I64 || loop.rhs.type == MirTypeKind::I64);
+                    const rir::TypeKind loop_storage = loop_is_int_type   ? rir::TypeKind::Int
+                                                       : loop_is_i64_type ? rir::TypeKind::I64
+                                                                          : rir::TypeKind::I32;
+                    const auto* start_type = fn.value()->values[start.value().id].type;
+                    const auto* end_type = fn.value()->values[end.value().id].type;
+                    auto canonical_start =
+                        start_type->kind == loop_storage && !start_type->has_int_range
+                            ? rir::Result<rir::ValueId>{start.value()}
+                            : b.emit_integer_cast(loop_storage,
+                                                  start.value(),
+                                                  {loop.span.line, loop.span.col},
+                                                  true);
+                    auto canonical_end =
+                        end_type->kind == loop_storage && !end_type->has_int_range
+                            ? rir::Result<rir::ValueId>{end.value()}
+                            : b.emit_integer_cast(
+                                  loop_storage, end.value(), {loop.span.line, loop.span.col}, true);
+                    if (!canonical_start || !canonical_end) {
+                        out.destroy();
+                        return frontend_error(FrontendError::OutOfMemory, loop.span);
+                    }
+                    loop_start_snapshot[header] = canonical_start.value();
+                    loop_end_snapshot[header] = canonical_end.value();
                     loop_bounds_snapshotted[header] = true;
                 }
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)

@@ -67,6 +67,41 @@ using namespace rut;
 static i32 diagnostic_length(Str text) {
     return test::format_precision(text.len.value());
 }
+
+TEST(jit, range_protocol_conformance_preserves_parameter_and_return_bounds) {
+    const char* matching = R"rut(
+protocol Bounded { func value(x: Int<1...10>) -> Int<1...10> }
+struct Box { value: i32 }
+Box impl Bounded {
+    func value(self: Box, x: Int<1...10>) -> Int<1...10> => x
+}
+)rut";
+    const char* bad_return = R"rut(
+protocol Bounded { func value(x: Int<1...10>) -> Int<1...10> }
+struct Box { value: i32 }
+Box impl Bounded {
+    func value(self: Box, x: Int<1...10>) -> i32 => 1
+}
+)rut";
+    const char* bad_param = R"rut(
+protocol Bounded { func value(x: Int<1...10>) -> Int<1...10> }
+struct Box { value: i32 }
+Box impl Bounded {
+    func value(self: Box, x: i32) -> Int<1...10> => Int<1...10>(1)
+}
+)rut";
+    for (const char* source : {matching, bad_return, bad_param}) {
+        auto tokens = lex({source, static_cast<i64>(strlen(source))});
+        REQUIRE(tokens);
+        auto ast = parse_file(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file(*ast.value());
+        if (source == matching)
+            REQUIRE(hir);
+        else
+            CHECK(!hir);
+    }
+}
 using namespace rut::rir;
 
 TEST(jit, crypto_c_abi_symbol_resolves_in_jit) {
@@ -737,13 +772,13 @@ route GET "/collect-int" {
     if value == 7 { return 204 } else { return 422 }
 }
 )rut";
-    auto tokens = lex(lit(source));
+    auto tokens = lex({source, static_cast<i64>(strlen(source))});
     REQUIRE(tokens);
-    auto ast = parse_file_heap(tokens.value());
+    auto ast = parse_file(tokens.value());
     REQUIRE(ast);
-    auto hir = analyze_file_heap(ast.value());
+    auto hir = analyze_file(*ast.value());
     REQUIRE(hir);
-    auto mir = build_mir_heap(hir.value());
+    auto mir = build_mir_heap(*hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));

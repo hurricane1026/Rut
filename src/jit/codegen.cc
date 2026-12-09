@@ -3048,14 +3048,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 emit_proven_i64(c, inst);
                 break;
             }
-            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
-                emit_proven_fixed(c, inst);
-                break;
-            }
             const auto* res_type = c.cur_fn->values[inst.result.id].type;
             const IntRange range = rir::resolved_int_range(res_type);
             const bool check_range =
                 !inst.proven_safe_arithmetic && !is_canonical_power_of_two(range);
+            // Full-width Int division/remainder must use the registered helper even
+            // when interval analysis proves the operation safe; otherwise LLVM may
+            // emit an unresolved __divti3/__modti3 in the C-linked native artifact.
             if (res_type->kind == rir::TypeKind::Int) {
                 auto checked = emit_wide_helper(c, inst);
                 if (check_range) {
@@ -3068,6 +3067,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 else
                     c.fail_on_arithmetic_error(checked.failed);
                 c.set_value(inst.result, checked.value);
+                break;
+            }
+            if (inst.proven_safe_arithmetic && !inst.checked_arithmetic_result) {
+                emit_proven_fixed(c, inst);
                 break;
             }
             auto a = c.get_value(inst.operands[0]);

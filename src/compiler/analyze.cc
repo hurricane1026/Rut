@@ -31884,28 +31884,42 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 HirTypeKind method_tuple_types[kMaxTupleSlots]{};
                 u32 method_tuple_variant_indices[kMaxTupleSlots]{};
                 u32 method_tuple_struct_indices[kMaxTupleSlots]{};
-                auto method_type = resolve_func_type_ref(mod,
-                                                         method_ast.params[pi + 1].type,
-                                                         &impl_target_type_params,
-                                                         &method_generic_index,
-                                                         method_variant_index,
-                                                         method_struct_index,
-                                                         method_tuple_len,
-                                                         method_tuple_types,
-                                                         method_tuple_variant_indices,
-                                                         method_tuple_struct_indices,
-                                                         method_ast.span);
+                ResolvedTypeRefOut method_out{};
+                auto method_type = resolve_func_type_ref_with_range(mod,
+                                                                    method_ast.params[pi + 1].type,
+                                                                    &impl_target_type_params,
+                                                                    method_ast.span,
+                                                                    false,
+                                                                    &method_out);
                 if (!method_type) return core::make_unexpected(method_type.error());
-                auto method_shape = intern_hir_type_shape(&mod,
-                                                          method_type.value(),
-                                                          method_generic_index,
-                                                          method_variant_index,
-                                                          method_struct_index,
-                                                          {method_tuple_len,
-                                                           method_tuple_types,
-                                                           method_tuple_variant_indices,
-                                                           method_tuple_struct_indices},
-                                                          method_ast.span);
+                method_generic_index = opt_index_to_u32(method_out.generic_index);
+                method_variant_index = opt_index_to_u32(method_out.variant_index);
+                method_struct_index = opt_index_to_u32(method_out.struct_index);
+                method_tuple_len = tuple_count_to_u32(method_out.tuple_len);
+                for (u32 ti = 0; ti < method_tuple_len; ti++) {
+                    method_tuple_types[ti] = method_out.tuple_types[ti];
+                    method_tuple_variant_indices[ti] =
+                        opt_index_to_u32(method_out.tuple_variant_indices[ti]);
+                    method_tuple_struct_indices[ti] =
+                        opt_index_to_u32(method_out.tuple_struct_indices[ti]);
+                }
+                auto method_shape = intern_hir_type_shape(
+                    &mod,
+                    method_type.value(),
+                    method_generic_index,
+                    method_variant_index,
+                    method_struct_index,
+                    {method_tuple_len,
+                     method_tuple_types,
+                     method_tuple_variant_indices,
+                     method_tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     method_tuple_len != 0 ? method_out.tuple_elem_shape_indices : nullptr},
+                    method_ast.span,
+                    0xffffffffLL,
+                    method_out.has_int_range,
+                    method_out.int_range);
                 if (!method_shape) return core::make_unexpected(method_shape.error());
                 HirExpr actual{};
                 actual.type = method_type.value();
@@ -31913,6 +31927,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 actual.variant_index = method_variant_index;
                 actual.struct_index = method_struct_index;
                 actual.shape_index = method_shape.value();
+                actual.has_int_range = method_out.has_int_range;
+                actual.int_range = method_out.int_range;
                 actual.tuple_len = method_tuple_len;
                 for (u32 ti = 0; ti < method_tuple_len; ti++) {
                     actual.tuple_types[ti] = method_tuple_types[ti];
@@ -31925,6 +31941,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 expected.variant_index = req->params[pi].variant_index;
                 expected.struct_index = req->params[pi].struct_index;
                 expected.shape_index = req->params[pi].shape_index;
+                expected.has_int_range = req->params[pi].has_int_range;
+                expected.int_range = req->params[pi].int_range;
                 expected.tuple_len = req->params[pi].tuple_len;
                 expected.associated_name = req->params[pi].associated_name;
                 for (u32 ti = 0; ti < req->params[pi].tuple_len; ti++) {
@@ -31950,28 +31968,42 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 HirTypeKind method_tuple_types[kMaxTupleSlots]{};
                 u32 method_tuple_variant_indices[kMaxTupleSlots]{};
                 u32 method_tuple_struct_indices[kMaxTupleSlots]{};
-                auto method_type = resolve_func_type_ref(mod,
-                                                         method_ast.return_type,
-                                                         &impl_target_type_params,
-                                                         &method_generic_index,
-                                                         method_variant_index,
-                                                         method_struct_index,
-                                                         method_tuple_len,
-                                                         method_tuple_types,
-                                                         method_tuple_variant_indices,
-                                                         method_tuple_struct_indices,
-                                                         method_ast.span);
+                ResolvedTypeRefOut method_out{};
+                auto method_type = resolve_func_type_ref_with_range(mod,
+                                                                    method_ast.return_type,
+                                                                    &impl_target_type_params,
+                                                                    method_ast.span,
+                                                                    false,
+                                                                    &method_out);
                 if (!method_type) return core::make_unexpected(method_type.error());
-                auto method_shape = intern_hir_type_shape(&mod,
-                                                          method_type.value(),
-                                                          method_generic_index,
-                                                          method_variant_index,
-                                                          method_struct_index,
-                                                          {method_tuple_len,
-                                                           method_tuple_types,
-                                                           method_tuple_variant_indices,
-                                                           method_tuple_struct_indices},
-                                                          method_ast.span);
+                method_generic_index = opt_index_to_u32(method_out.generic_index);
+                method_variant_index = opt_index_to_u32(method_out.variant_index);
+                method_struct_index = opt_index_to_u32(method_out.struct_index);
+                method_tuple_len = tuple_count_to_u32(method_out.tuple_len);
+                for (u32 ti = 0; ti < method_tuple_len; ti++) {
+                    method_tuple_types[ti] = method_out.tuple_types[ti];
+                    method_tuple_variant_indices[ti] =
+                        opt_index_to_u32(method_out.tuple_variant_indices[ti]);
+                    method_tuple_struct_indices[ti] =
+                        opt_index_to_u32(method_out.tuple_struct_indices[ti]);
+                }
+                auto method_shape = intern_hir_type_shape(
+                    &mod,
+                    method_type.value(),
+                    method_generic_index,
+                    method_variant_index,
+                    method_struct_index,
+                    {method_tuple_len,
+                     method_tuple_types,
+                     method_tuple_variant_indices,
+                     method_tuple_struct_indices,
+                     nullptr,
+                     nullptr,
+                     method_tuple_len != 0 ? method_out.tuple_elem_shape_indices : nullptr},
+                    method_ast.span,
+                    0xffffffffLL,
+                    method_out.has_int_range,
+                    method_out.int_range);
                 if (!method_shape) return core::make_unexpected(method_shape.error());
                 HirExpr actual{};
                 actual.type = method_type.value();
@@ -31979,6 +32011,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 actual.variant_index = method_variant_index;
                 actual.struct_index = method_struct_index;
                 actual.shape_index = method_shape.value();
+                actual.has_int_range = method_out.has_int_range;
+                actual.int_range = method_out.int_range;
                 actual.tuple_len = method_tuple_len;
                 for (u32 ti = 0; ti < method_tuple_len; ti++) {
                     actual.tuple_types[ti] = method_tuple_types[ti];
@@ -31991,6 +32025,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 expected.variant_index = req->return_variant_index;
                 expected.struct_index = req->return_struct_index;
                 expected.shape_index = req->return_shape_index;
+                expected.has_int_range = req->return_has_int_range;
+                expected.int_range = req->return_int_range;
                 expected.tuple_len = req->return_tuple_len;
                 expected.associated_name = req->return_associated_name;
                 for (u32 ti = 0; ti < req->return_tuple_len; ti++) {
