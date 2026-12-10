@@ -1,0 +1,142 @@
+{
+  "source_base": "ed90c2c7bc66fb0f50660e684bb81e6a14a593e5",
+  "archive": "results.tar.gz",
+  "archive_sha256": "605287d428677245e1102a96d4450b889340d10d930404def05a8a50c81416a2",
+  "files": {
+    "arithmetic-timing.txt": {
+      "bytes": 178,
+      "sha256": "f388d49c5597c824117d1aa205e314d1ac0eb350b3e8472e50e16c4c074a4d58"
+    },
+    "commands/run-current-policy.sh": {
+      "bytes": 5600,
+      "sha256": "9e7cec34bd1d336788cd6417140e44eb5c534f1c892c34ee4ed0c1f913a95859"
+    },
+    "inventories/32bit-fields.jsonl": {
+      "bytes": 246747,
+      "sha256": "45e65f22af1c8ce4549e66432abe649f8beb3f6b6a3408f8732ea9f907140663"
+    },
+    "inventories/explicit-casts.txt": {
+      "bytes": 928717,
+      "sha256": "22425be61a956ce9d1a48fcef0b507f13a1d3ceacb18680ff121bd74a96292af"
+    },
+    "inventories/explicit-i64-conversions.txt": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "inventories/integer-arithmetic.txt": {
+      "bytes": 403626,
+      "sha256": "dae46a81e535a989507ca9b11c74e39adee59f62f4cdf485c0a27adcc7a9c106"
+    },
+    "inventories/integer-policy-diagnostics.txt": {
+      "bytes": 2046878,
+      "sha256": "0e5e1e998fe5ac1b08d8ed2e5bff9486cf941be534db760f1bc72dd283623bcf"
+    },
+    "inventories/mixed-sign-comparisons.txt": {
+      "bytes": 159520,
+      "sha256": "8818cdcefbb95e870022eb0a99915126d3b8c61f620022fc4a01e12df0edcf7b"
+    },
+    "inventories/nodiscard.txt": {
+      "bytes": 249386,
+      "sha256": "b35af25d5b63d59656a3e54fa69f8f23832f4eb2742836e158086bbcdfba7ae7"
+    },
+    "inventories/range-casts.txt": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "inventories/runtime-arithmetic.txt": {
+      "bytes": 244776,
+      "sha256": "d73910ff8b7601a3dc65d07d10cbcba93273c6f45c92725513d1eec4c5e29015"
+    },
+    "inventories/unsigned-32-parameter-coverage.json": {
+      "bytes": 14016,
+      "sha256": "554801fc1154cfea68866e59cee106abfca71d3c3a6f1d9d9cf81ff1005a330f"
+    },
+    "inventories/unsigned-32-parameter-identities.json": {
+      "bytes": 100776,
+      "sha256": "754a1b3cf3c836ccf1f3fba4a5aa2756f70af8fa657eeb39802c65ae30f878f8"
+    },
+    "inventories/unsigned-32-parameters.jsonl": {
+      "bytes": 283981,
+      "sha256": "b3b881530a679b13e151a1ebd0a46bde1118407b75a4e46be2de646370a025b7"
+    },
+    "inventories/unsigned-buffer-arithmetic.jsonl": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "logs/actionlint.log": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "logs/ci-unit-tests.log": {
+      "bytes": 128,
+      "sha256": "b1690fcd5bb4120bc32162e8cc80165fbbe0c7e9d661fed7a95739735f8b8d65"
+    },
+    "logs/codegen-aarch64.log": {
+      "bytes": 140,
+      "sha256": "519544bd74670fd806935306e282e890b71a40a34ddb7ef32f4a447f977d43cf"
+    },
+    "logs/codegen-native.log": {
+      "bytes": 118,
+      "sha256": "acbb57275aaa6395c792c5197c47011ad1604c26de0d2b5a891dc570ca6e9bad"
+    },
+    "logs/current-policy.log": {
+      "bytes": 3274,
+      "sha256": "bfdb3c1c96345b37651a87a4da22b52766e83f20b50f9c4191cf71bead50b75a"
+    },
+    "logs/functional_cast-driver-test.log": {
+      "bytes": 97,
+      "sha256": "f2439bb91b45a74ed4878ffc6032eed0437b77782f0d1b3cf816ef81514d9dbb"
+    },
+    "logs/matcher-self-tests.log": {
+      "bytes": 81,
+      "sha256": "d6e6094c9f995f72bbd997a9b41724f64758dccdc566cd6185f6a5b7c5ca4686"
+    },
+    "logs/mixed_sign_compare-driver-test.log": {
+      "bytes": 88,
+      "sha256": "30212bb9c5079c1c9484fa4a82d56817ae317b33418bfdf342b072b06af7d499"
+    },
+    "logs/numeric_storage-driver-test.log": {
+      "bytes": 94,
+      "sha256": "a503c00f08a2a22e17986fd239ec6cdc24a47fe393ad362a697e12ee1a1dca5a"
+    },
+    "logs/runtime-arithmetic.log": {
+      "bytes": 76,
+      "sha256": "bfa814133f267dc6235fb7083bbd01999dd1e3083e438749a001b6e78a719e07"
+    },
+    "logs/str_bound-driver-test.log": {
+      "bytes": 67,
+      "sha256": "47eec9682a9e5042a8d6a7c2924af25ebb7138af13778a9cc14b1358522ea5d5"
+    },
+    "logs/workflow-syntax.log": {
+      "bytes": 308,
+      "sha256": "f874dec038ee9f80737aad7136e34b54943d8a46810917017fb45ba45ba9040d"
+    },
+    "review.txt": {
+      "bytes": 6659,
+      "sha256": "2340884e81a020cce4b418991d3ca190e7e7260b1b72e0d4e10be9d854e80440"
+    },
+    "rg/rg-arithmetic-candidates.txt": {
+      "bytes": 2241826,
+      "sha256": "920d83e96756e365e8d36080f3571239a82509ddbfad9bf3fd7391ef21521579"
+    },
+    "rg/rg-checked-operations.txt": {
+      "bytes": 48794,
+      "sha256": "84e1012a368ab0b678a7667af36babc56fc9e38feb742e0803019f75f8d8ea78"
+    },
+    "rg/rg-range-int.txt": {
+      "bytes": 348962,
+      "sha256": "3304198c7b7f9815bca1529a1d2b67b4ad50eb54bfb666f55f4d32ff1fca2245"
+    },
+    "tool-versions.txt": {
+      "bytes": 277,
+      "sha256": "015c74235d79db08333a0aff39f36408c50c9cd283e1831aed182dc0dfc27fee"
+    }
+  },
+  "scope_note": "Current source audit reuses generated dependency headers; cloud workflows, Docker oracles and native macOS were not run locally.",
+  "conclusion": {
+    "native_arithmetic_sites": 5297,
+    "local_proof_annotations": 13,
+    "remaining_review_entries": 5284,
+    "blanket_range_int_safety_proven": false
+  }
+}

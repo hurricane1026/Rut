@@ -59,7 +59,7 @@ def main():
 
         driver = [
             sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
-            str(root / 'build'), str(plugin), '--clang', args.clang, '--jobs', '1',
+            str(root / 'build'), str(plugin), '--clang', args.clang, '--skip-self-tests', '--jobs', '1',
             '--overflow-base', 'HEAD', '--cast-base', 'HEAD', '--nodiscard-base', 'HEAD',
             '--signed-buffer-base', 'HEAD', '--u32-parameter-base', 'HEAD',
             '--32bit-field-base', 'HEAD', '--mixed-sign-compare-base', 'HEAD',
