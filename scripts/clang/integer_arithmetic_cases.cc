@@ -544,3 +544,81 @@ void guard_inside_case_preserves_bound(i64 n, int choice) {
             break;
     }
 }
+
+void early_exit_while_steps(i64 up, i64 down, bool ready) {
+    while (ready) {
+        if (up == INT64_MAX) break;
+        ++up;
+    }
+    while (ready) {
+        if (down == INT64_MIN) return;
+        --down;
+    }
+}
+
+void early_continue_for_steps(i64 n, bool ready) {
+    for (; ready;) {
+        if (n == INT64_MAX) continue;
+        ++n;
+    }
+}
+
+void early_exit_else_step(i64 n, bool ready) {
+    while (ready) {
+        if (n < INT64_MAX) {
+        } else {
+            break;
+        }
+        ++n;
+    }
+}
+
+void nonterminating_guard_does_not_prove_step(i64 n, bool ready) {
+    while (ready) {
+        if (n == INT64_MAX) ready = false;
+        ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void early_guard_does_not_cross_nested_loop(i64 n, bool ready) {
+    while (ready) {
+        if (n == INT64_MAX) break;
+        while (ready) ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void continue_does_not_guard_for_increment(i64 n, bool ready) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (; ready; ++n) {
+        if (n == INT64_MAX) continue;
+    }
+}
+
+void early_exit_guard_with_mutation(i64 n, bool ready) {
+    while (ready) {
+        if (n == INT64_MAX) break;
+        {
+            n = INT64_MAX;
+            ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+        }
+    }
+}
+
+void enclosing_if_inside_loops(i64 up, i64 down, bool ready) {
+    while (ready) {
+        if (up < INT64_MAX) ++up;
+    }
+    for (; ready;) {
+        if (down > INT64_MIN) --down;
+    }
+}
+
+void inclusive_endpoint_if_inside_loops(i64 up, i64 down, bool ready) {
+    while (ready) {
+        if (up <= INT64_MAX) ++up;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+    for (; ready;) {
+        if (down >= INT64_MIN)
+            --down;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}

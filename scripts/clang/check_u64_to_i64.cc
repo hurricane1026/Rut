@@ -899,6 +899,14 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                    LocalReads(context, counter, false, &step)
                        .TraverseStmt(const_cast<Stmt*>(scope));
         };
+        const auto leaves_block = [](const Stmt* statement) {
+            while (const auto* block = dyn_cast_or_null<CompoundStmt>(statement)) {
+                if (block->size() != 1) return false;
+                statement = *block->body_begin();
+            }
+            return statement && (isa<ReturnStmt>(statement) || isa<BreakStmt>(statement) ||
+                                 isa<ContinueStmt>(statement));
+        };
         const auto initial_step_fits = [&] {
             // Without a loop ancestor, backward/indirect/asm jumps are the
             // remaining ways to repeat a supposedly single initialized write.
@@ -927,6 +935,25 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             // With no enclosing loop the sole write executes at most once.
             // Never carry initializer bounds through a repeated execution.
             if (node.get<FunctionDecl>()) return initial_step_fits();
+            if (const auto* block = node.get<CompoundStmt>()) {
+                // A preceding early exit guards the remaining block on each
+                // execution. Do not carry this proof across a nested loop:
+                // loop ancestors below already stop this upward traversal.
+                const Stmt* previous = nullptr;
+                for (const auto* statement : block->body()) {
+                    if (statement == child) {
+                        if (const auto* branch = dyn_cast_or_null<IfStmt>(previous)) {
+                            if ((leaves_block(branch->getThen()) &&
+                                 guarded(branch->getCond(), false, block)) ||
+                                (leaves_block(branch->getElse()) &&
+                                 guarded(branch->getCond(), true, block)))
+                                return true;
+                        }
+                        break;
+                    }
+                    previous = statement;
+                }
+            }
             if (const auto* loop = node.get<ForStmt>()) {
                 // The guard is rechecked before each body/increment execution.
                 // It does not guard an operation in the initializer/condition.

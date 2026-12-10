@@ -1,0 +1,36 @@
+{
+  "production_source_commit": "a01c104639a7107c6798671f78248ecc702dd03b",
+  "scope": "Only detector and tests changed; production source unchanged.",
+  "archive": {
+    "path": "loop-step-results.tar.gz",
+    "bytes": 30106,
+    "sha256": "88e0c3c1976f540ca6b2c3d5230456621f2be2f8dda78998962f6fb49f382b0b"
+  },
+  "files": {
+    "integer-policy.log": {
+      "bytes": 3370,
+      "sha256": "ece28a898b002affa078006b750add3b5473bf7790a56ffb591c1a6e8742274d"
+    },
+    "property-tests.log": {
+      "bytes": 96,
+      "sha256": "65582a1d89624900cd94fc8b7eccc22bb6c71ff174f38f4e716e5ce10ee4bd4b"
+    },
+    "newly-proved.txt": {
+      "bytes": 282,
+      "sha256": "d2eb7e8a4c71b7c6db56c1a111fecc68c1e2eadf4135dac63ec494a7339ad983"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 370120,
+      "sha256": "cf8c102f8a076879fb41ec55b65e9737a047a4fda378afdbfb3c748f0d76639f"
+    },
+    "run-policy.sh": {
+      "bytes": 5647,
+      "sha256": "d0d445226fef0de90b3dfcc5c65203cb033c954dcfccf1fd206bc11a355e4bfa"
+    },
+    "loop-step-gate.txt": {
+      "bytes": 3218,
+      "sha256": "2f1e868b1bfca4ffe51223d156e8691b01ddfc97f6b2a9bcb4fa260f7ef42ddd"
+    }
+  },
+  "detector_sha256": "45d9e692df41ccafb313de64bbf05ec3a2abc00b51f576ea7ea6c8bb32d90e78"
+}
