@@ -1,0 +1,55 @@
+{
+  "source_commit": "334cc1aea978f8383e629c6ae963d9c29fbda9bd",
+  "total": 4850,
+  "missing": 0,
+  "extra": 0,
+  "scope": "Current unannotated arithmetic inventory; AST syntax classification, not a safety proof.",
+  "archive": {
+    "path": "remaining-operators.tar.gz",
+    "bytes": 366298,
+    "sha256": "4dce5575981c3b75d4b710ab562a55d177ce2d978dd46c3600a9f275a6171acb"
+  },
+  "files": {
+    "summary.json": {
+      "bytes": 968,
+      "sha256": "9ec2f8b852900dcecf05f8a1f0a8a95b3ead1b161238620bd367393850604d31"
+    },
+    "classified-sites.csv": {
+      "bytes": 1957059,
+      "sha256": "595d7625b73c8f6332b7b8ade9b369e40ce5babe8556b053a96f62efec86738b"
+    },
+    "classified-sites.jsonl": {
+      "bytes": 4020652,
+      "sha256": "b6d505192e646d6a627d93fe5e448df2b8216f5f94dc2ac5f64099f78f9d7e4c"
+    },
+    "compile-summary.json": {
+      "bytes": 183,
+      "sha256": "dcfa4884a9f9bb3c7423f0ad4e8b81747075a465e6ed553f70fcc8ffdf908d31"
+    },
+    "extraction.log": {
+      "bytes": 93,
+      "sha256": "e5050f7790c2c986d215b08b5e1360161e51a2ccff44ee57dcd046dce79e67fc"
+    },
+    "macro-extraction.log": {
+      "bytes": 89,
+      "sha256": "12dfbe53cd60d21930518acc26eb472ce710156e02fd66b6b1f8a8cfab6ba09b"
+    },
+    "summarize.py": {
+      "bytes": 3203,
+      "sha256": "969602afb33c2a59adfb794b3c6e3d01a5e8fef6349e9e34a7934e643de9abb6"
+    },
+    "build_probe.py": {
+      "bytes": 6347,
+      "sha256": "99e568759b44309b2d664aa47d91e3fe5015f38d3776f976530241d8c967c6a3"
+    },
+    "run_probe.py": {
+      "bytes": 3241,
+      "sha256": "75c50fad0159d550a131cbb5e1cb4d50decadf1d03f44600310f47a821efd6a8"
+    },
+    "run_macro_probe.py": {
+      "bytes": 3365,
+      "sha256": "a4776cfaa8988c0492c6846b1ae37f3327651ef629e0226fb975059a2409e30c"
+    }
+  },
+  "macro_probe": "Reused prior diagnostic-only macro-location instrumented plugin; no production code changed."
+}
