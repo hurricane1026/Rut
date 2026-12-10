@@ -33,10 +33,16 @@ def main():
                                   else compare(endpoint, bound))
                         expected = (' // expected-warning {{integer arithmetic needs a range proof}}'
                                     if unsafe else '')
-                        lines.append(f'void probe_{total}({storage} n) {{ '
-                                     f'if ({condition}) {step}n; }}{expected}')
-                        total += 1
-                        unsafe_count += unsafe
+                        bodies = (
+                            f'if ({condition}) {step}n;',
+                            f'while (true) {{ if (!({condition})) break; {step}n; }}',
+                            f'for (;;) {{ if (!({condition})) continue; {step}n; }}',
+                        )
+                        for body in bodies:
+                            lines.append(f'void probe_{total}({storage} n) {{ '
+                                         f'{body} }}{expected}')
+                            total += 1
+                            unsafe_count += unsafe
     with tempfile.TemporaryDirectory(prefix='rut-integer-step-gate-') as directory:
         source = Path(directory) / 'byte-guards.cc'
         source.write_text('\n'.join(lines) + '\n')
