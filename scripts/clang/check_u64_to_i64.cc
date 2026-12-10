@@ -76,10 +76,20 @@ class LocalReads : public RecursiveASTVisitor<LocalReads> {
     ASTContext& context;
     const VarDecl* cursor;
     bool allow_writes;
+    const Expr* permitted_write;
+    bool control_body_writes;
 
 public:
-    LocalReads(ASTContext& context, const VarDecl* cursor, bool allow_writes = true)
-        : context(context), cursor(cursor), allow_writes(allow_writes) {}
+    LocalReads(ASTContext& context,
+               const VarDecl* cursor,
+               bool allow_writes = true,
+               const Expr* permitted_write = nullptr,
+               bool control_body_writes = false)
+        : context(context),
+          cursor(cursor),
+          allow_writes(allow_writes),
+          permitted_write(permitted_write),
+          control_body_writes(control_body_writes) {}
 
     bool VisitLambdaExpr(LambdaExpr* lambda) {
         for (const LambdaCapture& capture : lambda->captures())
@@ -112,11 +122,22 @@ public:
 
 private:
     bool standalone_write(const Expr& expr) {
+        if (&expr == permitted_write) return true;
         if (!allow_writes) return false;
         const auto parents = context.getParents(expr);
         if (parents.size() != 1) return false;
         if (parents[0].get<CompoundStmt>()) return true;
-        if (const auto* loop = parents[0].get<ForStmt>()) return loop->getInc() == &expr;
+        if (const auto* loop = parents[0].get<ForStmt>())
+            return loop->getInc() == &expr || (control_body_writes && loop->getBody() == &expr);
+        if (!control_body_writes) return false;
+        if (const auto* branch = parents[0].get<IfStmt>())
+            return branch->getThen() == &expr || branch->getElse() == &expr;
+        if (const auto* loop = parents[0].get<WhileStmt>()) return loop->getBody() == &expr;
+        if (const auto* loop = parents[0].get<DoStmt>()) return loop->getBody() == &expr;
+        if (const auto* label = parents[0].get<LabelStmt>()) return label->getSubStmt() == &expr;
+        if (const auto* branch = parents[0].get<CaseStmt>()) return branch->getSubStmt() == &expr;
+        if (const auto* branch = parents[0].get<DefaultStmt>())
+            return branch->getSubStmt() == &expr;
         return false;
     }
 };
@@ -575,6 +596,24 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     };
     static constexpr unsigned Width = 257;
     ASTContext& context;
+    llvm::DenseMap<const VarDecl*, bool> unescaped_counters;
+    llvm::DenseMap<const FunctionDecl*, bool> structured_step_functions;
+
+    struct StepControlFlow : RecursiveASTVisitor<StepControlFlow> {
+        unsigned switch_depth = 0;
+        bool TraverseSwitchStmt(SwitchStmt* statement) {
+            ++switch_depth;
+            const bool valid = RecursiveASTVisitor<StepControlFlow>::TraverseSwitchStmt(statement);
+            --switch_depth;
+            return valid;
+        }
+        bool VisitCaseStmt(const CaseStmt*) { return switch_depth != 0; }
+        bool VisitDefaultStmt(const DefaultStmt*) { return switch_depth != 0; }
+        bool VisitLabelStmt(const LabelStmt*) { return false; }
+        bool VisitGotoStmt(const GotoStmt*) { return false; }
+        bool VisitIndirectGotoStmt(const IndirectGotoStmt*) { return false; }
+        bool VisitGCCAsmStmt(const GCCAsmStmt* statement) { return !statement->isAsmGoto(); }
+    };
 
     Range type_range(QualType type) const {
         const auto width = context.getIntWidth(type);
@@ -711,43 +750,199 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         diagnostics.Report(index.getExprLoc(), id) << index.getSourceRange();
     }
 
-    bool bounded_loop_step(const UnaryOperator& step) const {
-        if (!step.isIncrementDecrementOp()) return false;
-        const auto* counter = variable(step.getSubExpr());
-        if (!counter || !counter->getType()->isIntegerType() ||
-            counter->getType().isVolatileQualified())
+    bool range_record_bounds(const CXXRecordDecl* record, Range* out) const {
+        const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
+        if (!spec || spec->getSpecializedTemplate()->getQualifiedNameAsString() != "rut::range_int")
             return false;
-        const auto parents = context.getParents(step);
-        if (parents.size() != 1) return false;
-        const auto* loop = parents[0].get<ForStmt>();
-        if (!loop || loop->getInc() != &step || !loop->getCond()) return false;
-        const auto* init = dyn_cast_or_null<DeclStmt>(loop->getInit());
-        if (!init || !init->isSingleDecl() || init->getSingleDecl() != counter ||
-            !counter->getInit() || !counter->getInit()->getIntegerConstantExpr(context))
+        const auto& arguments = spec->getTemplateArgs();
+        if (arguments.size() != 2 || arguments[0].getKind() != TemplateArgument::Integral ||
+            arguments[1].getKind() != TemplateArgument::Integral)
             return false;
-        const auto* comparison = dyn_cast<BinaryOperator>(loop->getCond()->IgnoreParenImpCasts());
-        if (!comparison) return false;
-        const Expr* cursor = comparison->getLHS();
-        const Expr* bound = comparison->getRHS();
-        auto code = comparison->getOpcode();
+        *out = {arguments[0].getAsIntegral().extend(Width),
+                arguments[1].getAsIntegral().extend(Width) - Int(Width, 1)};
+        return true;
+    }
+
+    bool range_type_bounds(QualType type, Range* out) const {
+        return range_record_bounds(type->getAsCXXRecordDecl(), out);
+    }
+
+    // Recover bounds at the comparison, without assuming that a mutable
+    // counter still has the range of its original initializer.
+    bool step_bound_range(const Expr* expr, Range* out, unsigned depth = 0) const {
+        if (depth == 12 || expr->isTypeDependent()) return false;
+        expr = expr->IgnoreParens();
+        if (range_type_bounds(expr->getType(), out)) return true;
+        if (!expr->getType()->isIntegerType()) return false;
+        const auto limits = type_range(expr->getType());
+        // A dependent value can still have a concrete, bounded storage type.
+        // For example, u32 template capacities are always valid strict upper
+        // bounds for u32 counters, regardless of their eventual value.
+        *out = expr->isValueDependent() ? limits : expr_range(expr, expr->getType());
+        Range source;
+        if (const auto* cast = dyn_cast<CastExpr>(expr)) {
+            if (cast->getSubExpr()->getType()->isIntegerType() &&
+                step_bound_range(cast->getSubExpr(), &source, depth + 1) && fits(source, limits))
+                *out = source;
+        } else if (const auto* var = variable(expr);
+                   var && var->hasInit() && !var->getType().isVolatileQualified()) {
+            bool stable = var->getType().isConstQualified();
+            if (!stable && var->hasLocalStorage() && !var->isStaticLocal()) {
+                const auto* function = enclosing_function(context, *expr);
+                stable = function && function->hasBody() &&
+                         LocalReads(context, var, false).TraverseStmt(function->getBody());
+            }
+            if (stable && step_bound_range(var->getInit(), &source, depth + 1) &&
+                fits(source, limits))
+                *out = source;
+        } else if (const auto* call = dyn_cast<CXXMemberCallExpr>(expr)) {
+            const auto* method = call->getMethodDecl();
+            if (method && method->getIdentifier() && call->getNumArgs() == 0 &&
+                (method->getName() == "value" || method->getName() == "index" ||
+                 method->getName() == "to" || method->getName() == "to_u64") &&
+                range_record_bounds(method->getParent(), &source) && fits(source, limits))
+                *out = source;
+        }
+        return true;
+    }
+
+    bool condition_bounds_step(const Expr* condition,
+                               const VarDecl* counter,
+                               bool increment,
+                               bool taken,
+                               unsigned depth = 0) const {
+        if (!condition || depth == 16) return false;
+        condition = condition->IgnoreParenImpCasts();
+        if (const auto* negation = dyn_cast<UnaryOperator>(condition);
+            negation && negation->getOpcode() == UO_LNot)
+            return condition_bounds_step(
+                negation->getSubExpr(), counter, increment, !taken, depth + 1);
+        const Expr* cursor;
+        const Expr* bound;
+        BinaryOperatorKind code;
+        bool range_comparison = false;
+        if (const auto* comparison = dyn_cast<BinaryOperator>(condition)) {
+            code = comparison->getOpcode();
+            cursor = comparison->getLHS();
+            bound = comparison->getRHS();
+            if ((code == BO_LAnd && taken) || (code == BO_LOr && !taken))
+                return condition_bounds_step(cursor, counter, increment, taken, depth + 1) ||
+                       condition_bounds_step(bound, counter, increment, taken, depth + 1);
+            if (!comparison->isComparisonOp() || code == BO_Cmp) return false;
+        } else if (const auto* comparison = dyn_cast<CXXRewrittenBinaryOperator>(condition)) {
+            const auto parts = comparison->getDecomposedForm();
+            const auto* call = dyn_cast<CallExpr>(parts.InnerBinOp->IgnoreParenImpCasts());
+            const auto* method =
+                call ? dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee()) : nullptr;
+            Range ignored;
+            if (!method || method->getOverloadedOperator() != OO_Spaceship ||
+                !range_record_bounds(method->getParent(), &ignored))
+                return false;
+            code = parts.Opcode;
+            cursor = parts.LHS;
+            bound = parts.RHS;
+            range_comparison = true;
+        } else {
+            return false;
+        }
         if (variable(cursor) != counter) {
+            if (variable(bound) != counter) return false;
             std::swap(cursor, bound);
-            if (code != BO_LT && code != BO_GT) return false;
             code = BinaryOperator::reverseComparisonOp(code);
         }
-        if (variable(cursor) != counter || code != (step.isIncrementOp() ? BO_LT : BO_GT) ||
-            !cursor->getType()->isIntegerType() || !bound->getType()->isIntegerType())
-            return false;
+        if (!taken) code = BinaryOperator::negateComparisonOp(code);
         const auto limits = type_range(counter->getType());
-        if (!fits(limits, type_range(cursor->getType()))) return false;
-        const auto threshold = expr_range(bound, bound->getType());
-        const bool guarded =
-            step.isIncrementOp() ? threshold.max.sle(limits.max) : threshold.min.sge(limits.min);
-        if (!guarded) return false;
-        // RecursiveASTVisitor takes mutable nodes, but LocalReads only inspects them.
-        auto reads = LocalReads(context, counter, false);
-        return reads.TraverseStmt(const_cast<Expr*>(loop->getCond())) &&
-               reads.TraverseStmt(const_cast<Stmt*>(loop->getBody()));
+        // A native comparison must not change the counter's ordering through
+        // a signed/unsigned conversion. range_int compares in signed i128.
+        if (!cursor->getType()->isIntegerType() ||
+            (!range_comparison && !fits(limits, type_range(cursor->getType()))))
+            return false;
+        Range threshold;
+        if (!step_bound_range(bound, &threshold)) return false;
+        // A disjoint comparison cannot execute the guarded step at all.
+        if ((code == BO_LT && limits.min.sge(threshold.max)) ||
+            (code == BO_LE && limits.min.sgt(threshold.max)) ||
+            (code == BO_GT && limits.max.sle(threshold.min)) ||
+            (code == BO_GE && limits.max.slt(threshold.min)) ||
+            (code == BO_EQ && (limits.max.slt(threshold.min) || limits.min.sgt(threshold.max))))
+            return true;
+        if (increment) {
+            if (code == BO_LT) return threshold.max.sle(limits.max);
+            if (code == BO_LE || code == BO_EQ) return threshold.max.slt(limits.max);
+            if (code == BO_NE) return threshold.min == limits.max && threshold.max == limits.max;
+        } else {
+            if (code == BO_GT) return threshold.min.sge(limits.min);
+            if (code == BO_GE || code == BO_EQ) return threshold.min.sgt(limits.min);
+            if (code == BO_NE) return threshold.min == limits.min && threshold.max == limits.min;
+        }
+        return false;
+    }
+
+    bool bounded_step(const UnaryOperator& step) {
+        if (!step.isIncrementDecrementOp()) return false;
+        const auto* counter = variable(step.getSubExpr());
+        const auto* function = enclosing_function(context, step);
+        if (!counter || !counter->hasLocalStorage() || counter->isStaticLocal() ||
+            !counter->getType()->isIntegerType() || counter->getType().isVolatileQualified() ||
+            !function || !function->hasBody())
+            return false;
+        // Reject escaped/captured counters even if the escape precedes the
+        // guard. An opaque call could otherwise mutate the value after it.
+        auto cached = unescaped_counters.try_emplace(counter, false);
+        if (cached.second)
+            cached.first->second =
+                LocalReads(context, counter, true, nullptr, true).TraverseStmt(function->getBody());
+        if (!cached.first->second) return false;
+        const auto guarded = [&](const Expr* condition, bool taken, const Stmt* scope) {
+            return condition_bounds_step(condition, counter, step.isIncrementOp(), taken) &&
+                   StepControlFlow{}.TraverseStmt(const_cast<Stmt*>(scope)) &&
+                   LocalReads(context, counter, false, &step)
+                       .TraverseStmt(const_cast<Stmt*>(scope));
+        };
+        const auto initial_step_fits = [&] {
+            // Without a loop ancestor, backward/indirect/asm jumps are the
+            // remaining ways to repeat a supposedly single initialized write.
+            auto flow = structured_step_functions.try_emplace(function, false);
+            if (flow.second)
+                flow.first->second = StepControlFlow{}.TraverseStmt(function->getBody());
+            if (!flow.first->second) return false;
+            if (isa<ParmVarDecl>(counter) || !counter->hasInit() ||
+                !LocalReads(context, counter, false, &step).TraverseStmt(function->getBody()))
+                return false;
+            Range initial;
+            if (!step_bound_range(counter->getInit(), &initial)) return false;
+            const auto limits = type_range(counter->getType());
+            if (!fits(initial, limits)) return false;
+            const Int one(Width, 1);
+            const Range next = step.isIncrementOp() ? Range{initial.min + one, initial.max + one}
+                                                    : Range{initial.min - one, initial.max - one};
+            return fits(next, limits);
+        };
+        auto node = DynTypedNode::create(step);
+        const Stmt* child = &step;
+        while (true) {
+            const auto parents = context.getParents(node);
+            if (parents.size() != 1) return false;
+            node = parents[0];
+            // With no enclosing loop the sole write executes at most once.
+            // Never carry initializer bounds through a repeated execution.
+            if (node.get<FunctionDecl>()) return initial_step_fits();
+            if (const auto* loop = node.get<ForStmt>()) {
+                // The guard is rechecked before each body/increment execution.
+                // It does not guard an operation in the initializer/condition.
+                return (child == loop->getInc() || child == loop->getBody()) &&
+                       guarded(loop->getCond(), true, loop);
+            }
+            if (const auto* loop = node.get<WhileStmt>())
+                return child == loop->getBody() && guarded(loop->getCond(), true, loop);
+            if (node.get<DoStmt>() || node.get<CXXForRangeStmt>()) return false;
+            if (const auto* branch = node.get<IfStmt>()) {
+                if ((child == branch->getThen() && guarded(branch->getCond(), true, branch)) ||
+                    (child == branch->getElse() && guarded(branch->getCond(), false, branch)))
+                    return true;
+            }
+            if (const auto* statement = node.get<Stmt>()) child = statement;
+        }
     }
 
 public:
@@ -868,7 +1063,7 @@ public:
         const auto result = op->getOpcode() == UO_Minus ? Range{-value.max, -value.min}
                             : op->isIncrementOp()       ? Range{value.min + one, value.max + one}
                                                         : Range{value.min - one, value.max - one};
-        if (!fits(result, type_range(op->getType())) && !bounded_loop_step(*op))
+        if (!fits(result, type_range(op->getType())) && !bounded_step(*op))
             report(op->getOperatorLoc());
         return true;
     }

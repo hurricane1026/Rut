@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/http_parser.h"
 
@@ -56,8 +57,10 @@ namespace rut {
         if (len < 10) return ParseStatus::Incomplete;
         // §5.2: the most significant bit of a 64-bit length MUST be 0.
         u64 wire_length = 0;
-        for (u8 i = 0; i < 8; ++i) {
-            const auto kPosition = range_int<2, 3>{} + range_int(i);
+        for (i64 i = 0; i < 8; ++i) {
+            range_int<0, 8> byte_index;
+            if (!byte_index.try_set(i)) RUT_TRAP("WebSocket length index exceeds eight bytes");
+            const auto kPosition = range_constant<2>() + byte_index;
             // RUT_INTEGER_RANGE: each iteration appends one of exactly eight wire bytes.
             wire_length = (wire_length << 8) | buf[kPosition.index()];
         }
@@ -76,7 +79,7 @@ namespace rut {
         header_length = kMaskedLength.to<u32>();
         __builtin_memmove(out->mask_key, buf + range_int{offset}.index(), sizeof(out->mask_key));
     } else {
-        for (i32 i = 0; i < 4; ++i) out->mask_key[i] = 0;
+        for (i64 i = 0; i < 4; ++i) out->mask_key[i] = 0;
     }
 
     out->fin = fin;
@@ -136,9 +139,11 @@ u32 ws_write_header(u8* out,
         offset = 4;
     } else {
         out[1] = bounded_remainder<256>(mask_bit | 127).to<u8>();
-        for (u8 i = 0; i < 8; ++i) {
-            const auto kPosition = range_int<2, 3>{} + range_int(i);
-            const auto kShift = (range_int<7, 8>{} - range_int(i)).scaled_by<8>();
+        for (i64 i = 0; i < 8; ++i) {
+            range_int<0, 8> byte_index;
+            if (!byte_index.try_set(i)) RUT_TRAP("WebSocket length index exceeds eight bytes");
+            const auto kPosition = range_constant<2>() + byte_index;
+            const auto kShift = (range_constant<7>() - byte_index).scaled_by<8>();
             // RUT_INTEGER_RANGE: the loop bounds the shift count to [0, 56].
             out[kPosition.index()] = bounded_remainder<256>(payload_len >> kShift.value()).to<u8>();
         }

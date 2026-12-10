@@ -205,3 +205,342 @@ static_assert([] {
 static_assert((range_int(u32{UINT32_MAX}) + range_int<999, 1000>{}).divided_by<1000>().to<u32>() ==
               4294968);
 static_assert(range_int<-10, 10>::constant<-9>().divided_by<2>().value() == -4);
+
+// A guarded step is safe when its reachable value, including the final step,
+// fits the counter's native storage. The initial value need not be constant.
+void inclusive_small_bound(u8 end, i64 start) {
+    for (i64 i = start; i <= end; ++i) {
+    }
+}
+
+void descending_small_bound(i8 end, i64 start) {
+    for (i64 i = start; i >= end; --i) {
+    }
+}
+
+void inclusive_byte_endpoint() {
+    for (u8 i = 0; i <= 254; ++i) {
+    }
+}
+
+void strict_byte_endpoint() {
+    for (u8 i = 0; i < 255; ++i) {
+    }
+}
+
+void overflowing_byte_endpoint() {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (u8 i = 0; i <= 255; ++i) {
+    }
+}
+
+void nonzero_unsigned_lower_bound(unsigned start) {
+    for (unsigned i = start; i >= 1; --i) {
+    }
+}
+
+void zero_unsigned_lower_bound(unsigned start) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (unsigned i = start; i >= 0; --i) {
+    }
+}
+
+void overflowing_signed_endpoints() {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (i64 i = 0; i <= INT64_MAX; ++i) {
+    }
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (i64 i = 0; i >= INT64_MIN; --i) {
+    }
+}
+
+void range_bound_direct(range_int<0, 256> end) {
+    for (i64 i = 0; i <= end; ++i) {
+    }
+}
+
+void range_bound_reversed(range_int<0, 256> end) {
+    for (i64 i = 0; end >= i; i++) {
+    }
+}
+
+void range_bound_descending(range_int<-128, 128> end, i64 start) {
+    for (i64 i = start; i >= end; i--) {
+    }
+}
+
+void range_value_bound(range_int<0, 256> end) {
+    for (i64 i = 0; i <= end.value(); ++i) {
+    }
+}
+
+void range_converted_bound(range_int<0, 256> end) {
+    for (u16 i = 0; i <= end.to<u16>(); ++i) {
+    }
+}
+
+void stable_range_bound_alias(range_int<0, 256> end) {
+    auto limit = end.value();
+    for (i64 i = 0; i <= limit; ++i) {
+    }
+}
+
+void unstable_range_bound_alias(range_int<0, 256> end) {
+    auto limit = end.value();
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (i64 i = 0; i <= limit; ++i) {
+        limit = INT64_MAX;
+    }
+}
+
+void inclusive_full_width_range(range_int<0> end) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (i64 i = 0; i <= end.value(); ++i) {
+    }
+}
+
+void unsigned_counter_with_signed_range(range_int<0> end) {
+    for (u64 i = 0; i <= end; ++i) {
+    }
+}
+
+void signed_counter_with_unsigned_bound(unsigned end) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (int i = -1; i < end; ++i) {
+    }
+}
+
+void guarded_standalone_steps(i64 up, i64 down, u8 end) {
+    if (up <= end) ++up;
+    if (down >= -128) --down;
+}
+
+void guarded_else_step(i64 n) {
+    if (n >= INT64_MAX) {
+    } else
+        ++n;
+}
+
+void negated_guard_step(i64 n, u8 end) {
+    if (!(n > end)) n++;
+}
+
+void conjunctive_guard_step(i64 n, u8 end, bool ready) {
+    if (ready && n <= end) ++n;
+}
+
+void disjunctive_guard_step(i64 n, u8 end, bool ready) {
+    if (ready || n <= end) ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void unchecked_second_step(i64 n, u8 end) {
+    if (n <= end) {
+        ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+        ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void guarded_while_step(i64 n, u8 end) {
+    while (n <= end) {
+        ++n;
+    }
+}
+
+void guarded_while_decrement(i64 n) {
+    while (n > INT64_MIN) --n;
+}
+
+void inclusive_while_decrement(i64 n) {
+    while (n >= INT64_MIN) --n;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void postcondition_is_too_late(i64 n) {
+    do {
+        ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    } while (n < 10);
+}
+
+void outer_guard_does_not_bound_each_iteration(i64 n, bool ready) {
+    if (n < 10) {
+        while (ready) ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void step_in_condition_is_not_guarded(i64 n, u8 end) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    while (n++ < end) {
+    }
+}
+
+void escape_counter(i64*);
+void escape_counter_reference(i64&);
+void mutate_escaped_counter();
+
+void escaped_counter_before_guard(i64 n, u8 end) {
+    escape_counter(&n);
+    if (n <= end) {
+        mutate_escaped_counter();
+        ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void escaped_prefix_result(i64 n, u8 end) {
+    while (n <= end) {
+        mutate_escaped_counter();
+        escape_counter_reference(
+            ++n);  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void captured_counter_before_guard(i64 n, u8 end) {
+    auto change = [&n] { n = INT64_MAX; };
+    if (n <= end) {
+        change();
+        ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void escaped_bound_before_guard(range_int<0, 256> end) {
+    auto limit = end.value();
+    escape_counter(&limit);
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (i64 i = 0; i <= limit; ++i) {
+        mutate_escaped_counter();
+    }
+}
+
+struct UntrustedComparison {
+    int operator<=>(i64) const;
+};
+
+void arbitrary_overload_is_not_a_range_proof(UntrustedComparison end) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (i64 i = 0; i < end; ++i) {
+    }
+}
+
+void native_storage_with_smaller_initial_range(u8 input) {
+    i64 up = input;
+    ++up;
+    i64 down = input;
+    --down;
+}
+
+void range_storage_extracted_once(range_int<1, 255> input) {
+    u8 up = input.to<u8>();
+    ++up;
+    u8 down = input.to<u8>();
+    --down;
+}
+
+void native_storage_with_full_initial_range(u8 input) {
+    u8 up = input;
+    ++up;  // expected-warning {{integer arithmetic needs a range proof}}
+    u8 down = input;
+    --down;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void default_parameter_is_not_a_proof(i64 n = 0) {
+    ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void endpoint_inequality_steps(i64 up, i64 down) {
+    if (up != INT64_MAX) ++up;
+    if (down != INT64_MIN) --down;
+}
+
+void nonendpoint_inequality_step(i64 n) {
+    if (n != 10) ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void mutated_guard_condition(i64 n, u8 end) {
+    if (n <= end && (n = INT64_MAX, true)) {
+        ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void proper_subrange_still_touches_wrong_endpoint(range_int<0, 255> low, range_int<1, 256> high) {
+    u8 down = low.to<u8>();
+    --down;  // expected-warning {{integer arithmetic needs a range proof}}
+    u8 up = high.to<u8>();
+    ++up;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+template <unsigned Capacity>
+void template_capacity_strict() {
+    for (unsigned i = 0; i < Capacity; ++i) {
+    }
+}
+template void template_capacity_strict<32>();
+
+template <unsigned Capacity>
+void template_capacity_widened() {
+    for (i64 i = 0; i <= Capacity; ++i) {
+    }
+}
+template void template_capacity_widened<32>();
+
+template <unsigned Capacity>
+void template_capacity_inclusive_may_overflow() {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (unsigned i = 0; i <= Capacity; ++i) {
+    }
+}
+
+void backward_jump_repeats_initializer_step(bool repeat) {
+    i64 n = 0;
+again:
+    ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    if (repeat) goto again;
+}
+
+void backward_jump_bypasses_guard(i64 n, bool repeat) {
+    if (n < 10) {
+    again:
+        ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+        if (repeat) goto again;
+    }
+}
+
+void indirect_jump_repeats_step(bool repeat) {
+    i64 n = 0;
+    void* target = &&again;
+again:
+    ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    if (repeat) goto* target;
+}
+
+void asm_jump_repeats_step() {
+    i64 n = 0;
+again:
+    ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+    asm goto("" : : : : again);
+}
+
+void switch_dispatch_bypasses_guard(i64 n, int choice) {
+    switch (choice) {
+        if (n < 10) {
+            case 0:
+                ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+                break;
+        }
+    }
+}
+
+void switch_inside_guard_preserves_bound(i64 n, int choice) {
+    if (n < 10) {
+        switch (choice) {
+            case 0:
+                ++n;
+                break;
+        }
+    }
+}
+
+void guard_inside_case_preserves_bound(i64 n, int choice) {
+    switch (choice) {
+        case 0:
+            if (n < 10) ++n;
+            break;
+    }
+}

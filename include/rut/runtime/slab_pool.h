@@ -76,7 +76,12 @@ struct SlabPool {
         }
         in_use_map = static_cast<u8*>(map_mem);  // mmap zeroes = all free
 
-        for (u32 i = 0; i < Cap; i++) free_stack[i] = i;
+        constexpr i64 kCapacity = Cap;
+        for (i64 i = 0; i < kCapacity; i++) {
+            range_int<0, 0x100000000LL> slot;
+            if (!slot.try_set(i)) RUT_TRAP("SlabPool index exceeds its capacity");
+            free_stack[slot.index()] = slot.template to<decltype(free_top)>();
+        }
         return {};
     }
 
