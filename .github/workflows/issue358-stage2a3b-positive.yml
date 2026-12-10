@@ -17,16 +17,10 @@ concurrency:
 jobs:
   privileged-broker:
     name: Required privileged broker
-    if: >-
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.full_name == github.repository) ||
-      github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    # The two topology runs allow 480s each and the four broker/differential
-    # runs allow 360s each, a 40-minute test budget. Setup, build, and audit
-    # took about six minutes in green run 36120970853.
-    timeout-minutes: 50
+    # CTest invokes the same executables/arguments as the former direct runs.
+    # One topology run (480s) and two broker runs (360s): 20 test minutes.
+    timeout-minutes: 35
 
     steps:
       - name: Initialize logs
@@ -35,9 +29,7 @@ jobs:
           set -euo pipefail
           log_dir="${RUNNER_TEMP}/issue358-stage2a3b-logs"
           mkdir -p "$log_dir"
-          touch "$log_dir/topology-direct.log" "$log_dir/topology-ctest.log" \
-            "$log_dir/direct.log" "$log_dir/ctest.log" \
-            "$log_dir/generated-differential-direct.log" \
+          touch "$log_dir/topology-ctest.log" "$log_dir/ctest.log" \
             "$log_dir/generated-differential-ctest.log"
           : > "$log_dir/audit.log"
 
@@ -158,61 +150,30 @@ jobs:
           set -euo pipefail
           ninja -C build rut test_ipv4_fixture_topology test_fixture_privileged_broker
 
-      - name: Run required topology fixture directly
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Match the topology TIMEOUT in tests/CMakeLists.txt so both runs
-          # allow for Docker subprocess latency under load.
-          RUT_NGINX_DIFFERENTIAL_REQUIRED=1 \
-            timeout --signal=TERM --kill-after=10s 480s \
-              ./build/tests/test_ipv4_fixture_topology 2>&1 | \
-            tee "${RUNNER_TEMP}/issue358-stage2a3b-logs/topology-direct.log"
-
       - name: Run required focused topology CTest
         shell: bash
         run: |
           set -euo pipefail
           RUT_NGINX_DIFFERENTIAL_REQUIRED=1 \
-            ctest --test-dir build --output-on-failure --no-tests=error \
+            ctest --test-dir build --verbose --output-on-failure --no-tests=error \
               -j 1 --timeout 480 -R '^test_ipv4_fixture_topology$' 2>&1 | \
             tee "${RUNNER_TEMP}/issue358-stage2a3b-logs/topology-ctest.log"
-
-      - name: Run required broker fixture directly
-        shell: bash
-        run: |
-          set -euo pipefail
-          RUT_NGINX_DIFFERENTIAL_REQUIRED=1 \
-            timeout --signal=TERM --kill-after=10s 360s \
-              ./build/tests/test_fixture_privileged_broker "$(realpath ./build/src/rut)" 2>&1 | \
-            tee "${RUNNER_TEMP}/issue358-stage2a3b-logs/direct.log"
 
       - name: Run required focused CTest
         shell: bash
         run: |
           set -euo pipefail
           RUT_NGINX_DIFFERENTIAL_REQUIRED=1 \
-            ctest --test-dir build --output-on-failure --no-tests=error \
+            ctest --test-dir build --verbose --output-on-failure --no-tests=error \
               -j 1 --timeout 360 -R '^test_fixture_privileged_broker$' 2>&1 | \
             tee "${RUNNER_TEMP}/issue358-stage2a3b-logs/ctest.log"
-
-      - name: Run required generated nginx/RUT differential directly
-        shell: bash
-        run: |
-          set -euo pipefail
-          RUT_NGINX_DIFFERENTIAL_REQUIRED=1 \
-            timeout --signal=TERM --kill-after=10s 360s \
-              ./build/tests/test_fixture_privileged_broker \
-              "$(realpath ./build/src/rut)" \
-              --generated-nginx-differential 2>&1 | \
-            tee "${RUNNER_TEMP}/issue358-stage2a3b-logs/generated-differential-direct.log"
 
       - name: Run required generated nginx/RUT differential CTest
         shell: bash
         run: |
           set -euo pipefail
           RUT_NGINX_DIFFERENTIAL_REQUIRED=1 \
-            ctest --test-dir build --output-on-failure --no-tests=error \
+            ctest --test-dir build --verbose --output-on-failure --no-tests=error \
               -j 1 --timeout 360 -R '^test_fixture_generated_nginx_differential$' 2>&1 | \
             tee "${RUNNER_TEMP}/issue358-stage2a3b-logs/generated-differential-ctest.log"
 
@@ -223,9 +184,7 @@ jobs:
           set -euo pipefail
           log_dir="${RUNNER_TEMP}/issue358-stage2a3b-logs"
           mkdir -p "$log_dir"
-          touch "$log_dir/topology-direct.log" "$log_dir/topology-ctest.log" \
-            "$log_dir/direct.log" "$log_dir/ctest.log" \
-            "$log_dir/generated-differential-direct.log" \
+          touch "$log_dir/topology-ctest.log" "$log_dir/ctest.log" \
             "$log_dir/generated-differential-ctest.log"
 
           audit() {
@@ -367,11 +326,8 @@ jobs:
         with:
           name: issue358-stage2a3b-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/issue358-stage2a3b-logs/topology-direct.log
             ${{ runner.temp }}/issue358-stage2a3b-logs/topology-ctest.log
-            ${{ runner.temp }}/issue358-stage2a3b-logs/direct.log
             ${{ runner.temp }}/issue358-stage2a3b-logs/ctest.log
-            ${{ runner.temp }}/issue358-stage2a3b-logs/generated-differential-direct.log
             ${{ runner.temp }}/issue358-stage2a3b-logs/generated-differential-ctest.log
             ${{ runner.temp }}/issue358-stage2a3b-logs/audit.log
           if-no-files-found: error

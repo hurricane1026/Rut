@@ -1,0 +1,68 @@
+CI and integer audit review
+Worktree: /tmp/rut-ci-range-audit
+Base: ed90c2c7bc66fb0f50660e684bb81e6a14a593e5 (origin/main)
+Original /home/hurricane/private/code/Rut worktree: original staged/unstaged changes preserved.
+
+Gate dispositions
+- Scope/policy planning and explicit 32-bit lexical check: retained. The lexical gate covers disabled source as well as declarations; it is not interchangeable with AST policy checking.
+- Formatting: retained, removed third-party checkout and the formatter-19 fallback. LLVM 20 is the existing formatter policy.
+- clang-tidy: retained, two parallel workers. Materialize the pinned TLS headers before lint rather than falling back to a host installation.
+- Runtime integer queries: retained all five checks in one clang-query AST. Syntax validation and zero/malformed-result rejection remain fail-closed.
+- Ring iterators: retained; checks direction, mutation and local boundary proof, which raw arithmetic matchers do not cover.
+- Integer policy plugin: retained type/conversion/index/address/overflow/nodiscard/parameter/field/cast checks. End-to-end driver tests reuse the plugin fixture validation instead of rerunning it on each probe.
+- Native arithmetic proofs: now enforce new/changed arithmetic since the fixed migration snapshot. Existing native sites remain visible; the snapshot is not a safety proof of legacy code. This also applies to scheduled runs without an event diff.
+- range_int codegen: run native and aarch64 checks once per validation rather than once in both Debug and Release. The commands and inputs are build-independent.
+- Primary native test matrix: all compiler/build configurations and four isolated shards retained. Redundant sharding unit tests removed from each matrix leg; planning still runs them and each real shard verifies its actual CTest partition.
+- Compiler cache: save immediately after build, one writer per compiler/configuration; previously all four shards compressed/uploaded the same key.
+- Runtime/protocol TLA+, generated model comparisons, and C++ mutation tests: retained. They establish different properties and are not equivalent to normal unit tests.
+- Pinned nginx and Envoy differentials: retained, including strict oracle provisioning and transcript evidence.
+- No-JIT, no-WebSocket, ASan/UBSan and coverage jobs: retained; these exercise distinct flags, failure paths or instrumentation.
+- Integer parser x86/arm64 execution: retained. Freestanding compilation of ISA variants does not replace real architecture execution.
+- Required IPv4 fixture: identical direct/CTest command pairs reduced to three verbose CTest executions, with their timeouts and the residual-resource audit retained. Removed unreachable pull_request condition because this workflow has no pull_request trigger.
+- macOS/kqueue: retained; Linux excludes its three source files explicitly and cannot replace native checking.
+- Kong compatibility and benchmark-tool tests: retained; separate oracle/tool behavior.
+- Scheduled benchmarks: retained; deleted the x86 dispatch report whose producer never ran.
+
+Validation
+- 29 CI control unit tests passed, including malformed/partial batched results and inherited header compiler flags.
+- Real Clang matcher self-tests passed; representative old/new matcher results are identical.
+- All 76 runtime translation units passed the batched arithmetic gate with 0 findings.
+- The 3,850-entry runtime arithmetic inventory exactly matches the previous green CI artifact after normalizing the checkout path.
+- Current-source integer policy audit passed: 144 production compile commands, 321 distinct commands including tests/casts/extra architecture/header scans.
+- End-to-end Str, numeric-storage/arithmetic-proof, functional-cast/parameter/field and mixed-sign driver tests passed.
+- Native and aarch64 range_int codegen passed: identical assembly for 60 functions at both -O2 and -O3.
+- actionlint, all workflow YAML and bash syntax, Python syntax, git diff --check passed.
+- Full cloud workflows, Docker oracles and native macOS execution were not run here.
+- Existing generated dependency headers from /tmp/rut-range-int-phase1/build were reused. Compile database source/include paths were remapped to the current audited source; no prior test result was reused.
+
+Measured representative query timings (not end-to-end CI estimates)
+hpack.cc: unchanged results; 2.705s -> 1.340s (2.02x)
+http2_conn.cc: unchanged results; 5.049s -> 3.746s (1.35x)
+io_uring_backend.cc: unchanged results; 6.868s -> 5.253s (1.31x)
+
+Integer safety conclusion
+352 tracked production files covered; excluded native platform files: include/rut/runtime/kqueue_backend.h, include/rut/runtime/kqueue_event_loop.h, src/runtime/kqueue_backend.cc
+5297 native arithmetic inventory entries: 13 local range-proof annotations and 5284 entries without an AST type proof/local annotation. This does not imply that all are exploitable or even incorrect; bounded loops and guards can establish valid invariants that the detector does not infer.
+Unsigned buffer arithmetic, unproven u64-to-i64 conversion, explicit i64 conversion and unchecked range narrowing inventories are empty. Raw overflow builtins are confined to checked_arithmetic.h.
+Reviewed range_int arithmetic uses compile-time interval constraints; full-width address/timestamp operations use checked helpers and intentional modular arithmetic uses named wrapping helpers. These are deliberately different representations.
+It is NOT established that every potential overflow/underflow site is controlled by range_int. Legacy arithmetic still needs individual range migration or a documented local proof. No blanket safety claim is warranted by rg or a green migration gate.
+
+Largest unproven native inventories:
+  831 src/compiler/analyze.cc
+  430 include/rut/runtime/callbacks_impl.h
+  367 src/compiler/mir_build.cc
+  253 include/rut/runtime/iouring_event_loop.h
+  204 src/compiler/parser.cc
+  176 src/nginx/converter.cc
+  125 src/jit/runtime_helpers.cc
+  122 src/main.cc
+   97 src/runtime/http_parser.cc
+   90 src/runtime/access_log.cc
+   89 src/compiler/lower_rir.cc
+   81 src/jit/codegen.cc
+   74 src/compiler/verifier.cc
+   74 src/runtime/route_table.cc
+   73 include/rut/runtime/callbacks_grpc.h
+
+Results archive
+The adjacent results.tar.gz contains all final inventories, rg records, captured validation logs, and the integer audit invocation. manifest.json records each uncompressed file's SHA-256 and the archive SHA-256. Extract with tar -xzf results.tar.gz; an empty diagnostic/log file is retained rather than omitted. Earlier experiments against the old working tree do not validate this patch and are excluded.
