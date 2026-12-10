@@ -247,7 +247,7 @@ using HpackStringLength = range_int<0, UINT32_MAX + 1LL>;
     i64 n = 1;
     i64 remainder = kValue - kPrefixMax;
     while (remainder >= 128) {
-        remainder >>= 7;
+        remainder /= 128;
         n++;
     }
     return n + 1;

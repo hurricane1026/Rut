@@ -60,9 +60,10 @@ inline u64 consistent_hash_cost(u64 hash) {
     u32 fraction = 0;
     // Visit each fractional bit exactly once, from most to least significant.
     for (u32 bit = u32{1} << (kFractionBits - 1); bit != 0; bit >>= 1) {
-        Wide y = (x * x) >> 63;
+        // RUT_INTEGER_RANGE: x is normalized to [2^63,2^64), so x*x fits Wide.
+        Wide y = (x * x) / (Wide{1} << 63);
         if (y >= (Wide{1} << 64)) {
-            y >>= 1;
+            y /= 2;
             fraction |= bit;
         }
         x = y;

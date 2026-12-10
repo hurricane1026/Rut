@@ -519,7 +519,7 @@ private:
         const u32 entry = bulk_free[--bulk_free_top];
         const u32 idx = entry & ~kDeferredBodyClear;
         if (bulk_cached_count != 0) --bulk_cached_count;
-        bulk_in_use[idx >> 6] |= u64{1} << (idx & 63u);
+        bulk_in_use[idx / 64] |= u64{1} << (idx & 63u);
         ++study_bulk_borrowed;
         if (study_bulk_borrowed > study_bulk_peak_borrowed)
             study_bulk_peak_borrowed = study_bulk_borrowed;
