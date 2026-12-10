@@ -27,7 +27,7 @@ inline bool is_http_tchar(u8 c) {
     // remains rejected without a separate range branch.
     static constexpr u64 kTokenBits[4] = {
         0x03ff6cfa00000000ULL, 0x57ffffffc7fffffeULL, 0x0000000000000000ULL, 0x0000000000000000ULL};
-    return ((kTokenBits[c >> 6] >> (c & 63)) & 1u) != 0;
+    return ((kTokenBits[c / 64] >> (c & 63)) & 1u) != 0;
 }
 
 // Case-insensitive ASCII compare — returns true iff the two byte

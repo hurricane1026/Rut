@@ -235,7 +235,7 @@ constexpr HuffFsm kFsm = build_fsm();
         out[i++] = (bounded_remainder<128>(range_int{remainder}.max(range_constant<0>()).to_u64()) +
                     range_int<128, 129>{})
                        .to<u8>();
-        remainder >>= 7;
+        remainder /= 128;
     }
     out[i++] =
         bounded_remainder<128>(range_int{remainder}.max(range_constant<0>()).to_u64()).to<u8>();
