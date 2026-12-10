@@ -789,7 +789,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             bool stable = var->getType().isConstQualified();
             if (!stable && var->hasLocalStorage() && !var->isStaticLocal()) {
                 const auto* function = enclosing_function(context, *expr);
-                stable = function && function->hasBody() &&
+                stable = function && var->getDeclContext() == function && function->hasBody() &&
                          LocalReads(context, var, false).TraverseStmt(function->getBody());
             }
             if (stable && step_bound_range(var->getInit(), &source, depth + 1) &&
@@ -806,17 +806,17 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         return true;
     }
 
-    bool condition_bounds_step(const Expr* condition,
-                               const VarDecl* counter,
-                               bool increment,
-                               bool taken,
-                               unsigned depth = 0) const {
+    bool condition_counter_range(const Expr* condition,
+                                 const VarDecl* counter,
+                                 bool taken,
+                                 Range* reachable,
+                                 unsigned depth = 0) const {
         if (!condition || depth == 16) return false;
         condition = condition->IgnoreParenImpCasts();
         if (const auto* negation = dyn_cast<UnaryOperator>(condition);
             negation && negation->getOpcode() == UO_LNot)
-            return condition_bounds_step(
-                negation->getSubExpr(), counter, increment, !taken, depth + 1);
+            return condition_counter_range(
+                negation->getSubExpr(), counter, !taken, reachable, depth + 1);
         const Expr* cursor;
         const Expr* bound;
         BinaryOperatorKind code;
@@ -825,9 +825,15 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             code = comparison->getOpcode();
             cursor = comparison->getLHS();
             bound = comparison->getRHS();
-            if ((code == BO_LAnd && taken) || (code == BO_LOr && !taken))
-                return condition_bounds_step(cursor, counter, increment, taken, depth + 1) ||
-                       condition_bounds_step(bound, counter, increment, taken, depth + 1);
+            if ((code == BO_LAnd && taken) || (code == BO_LOr && !taken)) {
+                // Both constraints hold. Evaluate both even if one is enough
+                // for a one-sided update: +=/-= may require two-sided margin.
+                const bool left =
+                    condition_counter_range(cursor, counter, taken, reachable, depth + 1);
+                const bool right =
+                    condition_counter_range(bound, counter, taken, reachable, depth + 1);
+                return left || right;
+            }
             if (!comparison->isComparisonOp() || code == BO_Cmp) return false;
         } else if (const auto* comparison = dyn_cast<CXXRewrittenBinaryOperator>(condition)) {
             const auto parts = comparison->getDecomposedForm();
@@ -859,32 +865,81 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             return false;
         Range threshold;
         if (!step_bound_range(bound, &threshold)) return false;
-        // A disjoint comparison cannot execute the guarded step at all.
-        if ((code == BO_LT && limits.min.sge(threshold.max)) ||
-            (code == BO_LE && limits.min.sgt(threshold.max)) ||
-            (code == BO_GT && limits.max.sle(threshold.min)) ||
-            (code == BO_GE && limits.max.slt(threshold.min)) ||
-            (code == BO_EQ && (limits.max.slt(threshold.min) || limits.min.sgt(threshold.max))))
-            return true;
-        if (increment) {
-            if (code == BO_LT) return threshold.max.sle(limits.max);
-            if (code == BO_LE || code == BO_EQ) return threshold.max.slt(limits.max);
-            if (code == BO_NE) return threshold.min == limits.max && threshold.max == limits.max;
-        } else {
-            if (code == BO_GT) return threshold.min.sge(limits.min);
-            if (code == BO_GE || code == BO_EQ) return threshold.min.sgt(limits.min);
-            if (code == BO_NE) return threshold.min == limits.min && threshold.max == limits.min;
+        const Int one(Width, 1);
+        switch (code) {
+            case BO_LT:
+                if ((threshold.max - one).slt(reachable->max)) reachable->max = threshold.max - one;
+                break;
+            case BO_LE:
+                if (threshold.max.slt(reachable->max)) reachable->max = threshold.max;
+                break;
+            case BO_GT:
+                if ((threshold.min + one).sgt(reachable->min)) reachable->min = threshold.min + one;
+                break;
+            case BO_GE:
+                if (threshold.min.sgt(reachable->min)) reachable->min = threshold.min;
+                break;
+            case BO_EQ:
+                if (threshold.min.sgt(reachable->min)) reachable->min = threshold.min;
+                if (threshold.max.slt(reachable->max)) reachable->max = threshold.max;
+                break;
+            case BO_NE:
+                if (threshold.min != threshold.max) return false;
+                if (threshold.min == reachable->min)
+                    reachable->min += one;
+                else if (threshold.max == reachable->max)
+                    reachable->max -= one;
+                else
+                    return false;
+                break;
+            default:
+                return false;
         }
-        return false;
+        return true;
     }
 
-    bool bounded_step(const UnaryOperator& step) {
-        if (!step.isIncrementDecrementOp()) return false;
-        const auto* counter = variable(step.getSubExpr());
+    bool condition_bounds_subtraction(const Expr* condition,
+                                      const VarDecl* counter,
+                                      const VarDecl* amount,
+                                      bool taken,
+                                      unsigned depth = 0) const {
+        if (!condition || depth == 16) return false;
+        condition = condition->IgnoreParenImpCasts();
+        if (const auto* negation = dyn_cast<UnaryOperator>(condition);
+            negation && negation->getOpcode() == UO_LNot)
+            return condition_bounds_subtraction(
+                negation->getSubExpr(), counter, amount, !taken, depth + 1);
+        const auto* comparison = dyn_cast<BinaryOperator>(condition);
+        if (!comparison) return false;
+        auto code = comparison->getOpcode();
+        const Expr* lhs = comparison->getLHS();
+        const Expr* rhs = comparison->getRHS();
+        if ((code == BO_LAnd && taken) || (code == BO_LOr && !taken))
+            return condition_bounds_subtraction(lhs, counter, amount, taken, depth + 1) ||
+                   condition_bounds_subtraction(rhs, counter, amount, taken, depth + 1);
+        if (!comparison->isComparisonOp() || code == BO_Cmp) return false;
+        if (variable(lhs) != counter) {
+            std::swap(lhs, rhs);
+            code = BinaryOperator::reverseComparisonOp(code);
+        }
+        if (!taken) code = BinaryOperator::negateComparisonOp(code);
+        // With a nonnegative amount, n >= amount proves n-amount in
+        // [0, native_max]. Keep both comparison conversions order-preserving.
+        return variable(lhs) == counter && variable(rhs) == amount &&
+               (code == BO_GE || code == BO_GT || code == BO_EQ) &&
+               lhs->getType()->isIntegerType() && rhs->getType()->isIntegerType() &&
+               fits(type_range(counter->getType()), type_range(lhs->getType())) &&
+               fits(type_range(amount->getType()), type_range(rhs->getType()));
+    }
+
+    bool bounded_update(const Expr& step,
+                        const VarDecl* counter,
+                        const Range& delta,
+                        const VarDecl* subtracted_amount = nullptr) {
         const auto* function = enclosing_function(context, step);
         if (!counter || !counter->hasLocalStorage() || counter->isStaticLocal() ||
             !counter->getType()->isIntegerType() || counter->getType().isVolatileQualified() ||
-            !function || !function->hasBody())
+            !function || counter->getDeclContext() != function || !function->hasBody())
             return false;
         // Reject escaped/captured counters even if the escape precedes the
         // guard. An opaque call could otherwise mutate the value after it.
@@ -894,7 +949,15 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 LocalReads(context, counter, true, nullptr, true).TraverseStmt(function->getBody());
         if (!cached.first->second) return false;
         const auto guarded = [&](const Expr* condition, bool taken, const Stmt* scope) {
-            return condition_bounds_step(condition, counter, step.isIncrementOp(), taken) &&
+            auto reachable = type_range(counter->getType());
+            const bool constrained = condition_counter_range(condition, counter, taken, &reachable);
+            const Range next{reachable.min + delta.min, reachable.max + delta.max};
+            const bool independent = constrained && (reachable.min.sgt(reachable.max) ||
+                                                     fits(next, type_range(counter->getType())));
+            const bool relational =
+                subtracted_amount &&
+                condition_bounds_subtraction(condition, counter, subtracted_amount, taken);
+            return (independent || relational) &&
                    StepControlFlow{}.TraverseStmt(const_cast<Stmt*>(scope)) &&
                    LocalReads(context, counter, false, &step)
                        .TraverseStmt(const_cast<Stmt*>(scope));
@@ -921,9 +984,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             if (!step_bound_range(counter->getInit(), &initial)) return false;
             const auto limits = type_range(counter->getType());
             if (!fits(initial, limits)) return false;
-            const Int one(Width, 1);
-            const Range next = step.isIncrementOp() ? Range{initial.min + one, initial.max + one}
-                                                    : Range{initial.min - one, initial.max - one};
+            const Range next{initial.min + delta.min, initial.max + delta.max};
             return fits(next, limits);
         };
         auto node = DynTypedNode::create(step);
@@ -970,6 +1031,39 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             }
             if (const auto* statement = node.get<Stmt>()) child = statement;
         }
+    }
+
+    bool bounded_step(const UnaryOperator& step) {
+        if (!step.isIncrementDecrementOp()) return false;
+        const Int delta(Width, step.isIncrementOp() ? 1 : -1, true);
+        return bounded_update(step, variable(step.getSubExpr()), {delta, delta});
+    }
+
+    bool bounded_compound(const CompoundAssignOperator& update) {
+        if (update.getOpcode() != BO_AddAssign && update.getOpcode() != BO_SubAssign) return false;
+        const auto* counter = variable(update.getLHS());
+        if (!counter || !counter->getType()->isIntegerType()) return false;
+        const auto computation = type_range(update.getComputationResultType());
+        const auto storage = type_range(counter->getType());
+        // Reject ordering-changing signed/unsigned computation conversions.
+        if (!fits(storage, computation) ||
+            !fits(storage, type_range(update.getComputationLHSType())))
+            return false;
+        Range rhs;
+        if (!step_bound_range(update.getRHS(), &rhs) || !fits(rhs, computation)) return false;
+        const Range delta = update.getOpcode() == BO_AddAssign ? rhs : Range{-rhs.max, -rhs.min};
+        const VarDecl* amount = nullptr;
+        if (update.getOpcode() == BO_SubAssign && !rhs.min.isNegative()) {
+            const auto* candidate = variable(update.getRHS());
+            const auto* function = enclosing_function(context, update);
+            if (candidate && candidate->hasLocalStorage() && !candidate->isStaticLocal() &&
+                !candidate->getType().isVolatileQualified() && function &&
+                candidate->getDeclContext() == function && function->hasBody() &&
+                fits(type_range(candidate->getType()), type_range(update.getRHS()->getType())) &&
+                LocalReads(context, candidate, false).TraverseStmt(function->getBody()))
+                amount = candidate;
+        }
+        return bounded_update(update, counter, delta, amount);
     }
 
 public:
@@ -1040,7 +1134,8 @@ public:
             return true;
         }
         const Range result = calculate(kind, a, b);
-        if (!fits(result, limits) || !fits(result, type_range(op->getType())))
+        if ((!fits(result, limits) || !fits(result, type_range(op->getType()))) &&
+            !(compound && bounded_compound(*compound)))
             report(op->getOperatorLoc());
         return true;
     }

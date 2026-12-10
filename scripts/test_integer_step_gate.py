@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify guarded ++/-- against every signed/unsigned byte endpoint."""
+"""Verify guarded ++/-- and +=/-= across signed/unsigned byte domains."""
 
 import argparse
 import operator
@@ -43,6 +43,28 @@ def main():
                                          f'{body} }}{expected}')
                             total += 1
                             unsafe_count += unsafe
+    # Independent finite-domain oracle for multi-unit updates: inspect every
+    # reachable byte value rather than copying interval inference from the gate.
+    for storage, minimum, maximum in (('i8', -128, 127), ('u8', 0, 255)):
+        for bound in range(minimum, maximum + 1):
+            for symbol, compare in comparisons.items():
+                reachable = [n for n in range(minimum, maximum + 1) if compare(n, bound)]
+                for amount in (-4, -1, 1, 4):
+                    for assignment in ('+=', '-='):
+                        delta = amount if assignment == '+=' else -amount
+                        unsafe = any(not minimum <= n + delta <= maximum for n in reachable)
+                        condition = f'n {symbol} {bound}'
+                        expected = (' // expected-warning {{integer arithmetic needs a range proof}}'
+                                    if unsafe else '')
+                        bodies = (
+                            f'if ({condition}) n {assignment} {amount};',
+                            f'while (true) {{ if (!({condition})) break; '
+                            f'n {assignment} {amount}; }}',
+                        )
+                        for body in bodies:
+                            lines.append(f'void probe_{total}({storage} n) {{ {body} }}{expected}')
+                            total += 1
+                            unsafe_count += unsafe
     with tempfile.TemporaryDirectory(prefix='rut-integer-step-gate-') as directory:
         source = Path(directory) / 'byte-guards.cc'
         source.write_text('\n'.join(lines) + '\n')
@@ -50,7 +72,7 @@ def main():
                         '-Xclang', '-load', '-Xclang', str(args.plugin.resolve()),
                         '-Xclang', '-add-plugin', '-Xclang', 'rut-integer-arithmetic',
                         '-Xclang', '-verify', str(source)], check=True)
-    print(f'{total} byte guard cases passed: {unsafe_count} unsafe endpoint cases diagnosed; '
+    print(f'{total} byte update guard cases passed: {unsafe_count} unsafe endpoint cases diagnosed; '
           f'{total - unsafe_count} safe cases accepted')
 
 
