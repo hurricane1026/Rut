@@ -622,3 +622,121 @@ void inclusive_endpoint_if_inside_loops(i64 up, i64 down, bool ready) {
             --down;  // expected-warning {{integer arithmetic needs a range proof}}
     }
 }
+
+void guarded_compound_constants(i64 up, i64 down, bool ready) {
+    for (; up <= INT64_MAX - 4; up += 4) {
+    }
+    while (down >= INT64_MIN + 4) down -= 4;
+    while (ready) {
+        if (up > INT64_MAX - 4) break;
+        up += 4;
+    }
+}
+
+void guarded_negative_compound(i64 n) {
+    if (n >= INT64_MIN + 4) n += -4;
+    if (n <= INT64_MAX - 4) n -= -4;
+}
+
+void guarded_compound_range(i64 n, range_int<-4, 5> amount) {
+    if (n >= INT64_MIN + 4 && n <= INT64_MAX - 4) n += amount.value();
+}
+
+void guarded_unsigned_compound(u8 n) {
+    if (n <= 251) n += 4;
+    if (n >= 4) n -= 4;
+}
+
+void compound_boundary_errors(u8 up, u8 down, i64 wide) {
+    if (up <= 252) up += 4;           // expected-warning {{integer arithmetic needs a range proof}}
+    if (down >= 3) down -= 4;         // expected-warning {{integer arithmetic needs a range proof}}
+    if (wide < INT64_MAX) wide += 4;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void compound_mixed_sign_conversion(int n, unsigned amount) {
+    if (n < 10) n += amount;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void compound_multiple_writes(i64 n, bool ready) {
+    while (n <= INT64_MAX - 4) {
+        n += 4;  // expected-warning {{integer arithmetic needs a range proof}}
+        ++n;     // expected-warning {{integer arithmetic needs a range proof}}
+    }
+    if (n <= INT64_MAX - 4) {
+        while (ready) n += 4;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void escaped_compound(i64 n) {
+    escape_counter(&n);
+    if (n <= INT64_MAX - 4) {
+        mutate_escaped_counter();
+        n += 4;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void compound_promoted_writeback(u8 n) {
+    if (n < 255) n += 2;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void compound_one_time_initializer(u8 input) {
+    i64 n = input;
+    n += 4;
+}
+
+void relational_subtract(u8 remaining, u8 amount, bool ready) {
+    while (ready) {
+        if (remaining >= amount) remaining -= amount;
+    }
+}
+
+void relational_early_exit_subtract(i64 remaining, u8 amount, bool ready) {
+    while (ready) {
+        if (remaining < amount) break;
+        remaining -= amount;
+    }
+}
+
+void relational_reversed_subtract(i64 remaining, u8 amount) {
+    if (amount <= remaining) remaining -= amount;
+}
+
+void relational_mutated_amount(u8 remaining, u8 amount) {
+    if (remaining >= amount) {
+        amount = 255;
+        remaining -= amount;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+
+void relational_signed_amount(i64 remaining, i64 amount) {
+    if (remaining >= amount)
+        remaining -= amount;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void relational_off_by_one(u8 remaining, u8 amount) {
+    if (remaining < amount)
+        remaining -= amount;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void repeated_lambda_captured_updates(bool ready) {
+    i64 total = 0;
+    auto append = [&] {
+        total += 4;  // expected-warning {{integer arithmetic needs a range proof}}
+    };
+    while (ready) append();
+    i64 steps = 0;
+    auto next = [&] {
+        ++steps;  // expected-warning {{integer arithmetic needs a range proof}}
+    };
+    while (ready) next();
+}
+
+void mutable_outer_alias_is_not_stable(range_int<0, 10> input, i64 n) {
+    i64 bound = input.value();
+    auto update = [&bound](i64 counter) {
+        if (counter <= bound)
+            counter += 4;  // expected-warning {{integer arithmetic needs a range proof}}
+    };
+    bound = INT64_MAX;
+    update(n);
+}

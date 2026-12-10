@@ -1,0 +1,101 @@
+Guarded += / -= gate follow-up
+
+This change modifies the integer policy detector and its regression coverage.
+Production code, migration baselines and proof annotations are unchanged.
+
+Proof rule
+The existing local ++/-- proof now uses the interval of the complete update.
+For += with RHS in [a,b], the delta is [a,b]; for -= it is [-b,-a]. The guard
+refines reachable counter values, and their sum with the delta must fit the
+actual destination storage. Both bounds of a true && (or false ||) are applied,
+so a range containing positive and negative steps requires margin in both
+directions. The arithmetic computation type must also preserve the storage
+range and the RHS range. Narrow compound writeback is checked independently
+of promotion: doing u8 += 4 in int does not make a result of 256 valid.
+
+Accepted examples
+- for (; n <= INT64_MAX-4; n += 4) and while (n >= INT64_MIN+4) n -= 4.
+- if (n >= INT64_MIN+4) n += -4; and the analogous negative -=.
+- if (n >= INT64_MIN+4 && n <= INT64_MAX-4) n += amount.value(), where
+  amount is range_int<-4,5>.
+- if (remaining >= amount) remaining -= amount, including reversed comparisons
+  and preceding early exits, when amount is known nonnegative and is a stable,
+  unescaped local variable. This proves the result in [0, native_max] directly,
+  rather than losing the correlation between the operands.
+- Enclosing if, for/while conditions, immediate early-exit guards and bounded
+  single-write initializers share the existing local control-flow checks.
+
+Remain diagnosed
+- if (n < MAX) n += 4: one unit of margin does not establish four units.
+- Wrong-direction bounds, inclusive endpoints that leave insufficient margin,
+  and wrap/truncation when writing a promoted expression back to narrow storage.
+- Mixed-sign computation conversions that do not preserve the counter's full
+  ordering/range, escaped counters, other writes in the guarded scope, nested
+  repetition of a one-time check, or control flow that can bypass the guard.
+- Relational subtraction with an unknown-sign amount or an amount that can
+  change/escape between check and update.
+- Counters captured from an outer function, and mutable outer aliases whose
+  initializer cannot describe their value across repeated lambda invocations.
+  A lambda-local initializer is distinct: it runs anew on each call.
+
+Limits
+This is conservative local analysis, not arbitrary symbolic algebra. Member
+fields remain outside this local-variable proof. General correlated additions
+such as n <= MAX-amount with full-width dynamic amounts, bounds split across
+separate scopes, and helper-dependent postconditions may still need checked
+arithmetic or a more explicit range_int representation. The detector must not
+silence a report solely because any surrounding if/loop exists. Existing
+reports for unsafe arithmetic inside a guard itself are retained.
+
+Validation
+- Clang 22 plugin build and fixed positive/negative diagnostic fixtures passed.
+- 86,016 generated finite-domain byte cases passed: 43,168 unsafe cases
+  diagnosed, 42,848 safe cases accepted. Includes the prior 36,864 ++/-- cases
+  and 49,152 +=/-= cases, all 256 thresholds, six comparisons, signed/unsigned
+  storage, steps -4/-1/1/4, enclosing if and while/early-exit guards.
+  The independent oracle enumerates reachable byte values and checks exact
+  mathematical results; it does not duplicate detector interval propagation.
+- Four real-driver regressions, 29 CI control tests, lexical 32-bit gate,
+  clang-format 20.1.8, Python syntax and git diff --check passed.
+
+Runtime code did not change, so runtime behavior tests were not repeated.
+Full cloud workflows, native macOS, LLVM 20 plugin compilation and sanitizer
+execution are outside this local follow-up validation.
+
+Manual audit correction
+During same-source delta review, newly suppressed lambda accumulators exposed an
+old locality gap in the initializer proof. Looking only inside a lambda body
+cannot establish that a captured outer counter is updated once, or that an
+outer mutable alias still has its initializer range. The detector now requires
+updated counters and mutable initializer aliases to belong to the enclosing
+function being analyzed. Regression fixtures keep repeated captured += and ++,
+and a mutable outer bound changed before invocation, diagnosed. This may
+conservatively re-expose legacy entries; those must not be hidden by the new
+compound-update proof.
+
+Final production gate
+Passed: 144 production / 321 total compile commands. 4,859 native arithmetic
+inventory rows, including 14 local annotations and 4,845 unannotated legacy
+entries. No new arithmetic-result narrowing, range-cast, array-index, address
+or unsigned-buffer policy failures were introduced.
+
+Same-source comparison against the previous loop-step gate:
+10 newly proved operations: 5 += and 5 -=. Zero native runtime edits.
+9 previously suppressed captured-counter operations conservatively re-exposed
+by the locality correction. They are review candidates, not nine established
+bugs. Net unannotated change: 4,846 -> 4,845. Neither baselines nor safety
+annotations were expanded to obtain a lower count.
+
+Manually inspected newly proved sites:
+- grpc_protocol.h and runtime_helpers.cc: four ASCII uppercase-to-lowercase
+  +=32 operations with a counter value bounded to ['A','Z'] by the guard.
+- sim_engine.h: negative nsec_diff += 1,000,000,000 fits i64; this proves that
+  update alone, not every preceding timestamp expression.
+- analyze.cc and parser.cc: three guarded suffix-length decrements (4/1/1).
+- runtime_helpers.cc and ec_public_key.cc: two bit-count decrements after
+  bits>=8. The proof applies to the decrement, not all neighboring bit logic.
+
+The complete newly-proved and newly-re-exposed lists, final inventory, property
+output, four final-plugin driver-probe logs and comparison summary are archived
+in compound-step-results.tar.gz with compound-step-manifest.json hashes.
+Earlier archives remain historical detector/source snapshots.
