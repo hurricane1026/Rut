@@ -103,8 +103,8 @@ static constexpr u32 kBackgroundTimerWakeId = 0xFFFFFC;
 
 // --- Syscall wrappers (no liburing) ---
 
-using IoUringEnterFd = i32;      // RUT_32BIT: ABI POSIX file descriptor passed to io_uring_enter.
-using IoUringEnterResult = i32;  // RUT_32BIT: ABI Linux io_uring_enter int return, with -errno.
+using IoUringEnterFd = i32;  // RUT_32BIT: ABI POSIX file descriptor passed to io_uring_enter.
+using IoUringEnterResult = core::Expected<decltype(io_uring_sqe::fd), Error>;
 using IoUringEnterCount = u32;  // RUT_32BIT: ABI Linux io_uring_enter submission/completion counts.
 using IoUringEnterFlags = u32;  // RUT_32BIT: ABI Linux io_uring_enter flags.
 
@@ -113,11 +113,14 @@ using IoUringEnterFlags = u32;  // RUT_32BIT: ABI Linux io_uring_enter flags.
     return completed.try_set(submitted) && (range_int{*pending} - completed).to(pending);
 }
 
-static i32 io_uring_setup(u32 entries, struct io_uring_params* p) {
+[[nodiscard]] static IoUringEnterResult io_uring_setup(IoUringEnterCount entries,
+                                                       struct io_uring_params* p) {
     const long result = syscall(__NR_io_uring_setup, range_int{entries}.template to<long>(), p);
-    if (result < 0) return -errno;
+    if (result < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
     i32 fd = 0;
-    return range_int{result}.to(&fd) ? fd : -EOVERFLOW;
+    if (!range_int{result}.to(&fd))
+        return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
+    return fd;
 }
 
 [[nodiscard]] static IoUringEnterResult io_uring_enter(IoUringEnterFd fd,
@@ -126,7 +129,8 @@ static i32 io_uring_setup(u32 entries, struct io_uring_params* p) {
                                                        IoUringEnterFlags flags) {
     i32 ret = static_cast<i32>(
         syscall(__NR_io_uring_enter, fd, to_submit, min_complete, flags, nullptr, 0));
-    return ret >= 0 ? ret : -errno;
+    if (ret < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
+    return ret;
 }
 
 // Extended enter arguments are supported on kernels with the ring features
@@ -152,12 +156,17 @@ static i32 io_uring_setup(u32 entries, struct io_uring_params* p) {
     args.ts = static_cast<decltype(args.ts)>(reinterpret_cast<uintptr_t>(&timeout));
     const i32 ret = static_cast<i32>(syscall(
         __NR_io_uring_enter, fd, to_submit, 1u, flags | IORING_ENTER_EXT_ARG, &args, sizeof(args)));
-    return ret >= 0 ? ret : -errno;
+    if (ret < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
+    return ret;
 }
 
-static i32 io_uring_register(i32 fd, u32 opcode, const void* arg, u32 nr_args) {
+[[nodiscard]] static IoUringEnterResult io_uring_register(IoUringEnterFd fd,
+                                                          IoUringEnterFlags opcode,
+                                                          const void* arg,
+                                                          IoUringEnterCount nr_args) {
     i32 ret = static_cast<i32>(syscall(__NR_io_uring_register, fd, opcode, arg, nr_args));
-    return ret >= 0 ? ret : -errno;
+    if (ret < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
+    return ret;
 }
 
 // --- user_data encoding ---
@@ -237,16 +246,16 @@ io_uring_sqe* IoUringBackend::get_sqe_flushing() {
     if (disable_full_sq_flush) return nullptr;
     if (ring_fd >= 0 && pending > 0) {
         for (;;) {
-            const i32 flushed = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-            if (flushed >= 0) {
-                if (!consume_submissions(&pending, flushed)) {
-                    record_enter_error(-EPROTO);
+            const auto flushed = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+            if (flushed) {
+                if (!consume_submissions(&pending, flushed.value())) {
+                    record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
                     return nullptr;
                 }
                 break;
             }
-            if (flushed == -EINTR) continue;
-            record_enter_error(flushed);
+            if (flushed.error().code == EINTR) continue;
+            record_enter_error(flushed.error());
             break;
         }
     }
@@ -331,24 +340,25 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     // Note: SQPOLL requires CAP_SYS_NICE or io_uring_register credentials.
     // Omit for now, add as optimization later.
 
-    ring_fd = io_uring_setup(sizes.sq_entries, &params);
-    if (ring_fd < 0) {
-        i32 err = -ring_fd;
+    const auto setup = io_uring_setup(sizes.sq_entries, &params);
+    if (!setup) {
+        const auto error = setup.error();
         last_init_failure_detail = IoUringInitFailureDetail::QueueSetup;
-        if (err == EINVAL) {
+        if (error.code == EINVAL) {
             struct io_uring_params baseline_params;
             memset(&baseline_params, 0, sizeof(baseline_params));
             baseline_params.cq_entries = sizes.cq_entries;
             baseline_params.flags =
                 params.flags & ~(IORING_SETUP_COOP_TASKRUN | IORING_SETUP_TASKRUN_FLAG);
-            const i32 baseline_fd = io_uring_setup(sizes.sq_entries, &baseline_params);
-            if (baseline_fd >= 0 && close(baseline_fd) == 0)
+            const auto baseline_fd = io_uring_setup(sizes.sq_entries, &baseline_params);
+            if (baseline_fd && close(baseline_fd.value()) == 0)
                 last_init_failure_detail =
                     IoUringInitFailureDetail::QueueSetupFeatureFlagsUnsupported;
         }
         shutdown();
-        return core::make_unexpected(Error::make(err, Error::Source::IoUring));
+        return core::make_unexpected(error);
     }
+    ring_fd = setup.value();
 
     sq_ring_entries = params.sq_entries;
     cq_ring_entries = params.cq_entries;
@@ -534,8 +544,8 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     reg.ring_entries = kProvidedBufCount;
     reg.bgid = kBufGroupId;
 
-    i32 rc = io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1);
-    if (rc < 0) {
+    const auto registration = io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1);
+    if (!registration) {
         last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferRingRegistration;
         const long page_size = sysconf(_SC_PAGESIZE);
         bool registration_is_valid =
@@ -545,10 +555,10 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
             (reg.ring_entries &
              wrapping_sub(range_int{reg.ring_entries}.template to<u32>(), u32{1})) == 0 &&
             reg.ring_entries < 65536u && reg.bgid == kBufGroupId && reg.flags == 0;
-        if (rc == -EINVAL && registration_is_valid)
+        if (registration.error().code == EINVAL && registration_is_valid)
             last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferRingUnsupported;
         shutdown();
-        return core::make_unexpected(Error::make(-rc, Error::Source::IoUring));
+        return core::make_unexpected(registration.error());
     }
 
     // Fill the ring with buffer entries
@@ -613,7 +623,7 @@ void IoUringBackend::setup_extra_buf_ring(
             return;
         }
     }
-    if (io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1) < 0) {
+    if (!io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1)) {
         munmap(ring_mem, kRingSize);
         munmap(base, total_buf_sz);
         return;
@@ -1027,11 +1037,11 @@ void IoUringBackend::probe_nop_inject_result() {
     sqe_advance_tail(sq_tail);
     // -EINTR means nothing was submitted. A probe the kernel did not accept
     // is withdrawn, so the next submission starts with the runtime's own SQEs.
-    i32 rc = 0;
+    IoUringEnterResult rc;
     do {
         rc = io_uring_enter(ring_fd, 1, 1, IORING_ENTER_GETEVENTS);
-    } while (rc == -EINTR);
-    if (rc < 1) {
+    } while (!rc && rc.error().code == EINTR);
+    if (!rc || rc.value() < 1) {
         __atomic_store_n(sq_tail, tail_before, __ATOMIC_RELEASE);
         return;
     }
@@ -1039,7 +1049,7 @@ void IoUringBackend::probe_nop_inject_result() {
     const IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_RELAXED)};
     while (head.value == __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE)) {
         rc = io_uring_enter(ring_fd, 0, 1, IORING_ENTER_GETEVENTS);
-        if (rc < 0 && rc != -EINTR) return;  // wait() drops the sentinel completion
+        if (!rc && rc.error().code != EINTR) return;  // wait() drops the sentinel completion
     }
     nop_inject_result = cq_entries[head.slot(*cq_ring_mask)].res == static_cast<i32>(kProbeResult);
     __atomic_store_n(cq_head, head.advanced_by(1).value, __ATOMIC_RELEASE);
@@ -1105,9 +1115,11 @@ void IoUringBackend::probe_nop_inject_result() {
 }
 
 bool IoUringBackend::flush_pending_nonblocking() {
-    return flush_pending_nonblocking_impl([](i32 fd, u32 to_submit, u32 min_complete, u32 flags) {
-        return io_uring_enter(fd, to_submit, min_complete, flags);
-    });
+    return flush_pending_nonblocking_impl(
+        [](IoUringEnterFd fd,
+           IoUringEnterCount to_submit,
+           IoUringEnterCount min_complete,
+           IoUringEnterFlags flags) { return io_uring_enter(fd, to_submit, min_complete, flags); });
 }
 
 [[nodiscard]] bool IoUringBackend::add_send_upstream(
@@ -1282,11 +1294,12 @@ void IoUringBackend::cancel_accept() {
     // closes the fd. Without this, the cancel SQE sits in the SQ until
     // the next wait(), by which time the fd may already be closed/reused.
     if (pending > 0) {
-        i32 ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-        if (ret > 0) {
-            if (!consume_submissions(&pending, ret)) record_enter_error(-EPROTO);
-        } else if (ret < 0)
-            record_enter_error(ret);
+        const auto ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        if (ret && ret.value() > 0) {
+            if (!consume_submissions(&pending, ret.value()))
+                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
+        } else if (!ret)
+            record_enter_error(ret.error());
     }
 }
 
@@ -1418,13 +1431,14 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
     // Submit immediately so cancels take effect before close_conn_impl()
     // closes the fd. Retry on EINTR; subtract actually submitted count.
     for (;;) {
-        i32 ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-        if (ret >= 0) {
-            if (!consume_submissions(&pending, ret)) record_enter_error(-EPROTO);
+        const auto ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        if (ret) {
+            if (!consume_submissions(&pending, ret.value()))
+                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
             break;
         }
-        if (ret == -EINTR) continue;
-        record_enter_error(ret);
+        if (ret.error().code == EINTR) continue;
+        record_enter_error(ret.error());
         break;  // other error — event loop will stop instead of retrying forever
     }
     return submitted;
@@ -1457,19 +1471,19 @@ u32 IoUringBackend::wait(IoEvent* events,
     constexpr u32 flags = IORING_ENTER_GETEVENTS;
     const bool timed_wait = wait_for_event && !ready && deadline_ns != 0;
     while (pending != 0 || (wait_for_event && !ready) || kernel_work) {
-        const i32 ret = timed_wait
-                            ? io_uring_enter_until(ring_fd, pending, flags, deadline_ns)
-                            : io_uring_enter(ring_fd, pending, wait_for_event ? 1u : 0u, flags);
-        if (ret >= 0) {
-            if (!consume_submissions(&pending, ret)) {
-                record_enter_error(-EPROTO);
+        const auto ret = timed_wait
+                             ? io_uring_enter_until(ring_fd, pending, flags, deadline_ns)
+                             : io_uring_enter(ring_fd, pending, wait_for_event ? 1u : 0u, flags);
+        if (ret) {
+            if (!consume_submissions(&pending, ret.value())) {
+                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
                 return 0;
             }
             break;
         }
-        if (ret == -ETIME && timed_wait) break;
-        if (ret == -EINTR) continue;
-        record_enter_error(ret);
+        if (ret.error().code == ETIME && timed_wait) break;
+        if (ret.error().code == EINTR) continue;
+        record_enter_error(ret.error());
         return 0;
     }
 
@@ -2285,7 +2299,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                                 !advance_send_bytes(&ss.offset, &ss.remaining, completed.to<u32>()))
                                 result = -EOVERFLOW;
                         } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-                            result = -errno;
+                            result = Error::from_errno(Error::Source::Socket).negative_result();
                         }
                     }
                 }

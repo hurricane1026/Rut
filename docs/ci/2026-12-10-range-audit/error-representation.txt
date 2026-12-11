@@ -1,0 +1,77 @@
+Keep positive Error codes; convert only at result boundaries
+
+Implementation
+- Error continues to store a positive code and Source with unchanged fields.
+- io_uring_setup/enter/enter_until/register now return the existing
+  core::Expected<ABI value, Error>. Syscall errno is captured as a positive
+  Error immediately; initialization, buffer registration, SQ flushing,
+  cancellation, probing and timed waits inspect that Error directly.
+  Successful zero counts remain success. EINTR retries/ignore behavior and
+  timed ETIME handling are preserved, as is actual submitted-count accounting.
+- record_enter_error accepts Error and stores its positive code, so there is
+  no positive->negative->positive round trip for the sticky backend failure.
+- Accept rearm dispatch switches on the original CQE result and -E... constants.
+  INT32_MIN follows the existing unknown-error deferred path without negation.
+- Epoll completions keep the shared IoEvent negative-result contract. Its
+  synchronous registration/TLS adapters retain compatible result conventions;
+  their dynamic sign conversion is centralized, not a wholesale change to all
+  legacy helper signatures. Other boolean/resource ownership paths are intact.
+
+Checked boundaries
+Error::negative_result() accepts a positive code in [1,INT32_MAX] and produces
+its exact negative using range_int subtraction. Invalid codes become -EPROTO.
+Error::from_negative_result(i64, Source) accepts [-INT32_MAX,-1] and constructs
+a positive Error, also using bounded subtraction. Zero/success, positive inputs,
+INT32_MIN and larger negative magnitudes become EPROTO instead of negating an
+unrepresentable minimum. Callers must invoke it only for an error result.
+This accepts representable positive error codes, not a hard-coded errno table.
+The existing named API is used in the deterministic raw-result test seam.
+
+Scope
+All 20 previous error-code unary-negation candidates are covered: the raw
+-errno/-err/-result/-ring_fd/-rc expressions in epoll_backend.cc,
+io_uring_backend.cc, io_uring_backend.h and iouring_event_loop.h are gone.
+The rg record is empty by design (no matching dynamic negations). Negative
+constant comparisons and the kernel/IoEvent ABI still retain their meanings.
+Unrelated process-group PID, formatting and compiler range arithmetic are not
+changed. AGENTS.md records the positive-error/Expected/boundary convention.
+No new dependency, allocator, exception, RTTI or dispatch mechanism is added.
+
+Validation
+- Native Clang 22 Debug rut, test_types and test_network built with the pinned
+  static OpenSSL dependency. Existing compiler warnings remain in the build log.
+- Three CTests passed: all test_types, CLI backend and no-C++ dependency boundary.
+- Selected io_uring suites: 33 passed, 2,957 checks. Includes SQ pressure,
+  zero/oversized submissions, sticky errors, cancellation/close ownership,
+  EINTR, and new INT32_MIN flush/accept cases.
+- Selected epoll suites: 46 passed, 1,288 checks. Includes registration failure,
+  stale readiness, send/error state, backpressure and episode lifecycles.
+- TLS-related network cases: 59 passed, 1,905 checks.
+  Total selected network cases: 138. Logs also count tests excluded by the
+  allow-list as skipped; this is not a complete test_network run.
+- A separate UBSan probe passed on INT32_MIN, INT64_MIN, representable negative
+  endpoints, zero and positive malformed results. The production runtime was
+  not rebuilt with sanitizers; this checks the new Error boundary helpers.
+- Lexical 32-bit gate and clang-format 20.1.8 on changed C++ files passed;
+  git diff --check passed. Full integer policy results are recorded below.
+
+Linux-only local validation. Full cloud workflows, native macOS, other compiler
+builds and privileged/live-kernel coverage beyond the selected tests were not
+run. Test seams give deterministic error/cleanup coverage; they do not establish
+all kernel versions or feature combinations. An earlier interrupted scan and
+an intermediate compile failure are excluded from final evidence.
+
+Final integer policy scan
+Passed all 144 production / 321 total compile commands on the fixed source
+snapshot. All parameter, cast, arithmetic, nodiscard, index, address and source
+coverage checks passed; no baseline or local proof annotation was added.
+4,837 native arithmetic sites = 15 annotations + 4,822 unannotated candidates.
+All 20 former error-code unary sites are removed; 17 unary-negation candidates
+remain (compiler ranges 10, formatting 4, signed magnitude 1, PID 1, zlib 1).
+The independent negation/update properties in the policy driver also passed
+all 98,304 cases. Historical archives keep their recorded source snapshots.
+
+Independent runtime matcher gate passed all 76 TUs, with zero findings and
+3,849 arithmetic inventory locations. Its inventory and log are archived
+separately from the 4,837-site native-integer policy inventory; they use different
+queries and must not be added together or treated as identical populations.

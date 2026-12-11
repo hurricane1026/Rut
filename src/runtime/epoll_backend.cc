@@ -74,7 +74,7 @@ static i32 map_tls_error(SSL* ssl, i32 rc) {
     i32 err = get_tls_hooks()->ssl_get_error(ssl, rc);
     if (err == SSL_ERROR_ZERO_RETURN) return 0;
     if (err == SSL_ERROR_SYSCALL) {
-        if (errno != 0) return -errno;
+        if (errno != 0) return Error::from_errno(Error::Source::Socket).negative_result();
         return -ECONNRESET;
     }
     return -EPROTO;
@@ -168,7 +168,7 @@ static i32 set_fd_interest(EpollBackend::FdInterest* interest,
         const i32 err = errno;
         if (last != nullptr) EpollBackend::reset_fd_interest(*last);
         errno = err;
-        return -err;
+        return Error::make(err, Error::Source::Epoll).negative_result();
     }
     if (last != nullptr) {
         const u32 next = wrapping_add(last->gen, u32{1});
@@ -750,7 +750,7 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
                                         pending_count,
                                         conn_id,
                                         IoEventType::UpstreamSend,
-                                        -errno,
+                                        Error::from_errno(Error::Source::Socket).negative_result(),
                                         0,
                                         upstream_episode);
     }
@@ -777,7 +777,7 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
         rc = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
     }
     if (rc < 0) {
-        const i32 registration_error = -errno;
+        const auto registration_error = Error::from_errno(Error::Source::Epoll).negative_result();
         if (conn_id < connection_capacity) {
             upstream_send_state[conn_id] = {
                 nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
@@ -834,7 +834,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
                                         pending_count,
                                         conn_id,
                                         IoEventType::UpstreamRecv,
-                                        -err,
+                                        Error::make(err, Error::Source::Socket).negative_result(),
                                         kLocalSubmitFailureAux,
                                         upstream_episode);
     }
@@ -886,8 +886,11 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     }
 
     if (nw < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        return queue_pending_completion(
-            pending_completions, pending_count, conn_id, IoEventType::Send, -errno);
+        return queue_pending_completion(pending_completions,
+                                        pending_count,
+                                        conn_id,
+                                        IoEventType::Send,
+                                        Error::from_errno(Error::Source::Socket).negative_result());
     }
 
     u32 sent = (nw > 0) ? static_cast<u32>(nw) : 0;
@@ -917,8 +920,11 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
         if (conn_id < connection_capacity) {
             send_state[conn_id] = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
         }
-        if (!queue_pending_completion(
-                pending_completions, pending_count, conn_id, IoEventType::Send, -err))
+        if (!queue_pending_completion(pending_completions,
+                                      pending_count,
+                                      conn_id,
+                                      IoEventType::Send,
+                                      Error::make(err, Error::Source::Socket).negative_result()))
             return false;
     }
     return true;
@@ -1132,7 +1138,7 @@ bool EpollBackend::add_tls_shutdown(Connection& c) {
                                   pending_count,
                                   conn_id,
                                   IoEventType::UpstreamConnect,
-                                  -errno,
+                                  Error::from_errno(Error::Source::Socket).negative_result(),
                                   0,
                                   upstream_episode)) {
         if (conn_id < connection_capacity) upstream_fd_map[conn_id] = -1;
@@ -1282,9 +1288,9 @@ void EpollBackend::cancel_accept() {
         // EPOLLHUP/EPOLLERR always fire regardless of the interest mask
         // (per epoll_ctl(2)), so pause_recv(events=0) can't prevent them.
         // Fold them into has_read so peer-close / hard-error routes
-        // through handle_epollin → recv() returns 0 or -errno → emits a
-        // terminal Recv event the dispatcher can close on. Without this,
-        // a HUP during yield would silently drop every iteration and
+        // through handle_epollin → recv() returns 0 or a negative error result
+        // → emits a terminal Recv event the dispatcher can close on. Without
+        // this, a HUP during yield would silently drop every iteration and
         // the kernel would re-deliver it forever (busy loop + slot leak).
         bool has_read = (ep_events[i].events & (EPOLLIN | EPOLLHUP | EPOLLERR | EPOLLRDHUP)) != 0;
         bool has_write = (ep_events[i].events & EPOLLOUT) != 0;
@@ -1349,7 +1355,8 @@ void EpollBackend::cancel_accept() {
             events[out] = {};
             events[out].conn_id = conn_id;
             events[out].type = IoEventType::UpstreamConnect;
-            events[out].result = err ? -err : 0;
+            events[out].result =
+                err ? Error::make(err, Error::Source::Socket).negative_result() : 0;
             events[out].buf_id = 0;
             events[out].has_buf = 0;
             events[out].more = 0;
@@ -1536,7 +1543,7 @@ void EpollBackend::cancel_accept() {
                         // not a completion. Level-triggered interest re-fires.
                         continue;
                     } else {
-                        result = -errno;
+                        result = Error::from_errno(Error::Source::Socket).negative_result();
                     }
                 } else {
                     result = -ENOBUFS;
@@ -1741,7 +1748,9 @@ void EpollBackend::cancel_accept() {
                         pending_retry = true;
                         break;
                     } else {
-                        result = (nw < 0) ? -errno : -EPIPE;
+                        result = (nw < 0)
+                                     ? Error::from_errno(Error::Source::Socket).negative_result()
+                                     : -EPIPE;
                         ss.remaining = 0;
                         break;
                     }

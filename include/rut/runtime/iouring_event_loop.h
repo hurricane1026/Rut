@@ -9629,26 +9629,26 @@ private:
             rearm_accept();
             return;
         }
-        switch (-result) {
+        switch (result) {
             // Immediate: the failing connection was consumed from the backlog,
             // so the next accept makes progress.
-            case ECONNABORTED:
-            case EINTR:
-            case EAGAIN:
-            case EPROTO:
-            case ENOPROTOOPT:
-            case ENETDOWN:
-            case ENONET:
-            case EHOSTDOWN:
-            case EHOSTUNREACH:
-            case ENETUNREACH:
+            case -ECONNABORTED:
+            case -EINTR:
+            case -EAGAIN:
+            case -EPROTO:
+            case -ENOPROTOOPT:
+            case -ENETDOWN:
+            case -ENONET:
+            case -EHOSTDOWN:
+            case -EHOSTUNREACH:
+            case -ENETUNREACH:
                 rearm_accept();
                 return;
             // Permanent: the listener itself is unusable.
-            case EBADF:
-            case ENOTSOCK:
-            case EINVAL:
-            case EOPNOTSUPP:
+            case -EBADF:
+            case -ENOTSOCK:
+            case -EINVAL:
+            case -EOPNOTSUPP:
                 return;
             // Deferred to the next tick: the backlog entry was not consumed
             // (EMFILE/ENFILE/ENOBUFS/ENOMEM, LSM EPERM/EACCES), so an immediate

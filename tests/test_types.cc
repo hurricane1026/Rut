@@ -2,6 +2,7 @@
 #include "rut/common/byte_span.h"
 #include "rut/common/strict_local_response.h"
 #include "rut/common/types.h"
+#include "rut/runtime/error.h"
 #include "test.h"
 
 #include <string.h>
@@ -477,4 +478,31 @@ TEST(listnode, insert_three_remove_middle) {
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(error, positive_errno_and_negative_completion_boundary) {
+    const auto original_errno = errno;
+    errno = EAGAIN;
+    const auto error = Error::from_errno(Error::Source::Socket);
+    CHECK_EQ(error.code, EAGAIN);
+    CHECK_EQ(error.negative_result(), -EAGAIN);
+    CHECK_EQ(errno, EAGAIN);
+    const auto decoded = Error::from_negative_result(-EAGAIN, Error::Source::IoUring);
+    CHECK_EQ(decoded.code, EAGAIN);
+    CHECK(decoded.source == Error::Source::IoUring);
+    CHECK_EQ(decoded.negative_result(), -EAGAIN);
+    const auto largest = Error::make(INT32_MAX, Error::Source::Socket);
+    CHECK_EQ(largest.negative_result(), -INT32_MAX);
+    CHECK_EQ(Error::from_negative_result(-INT32_MAX, Error::Source::IoUring).code, INT32_MAX);
+    errno = original_errno;
+}
+
+TEST(error, malformed_negative_results_do_not_negate_minimum) {
+    CHECK_EQ(Error::from_negative_result(INT32_MIN, Error::Source::IoUring).code, EPROTO);
+    CHECK_EQ(Error::from_negative_result(INT64_MIN, Error::Source::IoUring).code, EPROTO);
+    CHECK_EQ(Error::from_negative_result(0, Error::Source::IoUring).code, EPROTO);
+    CHECK_EQ(Error::from_negative_result(EAGAIN, Error::Source::IoUring).code, EPROTO);
+    CHECK_EQ(Error::make(INT32_MIN, Error::Source::Socket).negative_result(), -EPROTO);
+    CHECK_EQ(Error::make(-EAGAIN, Error::Source::Socket).negative_result(), -EPROTO);
+    CHECK_EQ(Error::make(0, Error::Source::Socket).negative_result(), -EPROTO);
 }

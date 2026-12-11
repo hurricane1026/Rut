@@ -378,15 +378,22 @@ struct IoUringBackend {
     // All pending/error decisions remain in the production implementation.
     template <typename EnterResult>
     [[nodiscard]] bool test_flush_pending_nonblocking(EnterResult&& enter_result) {
-        return flush_pending_nonblocking_impl([&](i32, u32 to_submit, u32, u32) {
-            const i32 result = enter_result();
-            if (result > 0 && static_cast<u32>(result) <= to_submit) {
-                const IoUringPosition head{__atomic_load_n(sq_head, __ATOMIC_RELAXED)};
-                __atomic_store_n(
-                    sq_head, head.advanced_by(static_cast<u32>(result)).value, __ATOMIC_RELEASE);
-            }
-            return result;
-        });
+        return flush_pending_nonblocking_impl(
+            [&](auto, auto to_submit, auto, auto)
+                -> core::Expected<decltype(io_uring_sqe::fd), Error> {
+                const decltype(io_uring_sqe::fd) result = enter_result();
+                range_int<1, __int128_t{INT32_MAX} + 1> submitted;
+                if (submitted.try_set(result) && submitted <= to_submit) {
+                    const IoUringPosition head{__atomic_load_n(sq_head, __ATOMIC_RELAXED)};
+                    __atomic_store_n(sq_head,
+                                     head.advanced_by(submitted.to<decltype(pending)>()).value,
+                                     __ATOMIC_RELEASE);
+                }
+                if (result < 0)
+                    return core::make_unexpected(
+                        Error::from_negative_result(result, Error::Source::IoUring));
+                return result;
+            });
     }
 #endif
 
@@ -546,13 +553,13 @@ private:
         if (failure_code() != 0) return false;
         if (pending == 0) return true;
 
-        const i32 flushed = enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-        if (flushed < 0) {
-            record_enter_error(flushed);
+        const auto flushed = enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        if (!flushed) {
+            record_enter_error(flushed.error());
             return false;
         }
         range_int<0, __int128_t{INT32_MAX} + 1> completed;
-        if (!completed.try_set(flushed) || completed.to<u32>() > pending ||
+        if (!completed.try_set(flushed.value()) || completed > pending ||
             !(range_int{pending} - completed).to(&pending)) {
             fatal_error.store(EPROTO, std::memory_order_release);
             return false;
@@ -587,8 +594,8 @@ private:
     void submit_background_timer_poll();
     bool background_timer_poll_armed = false;
 
-    void record_enter_error(i32 result) {
-        if (result < 0 && result != -EINTR) fatal_error.store(-result, std::memory_order_release);
+    void record_enter_error(Error error) {
+        if (error.code != EINTR) fatal_error.store(error.code, std::memory_order_release);
     }
 
     // conn_id of a window's token, via the same decode the CQE path uses.
