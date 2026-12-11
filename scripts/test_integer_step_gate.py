@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify guarded ++/-- and +=/-= across signed/unsigned byte domains."""
+"""Verify guarded updates and negation with independent finite-domain oracles."""
 
 import argparse
 import operator
@@ -65,6 +65,31 @@ def main():
                             lines.append(f'void probe_{total}({storage} n) {{ {body} }}{expected}')
                             total += 1
                             unsafe_count += unsafe
+    # Signed negation has exactly one dangerous input (MIN). Unsigned
+    # mathematical negation is representable only for zero, independently of
+    # the native language's defined modular behavior for nonzero values.
+    for storage, minimum, maximum in (('i64', -(1 << 63), (1 << 63) - 1),
+                                       ('u64', 0, (1 << 64) - 1)):
+        for offset in range(256):
+            bound = minimum + offset
+            literal = (f'(-9223372036854775807LL - 1 + {offset})'
+                       if storage == 'i64' else f'{bound}ULL')
+            for symbol, compare in comparisons.items():
+                for reversed_operands in (False, True):
+                    condition = (f'{literal} {symbol} n' if reversed_operands
+                                 else f'n {symbol} {literal}')
+                    candidates = [minimum] if storage == 'i64' else [1, maximum, max(1, bound)]
+                    unsafe = any(compare(bound, n) if reversed_operands else compare(n, bound)
+                                 for n in candidates)
+                    expected = (' // expected-warning {{integer arithmetic needs a range proof}}'
+                                if unsafe else '')
+                    bodies = (f'if ({condition}) return -n;',
+                              f'while ({condition}) {{ return -n; }}')
+                    for body in bodies:
+                        lines.append(f'{storage} probe_{total}({storage} n) {{ '
+                                     f'{body} return 0; }}{expected}')
+                        total += 1
+                        unsafe_count += unsafe
     with tempfile.TemporaryDirectory(prefix='rut-integer-step-gate-') as directory:
         source = Path(directory) / 'byte-guards.cc'
         source.write_text('\n'.join(lines) + '\n')
@@ -72,7 +97,7 @@ def main():
                         '-Xclang', '-load', '-Xclang', str(args.plugin.resolve()),
                         '-Xclang', '-add-plugin', '-Xclang', 'rut-integer-arithmetic',
                         '-Xclang', '-verify', str(source)], check=True)
-    print(f'{total} byte update guard cases passed: {unsafe_count} unsafe endpoint cases diagnosed; '
+    print(f'{total} integer guard cases passed: {unsafe_count} unsafe endpoint cases diagnosed; '
           f'{total - unsafe_count} safe cases accepted')
 
 

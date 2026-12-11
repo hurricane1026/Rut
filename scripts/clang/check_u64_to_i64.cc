@@ -935,7 +935,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     bool bounded_update(const Expr& step,
                         const VarDecl* counter,
                         const Range& delta,
-                        const VarDecl* subtracted_amount = nullptr) {
+                        const VarDecl* subtracted_amount = nullptr,
+                        bool negate = false) {
         const auto* function = enclosing_function(context, step);
         if (!counter || !counter->hasLocalStorage() || counter->isStaticLocal() ||
             !counter->getType()->isIntegerType() || counter->getType().isVolatileQualified() ||
@@ -951,7 +952,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         const auto guarded = [&](const Expr* condition, bool taken, const Stmt* scope) {
             auto reachable = type_range(counter->getType());
             const bool constrained = condition_counter_range(condition, counter, taken, &reachable);
-            const Range next{reachable.min + delta.min, reachable.max + delta.max};
+            const Range next = negate ? Range{-reachable.max, -reachable.min}
+                                      : Range{reachable.min + delta.min, reachable.max + delta.max};
             const bool independent = constrained && (reachable.min.sgt(reachable.max) ||
                                                      fits(next, type_range(counter->getType())));
             const bool relational =
@@ -984,7 +986,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             if (!step_bound_range(counter->getInit(), &initial)) return false;
             const auto limits = type_range(counter->getType());
             if (!fits(initial, limits)) return false;
-            const Range next{initial.min + delta.min, initial.max + delta.max};
+            const Range next = negate ? Range{-initial.max, -initial.min}
+                                      : Range{initial.min + delta.min, initial.max + delta.max};
             return fits(next, limits);
         };
         auto node = DynTypedNode::create(step);
@@ -1037,6 +1040,19 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         if (!step.isIncrementDecrementOp()) return false;
         const Int delta(Width, step.isIncrementOp() ? 1 : -1, true);
         return bounded_update(step, variable(step.getSubExpr()), {delta, delta});
+    }
+
+    bool bounded_negation(const UnaryOperator& operation) {
+        if (operation.getOpcode() != UO_Minus) return false;
+        const auto limits = type_range(operation.getType());
+        Range value;
+        if (step_bound_range(operation.getSubExpr(), &value) &&
+            fits({-value.max, -value.min}, limits))
+            return true;
+        const auto* operand = variable(operation.getSubExpr());
+        if (!operand || !fits(type_range(operand->getType()), limits)) return false;
+        const Int zero(Width, 0);
+        return bounded_update(operation, operand, {zero, zero}, nullptr, true);
     }
 
     bool bounded_compound(const CompoundAssignOperator& update) {
@@ -1185,7 +1201,8 @@ public:
         const auto result = op->getOpcode() == UO_Minus ? Range{-value.max, -value.min}
                             : op->isIncrementOp()       ? Range{value.min + one, value.max + one}
                                                         : Range{value.min - one, value.max - one};
-        if (!fits(result, type_range(op->getType())) && !bounded_step(*op))
+        if (!fits(result, type_range(op->getType())) && !bounded_step(*op) &&
+            !bounded_negation(*op))
             report(op->getOperatorLoc());
         return true;
     }

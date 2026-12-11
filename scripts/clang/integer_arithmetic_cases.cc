@@ -740,3 +740,73 @@ void mutable_outer_alias_is_not_stable(range_int<0, 10> input, i64 n) {
     bound = INT64_MAX;
     update(n);
 }
+
+i64 guarded_signed_negation(i64 n) {
+    if (n != INT64_MIN) return -n;
+    return 0;
+}
+
+i64 early_exit_signed_negation(i64 n) {
+    if (n == INT64_MIN) return 0;
+    return -n;
+}
+
+i64 wrong_guard_signed_negation(i64 n) {
+    if (n != INT64_MAX) return -n;  // expected-warning {{integer arithmetic needs a range proof}}
+    return 0;
+}
+
+u64 unsigned_modular_negation(u64 n) {
+    return -n;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+u64 zero_unsigned_negation(u64 n) {
+    if (n == 0) return -n;
+    return 0;
+}
+
+u64 nonzero_unsigned_negation(u64 n) {
+    if (n != 0) return -n;  // expected-warning {{integer arithmetic needs a range proof}}
+    return 0;
+}
+
+int promoted_byte_negation(u8 n) {
+    return -n;
+}
+
+int promoted_signed_byte_negation(i8 n) {
+    return -n;
+}
+
+i64 widened_unsigned_negation(unsigned n) {
+    return -i64{n};
+}
+
+u64 unsigned_negation_before_widening(unsigned n) {
+    return -n;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+i64 bounded_range_negation(range_int<-100, 101> n) {
+    return -n.value();
+}
+
+i64 stable_alias_negation(u8 input) {
+    i64 n = input;
+    return -n;
+}
+
+i64 mutated_negation_guard(i64 n) {
+    if (n != INT64_MIN) {
+        n = INT64_MIN;
+        return -n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+    return 0;
+}
+
+void escaped_negation_guard(i64 n) {
+    escape_counter(&n);
+    if (n != INT64_MIN) {
+        mutate_escaped_counter();
+        (void)-n;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
