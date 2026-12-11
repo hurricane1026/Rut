@@ -5891,6 +5891,13 @@ storage convention for `Error`. Preserve it when forwarding kernel completions;
 compare negative results directly with constants such as `-EAGAIN`. Do not
 negate an arbitrary dynamic result just to inspect its error.
 
+The named errno constants used by the runtime are checked with `static_assert`
+in `error.h`: each must be positive, fit the error-code storage type, and have
+an exact negative result after integer promotion. Constant comparisons such as
+`result == -EAGAIN` therefore need no runtime validation. This compile-time
+proof does not establish the range of a dynamic `errno` or CQE result; those
+values still follow the checked boundary conversion below.
+
 When a boundary requires conversion, use `Error::negative_result()` for a
 positive error code and `Error::from_negative_result()` for an error-only
 negative result. These methods use checked `range_int` subtraction. Zero,

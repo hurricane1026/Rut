@@ -1,0 +1,21 @@
+Errno constant compile-time validation
+
+error.h now asserts that the 42 errno constant names currently used in runtime
+sources are positive, fit INT32_MAX, and have a negative result after integer
+promotion. Unsigned modular negation is rejected by the final negative-result
+condition. The temporary assertion macro is undefined after use; no public
+helper API, dependency, runtime branch or allocation is introduced. ENONET is
+Linux-only. DESIGN.md records the constant/dynamic distinction.
+
+These assertions validate named build-platform constants, not arbitrary runtime
+errno or CQE values. Existing dynamic range_int boundary validation remains.
+No baseline, proof annotation or runtime error convention changed.
+
+Validation: valid headers compile; five injected EAGAIN definitions (INT32_MIN,
+zero, -11, 11u and 2147483648LL) all fail the intended static_assert. The existing
+Clang arithmetic fixtures pass; standalone before/after header scans emit the
+same five existing dependency-header warnings, with no new warning in error.h.
+Native Debug test_types rebuilt and passed. Lexical 32-bit, clang-format 20.1.8
+and git diff --check passed. Full runtime builds, the 321-command audit, cloud
+CI and native macOS were not repeated for these compile-time-only assertions.
+Previous runtime/audit totals remain the latest full-scan snapshot.
