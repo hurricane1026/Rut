@@ -1,0 +1,77 @@
+{
+  "base_commit": "2da40a6bf6c910cdc0f70852b7c3cb94d8ccb9c5",
+  "scope": "Detector/fixtures/property generator only; full scan includes preceding division-syntax runtime source.",
+  "archive": {
+    "path": "unary-negation.tar.gz",
+    "bytes": 31468,
+    "sha256": "c1334f0f75e1169323966e052cf8492fe27cda36d29c29442a5181dfb54340ec"
+  },
+  "files": {
+    "integer-policy.log": {
+      "bytes": 3373,
+      "sha256": "cb87f9b565a26f74151d0a2a67fa0d132a6db11014eebd837f16cd8107e9b1e8"
+    },
+    "property-tests.log": {
+      "bytes": 99,
+      "sha256": "972e34724ebbd540cdd6b0150d11298eeeab5dc0bbbf9326fdf6033cc4d401a4"
+    },
+    "ci-tests.log": {
+      "bytes": 128,
+      "sha256": "0f7878d858da944b18fedfffceb50e26b453f80412a8c8b64c67860a72b8e35f"
+    },
+    "32bit.log": {
+      "bytes": 141,
+      "sha256": "321a2170c5ba8510b1f42de57d430bdbd48067a1d83d9bd3f923d10114777678"
+    },
+    "comparison.json": {
+      "bytes": 445,
+      "sha256": "977c21843c05eb1c70d39d1f5ee4bc4531f4e02603c8736ae00f7031fcb4650c"
+    },
+    "newly-proved.txt": {
+      "bytes": 62,
+      "sha256": "7d9db4d94a8801c7ee81abc0d0c4fb665ad2c3aeb02d522f77fe463aa8db6b27"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 369946,
+      "sha256": "b3201389e546458bd1735fab317ba07f7de482a27f974a09580ef2fa80b84e18"
+    },
+    "run-policy.sh": {
+      "bytes": 5621,
+      "sha256": "823c78d5ad14d65124175ccd5ded9a79ae3189ffd7cff9b55ecd53c3a48112f2"
+    },
+    "unary-negation.txt": {
+      "bytes": 4580,
+      "sha256": "b215cfc07480cae0d1b545494728fd6cc46d8aba1e7cde46b330d7af86884ccb"
+    },
+    "str_bound.log": {
+      "bytes": 67,
+      "sha256": "47eec9682a9e5042a8d6a7c2924af25ebb7138af13778a9cc14b1358522ea5d5"
+    },
+    "numeric_storage.log": {
+      "bytes": 94,
+      "sha256": "a503c00f08a2a22e17986fd239ec6cdc24a47fe393ad362a697e12ee1a1dca5a"
+    },
+    "functional_cast.log": {
+      "bytes": 97,
+      "sha256": "f2439bb91b45a74ed4878ffc6032eed0437b77782f0d1b3cf816ef81514d9dbb"
+    },
+    "mixed_sign_compare.log": {
+      "bytes": 88,
+      "sha256": "30212bb9c5079c1c9484fa4a82d56817ae317b33418bfdf342b072b06af7d499"
+    }
+  },
+  "sources": {
+    "scripts/clang/check_u64_to_i64.cc": {
+      "bytes": 158820,
+      "sha256": "810330dfb53947110e10d5c354f5ebe3559826b3e5fc86958d4dd6d3687c2041"
+    },
+    "scripts/clang/integer_arithmetic_cases.cc": {
+      "bytes": 22737,
+      "sha256": "25ab6f050e0b477454b9100bf2950fd865fe9858120d52d5d5c03603a2fe4d6b"
+    },
+    "scripts/test_integer_step_gate.py": {
+      "bytes": 6014,
+      "sha256": "436b98cf8bfadfaff7cf1245c608f837ffafc2079b3958105101866bbda914ae"
+    }
+  }
+}
