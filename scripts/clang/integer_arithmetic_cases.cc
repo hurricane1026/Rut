@@ -810,3 +810,197 @@ void escaped_negation_guard(i64 n) {
         (void)-n;  // expected-warning {{integer arithmetic needs a range proof}}
     }
 }
+
+struct WidePair {
+    __int128 lo;
+    __int128 hi;
+};
+constexpr __int128 kWideMin = -(__int128{1} << 126) - (__int128{1} << 126);
+
+__int128 ordered_member_negation(WidePair pair) {
+    if (pair.lo > pair.hi) return 0;
+    if (pair.lo == kWideMin) return 0;
+    return -pair.hi;
+}
+
+__int128 missing_member_order(WidePair pair) {
+    if (pair.lo == kWideMin) return 0;
+    return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+__int128 reversed_member_order(WidePair pair) {
+    if (pair.lo < pair.hi) return 0;
+    if (pair.lo == kWideMin) return 0;
+    return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+__int128 member_else_negation(WidePair pair) {
+    if (pair.hi == kWideMin)
+        return 0;
+    else
+        return -pair.hi;
+}
+
+__int128 derived_member_absolute(WidePair pair) {
+    if (pair.lo > pair.hi) return 0;
+    if (pair.lo == kWideMin) return 0;
+    const __int128 a = pair.lo < 0 ? -pair.lo : pair.lo;
+    const __int128 b = pair.hi < 0 ? -pair.hi : pair.hi;
+    const __int128 largest = a > b ? a : b;
+    return -largest;
+}
+
+__int128 finite_assignments(WidePair pair) {
+    if (pair.lo > pair.hi || pair.lo == kWideMin) return 0;
+    __int128 result = 0;
+    if (pair.lo < 0)
+        result = -pair.lo;
+    else
+        result = pair.hi;
+    return -result;
+}
+
+__int128 assignment_includes_minimum(bool choose) {
+    __int128 result = 0;
+    if (choose) result = kWideMin;
+    return -result;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void escape_pair(WidePair*);
+__int128 escaped_member(WidePair pair) {
+    escape_pair(&pair);
+    if (pair.hi != kWideMin) {
+        mutate_escaped_counter();
+        return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+    return 0;
+}
+
+__int128 mutated_member(WidePair pair) {
+    if (pair.hi != kWideMin) {
+        pair.hi = kWideMin;
+        return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+    return 0;
+}
+
+__int128 reference_member(WidePair& pair) {
+    if (pair.hi != kWideMin)
+        return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+    return 0;
+}
+
+__int128 constant_return_values(bool choose) {
+    if (choose) return -10;
+    return 10;
+}
+__int128 bounded_return_negation(bool choose) {
+    const auto result = constant_return_values(choose);
+    return -result;
+}
+
+__int128 unknown_return_value(__int128 n) {
+    return n;
+}
+__int128 unknown_return_negation(__int128 n) {
+    const auto result = unknown_return_value(n);
+    return -result;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+__int128 jump_bypasses_member_guard(WidePair pair, bool jump) {
+    if (jump) goto unchecked_member;
+    if (pair.hi == kWideMin) return 0;
+unchecked_member:
+    return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+union AliasedPair {
+    __int128 value;
+    __int128 other;
+};
+__int128 union_alias(AliasedPair pair) {
+    if (pair.value == kWideMin) return 0;
+    pair.other = kWideMin;
+    return -pair.value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+__int128 captured_member(WidePair pair) {
+    auto mutate = [&pair] { pair.hi = kWideMin; };
+    if (pair.hi == kWideMin) return 0;
+    mutate();
+    return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+__int128 asm_member(WidePair pair) {
+    if (pair.hi == kWideMin) return 0;
+    asm volatile("" : "+m"(pair.hi));
+    return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+__int128 mixed_signed_guard(WidePair pair, unsigned __int128 bound) {
+    if (pair.hi < bound)
+        return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+    return 0;
+}
+
+struct BorrowedWide {
+    __int128& value;
+};
+void mutate_borrow(BorrowedWide);
+__int128 aggregate_reference_escape(WidePair pair) {
+    BorrowedWide borrowed{pair.hi};
+    if (pair.hi == kWideMin) return 0;
+    mutate_borrow(borrowed);
+    return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+__int128 conditional_reference_escape(WidePair pair, bool choose) {
+    auto& alias = choose ? pair.hi : pair.lo;
+    if (pair.hi == kWideMin) return 0;
+    alias = kWideMin;
+    return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+__int128 array_value_copy(WidePair pair) {
+    const __int128 values[]{pair.lo, pair.hi};
+    (void)values;
+    if (pair.lo > pair.hi || pair.lo == kWideMin) return 0;
+    return -pair.hi;
+}
+
+void mutate_published_record();
+struct PublishingRecord {
+    __int128 value;
+    PublishingRecord();  // A constructor can publish this before the call.
+};
+__int128 constructor_escape(PublishingRecord record) {
+    if (record.value == kWideMin) return 0;
+    mutate_published_record();
+    return -record.value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+__int128 publish_record(void*);
+struct PublishingInitializer {
+    __int128 value = publish_record(this);
+};
+__int128 initializer_escape(PublishingInitializer record) {
+    if (record.value == kWideMin) return 0;
+    mutate_published_record();
+    return -record.value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+enum class GuardWidth { Small, Wide, Full };
+constexpr unsigned guard_width(GuardWidth kind) {
+    switch (kind) {
+        case GuardWidth::Small:
+            return 8;
+        case GuardWidth::Wide:
+            return 64;
+        case GuardWidth::Full:
+            return 128;
+    }
+    return 0;
+}
+__int128 guarded_shift_negation(GuardWidth kind) {
+    const auto bits = guard_width(kind);
+    if (!bits) return 0;
+    if (bits == 128) return 0;
+    // expected-warning@+2 {{integer arithmetic needs a range proof}}
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    const auto limit = __int128{1} << (bits - 1);
+    return -limit;
+}

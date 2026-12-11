@@ -69,6 +69,41 @@ const FunctionDecl* enclosing_function(ASTContext& context, const Stmt& stmt) {
     }
 }
 
+// Follow lvalue-preserving wrappers until every semantic use reads the value.
+// Clang can also attach an unconverted syntactic initializer-list parent;
+// its semantic form supplies the actual conversion (or reference binding).
+bool read_only_value(ASTContext& context, const Expr* expression, unsigned depth = 0) {
+    if (depth > 16) return false;
+    const auto parents = context.getParents(*expression);
+    if (parents.empty()) return false;
+    bool semantic_use = false;
+    for (const auto& parent : parents) {
+        if (const auto* list = parent.get<InitListExpr>()) {
+            // ParentMap can additionally report the semantic list itself for
+            // an original initializer now nested under a conversion.
+            bool direct = false;
+            for (const auto* init : list->inits()) direct = direct || init == expression;
+            if (!direct || (list->isSyntacticForm() && list->getSemanticForm())) continue;
+        }
+        semantic_use = true;
+        if (const auto* cast = parent.get<ImplicitCastExpr>()) {
+            if (cast->getCastKind() == CK_LValueToRValue) continue;
+            if (cast->getCastKind() == CK_NoOp && read_only_value(context, cast, depth + 1))
+                continue;
+        }
+        if (const auto* paren = parent.get<ParenExpr>();
+            paren && read_only_value(context, paren, depth + 1))
+            continue;
+        if (const auto* choice = parent.get<ConditionalOperator>();
+            choice &&
+            (choice->getTrueExpr() == expression || choice->getFalseExpr() == expression) &&
+            read_only_value(context, choice, depth + 1))
+            continue;
+        return false;
+    }
+    return semantic_use;
+}
+
 // Keep the proof local. A reference, capture, or address escape could change a
 // counter without a visible assignment. Nested writes can have unspecified
 // evaluation order relative to the cast, so only standalone writes are tracked.
@@ -99,6 +134,7 @@ public:
 
     bool VisitDeclRefExpr(DeclRefExpr* ref) {
         if (ref->getDecl() != cursor) return true;
+        if (read_only_value(context, ref)) return true;
         const Stmt* operand = ref;
         auto parents = context.getParents(*operand);
         while (parents.size() == 1) {
@@ -1042,6 +1078,350 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         return bounded_update(step, variable(step.getSubExpr()), {delta, delta});
     }
 
+    // A conservative, function-local range proof used only by negation. Union
+    // every scalar assignment; refine only values immutable for this function.
+    // Unknown aliases, captures, mutation forms and unsupported math widen to
+    // the native type. No function names or source locations are trusted.
+    struct GuardedRanges {
+        IntegerArithmeticVisitor& owner;
+        const FunctionDecl* function;
+        using Key = std::pair<const VarDecl*, const FieldDecl*>;
+        using Site = std::tuple<const VarDecl*, const FieldDecl*, const Stmt*>;
+        std::map<Key, bool> eligible;
+        std::map<Site, Range> cache;
+        std::set<Site> active;
+        unsigned budget = 4096;
+
+        Key key(const Expr* expression) const {
+            expression = expression->IgnoreParenImpCasts();
+            if (const auto* member = dyn_cast<MemberExpr>(expression)) {
+                if (member->isArrow()) return {};
+                return {variable(member->getBase()), dyn_cast<FieldDecl>(member->getMemberDecl())};
+            }
+            return {variable(expression), nullptr};
+        }
+
+        struct MemberReads : RecursiveASTVisitor<MemberReads> {
+            ASTContext& context;
+            Key target;
+            MemberReads(ASTContext& context, Key target) : context(context), target(target) {}
+            bool VisitLambdaExpr(const LambdaExpr* lambda) {
+                for (const auto& capture : lambda->captures())
+                    if (capture.capturesVariable() && capture.getCapturedVar() == target.first)
+                        return false;
+                return true;
+            }
+            bool VisitDeclRefExpr(const DeclRefExpr* reference) {
+                if (reference->getDecl() != target.first) return true;
+                auto parents = context.getParents(*reference);
+                if (parents.size() != 1) return false;
+                const auto* member = parents[0].get<MemberExpr>();
+                return member && !member->isArrow() && isa<FieldDecl>(member->getMemberDecl());
+            }
+            bool VisitMemberExpr(const MemberExpr* member) {
+                if (member->getMemberDecl() != target.second ||
+                    variable(member->getBase()) != target.first)
+                    return true;
+                return read_only_value(context, member);
+            }
+        };
+
+        bool allowed(Key target) {
+            if (!target.first) return false;
+            if (auto found = eligible.find(target); found != eligible.end()) return found->second;
+            const auto* variable = target.first;
+            bool valid = variable->hasLocalStorage() && !variable->isStaticLocal() &&
+                         variable->getDeclContext() == function &&
+                         !variable->getType().isVolatileQualified();
+            if (target.second) {
+                const auto* record = variable->getType()->getAsCXXRecordDecl();
+                valid = valid && record && !record->isUnion() && record->isAggregate() &&
+                        record->getNumBases() == 0 && record->isTriviallyCopyable() &&
+                        !target.second->getType().isVolatileQualified();
+                if (record)
+                    for (const auto* field : record->fields())
+                        valid =
+                            valid && field->getType()->isIntegralOrEnumerationType() &&
+                            !field->getType().isVolatileQualified() &&
+                            (!field->hasInClassInitializer() ||
+                             field->getInClassInitializer()->getIntegerConstantExpr(owner.context));
+                valid =
+                    valid && MemberReads(owner.context, target).TraverseStmt(function->getBody());
+            } else {
+                valid = valid && variable->getType()->isIntegerType() &&
+                        LocalReads(owner.context, variable, true, nullptr, true)
+                            .TraverseStmt(function->getBody());
+            }
+            eligible.emplace(target, valid);
+            return valid;
+        }
+
+        bool immutable(Key target) {
+            return allowed(target) &&
+                   (target.second || LocalReads(owner.context, target.first, false)
+                                         .TraverseStmt(function->getBody()));
+        }
+
+        static bool exits(const Stmt* statement) {
+            while (const auto* block = dyn_cast_or_null<CompoundStmt>(statement)) {
+                if (block->size() != 1) return false;
+                statement = *block->body_begin();
+            }
+            // Return is enough for early function guards; break/continue need
+            // loop-specific control-flow treatment and stay conservative here.
+            return statement && isa<ReturnStmt>(statement);
+        }
+
+        void refine(const Expr* condition,
+                    bool taken,
+                    Key target,
+                    Range* range,
+                    const Stmt* point,
+                    unsigned depth) {
+            if (!condition || depth > 64 || budget == 0) return;
+            --budget;
+            condition = condition->IgnoreParenImpCasts();
+            if (const auto* unary = dyn_cast<UnaryOperator>(condition);
+                unary && unary->getOpcode() == UO_LNot) {
+                refine(unary->getSubExpr(), !taken, target, range, point, depth + 1);
+                return;
+            }
+            const Expr* lhs = condition;
+            const Expr* rhs = nullptr;
+            auto code = taken ? BO_NE : BO_EQ;
+            if (const auto* binary = dyn_cast<BinaryOperator>(condition)) {
+                code = binary->getOpcode();
+                lhs = binary->getLHS();
+                rhs = binary->getRHS();
+                if ((code == BO_LAnd && taken) || (code == BO_LOr && !taken)) {
+                    refine(lhs, taken, target, range, point, depth + 1);
+                    refine(rhs, taken, target, range, point, depth + 1);
+                    return;
+                }
+                if (!binary->isComparisonOp() || code == BO_Cmp) return;
+                if (key(lhs) != target) {
+                    std::swap(lhs, rhs);
+                    code = BinaryOperator::reverseComparisonOp(code);
+                }
+                if (!taken) code = BinaryOperator::negateComparisonOp(code);
+            }
+            if (key(lhs) != target || !lhs->getType()->isIntegerType()) return;
+            const auto type = target.second ? target.second->getType() : target.first->getType();
+            if (!fits(owner.type_range(type), owner.type_range(lhs->getType()))) return;
+            const auto bound =
+                rhs ? infer(rhs, point, depth + 1) : Range{Int(Width, 0), Int(Width, 0)};
+            const Int one(Width, 1);
+            switch (code) {
+                case BO_LT:
+                    if ((bound.max - one).slt(range->max)) range->max = bound.max - one;
+                    break;
+                case BO_LE:
+                    if (bound.max.slt(range->max)) range->max = bound.max;
+                    break;
+                case BO_GT:
+                    if ((bound.min + one).sgt(range->min)) range->min = bound.min + one;
+                    break;
+                case BO_GE:
+                    if (bound.min.sgt(range->min)) range->min = bound.min;
+                    break;
+                case BO_EQ:
+                    if (bound.min.sgt(range->min)) range->min = bound.min;
+                    if (bound.max.slt(range->max)) range->max = bound.max;
+                    break;
+                case BO_NE:
+                    if (bound.min == bound.max) {
+                        if (bound.min == range->min)
+                            range->min += one;
+                        else if (bound.max == range->max)
+                            range->max -= one;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        void context_bounds(Key target, Range* range, const Stmt* point, unsigned depth) {
+            auto node = DynTypedNode::create(*point);
+            const Stmt* child = point;
+            for (unsigned level = 0; level < 128; ++level) {
+                const auto parents = owner.context.getParents(node);
+                if (parents.size() != 1) return;
+                node = parents[0];
+                if (node.get<FunctionDecl>()) return;
+                if (const auto* branch = node.get<IfStmt>()) {
+                    if (StepControlFlow{}.TraverseStmt(const_cast<IfStmt*>(branch))) {
+                        if (child == branch->getThen())
+                            refine(branch->getCond(), true, target, range, point, depth + 1);
+                        if (child == branch->getElse())
+                            refine(branch->getCond(), false, target, range, point, depth + 1);
+                    }
+                }
+                if (const auto* choice = node.get<ConditionalOperator>()) {
+                    if (child == choice->getTrueExpr())
+                        refine(choice->getCond(), true, target, range, point, depth + 1);
+                    if (child == choice->getFalseExpr())
+                        refine(choice->getCond(), false, target, range, point, depth + 1);
+                }
+                if (const auto* binary = node.get<BinaryOperator>();
+                    binary && child == binary->getRHS()) {
+                    if (binary->getOpcode() == BO_LAnd)
+                        refine(binary->getLHS(), true, target, range, point, depth + 1);
+                    if (binary->getOpcode() == BO_LOr)
+                        refine(binary->getLHS(), false, target, range, point, depth + 1);
+                }
+                if (const auto* block = node.get<CompoundStmt>();
+                    block && StepControlFlow{}.TraverseStmt(const_cast<CompoundStmt*>(block))) {
+                    for (const auto* statement : block->body()) {
+                        if (statement == child) break;
+                        if (const auto* branch = dyn_cast<IfStmt>(statement)) {
+                            if (exits(branch->getThen()))
+                                refine(branch->getCond(), false, target, range, point, depth + 1);
+                            if (exits(branch->getElse()))
+                                refine(branch->getCond(), true, target, range, point, depth + 1);
+                        }
+                    }
+                }
+                if (const auto* statement = node.get<Stmt>()) child = statement;
+            }
+        }
+
+        struct Writes : RecursiveASTVisitor<Writes> {
+            const VarDecl* variable;
+            llvm::SmallVector<const Expr*, 4> values;
+            bool valid = true;
+            explicit Writes(const VarDecl* variable) : variable(variable) {}
+            bool VisitBinaryOperator(const BinaryOperator* operation) {
+                if (operation->isAssignmentOp() && ::variable(operation->getLHS()) == variable) {
+                    if (operation->getOpcode() != BO_Assign)
+                        valid = false;
+                    else
+                        values.push_back(operation->getRHS());
+                }
+                return true;
+            }
+            bool VisitUnaryOperator(const UnaryOperator* operation) {
+                if (operation->isIncrementDecrementOp() &&
+                    ::variable(operation->getSubExpr()) == variable)
+                    valid = false;
+                return true;
+            }
+        };
+
+        struct ConstantReturns : RecursiveASTVisitor<ConstantReturns> {
+            ASTContext& context;
+            llvm::SmallVector<Int, 8> values;
+            bool valid = true;
+            explicit ConstantReturns(ASTContext& context) : context(context) {}
+            bool TraverseLambdaExpr(LambdaExpr*) { return true; }
+            bool VisitAsmStmt(const AsmStmt*) {
+                valid = false;
+                return false;
+            }
+            bool VisitReturnStmt(const ReturnStmt* statement) {
+                const auto* expression = statement->getRetValue();
+                const auto value = expression && expression->getType()->isIntegerType()
+                                       ? expression->getIntegerConstantExpr(context)
+                                       : std::nullopt;
+                if (!value || value->getBitWidth() > 128)
+                    valid = false;
+                else
+                    values.push_back(value->extend(Width));
+                return true;
+            }
+        };
+
+        Range infer(const Expr* expression, const Stmt* point, unsigned depth = 0) {
+            const auto limits = owner.type_range(expression->getType());
+            if (depth > 64 || budget == 0 || owner.context.getIntWidth(expression->getType()) > 128)
+                return limits;
+            --budget;
+            expression = expression->IgnoreParens();
+            if (auto value = expression->getIntegerConstantExpr(owner.context)) {
+                const Int exact = value->extend(Width);
+                return {exact, exact};
+            }
+            if (const auto* cast = dyn_cast<CastExpr>(expression)) {
+                if (!cast->getSubExpr()->getType()->isIntegerType()) return limits;
+                auto source = infer(cast->getSubExpr(), point, depth + 1);
+                return fits(source, limits) ? source : limits;
+            }
+            const auto target = key(expression);
+            if (allowed(target)) {
+                const Site site{target.first, target.second, point};
+                if (auto found = cache.find(site); found != cache.end()) return found->second;
+                if (!active.insert(site).second) return limits;
+                Range result = limits;
+                if (!target.second && !isa<ParmVarDecl>(target.first) && target.first->hasInit()) {
+                    Writes writes(target.first);
+                    writes.TraverseStmt(function->getBody());
+                    if (writes.valid) {
+                        const auto* initial = target.first->getInit();
+                        result = infer(initial, initial, depth + 1);
+                        for (const auto* value : writes.values) {
+                            const auto next = infer(value, value, depth + 1);
+                            if (next.min.slt(result.min)) result.min = next.min;
+                            if (next.max.sgt(result.max)) result.max = next.max;
+                        }
+                        if (!fits(result, limits)) result = limits;
+                    }
+                }
+                if (immutable(target)) context_bounds(target, &result, point, depth + 1);
+                active.erase(site);
+                // Contradictory constraints represent an unreachable path;
+                // keep the full type instead of allowing it to pollute unions.
+                if (result.min.sgt(result.max)) result = limits;
+                cache.emplace(site, result);
+                return result;
+            }
+            if (const auto* unary = dyn_cast<UnaryOperator>(expression);
+                unary && unary->getOpcode() == UO_Minus) {
+                const auto source = infer(unary->getSubExpr(), point, depth + 1);
+                const Range result{-source.max, -source.min};
+                return fits(result, limits) ? result : limits;
+            }
+            if (const auto* choice = dyn_cast<ConditionalOperator>(expression)) {
+                const auto a = infer(choice->getTrueExpr(), choice->getTrueExpr(), depth + 1);
+                const auto b = infer(choice->getFalseExpr(), choice->getFalseExpr(), depth + 1);
+                return {a.min.slt(b.min) ? a.min : b.min, a.max.sgt(b.max) ? a.max : b.max};
+            }
+            if (const auto* binary = dyn_cast<BinaryOperator>(expression)) {
+                if (!binary->getLHS()->getType()->isIntegerType() ||
+                    !binary->getRHS()->getType()->isIntegerType())
+                    return limits;
+                const auto a = infer(binary->getLHS(), point, depth + 1);
+                const auto b = infer(binary->getRHS(), point, depth + 1);
+                Range result = limits;
+                if (arithmetic(binary->getOpcode()))
+                    result = calculate(binary->getOpcode(), a, b);
+                else if (binary->getOpcode() == BO_Shl && !b.min.isNegative() &&
+                         b.max.slt(Int(Width, owner.context.getIntWidth(expression->getType())))) {
+                    result = product(a,
+                                     {Int::getOneBitSet(Width, b.min.getZExtValue()),
+                                      Int::getOneBitSet(Width, b.max.getZExtValue())});
+                }
+                return fits(result, limits) ? result : limits;
+            }
+            if (const auto* call = dyn_cast<CallExpr>(expression)) {
+                const auto* callee = call->getDirectCallee();
+                if (callee && callee->hasBody() &&
+                    (!isa<CXXMethodDecl>(callee) || !cast<CXXMethodDecl>(callee)->isVirtual())) {
+                    ConstantReturns returns(owner.context);
+                    returns.TraverseStmt(callee->getBody());
+                    if (returns.valid && !returns.values.empty()) {
+                        Range result{returns.values[0], returns.values[0]};
+                        for (const auto& value : returns.values) {
+                            if (value.slt(result.min)) result.min = value;
+                            if (value.sgt(result.max)) result.max = value;
+                        }
+                        if (fits(result, limits)) return result;
+                    }
+                }
+            }
+            return limits;
+        }
+    };
+
     bool bounded_negation(const UnaryOperator& operation) {
         if (operation.getOpcode() != UO_Minus) return false;
         const auto limits = type_range(operation.getType());
@@ -1049,6 +1429,17 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         if (step_bound_range(operation.getSubExpr(), &value) &&
             fits({-value.max, -value.min}, limits))
             return true;
+        struct NoAssembly : RecursiveASTVisitor<NoAssembly> {
+            bool VisitAsmStmt(const AsmStmt*) { return false; }
+        };
+        const auto* function = enclosing_function(context, operation);
+        if (function && function->hasBody() &&
+            StepControlFlow{}.TraverseStmt(function->getBody()) &&
+            NoAssembly{}.TraverseStmt(function->getBody())) {
+            GuardedRanges ranges{*this, function};
+            const auto inferred = ranges.infer(operation.getSubExpr(), &operation);
+            if (fits({-inferred.max, -inferred.min}, limits)) return true;
+        }
         const auto* operand = variable(operation.getSubExpr());
         if (!operand || !fits(type_range(operand->getType()), limits)) return false;
         const Int zero(Width, 0);

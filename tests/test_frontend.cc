@@ -56216,6 +56216,16 @@ route POST "/flags" {
     }
 }
 
+TEST(frontend, interval_arithmetic_rejects_inverted_input_bounds) {
+    constexpr auto kInvalidLeft =
+        compute_interval_arith(IntervalArithOp::Mod, {2, 1, true}, {1, 2, true});
+    constexpr auto kInvalidRight =
+        compute_interval_arith(IntervalArithOp::Mod, {1, 2, true}, {2, 1, true});
+    static_assert(!kInvalidLeft.ok && !kInvalidRight.ok);
+    CHECK_FALSE(kInvalidLeft.ok);
+    CHECK_FALSE(kInvalidRight.ok);
+}
+
 TEST(frontend, phase2_mod_non_wrapping_bounds_and_guard_short_circuit) {
     constexpr __int128 kInt128Min = canonical_int_min(IntStorage::Int);
     constexpr __int128 kInt128Max = canonical_int_max(IntStorage::Int);
