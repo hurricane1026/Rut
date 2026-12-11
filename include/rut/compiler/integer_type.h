@@ -278,7 +278,7 @@ struct IntervalArithResult {
                                                                    IntInterval a,
                                                                    IntInterval b) {
     IntervalArithResult out{};
-    if (!a.known || !b.known) return out;
+    if (!a.known || !b.known || a.lo > a.hi || b.lo > b.hi) return out;
     constexpr __int128 kInt128Min = canonical_int_min(IntStorage::Int);
     constexpr __int128 kInt128Max = canonical_int_max(IntStorage::Int);
     switch (op) {

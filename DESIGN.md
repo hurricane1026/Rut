@@ -327,6 +327,21 @@ as canonical aliases of `Int<Min...Max>`:
 
 See [docs/range-integers.md](docs/range-integers.md) for the full specification.
 
+The C++ implementation's arithmetic gate separately proves unary negation in
+its actual promoted computation type. It propagates dominating branch and
+return guards through immutable local integers and read-only integer fields
+of local by-value aggregates with constant field initializers, including
+ordered bounds and exclusion of signed MIN. It unions all visible assignment values for eligible mutable locals;
+only immutable values receive contextual narrowing. Constant-return function
+bodies can supply finite bounds; virtual dispatch and unknown returns cannot.
+Each intermediate native operation must fit its type before its interval is
+used. Escapes, reference bindings, captures, field mutation, volatile storage,
+unsafe jumps, assembly, and exhausted analysis budgets keep diagnostics.
+This is a conservative source proof, with no function-name exemptions.
+The compiler interval-arithmetic entry point rejects inverted known bounds
+(`lo > hi`) before computing results, preserving the ordering needed by its
+remainder bounds and signed-MIN checks.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of

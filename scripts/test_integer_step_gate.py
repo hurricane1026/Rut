@@ -90,6 +90,25 @@ def main():
                                      f'{body} return 0; }}{expected}')
                         total += 1
                         unsafe_count += unsafe
+    # For an ordered pair, hi can equal MIN only when lo also equals MIN.
+    # Decide this independently at that dangerous endpoint, then exercise
+    # both comparison orders and thresholds near both storage limits.
+    lines.append('struct OrderedPair { i64 lo; i64 hi; };')
+    minimum, maximum = -(1 << 63), (1 << 63) - 1
+    for bound in [minimum + n for n in range(1, 17)] + [maximum - n for n in range(1, 17)]:
+        literal = f'({bound}LL)' if bound >= 0 else f'(-{abs(bound)}LL)'
+        for symbol, compare in comparisons.items():
+            for reverse in (False, True):
+                condition = (f'{literal} {symbol} pair.lo' if reverse
+                             else f'pair.lo {symbol} {literal}')
+                unsafe = compare(bound, minimum) if reverse else compare(minimum, bound)
+                expected = (' // expected-warning {{integer arithmetic needs a range proof}}'
+                            if unsafe else '')
+                lines.append(f'i64 probe_{total}(OrderedPair pair) {{ '
+                             f'if (pair.lo > pair.hi) return 0; '
+                             f'if (!({condition})) return 0; return -pair.hi; }}{expected}')
+                total += 1
+                unsafe_count += unsafe
     with tempfile.TemporaryDirectory(prefix='rut-integer-step-gate-') as directory:
         source = Path(directory) / 'byte-guards.cc'
         source.write_text('\n'.join(lines) + '\n')
