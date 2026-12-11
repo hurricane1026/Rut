@@ -1,26 +1,14 @@
 #pragma once
 
-#include "rut/common/checked_arithmetic.h"
-#include "rut/common/integer_types.h"
+#include "rut/common/range_int.h"
 
 namespace rut {
 
-// The signed upper bound also proves that the conversion fits in i64.
-template <i64 Max = INT64_MAX>
-    requires(Max >= 0)
-[[nodiscard]] constexpr bool try_u64_to_i64(u64 value, i64* out) {
-    if (value > u64{Max}) return false;
-    i64 converted;
-    if (add_overflow(value, 0LL, &converted)) return false;
-    *out = converted;
-    return true;
-}
-
 // Publish a signed value only if its magnitude and sign are representable.
 [[nodiscard]] constexpr bool try_signed_magnitude(u64 magnitude, bool negative, i64* out) {
-    i64 value;
-    if (try_u64_to_i64(magnitude, &value)) {
-        *out = negative ? -value : value;
+    range_int<0> value;
+    if (value.try_set(magnitude)) {
+        *out = negative ? (range_constant<0>() - value).value() : value.value();
         return true;
     }
     if (!negative || magnitude != (u64{1} << 63)) return false;
