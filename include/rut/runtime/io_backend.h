@@ -9,7 +9,7 @@ namespace rut {
 // Selected at compile time via template parameter — no virtual dispatch.
 //
 // Required interface:
-//   i32  init(u32 shard_id, i32 listen_fd);  // returns 0 on success, -errno on failure
+//   core::Expected<void, Error> init(u32 shard_id, i32 listen_fd, u32 capacity);
 //   static constexpr bool kAsyncIo;  // true for io_uring, false for epoll
 //   add_accept();  // return type differs: io_uring returns bool (false = not armed,
 //                  // caller retries on the next tick); level-triggered backends return void
@@ -29,6 +29,9 @@ namespace rut {
 // - epoll/kqueue: reactor internally, but wait() does recv/send and emits completions
 //
 // Error convention: IoEvent.result < 0 means -errno.
+// Ordinary Error objects and sticky failure codes keep positive codes; internal
+// syscall wrappers use Expected<T, Error>. Convert only at result boundaries
+// with Error::negative_result()/from_negative_result(), never unchecked -code.
 // Upstream producers require a valid nonzero episode; downstream and other
 // synthetic/test events use the neutral episode. This is an internal CRTP
 // contract, not a public IoEvent ABI change.
