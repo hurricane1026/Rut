@@ -213,7 +213,7 @@ enum class IoEventCopyWitness : u8 {
 // Unified completion event — field order optimized for minimal padding.
 struct IoEvent {
     u32 conn_id;
-    i32 result;  // bytes transferred or error code
+    i32 result;  // nonnegative operation result, or negative errno on failure
     u16 buf_id;  // provided buffer id (io_uring only; valid iff has_buf != 0)
     u8 has_buf;  // non-zero if this event owns a provided buffer in buf_id
     IoEventType type;

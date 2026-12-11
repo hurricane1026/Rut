@@ -5851,12 +5851,12 @@ The runtime supports two I/O backends behind a compile-time interface (no virtua
 struct IoEvent {
     u32 conn_id;
     u8  type;     // ACCEPT, RECV, SEND, UPSTREAM_CONNECT, UPSTREAM_RECV, TIMEOUT
-    i32 result;   // bytes transferred or error code
+    i32 result;   // nonnegative operation result, or negative errno on failure
     u16 buf_id;   // provided buffer id (io_uring only, 0 for epoll)
 };
 
 // Backend interface (satisfied by both IoUringBackend and EpollBackend):
-//   void init(u32 shard_id);
+//   core::Expected<void, Error> init(u32 shard_id, i32 listen_fd, u32 capacity);
 //   void add_accept(int listen_fd);
 //   void add_recv(int fd, u32 conn_id, void* buf, u32 len);
 //   void add_send(int fd, u32 conn_id, const void* buf, u32 len);
@@ -5864,6 +5864,50 @@ struct IoEvent {
 //   void cancel(int fd, u32 conn_id);
 //   u32  wait(IoEvent* events, u32 max_events);  // returns event count
 ```
+
+#### Error representation and completion results
+
+Ordinary runtime `Error` objects carry a positive error code and a `Source`
+identifying where the failure occurred. Internal initialization and syscall
+wrappers use the existing `core::Expected<T, Error>` to separate a successful
+value from an error. A successful value may be zero; success must not be
+inferred from the numeric value of `T`. A zero error code is not a valid failure.
+Libc syscall failures return `-1` with a positive `errno`; wrappers capture that
+`errno` immediately into `Error` instead of encoding it as a negative integer
+and later decoding it again.
+
+Completed I/O uses a different, shared result convention:
+
+- `IoEvent.result >= 0` is an operation-specific successful result, such as a
+  byte count or an accepted file descriptor. Zero means EOF only for receive-like
+  operations; it can mean ordinary success for other operations.
+- `IoEvent.result < 0` is negative errno. This follows the native io_uring CQE
+  convention and permits one result field to carry either a successful value or
+  an error. Epoll and kqueue adapters produce the same completion semantics, so
+  callbacks do not depend on the selected backend.
+
+The negative-result convention is a completion boundary contract, not the
+storage convention for `Error`. Preserve it when forwarding kernel completions;
+compare negative results directly with constants such as `-EAGAIN`. Do not
+negate an arbitrary dynamic result just to inspect its error.
+
+When a boundary requires conversion, use `Error::negative_result()` for a
+positive error code and `Error::from_negative_result()` for an error-only
+negative result. These methods use checked `range_int` subtraction. Zero,
+wrong-sign inputs, and magnitudes whose positive code cannot fit in the signed
+code type produce `EPROTO` (or `-EPROTO` in a negative-result destination).
+In particular, `INT32_MIN` must never be negated as an `i32`.
+
+Legacy synchronous epoll registration/TLS adapters retain their compatible
+zero-or-negative result convention and use the same checked boundary methods.
+New internal wrappers should use `Expected<T, Error>` instead of adding further
+mixed value/error integer interfaces. Logs, initialization diagnostics and
+sticky backend failure codes retain positive error codes. This design does not
+introduce mixed-sign `Error` storage or a new custom error-code domain.
+
+The language-facing wait result exposes the raw completion result and defines
+`ok` as `result >= 0`; see [Wait](docs/wait.md). Changing completion signs would
+therefore change observable language behavior, not just backend implementation.
 
 #### io_uring Backend (Linux 6.0+, preferred)
 
