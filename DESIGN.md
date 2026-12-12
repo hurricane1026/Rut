@@ -368,6 +368,15 @@ bounded counting pass, so count overflow fails before output writes; the write
 count is admitted against the computed physical length before each byte store.
 A body index and its endpoint can have distinct intervals to represent the
 last valid index and the one-past endpoint without native integer overflow.
+The parser keeps its position, token-count witness and backtracking snapshots
+as bounded integers. Validate the nonempty token count and final EOF before
+reading token storage. Derive current/lookahead indices with `.at()` against
+the fixed token array and the actual endpoint; lookahead beyond that endpoint
+selects EOF, while advancing admits at most the terminal token-count state.
+A checked rewind refuses position zero. Keep previous-token subtraction and
+two-token skips in interval arithmetic instead of reconstructing proof after
+ordinary integer updates. These internal representation changes add no DSL
+syntax or language capability.
 Internal member state can carry `range_int` directly when its lifetime bound
 is established by the owning object. A fixed-capacity heap includes the full
 count in its size range and derives admitted push/pop indices before array

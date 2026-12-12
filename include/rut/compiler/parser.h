@@ -5,7 +5,10 @@
 
 namespace rut {
 
+// The token stream must contain 1..LexedTokens::kMaxTokens entries and end in
+// EOF. Counts are checked before indexing; a missing sentinel is rejected
+// before parsing. Cursor/lookahead arithmetic retains these bounds.
 [[nodiscard]] FrontendResult<AstFile*> parse_file(const LexedTokens& tokens,
                                                   AstLimits limits = global_ast_limits());
 
-}
+}  // namespace rut
