@@ -10,17 +10,19 @@ namespace rut {
 inline bool consistent_hash_seed(Str text, u8 (&seed)[16]) {
     if (text.len.value() != 32 || !text.ptr) return false;
     u8 nonzero = 0;
-    for (i64 i = 0; i < 16; ++i) {
+    range_int<0, 16> i;
+    do {
         u8 value = 0;
-        for (i64 j = 0; j < 2; ++j) {
-            const char c = text.ptr[i * 2 + j];
+        range_int<0, 2> j;
+        do {
+            const char c = text.ptr[(i.scaled_by<2>() + j).index()];
             if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
             value = u8((value << 4) | (c <= '9' ? range_int{c - '0'}.template to<i64>()
                                                 : range_int{c - 'a'}.template to<i64>() + 10));
-        }
-        seed[i] = value;
+        } while (j.try_set((j + range_constant<1>()).value()));
+        i.at(seed) = value;
         nonzero |= value;
-    }
+    } while (i.try_set((i + range_constant<1>()).value()));
     return nonzero != 0;
 }
 

@@ -47,7 +47,11 @@ inline void emit_body_bytecode(BodyBytecode& out) {
                                    instruction(0x85, 0, 0, 0, kMapLookupHelper),
                                    instruction(0x15, 0, 0, 0, 0),
                                    instruction(0x61, 8, 0, 0, 0)};
-    for (u32 i = 0; i < 13; ++i) out.parser[i] = out.verdict[i] = kPrefix[i];
+    constexpr i64 kPrefixCount = sizeof(kPrefix) / sizeof(kPrefix[0]);
+    range_int<0, kPrefixCount> prefix_index;
+    do {
+        prefix_index.at(out.parser) = prefix_index.at(out.verdict) = prefix_index.at(kPrefix);
+    } while (prefix_index.try_set((prefix_index + range_constant<1>()).value()));
     out.parser[11].offset = 8;
     const Instruction kParserTail[] = {instruction(0xb7, 0, 0, 0, kFrameBytes),
                                        instruction(0x15, 8, 0, 3, 0),
@@ -58,7 +62,12 @@ inline void emit_body_bytecode(BodyBytecode& out) {
                                        instruction(0x95, 0, 0, 0, 0),
                                        instruction(0xb7, 0, 0, 0, -1),
                                        instruction(0x95, 0, 0, 0, 0)};
-    for (u32 i = 0; i < 9; ++i) out.parser[i + 13] = kParserTail[i];
+    constexpr i64 kParserTailCount = sizeof(kParserTail) / sizeof(kParserTail[0]);
+    range_int<0, kParserTailCount> parser_index;
+    do {
+        (parser_index + range_constant<kPrefixCount>()).at(out.parser) =
+            parser_index.at(kParserTail);
+    } while (parser_index.try_set((parser_index + range_constant<1>()).value()));
     out.verdict[11].offset = 17;
     const Instruction kVerdictTail[] = {instruction(0x15, 8, 0, 13, 0),
                                         instruction(0xb7, 9, 0, 0, kFrameBytes),
@@ -78,6 +87,11 @@ inline void emit_body_bytecode(BodyBytecode& out) {
                                         instruction(0x95, 0, 0, 0, 0),
                                         instruction(0xb7, 0, 0, 0, 0),
                                         instruction(0x95, 0, 0, 0, 0)};
-    for (u32 i = 0; i < 18; ++i) out.verdict[i + 13] = kVerdictTail[i];
+    constexpr i64 kVerdictTailCount = sizeof(kVerdictTail) / sizeof(kVerdictTail[0]);
+    range_int<0, kVerdictTailCount> verdict_index;
+    do {
+        (verdict_index + range_constant<kPrefixCount>()).at(out.verdict) =
+            verdict_index.at(kVerdictTail);
+    } while (verdict_index.try_set((verdict_index + range_constant<1>()).value()));
 }
 }  // namespace rut::ebpf

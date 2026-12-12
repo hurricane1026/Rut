@@ -809,6 +809,20 @@ TEST(hash, consistent_hash_vectors_and_validation) {
     CHECK(__builtin_memcmp(digest, other, 32) != 0);
 }
 
+TEST(hash, consistent_hash_seed_visits_first_and_last_nibbles) {
+    u8 bytes[16]{};
+    const u8 expected[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    REQUIRE(consistent_hash_seed(lit_str("000102030405060708090a0b0c0d0e0f"), bytes));
+    CHECK(__builtin_memcmp(bytes, expected, sizeof(bytes)) == 0);
+    const u8 last_only[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    REQUIRE(consistent_hash_seed(lit_str("00000000000000000000000000000001"), bytes));
+    CHECK(__builtin_memcmp(bytes, last_only, sizeof(bytes)) == 0);
+    CHECK_FALSE(consistent_hash_seed(lit_str("000102030405060708090a0b0c0d0e0"), bytes));
+    CHECK_FALSE(consistent_hash_seed(lit_str("000102030405060708090a0b0c0d0e0ff"), bytes));
+    CHECK_FALSE(consistent_hash_seed(lit_str("g00102030405060708090a0b0c0d0e0f"), bytes));
+    CHECK_FALSE(consistent_hash_seed(lit_str("000102030405060708090a0b0c0d0e0g"), bytes));
+}
+
 TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
     sockaddr_in addresses[8]{};
     u16 weights[8] = {1, 3, 1, 1, 1, 1, 1, 1};
