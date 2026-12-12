@@ -1,0 +1,96 @@
+Remaining proof patterns after guarded binary inference (2026-12-12)
+
+Snapshot: 34480ffd1, the successful 144-production / 321-total-command audit.
+4,214 positions include 15 existing annotations and 4,199 unproved positions
+across 179 files. These are unique source diagnostic positions, not confirmed
+vulnerabilities. Full machine-readable positions remain archived in
+binary-guard-inference.tar.gz (remaining-sites.jsonl).
+
+Mutually exclusive operator counts
+Binary + 934 / - 1,177 = 2,111; += 269 / -= 29 = 298;
+++ 1,296 / -- 149 = 1,445; multiplication 143; division 17; remainder 24;
+left shifts 145; right shifts 13; unary negation 3. Total: 4,199.
+
+The following are concrete, inspected examples of different missing proofs.
+They are not a complete per-reason classification: reasons overlap, and no
+reason counts or blanket safety claims are inferred from source text alone.
+
+1. Mutable loop variable bounds inside the iteration
+include/rut/common/ebpf_bytecode.h:61,81: i+13 in loops i<9 and i<18.
+The unsigned i values at those operations are [0,8] and [0,17]; results [13,21]
+and [13,30] fit u32. The increment is already accepted, but binary inference
+currently context-narrows immutable values only. Extending it must prove that
+no intervening body write, escape or jump invalidates the iteration guard.
+
+2. Relational loop invariants and accumulated counts
+include/rut/common/exact_path_view.h:70,106: normalized_len++ and written++.
+Each counter starts at zero and increments at most once per traversal step.
+The loop invariant counter<=i and i<path_end<=raw.len proves a margin before
+increment. This is a relation between two mutable counters, not a direct
+counter<MAX guard. The later output-length check alone is not the proof.
+src/runtime/http_parser.cc:60,66,71: input_length-i, i+=8 and i+=4 similarly
+need 0<=i<=input_length maintained across the batch and tail loops.
+
+3. Arithmetic output ranges that are currently lost
+include/rut/common/failure_policy.h:60: body_received-kRemainder.
+Both component remainders are [0,4095], their sum is [0,8190], and %4096
+returns [0,4095]. The preceding return checks body_received>=kRemainder,
+with body_received>=0 already established. The signed subtraction fits i64.
+The gate now accepts the component sum at line 58, but does not yet propagate
+that native remainder-result range into the final subtraction. Keeping this
+range through range_int is another way to express the proof.
+
+4. Pointer-backed state and output/call contracts
+src/compiler/analyze.cc:373,380: max_bytes-used_bytes and used_bytes+=size.
+Visible guards establish the intended capacity relation, but a proof also
+needs the relevant pointed-to fields to remain stable across the intervening
+file operations. Current immutable local/value-aggregate reasoning does not
+establish that state contract; local snapshots/checked updates are candidates.
+include/rut/runtime/consistent_hash.h:123,124: cost*weight and best_cost*weight.
+consistent_hash_cost's range_int calculation bounds its output by 65*2^32;
+u16 weights are <=65535, so these products are <2^55 and fit u64 if the score
+success/output contract and best_cost's assignment invariant are preserved.
+The gate currently sees raw u64 reference outputs and loop state, rather than
+that bound. This expression-level argument does not prove every hash operation.
+
+5. Multi-step arithmetic recurrences
+src/runtime/http_parser.cc:94,96: (MAX-digit)/10 and val*10+digit.
+Given val>=0 and digit in [0,9], the prior overflow guard proves both the
+multiplication and following addition fit i64. Proving the complete loop
+requires preserving val>=0 from initialization/update and the checked digit
+range. Multiplication and mutable recurrence reasoning are not covered by the
+new immutable binary +/- rule. Capacity doubling and allocation-size products
+elsewhere also need a bound on their input before multiplication.
+
+6. Unsupported control/dataflow rather than an absent source guard
+src/runtime/http_parser.cc:420: pos+10 in a large parser with outgoing goto
+paths. New binary inference deliberately declines functions with goto/labels
+and functions exceeding its AST traversal budget. The source limit and cursor
+writes still need tracing before calling this particular addition safe; the
+comparison containing pos+10 cannot itself prove that pos+10 did not overflow.
+
+7. Operator-specific work remains
+143 multiplication sites need operand/product bounds; 17 division and 24
+remainder sites need a nonzero divisor and the signed MIN/-1 exclusion.
+145 left shifts need valid shift counts and the project's exact result bound;
+13 right shifts need valid counts. Typed range_int getter bounds and existing
+checks may already supply some inputs, but that has not cleared these lists.
+Bit packing/masks and intentional modular hash steps must retain their actual
+semantics rather than receive a blanket arithmetic exemption.
+
+8. Three unary negations are unchanged
+format_integer.h:27: -(value+1), with value<0 stored in a bool predicate alias;
+analyze.cc:2281: -rem in a lambda called with value%10, needing argument bounds;
+native_program.cc:393: -pid, needing the child PID lifecycle invariant.
+
+Suggested next scope
+First prove bounded mutable loop variables at an operation inside the guarded
+iteration, starting with the two fixed-size eBPF index expressions and adversarial
+body-write/jump/escape cases. Separately add representable division/remainder
+result bounds to the shared inference engine so already checked helper/native
+results can participate in later +/- proofs. Recurrences and pointer-backed
+state require stronger contracts rather than unconditional exemptions.
+
+This follow-up inspected the current inventory and representative implementations
+only. No detector/production code changed or builds/tests were repeated. Totals,
+source locations and examples were checked against the successful prior audit.
