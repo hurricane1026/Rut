@@ -64,10 +64,15 @@ inline bool transform_string(
             }
         }
     };
-    i64 count = 0;
-    if (mode == 2) scan([&](i64) { ++count; });
     range_int<0, __int128_t{kStringInputLimit} + 1> count_size;
-    if (!count_size.try_set(count)) return false;
+    if (mode == 2) {
+        bool count_ok = true;
+        scan([&](i64) {
+            if (!count_size.try_set_at_most(count_size + range_constant<1>(), text_size))
+                count_ok = false;
+        });
+        if (!count_ok) return false;
+    }
     const auto removed_size = count_size * needle_size;
     const auto replacement_total = count_size * replacement_size;
     const auto size_range = text_size - removed_size + replacement_total;

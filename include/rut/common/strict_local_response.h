@@ -357,7 +357,8 @@ namespace detail {
     i64 exact_binding_count,
     i64 exact_binding_capacity,
     bool internal_propagation) {
-    if (policy_count < 0 || policy_count > kMaxStrictLocalResponsePolicies || policies == nullptr ||
+    range_int<0, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_limit;
+    if (!policy_limit.try_set(policy_count) || policies == nullptr ||
         pre_route_policy_ids == nullptr || unmatched_policy_ids == nullptr ||
         exact_bindings == nullptr ||
         exact_binding_capacity != kMaxExactStrictLocalResponseBindings || exact_binding_count < 0 ||
@@ -382,14 +383,17 @@ namespace detail {
     }
 
     bool referenced[kMaxStrictLocalResponsePolicies]{};
-    i64 reference_count = 0;
+    range_int<0, __int128_t{kMaxStrictLocalResponsePolicies} + 1> reference_count;
     auto add_reference = [&](u16 id, range_int<0, kMaxStrictLocalResponsePolicies>* out) {
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
         if (!policy_id.try_set(id) || id > policy_count) return false;
         const auto kIndex = policy_id - range_int<1, 2>{};
         if (kIndex.at(referenced)) return false;
+        range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> next;
+        if (!next.try_set_at_most(reference_count + range_constant<1>(), policy_limit))
+            return false;
         kIndex.at(referenced) = true;
-        reference_count++;
+        reference_count = next;
         *out = kIndex;
         return true;
     };

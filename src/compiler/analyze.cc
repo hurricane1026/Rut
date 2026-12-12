@@ -21381,9 +21381,10 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
     cond.type = HirTypeKind::Bool;
 
     if (binds_value) {
-        u32 split_visits = 0;
+        range_int<0, 4097> split_visits;
         const auto kFreshSplit = [&](auto&& self, const HirExpr& value, u32 depth) -> bool {
-            if (++split_visits > 4096 || depth > 128) return true;
+            if (!split_visits.try_set((split_visits + range_constant<1>()).value()) || depth > 128)
+                return true;
             if (value.kind == HirExprKind::LocalRef || value.kind == HirExprKind::BoundValue)
                 return false;
             if (value.kind == HirExprKind::StringTransform ||
@@ -21405,9 +21406,10 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
         if (analyzed.type == HirTypeKind::Collected) {
             // Guard narrowing currently materializes a fresh initializer twice.
             // Existing lexical/route bindings already own their evaluated carrier.
-            u32 visits = 0;
+            range_int<0, 4097> visits;
             const auto kFreshQuery = [&](auto&& self, const HirExpr& value, u32 depth) -> bool {
-                if (++visits > 4096 || depth > 128) return true;
+                if (!visits.try_set((visits + range_constant<1>()).value()) || depth > 128)
+                    return true;
                 if (value.kind == HirExprKind::LocalRef || value.kind == HirExprKind::BoundValue)
                     return false;
                 if (value.kind == HirExprKind::ReqQueryAll) return true;
