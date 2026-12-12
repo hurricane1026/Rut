@@ -505,6 +505,26 @@ TEST_F(MetricsLoopF, 502_response_records_correct_status) {
 
 // === Prometheus text-format serializer ===
 
+TEST(prometheus, decimal_scratch_boundaries_and_fraction_padding) {
+    char output[128]{};
+    prom_detail::Writer writer{output, sizeof(output)};
+    writer.u64v(0);
+    writer.ch(' ');
+    writer.u64v(UINT64_MAX);
+    writer.ch(' ');
+    writer.seconds_from_us(1);
+    writer.ch(' ');
+    writer.seconds_from_us(999999);
+    writer.ch(' ');
+    writer.seconds_from_us(1000000);
+    writer.ch(' ');
+    writer.seconds_from_us(UINT64_MAX);
+    REQUIRE(writer.ok);
+    CHECK((Str{output, writer.len})
+              .eq(lit_str(
+                  "0 18446744073709551615 0.000001 0.999999 1.000000 18446744073709.551615")));
+}
+
 TEST(prometheus, counters_and_histogram) {
     ShardMetrics m;
     m.init();

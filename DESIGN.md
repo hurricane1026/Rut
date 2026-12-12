@@ -368,6 +368,13 @@ bounded counting pass, so count overflow fails before output writes; the write
 count is admitted against the computed physical length before each byte store.
 A body index and its endpoint can have distinct intervals to represent the
 last valid index and the one-past endpoint without native integer overflow.
+Formatting scratch uses the array capacity as the counter bound: admit the
+next count in `[1,N+1)` before storing at `next-1` in `[0,N)`. On a reverse
+traversal guarded by `count > 0`, `count.max(range_constant<1>())` carries the
+positive lower bound into the type; subtracting one yields an index suitable
+for `.at()` and the next count. The max operation preserves the actual value
+under that guard. Full-width values being formatted retain their native
+numeric type; only their bounded counts, digits and indices use these ranges.
 The compiler interval-arithmetic entry point rejects inverted known bounds
 (`lo > hi`) before computing results, preserving the ordering needed by its
 remainder bounds and signed-MIN checks.

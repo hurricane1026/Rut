@@ -711,6 +711,31 @@ TEST(RirIntegration, AuthHandlerFromDesignDoc) {
 
 // ── Printer Tests ───────────────────────────────────────────────────
 
+TEST(RirPrinter, DecimalScratchBoundariesAndOutputOverflow) {
+    char output[128]{};
+    PrintBuf printer;
+    printer.init(output, sizeof(output), -1);
+    printer.put_u32(UINT32_MAX);
+    printer.put(' ');
+    printer.put_i32(INT32_MIN);
+    printer.put(' ');
+    printer.put_i64(INT64_MIN);
+    printer.put(' ');
+    printer.put_i64(INT64_MAX);
+    printer.put(' ');
+    printer.put_i64(0);
+    REQUIRE_FALSE(printer.overflow);
+    CHECK((Str{output, printer.len})
+              .eq(lit_str("4294967295 -2147483648 -9223372036854775808 9223372036854775807 0")));
+    char small[4] = {'z', 'z', 'z', 'z'};
+    printer.init(small, 3, -1);
+    printer.put_i64(INT64_MIN);
+    CHECK(printer.overflow);
+    CHECK_EQ(printer.len, 3u);
+    CHECK((Str{small, printer.len}).eq(lit_str("-92")));
+    CHECK_EQ(small[3], 'z');
+}
+
 TEST(RirPrinter, OpcodeNames) {
     char buf_data[256];
     PrintBuf buf;
