@@ -334,8 +334,7 @@ return guards through immutable local integers and read-only integer fields
 of local by-value aggregates with constant field initializers, including
 ordered bounds and exclusion of signed MIN. It unions all visible assignment
 values for eligible mutable locals; only immutable values receive contextual
-narrowing. Constant-return function
-bodies can supply finite bounds; virtual dispatch and unknown returns cannot.
+narrowing. Constant-return function bodies can supply finite bounds; virtual dispatch and unknown returns cannot.
 Each intermediate native operation must fit its type before its interval is
 used. Escapes, reference bindings, captures, field mutation, volatile storage,
 unsafe jumps, assembly, and exhausted analysis budgets keep diagnostics.
@@ -348,7 +347,17 @@ wrapped sum does not provide this proof. Each nested operation is still
 checked independently, and destination narrowing retains its separate gate.
 Function/control-flow and variable-use facts are cached. Binary inference
 has an additional traversal budget of 8,192 AST statement/expression nodes
-per function; exceeding it retains diagnostics rather than accepting an unproved expression.
+per function; exceeding it retains diagnostics rather than accepting an
+unproved expression.
+Integer loop variables carry their body bounds in `range_int`, and offsets
+remain interval arithmetic until indexing or a boundary conversion. For a
+fixed nonempty loop over `[0,N)`, the next value is computed as
+`i + range_constant<1>()` in `[1,N+1)`; `try_set` admits it back into the body
+range or rejects the upper-bound value and ends the loop without changing the
+counter. This allows `.at()` to verify the complete array index statically,
+including constant offsets, without teaching the gate a loop invariant.
+Empty/dynamic loops need an appropriate entry check; loops that publish a
+terminal counter state must include that state and narrow before indexing.
 The compiler interval-arithmetic entry point rejects inverted known bounds
 (`lo > hi`) before computing results, preserving the ordering needed by its
 remainder bounds and signed-MIN checks.
