@@ -1,0 +1,500 @@
+category,operator,path,line,column,operand,function,historical_canonical_type,historical_width
+代次、令牌和状态序号,++,include/rut/runtime/callbacks_h1_tls.h,338,5,transport->handler_gen,rut::h1_tls_connect,unsigned int,32
+代次、令牌和状态序号,++,include/rut/runtime/callbacks_impl.h,3422,21,conn.handler_gen,rut::on_header_received,unsigned int,32
+代次、令牌和状态序号,++,include/rut/runtime/connection_base.h,1442,9,upstream_episode,rut::ConnectionBase::next_upstream_episode,unsigned int,32
+代次、令牌和状态序号,++,include/rut/runtime/connection_base.h,1485,61,downstream_completed_request_count,rut::ConnectionBase::record_downstream_request_completion,long,64
+代次、令牌和状态序号,++,include/rut/runtime/connection_base.h,1669,29,req_metadata_episode,rut::ConnectionBase::begin_request_metadata_episode,unsigned int,32
+代次、令牌和状态序号,++,include/rut/runtime/dynamic_timer.h,51,34,last_sequence_,rut::DynamicTimers::schedule,long,64
+代次、令牌和状态序号,++,include/rut/runtime/epoll_backend.h,183,22,r.gen,rut::EpollBackend::invalidate_fd_interest,unsigned int,32
+代次、令牌和状态序号,++,include/rut/runtime/epoll_event_loop.h,1157,29,conn.yield_timer_gen,rut::EpollEventLoop::disarm_yield_timer,unsigned int,32
+代次、令牌和状态序号,++,include/rut/runtime/iouring_event_loop.h,8212,29,conn.yield_timer_gen,rut::IoUringEventLoop::disarm_yield_timer,unsigned int,32
+代次、令牌和状态序号,++,src/harness/scripted_environment.cc,30,34,next_order,rut::harness::ScriptedEnvironment::add_completion,unsigned int,32
+代次、令牌和状态序号,++,src/harness/source_target.cc,98,15,generation,rut::harness::SourceTarget::prepare,unsigned long,64
+代次、令牌和状态序号,++,src/harness/source_target.cc,99,36,generation,rut::harness::SourceTarget::prepare,unsigned long,64
+代次、令牌和状态序号,++,src/jit/codegen.cc,3643,35,c.call_state,rut::jit::emit_instruction,unsigned int,32
+代次、令牌和状态序号,++,src/jit/codegen.cc,3755,35,c.call_state,rut::jit::emit_instruction,unsigned int,32
+代次、令牌和状态序号,++,src/jit/codegen.cc,4939,35,c.call_state,rut::jit::emit_instruction,unsigned int,32
+代次、令牌和状态序号,++,src/runtime/io_uring_backend.cc,1202,25,conn.yield_timer_gen,rut::IoUringBackend::add_yield_timeout,unsigned int,32
+代次、令牌和状态序号,++,src/runtime/memory_http_cache_store.cc,52,24,generation_,rut::MemoryHttpCacheStore::reserve,unsigned long,64
+代次、令牌和状态序号,++,src/runtime/net_client.cc,245,24,next_token,rut::NetClientWorker::call,unsigned int,32
+代次、令牌和状态序号,++,src/runtime/password_gateway.cc,260,53,current_gateway->next_race_epoch,rut::http_race_two_for_request,unsigned long,64
+代次、令牌和状态序号,++,src/runtime/password_gateway.cc,261,65,current_gateway->next_race_epoch,rut::http_race_two_for_request,unsigned long,64
+代次、令牌和状态序号,++,src/runtime/password_worker.cc,120,42,next_generation,rut::PasswordWorker::submit,unsigned long,64
+健康检查阈值计数,++,include/rut/runtime/callbacks_impl.h,110,36,h->fails,rut::record_backend_result,unsigned short,16
+健康检查阈值计数,++,include/rut/runtime/callbacks_impl.h,127,54,h->passive_successes,rut::record_passive_health_result,unsigned char,8
+健康检查阈值计数,++,include/rut/runtime/callbacks_impl.h,256,76,h->active_successes,rut::record_active_probe_result,unsigned char,8
+健康检查阈值计数,++,include/rut/runtime/callbacks_impl.h,285,69,h->active_failures,rut::record_active_probe_result,unsigned char,8
+健康检查阈值计数,++,include/rut/runtime/callbacks_impl.h,287,36,h->fails,rut::record_active_probe_result,unsigned short,16
+其他固定表、输出长度与顺序索引,++,include/rut/common/types.h,121,12,len,"rut::FixedVec<rut::ForwardResponsePolicySpec, 16>::push",unsigned int,32
+其他固定表、输出长度与顺序索引,++,include/rut/runtime/debug.h,103,12,len,rut::DebugBufferWriter::put_char,long,64
+其他固定表、输出长度与顺序索引,++,include/rut/runtime/response_read_deadline.h,248,13,out->count,rut::complete_content_length_content_type_view,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/jit/codegen.cc,915,35,regex_count,rut::jit::Ctx::make_regex_db_load,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/jit/codegen.cc,946,45,regex_global_count,rut::jit::Ctx::make_regex_db_load,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/jit/codegen.cc,1058,40,type_cache_count,rut::jit::Ctx::cache_type,unsigned int,32
+其他固定表、输出长度与顺序索引,--,src/jit/jit_engine.cc,174,25,regex_slot_count,rut::jit::JitEngine::rollback_regex_symbols,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/jit/jit_engine.cc,466,27,ctx_count,rut::jit::JitEngine::compile,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/native_program.cc,742,42,out.regex_count,rut::load_native_program,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/native_program.cc,748,31,c.http_cache_route_count,rut::load_native_program,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/native_program.cc,755,22,c.route_count,rut::load_native_program,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/password_main.cc,32,13,installed,(anonymous namespace)::Signals::init,unsigned int,32
+其他固定表、输出长度与顺序索引,--,src/password_main.cc,38,13,installed,(anonymous namespace)::Signals::~Signals,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/runtime/access_log.cc,713,25,ring_count,rut::AccessLogFlusher::add_ring,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/runtime/dns.cc,287,66,count,rut::DnsResolver::init,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/runtime/dns.cc,307,38,e.next,rut::DnsResolver::resolve,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/runtime/dns.cc,324,16,q.server,"rut::DnsResolver::resolve(DnsQuery &, const char *, DnsServerIpv4, u16, u64, u64, u64 *)::(lambda)::operator()",unsigned char,8
+其他固定表、输出长度与顺序索引,++,src/runtime/dns.cc,451,13,q.aliases,rut::DnsResolver::resolve,unsigned char,8
+其他固定表、输出长度与顺序索引,++,src/runtime/dns.cc,466,36,replacement,rut::DnsResolver::resolve,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/runtime/net_client.cc,467,9,s.address_index,rut::NetClientWorker::retry_connect,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/sim/simulate_engine.cc,596,34,parsed.upstream_count,rut::sim::load_manifest,unsigned int,32
+其他固定表、输出长度与顺序索引,++,src/sim/simulate_engine.cc,615,59,parsed.route_count,rut::sim::load_manifest,unsigned int,32
+协议头、JSON 和压缩表,++,include/rut/runtime/json.h,176,17,len,rut::json::Writer::put,long,64
+协议头、JSON 和压缩表,++,include/rut/runtime/json.h,184,57,len,rut::json::Writer::text,long,64
+协议头、JSON 和压缩表,++,include/rut/runtime/json.h,445,29,count,rut::json::Document::parse_value,long,64
+协议头、JSON 和压缩表,++,src/jit/runtime_helpers.cc,1196,50,c->req_header_override_count,record_req_header,unsigned char,8
+协议头、JSON 和压缩表,--,src/runtime/hpack.cc,480,5,d.nent,rut::hpack::(anonymous namespace)::dyn_evict_oldest,unsigned int,32
+协议头、JSON 和压缩表,++,src/runtime/hpack.cc,539,18,d.nent,rut::hpack::(anonymous namespace)::dyn_add,unsigned int,32
+协议头、JSON 和压缩表,++,src/runtime/http2_conn.cc,691,51,req->header_count,rut::h2_headers_to_request,unsigned int,32
+协议头、JSON 和压缩表,++,src/runtime/http2_conn.cc,722,43,req->header_count,rut::h2_headers_to_request,unsigned int,32
+协议头、JSON 和压缩表,++,src/runtime/http_parser.cc,269,38,req->content_length_count,rut::apply_semantic_header,unsigned char,8
+协议头、JSON 和压缩表,++,src/runtime/http_parser.cc,783,82,resp->content_length_count,rut::HttpResponseParser::parse,unsigned char,8
+协议头、JSON 和压缩表,++,src/runtime/http_tokens.cc,28,35,tokens.count,rut::(anonymous namespace)::parse_tokens,unsigned int,32
+协议头、JSON 和压缩表,++,src/runtime/ws_h2.cc,143,39,out->header_count,rut::ws_h2_prepare_request,unsigned int,32
+协议头、JSON 和压缩表,++,src/runtime/ws_h2.cc,146,35,out->header_count,rut::ws_h2_prepare_request,unsigned int,32
+协议头、JSON 和压缩表,++,src/runtime/ws_h2.cc,149,39,out->header_count,rut::ws_h2_prepare_request,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/compiler/hir.h,2004,25,refs,rut::HirGeneratedNames::retain,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/compiler/hir.h,2006,13,refs,rut::HirGeneratedNames::release,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/callbacks_grpc.h,79,22,h.grpc.active,rut::grpc_attach,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/callbacks_grpc.h,97,78,g.pending_cancel_count,rut::grpc_queue_cancel,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/callbacks_grpc.h,104,49,g.pending_cancel_count,rut::grpc_flush_pending_cancels,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/callbacks_grpc.h,114,22,h.grpc.active,rut::grpc_detach,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/callbacks_h2.h,829,79,h2.pending_local_mutation_count,rut::h2_park_local_outcome,unsigned char,8
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/callbacks_impl.h,6673,27,conn.upstream_attempts,rut::try_connect_next_backend_impl,unsigned char,8
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/event_loop.h,1832,30,c.pending_ops,rut::EventLoop::submit_recv_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/event_loop.h,1849,30,c.pending_ops,rut::EventLoop::submit_send_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/event_loop.h,1868,59,c.pending_ops,rut::EventLoop::submit_connect_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/event_loop.h,1886,30,c.pending_ops,rut::EventLoop::submit_send_upstream_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/event_loop.h,1918,30,c.pending_ops,rut::EventLoop::submit_recv_upstream_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,117,18,depth,rut::SyncSendCompletionGuard::operator=,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,120,18,depth,rut::SyncSendCompletionGuard::operator=,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,867,21,relay_cancel_retry_count,rut::IoUringEventLoop::retry_response_splice_cancels,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,868,21,c.pending_ops,rut::IoUringEventLoop::retry_response_splice_cancels,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,883,21,relay_cancel_retry_count,rut::IoUringEventLoop::retry_response_splice_cancels,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,884,21,c.pending_ops,rut::IoUringEventLoop::retry_response_splice_cancels,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,1884,30,c.pending_ops,rut::IoUringEventLoop::begin_upstream_retirement_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,1887,48,upstream_retirement_retry_count,rut::IoUringEventLoop::begin_upstream_retirement_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,2358,26,c.pending_ops,rut::IoUringEventLoop::consume_prebuilt_http1_header_send_event,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,2380,34,c.pending_ops,rut::IoUringEventLoop::consume_tagged_send_close_event,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,2436,22,c.pending_ops,rut::IoUringEventLoop::consume_tls_ciphertext_send_event,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,2628,26,c.pending_ops,rut::IoUringEventLoop::consume_response_read_deadline_send_event,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,2783,30,c.pending_ops,rut::IoUringEventLoop::retry_strict_upstream_retirement_cancels,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,2784,48,upstream_retirement_retry_count,rut::IoUringEventLoop::retry_strict_upstream_retirement_cancels,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,2823,26,c.pending_ops,rut::IoUringEventLoop::consume_strict_upstream_retirement_event,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,2837,48,upstream_retirement_retry_count,rut::IoUringEventLoop::consume_strict_upstream_retirement_event,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,2899,26,c.pending_ops,rut::IoUringEventLoop::consume_strict_upstream_retirement_event,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,3275,63,response_read_batch_pin_count,rut::IoUringEventLoop::pin_response_read_batch_slot,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,3300,48,pending_free_count,rut::IoUringEventLoop::reclaim_slot,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,3607,40,pending_free_count,rut::IoUringEventLoop::free_conn_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,3616,25,recv_rearm_count,rut::IoUringEventLoop::defer_recv_rearm,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,3625,25,recv_rearm_count,rut::IoUringEventLoop::clear_deferred_recv,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,3727,26,c.pending_ops,rut::IoUringEventLoop::submit_recv_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,3886,22,c.pending_ops,rut::IoUringEventLoop::submit_tls_ciphertext_send,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,3950,34,c.pending_ops,rut::IoUringEventLoop::submit_send_raw,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4003,34,c.pending_ops,rut::IoUringEventLoop::submit_send_raw,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4012,26,c.pending_ops,rut::IoUringEventLoop::submit_send_raw,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4048,22,c.pending_ops,rut::IoUringEventLoop::submit_send_file,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4141,26,c.pending_ops,rut::IoUringEventLoop::submit_connect_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4150,26,c.pending_ops,rut::IoUringEventLoop::submit_send_upstream_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4336,38,deferred_relay_read_count,rut::IoUringEventLoop::defer_response_splice_read,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,4414,13,deferred_relay_read_count,rut::IoUringEventLoop::flush_deferred_relay_reads,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,4478,13,deferred_relay_read_count,rut::IoUringEventLoop::clear_deferred_relay_read,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4502,22,c.pending_ops,rut::IoUringEventLoop::arm_response_splice_read,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4556,9,relay_admissions,rut::IoUringEventLoop::start_response_splice,unsigned long,64
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4578,22,c.pending_ops,rut::IoUringEventLoop::arm_response_splice_write,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4909,13,c.pending_ops,rut::IoUringEventLoop::submit_recv_upstream_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,4969,26,c.pending_ops,rut::IoUringEventLoop::submit_recv_upstream_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,5082,22,c.pending_ops,rut::IoUringEventLoop::arm_first_response_read_deadline,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,5471,44,response_read_batch_owner_count,rut::IoUringEventLoop::publish_response_read_batch_owner,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,6010,22,c.pending_ops,rut::IoUringEventLoop::continue_response_read_deadline_after_incomplete,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,6143,30,c.pending_ops,rut::IoUringEventLoop::begin_response_read_deadline_body_stream,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,6281,26,c.pending_ops,rut::IoUringEventLoop::begin_complete_content_length_buffering,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,6921,26,c.pending_ops,rut::IoUringEventLoop::settle_precise_complete_content_length_buffering,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,7159,34,c.pending_ops,rut::IoUringEventLoop::settle_response_read_deadline_batch,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,7299,34,c.pending_ops,rut::IoUringEventLoop::settle_response_read_deadline_batch,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,7378,38,c.pending_ops,rut::IoUringEventLoop::settle_response_read_deadline_batch,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,7409,38,c.pending_ops,rut::IoUringEventLoop::settle_response_read_deadline_batch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,7670,38,c.pending_ops,rut::IoUringEventLoop::dispatch_batch,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,7743,22,c.pending_ops,rut::IoUringEventLoop::pause_upstream_recv_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,7843,22,c.pending_ops,rut::IoUringEventLoop::pause_recv,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,7913,9,c.pending_ops,rut::IoUringEventLoop::dispatch_health_probe_event,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,8018,30,c.pending_ops,rut::IoUringEventLoop::close_conn_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,8022,21,relay_cancel_retry_count,rut::IoUringEventLoop::close_conn_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,8029,30,c.pending_ops,rut::IoUringEventLoop::close_conn_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,8033,21,relay_cancel_retry_count,rut::IoUringEventLoop::close_conn_impl,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,8190,29,conn.pending_ops,rut::IoUringEventLoop::schedule_yield_timer,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,8236,29,conn.pending_ops,rut::IoUringEventLoop::arm_throttle_timer,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,8702,57,c.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,8860,79,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,8874,41,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,8892,41,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,8913,67,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,8939,71,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,8994,71,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,9015,67,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,9072,67,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,9160,75,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,9169,71,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,9204,67,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,9487,21,conn.pending_ops,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,9502,33,relay_cancel_retry_count,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,--,include/rut/runtime/iouring_event_loop.h,9519,33,relay_cancel_retry_count,rut::IoUringEventLoop::dispatch,unsigned int,32
+异步 I/O、引用和在途生命周期,++,include/rut/runtime/iouring_event_loop.h,9678,59,deferred_accept_count,rut::IoUringEventLoop::on_accepted_fd,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/jit/runtime_helpers.cc,685,38,frame->http_calls_started,rut_helper_http_call,long,64
+异步 I/O、引用和在途生命周期,++,src/jit/runtime_helpers.cc,1326,84,c->resp_header_mutation_pending_count,record_resp_header,unsigned char,8
+异步 I/O、引用和在途生命周期,++,src/jit/runtime_helpers.cc,3212,25,handle->active_scans,(anonymous namespace)::begin_regex_scan,unsigned int,32
+异步 I/O、引用和在途生命周期,--,src/jit/runtime_helpers.cc,3220,51,handle->active_scans,(anonymous namespace)::end_regex_scan,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/jit/runtime_helpers.cc,3339,24,handle.active_scans,rut_helper_regex_capture,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/jit/runtime_helpers.cc,3376,5,handle.active_scans,rut_helper_regex_replace,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/callbacks.cc,361,93,conn.req_client_connection_count,rut::capture_request_metadata,unsigned char,8
+异步 I/O、引用和在途生命周期,++,src/runtime/callbacks.cc,567,24,conn.pipeline_depth,rut::pipeline_advance,unsigned short,16
+异步 I/O、引用和在途生命周期,--,src/runtime/epoll_backend.cc,1178,53,pending_count,"rut::EpollBackend::wait(IoEvent *, i64, Connection *, i64, i64)::(lambda)::operator()",unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/epoll_backend.cc,1190,31,pending_streak,"rut::EpollBackend::wait(IoEvent *, i64, Connection *, i64, i64)::(lambda)::operator()",unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/http2_conn.cc,190,34,c.nstreams,rut::(anonymous namespace)::alloc_stream,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/http_call.cc,317,9,reservation.count,rut::HttpCallWorker::reserve_batch,unsigned char,8
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,681,12,pending,rut::IoUringBackend::submit_timer_read,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,705,12,pending,rut::IoUringBackend::submit_background_timer_poll,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,726,12,pending,rut::IoUringBackend::add_accept,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,745,12,pending,rut::IoUringBackend::add_recv,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,763,12,pending,rut::IoUringBackend::add_recv_once,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,783,12,pending,rut::IoUringBackend::add_recv_upstream,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,807,12,pending,rut::IoUringBackend::add_recv_upstream_once,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,832,12,pending,rut::IoUringBackend::add_recv_upstream_direct,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,849,12,pending,rut::IoUringBackend::add_relay_poll,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,872,12,pending,rut::IoUringBackend::add_first_response_recv,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,947,12,pending,rut::IoUringBackend::add_send,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1020,12,pending,rut::IoUringBackend::add_send_file,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1113,12,pending,rut::IoUringBackend::add_send_after_direct_write,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1154,12,pending,rut::IoUringBackend::add_send_upstream,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1182,12,pending,rut::IoUringBackend::add_connect,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1206,12,pending,rut::IoUringBackend::add_yield_timeout,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1244,12,pending,rut::IoUringBackend::add_response_read_timer,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1273,12,pending,rut::IoUringBackend::cancel_response_read_timer,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1291,12,pending,rut::IoUringBackend::cancel_accept,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1332,12,pending,rut::IoUringBackend::cancel_by_user_data,unsigned int,32
+异步 I/O、引用和在途生命周期,--,src/runtime/io_uring_backend.cc,1563,62,downstream_recv_terminal_out_of_range_windows,"rut::IoUringBackend::wait(IoEvent *, u32, Connection *, u32, bool, u64)::(lambda)::operator()",unsigned int,32
+异步 I/O、引用和在途生命周期,--,src/runtime/io_uring_backend.cc,1567,50,downstream_recv_terminal_window_count,"rut::IoUringBackend::wait(IoEvent *, u32, Connection *, u32, bool, u64)::(lambda)::operator()",unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1597,58,downstream_recv_terminal_out_of_range_windows,"rut::IoUringBackend::wait(IoEvent *, u32, Connection *, u32, bool, u64)::(lambda)::operator()",unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,1600,84,downstream_recv_terminal_window_count,"rut::IoUringBackend::wait(IoEvent *, u32, Connection *, u32, bool, u64)::(lambda)::operator()",unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,2315,32,pending,rut::IoUringBackend::wait,unsigned int,32
+异步 I/O、引用和在途生命周期,++,src/runtime/io_uring_backend.cc,2391,32,pending,rut::IoUringBackend::wait,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/harness/replay_driver.h,49,27,result.semantic_events,rut::harness::detail::publish_replay_result,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/harness/replay_driver.h,182,25,out.replay.total,rut::harness::drive_replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/harness/replay_driver.h,190,32,out.replay.replayed,rut::harness::drive_replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/harness/replay_driver.h,192,35,out.replay.matched,rut::harness::drive_replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/harness/replay_driver.h,194,38,out.replay.mismatched,rut::harness::drive_replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/harness/replay_driver.h,196,31,out.replay.skipped,rut::harness::drive_replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/harness/replay_driver.h,198,30,out.replay.failed,rut::harness::drive_replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/callbacks_impl.h,12239,13,loop->study_body_sends,rut::on_response_body_sent,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/callbacks_impl.h,12245,17,loop->study_completed_responses,rut::on_response_body_sent,unsigned long,64
+指标、执行统计和运行预算,--,include/rut/runtime/epoll_event_loop.h,1086,75,metrics->requests_active,rut::EpollEventLoop::close_conn_impl,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,172,17,study_small_phase_drops,rut::IoUringEventLoop::study_note_first_response,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,208,9,study_small_phase_samples,rut::IoUringEventLoop::study_note_proxy_complete,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,3987,13,study_direct_body_attempts,rut::IoUringEventLoop::submit_send_raw,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,3993,17,study_direct_body_progress,rut::IoUringEventLoop::submit_send_raw,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,3994,49,study_direct_body_full,rut::IoUringEventLoop::submit_send_raw,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4345,9,study_cq_probes,rut::IoUringEventLoop::has_ordinary_cq_work,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4358,13,study_cq_entries,rut::IoUringEventLoop::has_ordinary_cq_work,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4381,9,study_relay_turns,rut::IoUringEventLoop::flush_deferred_relay_reads,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4405,25,study_relay_yields,rut::IoUringEventLoop::flush_deferred_relay_reads,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4535,17,study_large_pipes,rut::IoUringEventLoop::start_response_splice,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4537,17,study_small_pipes,rut::IoUringEventLoop::start_response_splice,unsigned long,64
+指标、执行统计和运行预算,--,include/rut/runtime/iouring_event_loop.h,4601,13,relay_budget_calls,rut::IoUringEventLoop::on_response_splice_event,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4609,34,study_cq_splice_calls,rut::IoUringEventLoop::on_response_splice_event,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4674,13,study_write_budget_polls,rut::IoUringEventLoop::on_response_splice_event,unsigned long,64
+指标、执行统计和运行预算,--,include/rut/runtime/iouring_event_loop.h,4678,9,relay_budget_calls,rut::IoUringEventLoop::on_response_splice_event,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,4692,30,study_cq_splice_calls,rut::IoUringEventLoop::on_response_splice_event,unsigned long,64
+指标、执行统计和运行预算,--,include/rut/runtime/iouring_event_loop.h,8086,75,metrics->requests_active,rut::IoUringEventLoop::close_conn_impl,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,8531,41,idle_trim_queued,rut::IoUringEventLoop::idle_trim_connection,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,8545,9,idle_trim_batches,rut::IoUringEventLoop::idle_trim_advise_batch,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,8602,29,idle_trim_fallback,rut::IoUringEventLoop::idle_trim_flush,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,8605,17,idle_trim_madvise,rut::IoUringEventLoop::idle_trim_flush,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,8608,21,idle_trim_conns,rut::IoUringEventLoop::idle_trim_flush,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/iouring_event_loop.h,8646,31,idle_trim_examined,rut::IoUringEventLoop::idle_trim_walk_list,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,38,14,count,rut::LatencyHistogram::record,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,155,26,connections_total,rut::ShardMetrics::on_accept,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,156,27,connections_active,rut::ShardMetrics::on_accept,unsigned long,64
+指标、执行统计和运行预算,--,include/rut/runtime/metrics.h,160,55,connections_active,rut::ShardMetrics::on_close,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,161,27,connections_closed,rut::ShardMetrics::on_close,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,165,21,grpc_started,rut::ShardMetrics::on_grpc_start,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,166,20,grpc_active,rut::ShardMetrics::on_grpc_start,unsigned long,64
+指标、执行统计和运行预算,--,include/rut/runtime/metrics.h,170,41,grpc_active,rut::ShardMetrics::on_grpc_complete,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,175,46,requests_active,rut::ShardMetrics::on_request_start,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,178,34,rate_limit_attempts_total,rut::ShardMetrics::on_rate_limit,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,191,34,rate_limit_rejected_total,rut::ShardMetrics::on_rate_limit,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/metrics.h,217,23,requests_total,rut::ShardMetrics::on_request_complete,unsigned long,64
+指标、执行统计和运行预算,--,include/rut/runtime/metrics.h,218,49,requests_active,rut::ShardMetrics::on_request_complete,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,107,25,entries_read,rut::ReplayReader::next,unsigned long,64
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,213,31,result.backend_completions,rut::replay_one,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,222,31,result.backend_completions,rut::replay_one,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,236,22,summary.total,rut::replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,239,29,summary.replayed,rut::replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,241,32,summary.matched,rut::replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,243,35,summary.mismatched,rut::replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,246,32,summary.skipped,rut::replay_file,unsigned int,32
+指标、执行统计和运行预算,++,include/rut/runtime/traffic_replay.h,248,31,summary.failed,rut::replay_file,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/handler_execution.cc,41,31,result.semantic_events,rut::harness::(anonymous namespace)::EventPublisher::emit,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/handler_execution.cc,283,40,out.harness.backend_completions,rut::harness::drive_handler_deterministically,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/handler_execution.cc,285,45,out.harness.fault_points_reached,rut::harness::drive_handler_deterministically,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/handler_execution.cc,289,62,out.harness.faults_injected,rut::harness::drive_handler_deterministically,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/handler_execution.cc,298,36,out.harness.handler_resumes,rut::harness::drive_handler_deterministically,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/scenario_driver.cc,78,27,result.semantic_events,rut::harness::(anonymous namespace)::publish_terminal,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/scenario_driver.cc,106,27,result.semantic_events,rut::harness::(anonymous namespace)::publish_route_selected,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/scenario_driver.cc,388,33,out.harness.state_resets,rut::harness::drive_scenario,unsigned int,32
+指标、执行统计和运行预算,++,src/harness/scenario_driver.cc,524,40,out.harness.semantic_events,rut::harness::drive_scenario,unsigned int,32
+指标、执行统计和运行预算,++,src/runtime/access_log.cc,615,57,syslog_send_failures_,rut::AccessLogFlusher::record_syslog_failure,long,64
+指标、执行统计和运行预算,++,src/sim/main.cc,62,22,summary.total,main,unsigned long,64
+指标、执行统计和运行预算,++,src/sim/simulate_engine.cc,910,27,result.yield_count,rut::sim::drive_handler_to_completion,unsigned int,32
+指标、执行统计和运行预算,++,src/sim/simulate_engine.cc,1134,22,summary.total,rut::sim::simulate_file,unsigned long,64
+指标、执行统计和运行预算,++,src/sim/simulate_engine.cc,1145,28,summary.matched,rut::sim::accumulate_summary,unsigned long,64
+指标、执行统计和运行预算,++,src/sim/simulate_engine.cc,1148,31,summary.mismatched,rut::sim::accumulate_summary,unsigned long,64
+指标、执行统计和运行预算,++,src/sim/simulate_engine.cc,1151,27,summary.failed,rut::sim::accumulate_summary,unsigned long,64
+指标、执行统计和运行预算,++,src/sim/simulate_engine.cc,1154,32,summary.unsupported,rut::sim::accumulate_summary,unsigned long,64
+编译 guard 回滚,--,src/compiler/analyze.cc,4718,66,route->guards.len,rut::(anonymous namespace)::analyze_bitwise_namespace_call,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,5606,66,route->guards.len,"rut::(anonymous namespace)::analyze_arith_expr(const AstExpr &, HirRoute *, const HirModule &, const HirLocal *, u32, const MatchPayloadBinding *)::(lambda)::operator()",unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,6495,93,route->guards.len,rut::(anonymous namespace)::analyze_json_value,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,6538,66,route->guards.len,rut::(anonymous namespace)::analyze_json_value,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,6791,73,route->guards.len,rut::(anonymous namespace)::analyze_json_call,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,7392,93,route->guards.len,rut::(anonymous namespace)::analyze_method_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,7456,93,route->guards.len,rut::(anonymous namespace)::analyze_method_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,7832,75,route->guards.len,"rut::(anonymous namespace)::analyze_method_call_expr(const AstExpr &, HirRoute *, const HirModule &, const HirLocal *, u32, const MatchPayloadBinding *, const HirExpr *, const HirExpr *)::(lambda)::operator()",unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,14810,89,route->guards.len,rut::(anonymous namespace)::analyze_expr_impl,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,15031,93,route->guards.len,rut::(anonymous namespace)::analyze_expr_impl,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,16053,93,route->guards.len,rut::(anonymous namespace)::analyze_expr_impl,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,16211,97,route->guards.len,rut::(anonymous namespace)::analyze_expr_impl,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,16486,89,route->guards.len,rut::(anonymous namespace)::analyze_expr_impl,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,16951,89,route->guards.len,rut::(anonymous namespace)::analyze_expr_impl,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,17708,69,route->guards.len,rut::(anonymous namespace)::analyze_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,17757,69,route->guards.len,rut::(anonymous namespace)::analyze_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,17807,69,route->guards.len,rut::(anonymous namespace)::analyze_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,17961,69,route->guards.len,"rut::(anonymous namespace)::analyze_call_expr(const AstExpr &, HirRoute *, const HirModule &, const HirLocal *, i64, const MatchPayloadBinding *, const HirExpr *, const HirExpr *, i64, i64)::(lambda)::operator()",unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,18926,93,route->guards.len,rut::(anonymous namespace)::analyze_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,19030,69,route->guards.len,rut::(anonymous namespace)::analyze_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,19086,89,route->guards.len,rut::(anonymous namespace)::analyze_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,19340,89,route->guards.len,"rut::(anonymous namespace)::analyze_call_expr(const AstExpr &, HirRoute *, const HirModule &, const HirLocal *, i64, const MatchPayloadBinding *, const HirExpr *, const HirExpr *, i64, i64)::(lambda)::operator()",unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,19481,89,route->guards.len,rut::(anonymous namespace)::analyze_call_expr,unsigned int,32
+编译 guard 回滚,--,src/compiler/analyze.cc,20146,71,route->guards.len,rut::(anonymous namespace)::analyze_call_expr,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,117,43,mod->struct_count,rut::rir::Builder::create_struct,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,196,51,mod->func_count,rut::rir::Builder::create_function,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,293,48,fn->block_count,rut::rir::Builder::create_block,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,417,62,cur_func->value_count,rut::rir::Builder::emit,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,423,61,cur_block->inst_count,rut::rir::Builder::emit,unsigned int,32
+编译器容器与模块元数据,--,include/rut/compiler/rir_builder.h,439,74,cur_block->inst_count,rut::rir::Builder::rollback_emit,unsigned int,32
+编译器容器与模块元数据,--,include/rut/compiler/rir_builder.h,440,94,cur_func->value_count,rut::rir::Builder::rollback_emit,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,1904,67,inst->operand_count,rut::rir::Builder::emit_dynamic_timer,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,1905,66,inst->operand_count,rut::rir::Builder::emit_dynamic_timer,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,2009,49,mod->response_body_count,rut::rir::Builder::intern_response_body,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,2069,46,mod->header_set_count,rut::rir::Builder::intern_response_headers,unsigned int,32
+编译器容器与模块元数据,++,include/rut/compiler/rir_builder.h,2175,30,cur_func->yield_count,rut::rir::Builder::emit_yield_http_get,unsigned int,32
+编译器容器与模块元数据,--,src/compiler/analyze.cc,2870,33,alias_stack->len,rut::(anonymous namespace)::resolve_func_type_ref_with_range,unsigned int,32
+编译器容器与模块元数据,--,src/compiler/analyze.cc,11486,39,fields.len,"rut::(anonymous namespace)::analyze_function_body_stmt(const AstStatement &, HirRoute *, const HirModule &, const HirLocal *, u32, const MatchPayloadBinding *, bool)::(lambda)::operator()",unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,14151,5,next.successes,rut::(anonymous namespace)::analyze_ws_choice_body,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,20989,32,guard->fail_match_count,rut::(anonymous namespace)::analyze_guard_match_arms,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,21554,9,out->len,rut::(anonymous namespace)::seed_scoped_locals,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,21728,73,decision->arms.len,rut::(anonymous namespace)::analyze_match_arm_body,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,21836,13,decision->nested_arm_count,rut::(anonymous namespace)::analyze_match_arm_body,unsigned char,8
+编译器容器与模块元数据,++,src/compiler/analyze.cc,22329,70,decision->arms.len,rut::(anonymous namespace)::analyze_match_arm_body,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,29003,31,up.extra_count,rut::analyze_file_internal,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,30120,92,type_param.custom_protocol_count,"rut::analyze_file_internal(const AstFile &, Str, std::vector<std::string> &, std::deque<std::string> *, HirGeneratedNames **, const std::vector<Str> &, SourceBudget *, bool)::(lambda)::operator()",unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,31092,92,type_param.custom_protocol_count,rut::analyze_file_internal,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,32572,27,mod.routes.len,rut::analyze_file_internal,unsigned int,32
+编译器容器与模块元数据,--,src/compiler/analyze.cc,33066,43,fields.len,rut::analyze_file_internal,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/analyze.cc,34728,23,mod.routes.len,rut::analyze_file_internal,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/ebpf_plan.cc,94,13,staged.candidate_count,rut::build_ebpf_plan,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/lower_rir.cc,245,31,mod.target_transform_count,rut::(anonymous namespace)::intern_target_transform,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/lower_rir.cc,4970,30,b.mod->forward_site_count,rut::(anonymous namespace)::emit_term,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/lower_rir.cc,5135,46,b.mod->policy_bundle_count,rut::(anonymous namespace)::emit_term,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/lower_rir.cc,7606,39,p.count,rut::lower_to_rir_impl,long,64
+编译器容器与模块元数据,++,src/compiler/lower_rir.cc,7610,39,p.count,rut::lower_to_rir_impl,long,64
+编译器容器与模块元数据,++,src/compiler/lower_rir.cc,7615,39,p.count,rut::lower_to_rir_impl,long,64
+编译器容器与模块元数据,++,src/compiler/parser.cc,2031,58,stmt.tuple_let_count,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/parser.cc,2922,85,policy.hide_header_count,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/parser.cc,4264,81,item.upstream.failover_count,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/parser.cc,4307,29,item.upstream.weight_count,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/parser.cc,4309,79,item.upstream.backend_count,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+编译器容器与模块元数据,++,src/compiler/parser.cc,4463,76,headers.count,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+解析游标和语法嵌套,++,include/rut/runtime/json.h,416,13,p,rut::json::Document::whitespace,long,64
+解析游标和语法嵌套,++,include/rut/runtime/json.h,420,13,p,rut::json::Document::take,long,64
+解析游标和语法嵌套,++,include/rut/runtime/json.h,455,13,p,rut::json::Document::parse_value,long,64
+解析游标和语法嵌套,++,include/rut/runtime/json.h,517,25,p,rut::json::Document::parse_value,long,64
+解析游标和语法嵌套,++,include/rut/runtime/json.h,521,96,p,rut::json::Document::parse_value,long,64
+解析游标和语法嵌套,++,include/rut/runtime/json.h,527,96,p,rut::json::Document::parse_value,long,64
+解析游标和语法嵌套,++,src/compiler/parser.cc,77,95,parser->arm_body_dot_stop_depth,rut::(anonymous namespace)::Parser::NestedDelimiterGuard::NestedDelimiterGuard,unsigned int,32
+解析游标和语法嵌套,--,src/compiler/parser.cc,78,66,parser->arm_body_dot_stop_depth,rut::(anonymous namespace)::Parser::NestedDelimiterGuard::~NestedDelimiterGuard,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,157,33,pos,rut::(anonymous namespace)::Parser::take,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,161,57,pos,rut::(anonymous namespace)::Parser::expect,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,181,21,pos,rut::(anonymous namespace)::Parser::expect_policy_case,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,289,37,pos,rut::(anonymous namespace)::Parser::expect_field_name,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,300,47,pos,rut::(anonymous namespace)::Parser::parse_failure_body_literal,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,370,47,pos,rut::(anonymous namespace)::Parser::parse_strict_local_response_body_literal,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,445,47,pos,rut::(anonymous namespace)::Parser::parse_response_body_literal,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,515,47,pos,rut::(anonymous namespace)::Parser::parse_redirect_body_literal,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,671,20,pos,rut::(anonymous namespace)::Parser::parse_ws_message_body,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,678,20,pos,rut::(anonymous namespace)::Parser::parse_ws_message_body,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1177,16,pos,rut::(anonymous namespace)::Parser::parse_primary_atom,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1190,24,pos,rut::(anonymous namespace)::Parser::parse_primary_atom,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1203,16,pos,rut::(anonymous namespace)::Parser::parse_primary_atom,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1211,16,pos,rut::(anonymous namespace)::Parser::parse_primary_atom,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1227,16,pos,rut::(anonymous namespace)::Parser::parse_primary_atom,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1259,16,pos,rut::(anonymous namespace)::Parser::parse_primary_atom,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1330,24,pos,rut::(anonymous namespace)::Parser::parse_primary_expr,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1340,24,pos,rut::(anonymous namespace)::Parser::parse_primary_expr,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1443,24,pos,rut::(anonymous namespace)::Parser::parse_primary_expr,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1469,20,pos,rut::(anonymous namespace)::Parser::parse_primary_expr,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1484,20,pos,rut::(anonymous namespace)::Parser::parse_primary_expr,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1523,25,pos,rut::(anonymous namespace)::Parser::parse_primary_expr,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1688,12,pos,rut::(anonymous namespace)::Parser::parse_fused_negative_int_lit,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,1700,20,pos,rut::(anonymous namespace)::Parser::parse_arm_pattern_expr()::(lambda)::operator(),unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,2193,16,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,2204,16,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,2210,20,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,2245,13,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,2269,20,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3339,20,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3351,24,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3424,24,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3429,24,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3487,20,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3521,20,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3552,29,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3648,20,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,3668,20,pos,rut::(anonymous namespace)::Parser::parse_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,4017,16,pos,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,4137,61,pos,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,4356,61,pos,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,4691,61,pos,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,4744,53,pos,rut::(anonymous namespace)::Parser::parse_upstream,unsigned int,32
+解析游标和语法嵌套,--,src/compiler/parser.cc,4994,31,pos,rut::(anonymous namespace)::Parser::parse_func_body_stmt,unsigned int,32
+解析游标和语法嵌套,--,src/compiler/parser.cc,5006,31,pos,rut::(anonymous namespace)::Parser::parse_func_body_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,5088,16,pos,rut::(anonymous namespace)::Parser::parse_func_body_stmt,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,5753,51,pos,rut::(anonymous namespace)::Parser::parse_import,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6444,20,pos,rut::(anonymous namespace)::Parser::parse_chain,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6447,20,pos,rut::(anonymous namespace)::Parser::parse_chain,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6501,39,pos,rut::(anonymous namespace)::Parser::parse_route_entry,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6547,16,pos,rut::(anonymous namespace)::Parser::parse_route,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6735,12,pos,rut::(anonymous namespace)::Parser::parse_unmatched,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6770,16,pos,rut::(anonymous namespace)::Parser::parse_unmatched,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6777,16,pos,rut::(anonymous namespace)::Parser::parse_unmatched,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6809,12,pos,rut::(anonymous namespace)::Parser::parse_pre_route,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6842,16,pos,rut::(anonymous namespace)::Parser::parse_pre_route,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6848,16,pos,rut::(anonymous namespace)::Parser::parse_pre_route,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6884,16,pos,rut::(anonymous namespace)::Parser::parse_exact_strict_local_response,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6921,20,pos,rut::(anonymous namespace)::Parser::parse_exact_strict_local_response,unsigned int,32
+解析游标和语法嵌套,++,src/compiler/parser.cc,6927,20,pos,rut::(anonymous namespace)::Parser::parse_exact_strict_local_response,unsigned int,32
+解析游标和语法嵌套,++,src/nginx/parser.cc,116,9,pos_,rut::nginx::(anonymous namespace)::Lexer::advance,long,64
+资源池、缓存和就绪堆,++,include/rut/compiler/node_pool.h,108,47,chunk_count_,rut::NodePool<rut::MirValue>::push,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/compiler/node_pool.h,110,20,len,rut::NodePool<rut::MirValue>::push,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/compiler/node_pool.h,172,47,chunk_count_,"rut::NodePool<rut::HirTerminalDecision, 1>::emplace",unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/compiler/node_pool.h,174,31,len,"rut::NodePool<rut::HirTerminalDecision, 1>::emplace",unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/epoll_event_loop.h,112,21,size,rut::epoll_yield::YieldHeap::push,long,64
+资源池、缓存和就绪堆,--,include/rut/runtime/epoll_event_loop.h,124,37,size,rut::epoll_yield::YieldHeap::pop,long,64
+资源池、缓存和就绪堆,--,include/rut/runtime/epoll_event_loop.h,685,36,free_top,rut::EpollEventLoop::alloc_conn_impl,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/epoll_event_loop.h,739,28,free_top,rut::EpollEventLoop::free_conn_impl,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/iouring_event_loop.h,3344,74,free_top,rut::IoUringEventLoop::reclaim_slot,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/iouring_event_loop.h,3398,82,free_top,rut::IoUringEventLoop::reclaim_pending,unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/iouring_event_loop.h,3431,36,free_top,rut::IoUringEventLoop::alloc_conn_impl,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/iouring_event_loop.h,3525,36,free_top,rut::IoUringEventLoop::free_conn_impl,unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/slab_pool.h,90,30,free_top,"rut::SlabPool<rut::Http2Conn, 2048>::alloc",unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slab_pool.h,109,28,free_top,"rut::SlabPool<rut::Http2Conn, 2048>::free",unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/slice_pool.h,288,30,free_top,rut::SlicePool::alloc,unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/slice_pool.h,290,32,cached_count,rut::SlicePool::alloc,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,352,32,free_top,rut::SlicePool::free,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,353,13,cached_count,rut::SlicePool::free,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,371,9,free_top,rut::SlicePool::free,unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/slice_pool.h,474,13,bulk_cached_count,rut::SlicePool::study_trim_bulk_idle_cache,unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/slice_pool.h,519,37,bulk_free_top,rut::SlicePool::alloc_bulk_impl,unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/slice_pool.h,521,37,bulk_cached_count,rut::SlicePool::alloc_bulk_impl,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,523,9,study_bulk_borrowed,rut::SlicePool::alloc_bulk_impl,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,581,69,bulk_free_top,rut::SlicePool::map_bulk,unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/slice_pool.h,597,9,study_bulk_borrowed,rut::SlicePool::free_bulk,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,610,40,bulk_free_top,rut::SlicePool::free_bulk,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,613,40,bulk_free_top,rut::SlicePool::free_bulk,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,615,13,bulk_cached_count,rut::SlicePool::free_bulk,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,633,9,bulk_free_top,rut::SlicePool::free_bulk,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/slice_pool.h,658,32,free_top,rut::SlicePool::grow,unsigned int,32
+资源池、缓存和就绪堆,--,include/rut/runtime/upstream_pool.h,248,27,free_top,rut::UpstreamPool::pop_free_slot,unsigned int,32
+资源池、缓存和就绪堆,++,include/rut/runtime/upstream_pool.h,253,54,free_top,rut::UpstreamPool::push_free_slot,unsigned int,32
+资源池、缓存和就绪堆,--,src/jit/runtime_helpers.cc,3011,14,count,(anonymous namespace)::RegexScratchCache::remove_at,unsigned int,32
+资源池、缓存和就绪堆,++,src/jit/runtime_helpers.cc,3039,14,count,(anonymous namespace)::RegexScratchCache::get,unsigned int,32
+资源池、缓存和就绪堆,++,src/runtime/epoll_backend.cc,1244,23,ready_head,rut::EpollBackend::wait,unsigned int,32
+资源池、缓存和就绪堆,++,src/runtime/route_art.cc,117,48,n4_pool_len_,rut::ArtTrie::alloc_n4,unsigned int,32
+资源池、缓存和就绪堆,++,src/runtime/route_art.cc,124,49,n16_pool_len_,rut::ArtTrie::alloc_n16,unsigned int,32
+资源池、缓存和就绪堆,++,src/runtime/route_art.cc,132,49,n48_pool_len_,rut::ArtTrie::alloc_n48,unsigned int,32
+资源池、缓存和就绪堆,++,src/runtime/route_art.cc,140,50,n256_pool_len_,rut::ArtTrie::alloc_n256,unsigned int,32
+路由结构、认证与策略表,++,include/rut/common/rate_limit_key_spec.h,55,20,count,rut::RateLimitKeySpec::add,unsigned char,8
+路由结构、认证与策略表,++,include/rut/common/rate_limit_key_spec.h,162,21,count,rut::RateLimitRuleSet::add_rule,unsigned char,8
+路由结构、认证与策略表,++,include/rut/runtime/route_table.h,167,49,addr_count,rut::UpstreamTarget::add_addr,unsigned int,32
+路由结构、认证与策略表,++,include/rut/runtime/route_trie.h,104,21,len,rut::TrieNode::Children::push,unsigned char,8
+路由结构、认证与策略表,++,src/runtime/consumer_registry.cc,177,9,result.consumer_count,rut::(anonymous namespace)::load,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/consumer_registry.cc,267,9,result.credential_count,rut::(anonymous namespace)::load,unsigned int,32
+路由结构、认证与策略表,--,src/runtime/consumer_registry.cc,520,5,output.len,rut::authenticate_fields,long,64
+路由结构、认证与策略表,++,src/runtime/es256_policy.cc,90,17,revoked_count,rut::Es256Policy::load,long,64
+路由结构、认证与策略表,++,src/runtime/es256_policy.cc,231,9,count,rut::Es256Policies::load,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/remote_jwks.cc,122,74,next.allowed_count,rut::RemoteJwks::load,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/remote_jwks.cc,1135,47,addresses_.count,rut::JwksFetch::accept_dns_result,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/remote_jwks.cc,1219,13,address_index_,rut::JwksFetch::advance,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_art.cc,154,30,n.child_count,rut::ArtTrie::add_child,unsigned char,8
+路由结构、认证与策略表,++,src/runtime/route_art.cc,176,30,n.child_count,rut::ArtTrie::add_child,unsigned char,8
+路由结构、认证与策略表,++,src/runtime/route_art.cc,200,30,n.child_count,rut::ArtTrie::add_child,unsigned char,8
+路由结构、认证与策略表,++,src/runtime/route_art.cc,223,26,n.child_count,rut::ArtTrie::add_child,unsigned short,16
+路由结构、认证与策略表,++,src/runtime/route_table.cc,74,16,timer_count,rut::RouteConfig::add_timer,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,111,25,cache_instance_count,rut::RouteConfig::add_cache_instance,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,142,51,rs256_configuration_count,rut::RouteConfig::add_rs256_configuration,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,163,51,es256_configuration_count,rut::RouteConfig::add_es256_configuration,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,212,29,strict_local_response_policy_count,rut::RouteConfig::add_validated_strict_local_response_policy,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,280,5,exact_strict_local_response_binding_count,rut::RouteConfig::append_exact_strict_local_response_binding,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,401,29,host_scope_count,rut::RouteConfig::populate_dispatch_state,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,446,16,route_count,rut::RouteConfig::add_proxy,unsigned int,32
+路由结构、认证与策略表,--,src/runtime/route_table.cc,646,37,http_cache_route_count,rut::RouteConfig::set_route_http_cache,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,648,14,http_cache_route_count,rut::RouteConfig::set_route_http_cache,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,759,16,route_count,rut::RouteConfig::add_static,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,890,16,route_count,rut::RouteConfig::add_verified_jit_handler,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,937,24,response_body_count,rut::RouteConfig::add_response_body,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,949,24,response_body_count,rut::RouteConfig::add_response_body_view,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,1054,26,response_policy_count,rut::RouteConfig::add_response_policy,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,1099,25,failure_policy_count,rut::RouteConfig::add_failure_policy,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,1179,29,policy_bundle_count,rut::RouteConfig::add_policy_bundle,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,1257,27,target_transform_count,rut::RouteConfig::add_target_transform,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_table.cc,1314,26,redirect_policy_count,rut::RouteConfig::add_redirect_policy,unsigned int,32
+路由结构、认证与策略表,--,src/runtime/route_trie.cc,121,13,nodes[pushed_parents[range_int{r}.index()]].children.len,"rut::RouteTrie::insert(Str, u8, u16)::(lambda)::operator()",unsigned char,8
+路由结构、认证与策略表,++,src/runtime/route_trie.cc,193,56,parent.children.param_count,rut::RouteTrie::insert,unsigned char,8
+路由结构、认证与策略表,--,src/runtime/route_trie.cc,355,17,stack.len,rut::RouteTrie::match_key,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/route_trie.cc,380,53,frame.next_child,rut::RouteTrie::match_key,unsigned int,32
+路由结构、认证与策略表,--,src/runtime/route_trie.cc,391,25,stack.len,rut::RouteTrie::match_key,unsigned int,32
+路由结构、认证与策略表,++,src/runtime/rs256_policy.cc,115,17,revoked_count_,rut::Rs256Policy::load,long,64
+路由结构、认证与策略表,++,src/runtime/rs256_policy.cc,258,9,count_,rut::Rs256Policies::load,unsigned int,32
+验证器和测试模型计数,++,include/rut/compiler/verifier.h,1008,68,out.node_count,rut::rir::build_verify_handler_automaton,unsigned int,32
+验证器和测试模型计数,++,include/rut/compiler/verifier.h,1054,28,out.yield_count,rut::rir::build_verify_handler_automaton,unsigned int,32
+验证器和测试模型计数,++,include/rut/compiler/verifier.h,1061,31,out.terminal_count,rut::rir::build_verify_handler_automaton,unsigned int,32
+验证器和测试模型计数,++,src/compiler/concurrency_verifier.cc,68,40,result.trace_count,rut::verify::(anonymous namespace)::Explorer::append,unsigned int,32
+验证器和测试模型计数,++,src/compiler/concurrency_verifier.cc,164,43,result.state_count,rut::verify::(anonymous namespace)::Explorer::intern,unsigned int,32
+验证器和测试模型计数,++,src/compiler/concurrency_verifier.cc,180,38,result.work_count,rut::verify::(anonymous namespace)::Explorer::explore,unsigned long,64
+验证器和测试模型计数,++,src/compiler/concurrency_verifier.cc,203,42,result.work_count,rut::verify::(anonymous namespace)::Explorer::explore,unsigned long,64
+验证器和测试模型计数,++,src/compiler/concurrency_verifier.cc,217,57,result.edge_count,rut::verify::(anonymous namespace)::Explorer::explore,unsigned int,32
+验证器和测试模型计数,++,src/compiler/handler_verifier.cc,84,52,result.issue.trace_count,rut::rir::(anonymous namespace)::failure,unsigned char,8
+验证器和测试模型计数,++,src/compiler/handler_verifier.cc,222,13,action.actor,rut::rir::build_handler_protocol_model,unsigned char,8
+验证器和测试模型计数,++,src/compiler/handler_verifier.cc,223,39,model.action_count,rut::rir::build_handler_protocol_model,unsigned int,32
+验证器和测试模型计数,++,src/compiler/handler_verifier.cc,237,54,model.action_count,rut::rir::build_handler_protocol_model,unsigned int,32
+验证器和测试模型计数,++,src/compiler/handler_verifier.cc,250,60,model.action_count,rut::rir::build_handler_protocol_model,unsigned int,32
+验证器和测试模型计数,++,src/compiler/handler_verifier.cc,266,54,model.action_count,rut::rir::build_handler_protocol_model,unsigned int,32
+验证器和测试模型计数,++,src/compiler/verifier.cc,654,41,summary.terminal_block_count,rut::rir::verify_function,unsigned int,32
+验证器和测试模型计数,++,src/compiler/verifier.cc,726,38,summary.reachable_block_count,rut::rir::verify_function,unsigned int,32
+验证器和测试模型计数,++,src/compiler/verifier.cc,732,42,summary.branch_edge_count,rut::rir::verify_function,unsigned int,32
+验证器和测试模型计数,++,src/compiler/verifier.cc,740,38,summary.branch_edge_count,rut::rir::verify_function,unsigned int,32
+验证器和测试模型计数,++,src/compiler/verifier.cc,759,42,summary.branch_edge_count,rut::rir::verify_function,unsigned int,32
+验证器和测试模型计数,++,src/compiler/verifier.cc,766,42,summary.branch_edge_count,rut::rir::verify_function,unsigned int,32
+验证器和测试模型计数,++,src/compiler/wait_verifier.cc,47,74,model.action_count,"rut::verify::build_wait_protocol_model(u8, u8, WaitProtocolModel &)::(lambda)::operator()",unsigned int,32
+验证器和测试模型计数,++,src/compiler/wait_verifier.cc,71,49,model.invariant_count,rut::verify::build_wait_protocol_model,unsigned int,32
+验证器和测试模型计数,++,src/compiler/wait_verifier.cc,177,41,model.invariant_count,rut::verify::build_wait_protocol_model,unsigned int,32
+验证器和测试模型计数,++,src/harness/deterministic_environment.cc,62,11,cursor,rut::harness::DeterministicEnvironment::next,unsigned int,32
+验证器和测试模型计数,++,src/harness/scenario_driver.cc,437,83,out.retry_after_seconds,rut::harness::drive_scenario,unsigned long,64
+验证器和测试模型计数,++,src/harness/scripted_environment.cc,25,57,completion_count,rut::harness::ScriptedEnvironment::add_completion,unsigned int,32
+验证器和测试模型计数,++,src/harness/scripted_environment.cc,67,23,fault_count,rut::harness::ScriptedEnvironment::inject_fault,unsigned int,32

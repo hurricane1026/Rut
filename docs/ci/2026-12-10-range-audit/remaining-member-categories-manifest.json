@@ -1,0 +1,85 @@
+{
+  "snapshot_commit": "950be9269b4be5ab9fff20a90a868075813ff83d",
+  "source_manifest": "member-range-fields-manifest.json",
+  "source_member_sites_sha256": "56657a337d66f3831cb11cb7cc926b0213ee70c6f5efb640812f351ec2148c71",
+  "inventory_sha256": "0dd98f871c4b84dec561e5492825a8eed7b73fe5402d9ccb275e144860fa3cbb",
+  "total": 499,
+  "++": 401,
+  "--": 98,
+  "summary": {
+    "解析游标和语法嵌套": {
+      "total": 69,
+      "++": 66,
+      "--": 3
+    },
+    "编译 guard 回滚": {
+      "total": 24,
+      "++": 0,
+      "--": 24
+    },
+    "异步 I/O、引用和在途生命周期": {
+      "total": 125,
+      "++": 86,
+      "--": 39
+    },
+    "资源池、缓存和就绪堆": {
+      "total": 39,
+      "++": 27,
+      "--": 12
+    },
+    "指标、执行统计和运行预算": {
+      "total": 72,
+      "++": 65,
+      "--": 7
+    },
+    "代次、令牌和状态序号": {
+      "total": 21,
+      "++": 21,
+      "--": 0
+    },
+    "健康检查阈值计数": {
+      "total": 5,
+      "++": 5,
+      "--": 0
+    },
+    "验证器和测试模型计数": {
+      "total": 27,
+      "++": 27,
+      "--": 0
+    },
+    "编译器容器与模块元数据": {
+      "total": 39,
+      "++": 34,
+      "--": 5
+    },
+    "协议头、JSON 和压缩表": {
+      "total": 14,
+      "++": 13,
+      "--": 1
+    },
+    "路由结构、认证与策略表": {
+      "total": 42,
+      "++": 37,
+      "--": 5
+    },
+    "其他固定表、输出长度与顺序索引": {
+      "total": 22,
+      "++": 20,
+      "--": 2
+    }
+  },
+  "files": {
+    "remaining-member-categories.md": {
+      "bytes": 4418,
+      "sha256": "e0e893b9eb3e6007eb4ce8db57f01e4ad1e5c0c693bb891852c677074beb0f12"
+    },
+    "remaining-member-categories.csv": {
+      "bytes": 75381,
+      "sha256": "cdfeb39bef0283246c15b19b8774a1ec1f9ac2e775b2beb1ea69087f73254be9"
+    },
+    "remaining-member-categories.py": {
+      "bytes": 4455,
+      "sha256": "36fc143a3cd99132274d9abb767eef18ae2e32948afda7d86c136195ef0807b3"
+    }
+  }
+}
