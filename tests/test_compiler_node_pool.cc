@@ -166,6 +166,76 @@ TEST(node_pool, address_index_distinguishes_pools_and_rejects_uncommitted_slots)
     CHECK_EQ(copied.index_of(&left[0]), 0xffffffffu);
 }
 
+TEST(node_pool, emplace_resets_truncated_slots_and_alias_push_survives_directory_growth) {
+    struct Value {
+        i64 tag = 17;
+        i64 payload = 91;
+    };
+    NodePool<Value, 1> pool;
+    auto* first = pool.emplace();
+    REQUIRE(first != nullptr);
+    first->tag = 333;
+    for (i64 i = 1; i < 8; ++i) {
+        auto* next = pool.emplace();
+        REQUIRE(next != nullptr);
+        CHECK_EQ(next->tag, 17);
+        next->payload = i;
+    }
+    REQUIRE(pool.push(*first));
+    CHECK(&pool[0] == first);
+    CHECK_EQ(pool[8].tag, 333);
+    CHECK_EQ(pool[8].payload, 91);
+    pool.len = 1;
+    auto* reset = pool.emplace();
+    REQUIRE(reset != nullptr);
+    CHECK_EQ(reset->tag, 17);
+    CHECK_EQ(reset->payload, 91);
+    CHECK_EQ(pool.index_of(reset), 1u);
+    CHECK_EQ(pool.index_of(&pool[8]), UINT32_MAX);
+}
+
+TEST(node_pool, terminal_lengths_and_emplace_failures_do_not_publish_a_slot) {
+    NodePool<i64, 1> terminal;
+    terminal.len = UINT32_MAX;
+    CHECK(terminal.emplace() == nullptr);
+    CHECK(!terminal.ok());
+    CHECK_EQ(terminal.len, UINT32_MAX);
+    terminal = NodePool<i64, 1>{};
+    CHECK(terminal.ok());
+    terminal.len = UINT32_MAX;
+    CHECK(!terminal.push(7));
+    CHECK_EQ(terminal.len, UINT32_MAX);
+
+    NodePool<i64, 1> empty;
+    {
+        ScopedMemoryFault fault(1);
+        CHECK(empty.emplace() == nullptr);
+    }
+    CHECK(!empty.ok());
+    CHECK_EQ(empty.len, 0u);
+
+    NodePool<i64, 1> grown;
+    auto* first = grown.emplace();
+    REQUIRE(first != nullptr);
+    *first = 73;
+    bool failed = false;
+    {
+        ScopedMemoryFault fault(1);
+        for (i64 i = 0; i < 4096; ++i) {
+            const auto before = grown.len;
+            if (grown.emplace() == nullptr) {
+                CHECK_EQ(grown.len, before);
+                failed = true;
+                break;
+            }
+        }
+    }
+    CHECK(failed);
+    CHECK(!grown.ok());
+    CHECK_EQ(*first, 73);
+    CHECK(grown.emplace() == nullptr);
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

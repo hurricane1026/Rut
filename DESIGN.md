@@ -397,6 +397,18 @@ return: outstanding kernel/timer/relay owners and quarantined slots retain their
 prior treatment. Numerical bounds do not replace single-return ownership.
 Active-count differences use admitted capacity/free witnesses rather than
 modular subtraction. Backends keep their existing stored field/array layouts.
+NodePool shares one append-preparation path for push and emplace. Native
+compact lengths remain storage boundaries; typed positions, directory-growth
+requests, search endpoints and memmove extents carry their ranges until access
+or publication. Admit doubled directory capacity before allocation and preserve
+sticky failure, stable chunks, truncation and in-place default initialization.
+Address lookup keeps its binary-search indices typed and uses checked native
+address differences/products at pointer boundaries. Regex scratch-cache counts
+retain their 2^30 slot ceiling: compute/admit the next count before reserve,
+carry typed growth through allocation sizing, and publish the compact count
+only after successful slot/index installation. Failed scratch/cache allocations
+retain their existing cleanup path; hash/probe obligations remain separately
+tracked rather than implied safe by the count migration.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

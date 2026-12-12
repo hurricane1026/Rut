@@ -3004,6 +3004,17 @@ struct RegexScratchCache {
     RegexScratchCache* prev = nullptr;
     pthread_mutex_t mutex = {};
 
+    using SlotCount = range_int<0, (1LL << 30) + 1>;
+    using SlotCapacity = range_int<32, (1LL << 30) + 1>;
+
+    [[nodiscard]] SlotCount checked_count() const {
+        SlotCount limit;
+        SlotCount admitted;
+        if (!limit.try_set(cap) || !admitted.try_set(count) || admitted > limit.value())
+            RUT_TRAP("regex scratch count exceeds capacity");
+        return admitted;
+    }
+
     u32 find_index(u64 generation, u32* bucket = nullptr) const {
         if (generation == 0 || index_cap == 0) return UINT32_MAX;
         const u64 hash = regex_generation_hash(generation);
@@ -3053,23 +3064,23 @@ struct RegexScratchCache {
 
     bool reserve(u32 min_cap) {
         if (cap >= min_cap && index_cap / 2 >= cap) return true;
-        u32 new_cap = cap ? cap : 32;
-        while (new_cap < min_cap) {
-            if (new_cap >= (1u << 30)) return false;
-            new_cap *= 2;
+        SlotCapacity capacity;
+        if (cap != 0 && !capacity.try_set(cap)) return false;
+        while (capacity < min_cap) {
+            if (!capacity.try_set(capacity.scaled_by<2>().value())) return false;
         }
-        if (new_cap > (1u << 30)) return false;
-        const u32 new_index_cap = new_cap * 2;
+        const auto new_cap = capacity.to<decltype(cap)>();
+        const auto index_count = capacity.scaled_by<2>();
+        const auto new_index_cap = index_count.to<decltype(index_cap)>();
 
         rut::MmapBackend backend;
         i64 new_slots_size = 0;
         auto* new_slots = reinterpret_cast<RegexScratchSlot*>(backend.acquire(
-            range_int{new_cap}.scaled_by<sizeof(RegexScratchSlot)>().value(), &new_slots_size));
+            capacity.scaled_by<sizeof(RegexScratchSlot)>().value(), &new_slots_size));
         if (new_slots == nullptr) return false;
         i64 new_index_size = 0;
         auto* new_index = reinterpret_cast<RegexScratchIndexEntry*>(backend.acquire(
-            range_int{new_index_cap}.scaled_by<sizeof(RegexScratchIndexEntry)>().value(),
-            &new_index_size));
+            index_count.scaled_by<sizeof(RegexScratchIndexEntry)>().value(), &new_index_size));
         if (new_index == nullptr) {
             backend.release(reinterpret_cast<u8*>(new_slots), new_slots_size);
             return false;
@@ -3119,15 +3130,19 @@ struct RegexScratchCache {
 
     void remove_at(u32 idx) {
         if (idx >= count) return;
-        const u64 generation = slots[idx].generation;
-        if (slots[idx].scratch) hs_free_scratch(slots[idx].scratch);
+        const auto current = checked_count();
+        const auto remaining = current.max(range_constant<1>()) - range_constant<1>();
+        range_int<0, 1LL << 30> position;
+        if (!position.try_set(idx)) RUT_TRAP("regex scratch slot exceeds capacity");
+        const u64 generation = slots[position.index()].generation;
+        if (slots[position.index()].scratch) hs_free_scratch(slots[position.index()].scratch);
         remove_index(generation);
-        count--;
-        if (idx != count) {
-            slots[idx] = slots[count];
-            insert_index(slots[idx].generation, idx);
+        count = remaining.to<decltype(count)>();
+        if (position != remaining.value()) {
+            slots[position.index()] = slots[remaining.index()];
+            insert_index(slots[position.index()].generation, position.to<decltype(count)>());
         }
-        slots[count] = {};
+        slots[remaining.index()] = {};
     }
 
     hs_scratch_t* get(const RegexHandle* handle) {
@@ -3140,17 +3155,20 @@ struct RegexScratchCache {
         }
         hs_scratch_t* scratch = nullptr;
         if (hs_alloc_scratch(handle->db, &scratch) != HS_SUCCESS || !scratch) return nullptr;
-        if (!reserve(count + 1)) {
+        const auto current = checked_count();
+        SlotCount next_count;
+        if (!next_count.try_set((current + range_constant<1>()).value()) ||
+            !reserve(next_count.to<decltype(count)>())) {
             hs_free_scratch(scratch);
             return nullptr;
         }
-        slots[count] = {handle, handle->generation, scratch};
-        if (!insert_index(handle->generation, count)) {
-            slots[count] = {};
+        slots[current.index()] = {handle, handle->generation, scratch};
+        if (!insert_index(handle->generation, current.to<decltype(count)>())) {
+            slots[current.index()] = {};
             hs_free_scratch(scratch);
             return nullptr;
         }
-        count++;
+        count = next_count.to<decltype(count)>();
         return scratch;
     }
 
