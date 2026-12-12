@@ -368,6 +368,14 @@ bounded counting pass, so count overflow fails before output writes; the write
 count is admitted against the computed physical length before each byte store.
 A body index and its endpoint can have distinct intervals to represent the
 last valid index and the one-past endpoint without native integer overflow.
+Guard-prefix rollback is a shortening operation: use the smaller of the
+current checked count and the saved count, then convert to the existing
+container-length field. Keep guard snapshots and operand-guard endpoints in
+`range_int<0,kMaxGuards+1>`; reverse guard lifting derives `remaining-1` only
+under a positive remaining count and accesses the fixed array with `.at()`.
+No guard element is destroyed by reducing the logical prefix. Exact speculative
+restores remain distinct from shortening. Optional cross-call sentinel values
+remain scalar until their presence check selects an active count for admission.
 The parser keeps its position, token-count witness and backtracking snapshots
 as bounded integers. Validate the nonempty token count and final EOF before
 reading token storage. Derive current/lookahead indices with `.at()` against

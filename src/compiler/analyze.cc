@@ -55,6 +55,19 @@ static std::deque<std::string> g_stable_generated_names;
 
 namespace {
 
+using HirGuardCount = range_int<0, __int128_t{HirRoute::kMaxGuards} + 1>;
+
+[[nodiscard]] static HirGuardCount checked_guard_count(i64 count) {
+    HirGuardCount admitted;
+    if (!admitted.try_set(count)) RUT_TRAP("compiler guard count exceeds its fixed capacity");
+    return admitted;
+}
+
+static void rollback_guard_prefix(HirRoute& route, HirGuardCount saved) {
+    route.guards.len =
+        checked_guard_count(route.guards.len).min(saved).to<decltype(route.guards.len)>();
+}
+
 // Root refcounted HIR buffer store for the current (possibly nested) analyze
 // call. Exact-byte response bodies are copied here so their bytes outlive an
 // imported file's temporary AstFile and any HirModule copy. The store is
@@ -4545,8 +4558,11 @@ static bool bitwise_namespace_receiver(const AstExpr& lhs) {
 }
 
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
-[[nodiscard]] static FrontendResult<HirExpr> embed_operand_guards(
-    HirExpr value, HirRoute& route, const HirModule& mod, i64 guard_begin, i64 guard_end);
+[[nodiscard]] static FrontendResult<HirExpr> embed_operand_guards(HirExpr value,
+                                                                  HirRoute& route,
+                                                                  const HirModule& mod,
+                                                                  HirGuardCount guard_begin,
+                                                                  HirGuardCount guard_end);
 [[nodiscard]] static bool hir_needs_guard_ordering(const HirExpr& expr);
 [[nodiscard]] static bool uses_lexical_values(const HirRoute* route);
 
@@ -4672,10 +4688,10 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
     if (expr.args.len != want_args || expr.args[0] == nullptr ||
         (!is_flip && expr.args[1] == nullptr))
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kBitwiseMemberDetail);
-    const i64 guard_begin = route->guards.len;
+    const auto guard_begin = checked_guard_count(route->guards.len);
     auto lhs = analyze_arg(*expr.args[0]);
     if (!lhs) return core::make_unexpected(lhs.error());
-    const i64 lhs_guard_end = route->guards.len;
+    const auto lhs_guard_end = checked_guard_count(route->guards.len);
     HirExpr rhs_expr{};
     if (is_flip) {
         rhs_expr.kind = HirExprKind::IntLit;
@@ -4688,7 +4704,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         if (!rhs) return core::make_unexpected(rhs.error());
         rhs_expr = rhs.value();
     }
-    const i64 rhs_guard_end = route->guards.len;
+    const auto rhs_guard_end = checked_guard_count(route->guards.len);
     if (is_flip && unsigned_integer(lhs->type) && supports_bitwise(resolved_int_range(*lhs)))
         store_integer(rhs_expr, lhs->type, canonical_int_max(int_storage_from_kind(lhs->type)));
     if (lhs->bare_integer && rhs_expr.bare_integer) {
@@ -4707,7 +4723,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kBitwiseOperandDetail);
     if (lhs->type != rhs_expr.type)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kArithMixedWidthDetail);
-    if (rhs_guard_end != guard_begin) {
+    if (rhs_guard_end != guard_begin.value()) {
         auto lhs_wrapped =
             embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
         if (!lhs_wrapped) return core::make_unexpected(lhs_wrapped.error());
@@ -4716,7 +4732,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         if (!rhs_wrapped) return core::make_unexpected(rhs_wrapped.error());
         lhs.value() = lhs_wrapped.value();
         rhs_expr = rhs_wrapped.value();
-        while (route->guards.len > guard_begin) route->guards.len--;
+        rollback_guard_prefix(*route, guard_begin);
     }
     if (lhs->kind == HirExprKind::IntLit && rhs_expr.kind == HirExprKind::IntLit) {
         const auto width = integer_bits(lhs->type);
@@ -5514,10 +5530,15 @@ static void install_arithmetic_facts(
 }
 
 // Lifted response guards must run before later operands are evaluated.
-[[nodiscard]] static FrontendResult<HirExpr> embed_operand_guards(
-    HirExpr value, HirRoute& route, const HirModule& mod, i64 guard_begin, i64 guard_end) {
-    for (i64 gi = guard_end; gi > guard_begin; --gi) {
-        const HirGuard& guard = route.guards[gi - 1];
+[[nodiscard]] static FrontendResult<HirExpr> embed_operand_guards(HirExpr value,
+                                                                  HirRoute& route,
+                                                                  const HirModule& mod,
+                                                                  HirGuardCount guard_begin,
+                                                                  HirGuardCount guard_end) {
+    for (auto remaining = guard_end; remaining > guard_begin.value();) {
+        const auto index = remaining.max(range_constant<1>()) - range_constant<1>();
+        const HirGuard& guard = index.at(route.guards.data);
+        remaining = index;
         if (guard.fail_kind != HirGuard::FailKind::Term)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   guard.span,
@@ -5589,22 +5610,22 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         default:
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     }
-    const i64 guard_begin = route->guards.len;
+    const auto guard_begin = checked_guard_count(route->guards.len);
     auto lhs = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
     if (!lhs) return core::make_unexpected(lhs.error());
-    const i64 lhs_guard_end = route->guards.len;
+    const auto lhs_guard_end = checked_guard_count(route->guards.len);
     auto rhs = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
     if (!rhs) return core::make_unexpected(rhs.error());
-    const i64 rhs_guard_end = route->guards.len;
+    const auto rhs_guard_end = checked_guard_count(route->guards.len);
     const auto embed_operands = [&]() -> FrontendResult<void> {
-        if (rhs_guard_end == guard_begin) return {};
+        if (rhs_guard_end == guard_begin.value()) return {};
         auto left = embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
         if (!left) return core::make_unexpected(left.error());
         auto right = embed_operand_guards(rhs.value(), *route, mod, lhs_guard_end, rhs_guard_end);
         if (!right) return core::make_unexpected(right.error());
         lhs.value() = left.value();
         rhs.value() = right.value();
-        while (route->guards.len > guard_begin) route->guards.len--;
+        rollback_guard_prefix(*route, guard_begin);
         return {};
     };
     if (expr.kind == AstExprKind::Add && lhs->type == HirTypeKind::Str &&
@@ -6485,17 +6506,17 @@ static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
         const u32 count = object ? ast.field_inits.len : ast.args.len;
         for (u32 i = 0; i < count; ++i) {
             const AstExpr* child = object ? ast.field_inits[i].value : ast.args[i];
-            const i64 guard_begin = route->guards.len;
+            const auto guard_begin = checked_guard_count(route->guards.len);
             auto value =
                 analyze_json_value(*child, route, mod, locals, local_count, binding, depth + 1);
             if (!value) return value;
-            const i64 guard_end = route->guards.len;
-            if (guard_end != guard_begin) {
+            const auto guard_end = checked_guard_count(route->guards.len);
+            if (guard_end != guard_begin.value()) {
                 auto wrapped =
                     embed_operand_guards(value.value(), *route, mod, guard_begin, guard_end);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 value.value() = wrapped.value();
-                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+                rollback_guard_prefix(*route, guard_begin);
             }
             HirExpr key{};
             key.kind = HirExprKind::StrLit;
@@ -6524,21 +6545,21 @@ static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
     if (ast.kind == AstExprKind::Nil)
         return make_json_op(
             json::Op::Null, HirTypeKind::Json, false, nullptr, nullptr, nullptr, ast.span, route);
-    const i64 guard_begin = route->guards.len;
+    const auto guard_begin = checked_guard_count(route->guards.len);
     auto value = analyze_expr(ast, route, mod, locals, local_count, binding);
     if (!value) return value;
-    const i64 guard_end = route->guards.len;
+    const auto guard_end = checked_guard_count(route->guards.len);
     if (value->may_nil || value->may_error)
         return frontend_error(
             FrontendError::UnsupportedSyntax,
             ast.span,
             lit_str(
                 "unwrap optional/error values before constructing JSON; nil encodes JSON null"));
-    if (guard_end != guard_begin) {
+    if (guard_end != guard_begin.value()) {
         auto wrapped = embed_operand_guards(value.value(), *route, mod, guard_begin, guard_end);
         if (!wrapped) return core::make_unexpected(wrapped.error());
         value.value() = wrapped.value();
-        while (route->guards.len > guard_begin) route->guards.len--;
+        rollback_guard_prefix(*route, guard_begin);
     }
     if (value->type == HirTypeKind::Json) return value;
     if (value->type == HirTypeKind::Struct)
@@ -6757,13 +6778,13 @@ static FrontendResult<HirExpr> analyze_json_call(const AstExpr& expr,
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.span, lit_str("wrong JSON argument count"));
         HirExpr values[3]{};
-        i64 guard_begin[3]{};
-        i64 guard_end[3]{};
+        HirGuardCount guard_begin[3]{};
+        HirGuardCount guard_end[3]{};
         for (u32 i = 0; i < entry.arity; ++i) {
-            guard_begin[i] = route->guards.len;
+            guard_begin[i] = checked_guard_count(route->guards.len);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
-            guard_end[i] = route->guards.len;
+            guard_end[i] = checked_guard_count(route->guards.len);
             if (entry.op == json::Op::At && i == 1 &&
                 (value->type == HirTypeKind::Int || value->checked_arithmetic)) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I64, *route);
@@ -6784,14 +6805,13 @@ static FrontendResult<HirExpr> analyze_json_call(const AstExpr& expr,
             values[i] = value.value();
         }
         for (i64 i = 0; i < entry.arity; ++i) {
-            if (guard_end[i] == guard_begin[i]) continue;
+            if (guard_end[i] == guard_begin[i].value()) continue;
             auto wrapped =
                 embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
             if (!wrapped) return core::make_unexpected(wrapped.error());
             values[i] = wrapped.value();
         }
-        if (entry.arity != 0)
-            while (route->guards.len > guard_begin[0]) route->guards.len--;
+        if (entry.arity != 0) rollback_guard_prefix(*route, guard_begin[0]);
         auto result = make_json_op(entry.op,
                                    entry.result,
                                    true,
@@ -7326,12 +7346,12 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
 
     if (expr.name.eq(lit_str("slice")) || expr.name.eq(lit_str("find"))) {
         const u32 kSavedExprs = route->exprs.len;
-        const u32 kSavedGuards = route->guards.len;
-        const i64 guard_begin = route->guards.len;
+        const auto kSavedGuards = checked_guard_count(route->guards.len);
+        const auto guard_begin = checked_guard_count(route->guards.len);
         auto receiver = receiver_override
                             ? FrontendResult<HirExpr>(*receiver_override)
                             : analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
-        const i64 receiver_guard_end = route->guards.len;
+        const auto receiver_guard_end = checked_guard_count(route->guards.len);
         const bool kSlicing = expr.name.eq(lit_str("slice"));
         if (receiver &&
             (receiver->type == HirTypeKind::Bytes || receiver->type == HirTypeKind::Str)) {
@@ -7349,7 +7369,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             auto first = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!first) return core::make_unexpected(first.error());
-            const i64 first_guard_end = route->guards.len;
+            const auto first_guard_end = checked_guard_count(route->guards.len);
             if (kSlicing &&
                 (first->type == HirTypeKind::Int ||
                  (first->checked_arithmetic && (first->tuple_types[0] == HirTypeKind::I32 ||
@@ -7364,12 +7384,12 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             last.kind = HirExprKind::IntLit;
             last.type = HirTypeKind::I32;
             last.span = expr.span;
-            i64 last_guard_end = first_guard_end;
+            auto last_guard_end = first_guard_end;
             if (expr.args.len == 2) {
                 auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
                 if (!value) return core::make_unexpected(value.error());
                 last = value.value();
-                last_guard_end = route->guards.len;
+                last_guard_end = checked_guard_count(route->guards.len);
                 if (last.type == HirTypeKind::Int ||
                     (last.checked_arithmetic && (last.tuple_types[0] == HirTypeKind::I32 ||
                                                  last.tuple_types[0] == HirTypeKind::Int))) {
@@ -7379,7 +7399,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             }
             if (last.type != HirTypeKind::I32 || last.may_nil || last.may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            if (last_guard_end != guard_begin) {
+            if (last_guard_end != guard_begin.value()) {
                 auto wrapped_receiver = embed_operand_guards(
                     receiver.value(), *route, mod, guard_begin, receiver_guard_end);
                 if (!wrapped_receiver) return core::make_unexpected(wrapped_receiver.error());
@@ -7392,7 +7412,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 receiver.value() = wrapped_receiver.value();
                 first.value() = wrapped_first.value();
                 last = wrapped_last.value();
-                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+                rollback_guard_prefix(*route, guard_begin);
             }
             return make_json_op(kSlicing ? json::Op::BytesSlice : json::Op::BytesFind,
                                 kSlicing ? receiver->type : HirTypeKind::I32,
@@ -7405,7 +7425,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         }
         // Names remain available to ordinary methods/UFCS on other types.
         route->exprs.len = kSavedExprs;
-        route->guards.len = kSavedGuards;
+        route->guards.len = kSavedGuards.to<decltype(route->guards.len)>();
     }
 
     struct BytesReader {
@@ -7428,11 +7448,11 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         if (!expr.name.eq(reader.name)) continue;
         const u32 saved_exprs = route->exprs.len;
         const u32 saved_guards = route->guards.len;
-        const i64 guard_begin = route->guards.len;
+        const auto guard_begin = checked_guard_count(route->guards.len);
         auto receiver = receiver_override
                             ? FrontendResult<HirExpr>(*receiver_override)
                             : analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
-        const i64 receiver_guard_end = route->guards.len;
+        const auto receiver_guard_end = checked_guard_count(route->guards.len);
         if (receiver && receiver->type == HirTypeKind::Bytes) {
             constexpr auto detail =
                 lit_str("Bytes integer reads require unwrapped Bytes and one unwrapped i32 offset");
@@ -7440,14 +7460,14 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
             auto offset = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
             if (!offset) return core::make_unexpected(offset.error());
-            const i64 offset_guard_end = route->guards.len;
+            const auto offset_guard_end = checked_guard_count(route->guards.len);
             if (offset->type == HirTypeKind::Int) {
                 auto converted = convert_integer(offset.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
             }
             if (offset->type != HirTypeKind::I32 || offset->may_nil || offset->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-            if (offset_guard_end != guard_begin) {
+            if (offset_guard_end != guard_begin.value()) {
                 auto wrapped_receiver = embed_operand_guards(
                     receiver.value(), *route, mod, guard_begin, receiver_guard_end);
                 if (!wrapped_receiver) return core::make_unexpected(wrapped_receiver.error());
@@ -7456,7 +7476,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 if (!wrapped_offset) return core::make_unexpected(wrapped_offset.error());
                 receiver.value() = wrapped_receiver.value();
                 offset.value() = wrapped_offset.value();
-                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+                rollback_guard_prefix(*route, guard_begin);
             }
             const auto spec = json::bytes_read_spec(reader.operation);
             return make_json_op(reader.operation,
@@ -7790,49 +7810,50 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     field_expr.name = expr.name;
 
     HirExpr recv{};
-    i64 receiver_guard_begin = route->guards.len;
-    i64 receiver_guard_end = receiver_guard_begin;
+    auto receiver_guard_begin = checked_guard_count(route->guards.len);
+    auto receiver_guard_end = receiver_guard_begin;
     if (receiver_override != nullptr) {
         recv = *receiver_override;
     } else {
         auto analyzed_recv = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
         if (!analyzed_recv) return core::make_unexpected(analyzed_recv.error());
-        receiver_guard_end = route->guards.len;
+        receiver_guard_end = checked_guard_count(route->guards.len);
         recv = analyzed_recv.value();
     }
-    const auto embed_receiver_and_two_args = [&](HirExpr* arg0,
-                                                 i64 arg0_guard_begin,
-                                                 i64 arg0_guard_end,
-                                                 HirExpr* arg1,
-                                                 i64 arg1_guard_begin,
-                                                 i64 arg1_guard_end) -> FrontendResult<void> {
-        const i64 final_guard_end = arg1 != nullptr
-                                        ? arg1_guard_end
-                                        : (arg0 != nullptr ? arg0_guard_end : receiver_guard_end);
-        if (final_guard_end == receiver_guard_begin) return {};
+    const auto embed_receiver_and_two_args =
+        [&](HirExpr* arg0,
+            HirGuardCount arg0_guard_begin,
+            HirGuardCount arg0_guard_end,
+            HirExpr* arg1,
+            HirGuardCount arg1_guard_begin,
+            HirGuardCount arg1_guard_end) -> FrontendResult<void> {
+        const auto final_guard_end = arg1 != nullptr
+                                         ? arg1_guard_end
+                                         : (arg0 != nullptr ? arg0_guard_end : receiver_guard_end);
+        if (final_guard_end == receiver_guard_begin.value()) return {};
         const bool needs_ordering = hir_needs_guard_ordering(recv) ||
                                     (arg0 != nullptr && hir_needs_guard_ordering(*arg0)) ||
                                     (arg1 != nullptr && hir_needs_guard_ordering(*arg1));
         if (!needs_ordering) return {};
-        if (receiver_override == nullptr && receiver_guard_end != receiver_guard_begin) {
+        if (receiver_override == nullptr && receiver_guard_end != receiver_guard_begin.value()) {
             auto wrapped_recv =
                 embed_operand_guards(recv, *route, mod, receiver_guard_begin, receiver_guard_end);
             if (!wrapped_recv) return core::make_unexpected(wrapped_recv.error());
             recv = wrapped_recv.value();
         }
-        if (arg0 != nullptr && arg0_guard_end != arg0_guard_begin) {
+        if (arg0 != nullptr && arg0_guard_end != arg0_guard_begin.value()) {
             auto wrapped_arg0 =
                 embed_operand_guards(*arg0, *route, mod, arg0_guard_begin, arg0_guard_end);
             if (!wrapped_arg0) return core::make_unexpected(wrapped_arg0.error());
             *arg0 = wrapped_arg0.value();
         }
-        if (arg1 != nullptr && arg1_guard_end != arg1_guard_begin) {
+        if (arg1 != nullptr && arg1_guard_end != arg1_guard_begin.value()) {
             auto wrapped_arg1 =
                 embed_operand_guards(*arg1, *route, mod, arg1_guard_begin, arg1_guard_end);
             if (!wrapped_arg1) return core::make_unexpected(wrapped_arg1.error());
             *arg1 = wrapped_arg1.value();
         }
-        while (route->guards.len > receiver_guard_begin) route->guards.len--;
+        rollback_guard_prefix(*route, receiver_guard_begin);
         return {};
     };
     if (expr.args.len == 0 && is_standard_error_field(expr.name) &&
@@ -7932,10 +7953,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.lhs = source;
             return out;
         };
-        i64 arg0_guard_begin = route->guards.len;
-        i64 arg0_guard_end = arg0_guard_begin;
-        i64 arg1_guard_begin = route->guards.len;
-        i64 arg1_guard_end = arg1_guard_begin;
+        auto arg0_guard_begin = checked_guard_count(route->guards.len);
+        auto arg0_guard_end = arg0_guard_begin;
+        auto arg1_guard_begin = checked_guard_count(route->guards.len);
+        auto arg1_guard_end = arg1_guard_begin;
         if (replace) {
             if (expr.args[0]->kind == AstExprKind::RegexLit) {
                 pattern = expr.args[0]->str_value;
@@ -7947,16 +7968,16 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 capture_regex_destroy(compiled);
                 mode = 3;
             } else {
-                arg0_guard_begin = route->guards.len;
+                arg0_guard_begin = checked_guard_count(route->guards.len);
                 auto value = kAnalyzeStringArg(*expr.args[0]);
                 if (!value) return value;
-                arg0_guard_end = route->guards.len;
+                arg0_guard_end = checked_guard_count(route->guards.len);
                 needle = value.value();
             }
-            arg1_guard_begin = route->guards.len;
+            arg1_guard_begin = checked_guard_count(route->guards.len);
             auto value = kAnalyzeStringArg(*expr.args[1]);
             if (!value) return value;
-            arg1_guard_end = route->guards.len;
+            arg1_guard_end = checked_guard_count(route->guards.len);
             replacement = value.value();
         }
         auto ordered = embed_receiver_and_two_args(replace ? &needle : nullptr,
@@ -7974,12 +7995,12 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
                                   lit_str("str.split expects one unwrapped str separator"));
-        const i64 sep_guard_begin = route->guards.len;
+        const auto sep_guard_begin = checked_guard_count(route->guards.len);
         auto separator = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
         if (!separator) return core::make_unexpected(separator.error());
-        const i64 sep_guard_end = route->guards.len;
+        const auto sep_guard_end = checked_guard_count(route->guards.len);
         auto ordered = embed_receiver_and_two_args(
-            &separator.value(), sep_guard_begin, sep_guard_end, nullptr, 0, 0);
+            &separator.value(), sep_guard_begin, sep_guard_end, nullptr, {}, {});
         if (!ordered) return core::make_unexpected(ordered.error());
         return make_string_split(recv, separator.value(), expr.span, route, mod);
     }
@@ -7997,20 +8018,20 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         empty.kind = HirExprKind::StrLit;
         empty.type = HirTypeKind::Str;
         empty.str_value = lit_str("");
-        const i64 needle_guard_begin = route->guards.len;
+        const auto needle_guard_begin = checked_guard_count(route->guards.len);
         auto needle = kWhitespace
                           ? FrontendResult<HirExpr>(empty)
                           : analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
         if (!needle) return core::make_unexpected(needle.error());
-        const i64 needle_guard_end = route->guards.len;
+        const auto needle_guard_end = checked_guard_count(route->guards.len);
         if (needle->type != HirTypeKind::Str || needle->may_nil || needle->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         auto ordered = embed_receiver_and_two_args(kWhitespace ? nullptr : &needle.value(),
                                                    needle_guard_begin,
                                                    needle_guard_end,
                                                    nullptr,
-                                                   0,
-                                                   0);
+                                                   {},
+                                                   {});
         if (!ordered) return core::make_unexpected(ordered.error());
         HirExpr out{};
         out.kind = HirExprKind::StringTrim;
@@ -8028,14 +8049,14 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     if (recv.type == HirTypeKind::Str && expr.args.len == 1 &&
         (expr.name.eq(lit_str("hasPrefix")) || expr.name.eq(lit_str("hasSuffix")) ||
          expr.name.eq(lit_str("contains")))) {
-        const i64 needle_guard_begin = route->guards.len;
+        const auto needle_guard_begin = checked_guard_count(route->guards.len);
         auto needle = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
         if (!needle) return core::make_unexpected(needle.error());
-        const i64 needle_guard_end = route->guards.len;
+        const auto needle_guard_end = checked_guard_count(route->guards.len);
         if (needle->type != HirTypeKind::Str || needle->may_nil || needle->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         auto ordered = embed_receiver_and_two_args(
-            &needle.value(), needle_guard_begin, needle_guard_end, nullptr, 0, 0);
+            &needle.value(), needle_guard_begin, needle_guard_end, nullptr, {}, {});
         if (!ordered) return core::make_unexpected(ordered.error());
         HirExpr out{};
         out.kind = HirExprKind::StringPredicate;
@@ -8077,17 +8098,17 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                expr.name.eq({"le", 2}) || expr.name.eq({"ge", 2});
     if (is_eq_family || is_ord_family) {
         if (expr.args.len != 1) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
-        const i64 rhs_guard_begin = route->guards.len;
+        const auto rhs_guard_begin = checked_guard_count(route->guards.len);
         auto rhs = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
         if (!rhs) return core::make_unexpected(rhs.error());
-        const i64 rhs_guard_end = route->guards.len;
+        const auto rhs_guard_end = checked_guard_count(route->guards.len);
         if (rhs->may_nil || rhs->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         adopt_int_literal_type(&recv, &rhs.value());
         if (!same_hir_type_shape(mod, recv, *rhs))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         auto ordered = embed_receiver_and_two_args(
-            &rhs.value(), rhs_guard_begin, rhs_guard_end, nullptr, 0, 0);
+            &rhs.value(), rhs_guard_begin, rhs_guard_end, nullptr, {}, {});
         if (!ordered) return core::make_unexpected(ordered.error());
         if (is_eq_family) {
             if (recv.type == HirTypeKind::Generic) {
@@ -8325,8 +8346,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                      binding,
                                      receiver_override ? &recv : nullptr,
                                      receiver_override ? nullptr : &recv,
-                                     receiver_override ? -1 : receiver_guard_begin,
-                                     receiver_override ? -1 : receiver_guard_end);
+                                     receiver_override ? -1 : receiver_guard_begin.value(),
+                                     receiver_override ? -1 : receiver_guard_end.value());
         }
         u32 matched_protocol_index = 0xffffffffu;
         const HirProtocol::MethodDecl* matched_req = nullptr;
@@ -8385,8 +8406,8 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                      binding,
                                      receiver_override ? &recv : nullptr,
                                      receiver_override ? nullptr : &recv,
-                                     receiver_override ? -1 : receiver_guard_begin,
-                                     receiver_override ? -1 : receiver_guard_end);
+                                     receiver_override ? -1 : receiver_guard_begin.value(),
+                                     receiver_override ? -1 : receiver_guard_end.value());
         }
     }
     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
@@ -14785,17 +14806,17 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         return out;
     }
     if (expr.kind == AstExprKind::Subscript && expr.lhs && expr.rhs) {
-        const i64 guard_begin = route->guards.len;
+        const auto guard_begin = checked_guard_count(route->guards.len);
         auto receiver = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
         if (!receiver) return core::make_unexpected(receiver.error());
-        const i64 receiver_guard_end = route->guards.len;
+        const auto receiver_guard_end = checked_guard_count(route->guards.len);
         if (receiver->type != HirTypeKind::Bytes || receiver->may_nil || receiver->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.lhs->span,
                                   lit_str("subscript requires an unwrapped Bytes value"));
         auto index = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
         if (!index) return core::make_unexpected(index.error());
-        const i64 index_guard_end = route->guards.len;
+        const auto index_guard_end = checked_guard_count(route->guards.len);
         if (index->type == HirTypeKind::Int || index->checked_arithmetic) {
             auto converted = convert_integer(index.value(), HirTypeKind::I32, *route);
             if (!converted) return core::make_unexpected(converted.error());
@@ -14804,7 +14825,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.rhs->span,
                                   lit_str("Bytes subscript requires an unwrapped i32 index"));
-        if (index_guard_end != guard_begin) {
+        if (index_guard_end != guard_begin.value()) {
             auto wrapped_receiver = embed_operand_guards(
                 receiver.value(), *route, mod, guard_begin, receiver_guard_end);
             if (!wrapped_receiver) return core::make_unexpected(wrapped_receiver.error());
@@ -14813,7 +14834,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!wrapped_index) return core::make_unexpected(wrapped_index.error());
             receiver.value() = wrapped_receiver.value();
             index.value() = wrapped_index.value();
-            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+            rollback_guard_prefix(*route, guard_begin);
         }
         return make_json_op(json::Op::BytesAt,
                             HirTypeKind::I32,
@@ -14994,11 +15015,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, expr.field_inits[fi].name);
             const auto& field_decl = mod.structs[concrete_struct_index].fields[field_index];
-            const i64 guard_begin = route->guards.len;
+            const auto guard_begin = checked_guard_count(route->guards.len);
             auto field_value =
                 analyze_expr(*expr.field_inits[fi].value, route, mod, locals, local_count, binding);
             if (!field_value) return core::make_unexpected(field_value.error());
-            const i64 guard_end = route->guards.len;
+            const auto guard_end = checked_guard_count(route->guards.len);
             auto conversion = convert_integer(*field_value,
                                               field_decl.type,
                                               *route,
@@ -15029,12 +15050,12 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!same_hir_type_shape(mod, field_value.value(), expected))
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.field_inits[fi].value->span);
-            if (guard_end != guard_begin) {
+            if (guard_end != guard_begin.value()) {
                 auto wrapped =
                     embed_operand_guards(field_value.value(), *route, mod, guard_begin, guard_end);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 field_value.value() = wrapped.value();
-                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+                rollback_guard_prefix(*route, guard_begin);
             }
             if (!route->exprs.push(field_value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -16039,10 +16060,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         for (i64 ti = 0; ti < range_constant<kMaxTupleSlots>().value(); ti++)
             elem_shape_indices[ti] = -1;
         for (u32 i = 0; i < expr.args.len; i++) {
-            const i64 guard_begin = route->guards.len;
+            const auto guard_begin = checked_guard_count(route->guards.len);
             auto elem = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!elem) return core::make_unexpected(elem.error());
-            const i64 guard_end = route->guards.len;
+            const auto guard_end = checked_guard_count(route->guards.len);
             if (elem->checked_arithmetic && elem->checked_arithmetic_safe && elem->tuple_len == 2 &&
                 integer_bits(elem->tuple_types[0])) {
                 auto unwrapped = unwrap_safe_checked_arithmetic(elem.value(), *route, mod);
@@ -16051,12 +16072,12 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (elem->may_nil || elem->may_error || elem->type == HirTypeKind::Unknown ||
                 elem->type == HirTypeKind::Tuple)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
-            if (guard_end != guard_begin) {
+            if (guard_end != guard_begin.value()) {
                 auto wrapped =
                     embed_operand_guards(elem.value(), *route, mod, guard_begin, guard_end);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 elem.value() = wrapped.value();
-                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+                rollback_guard_prefix(*route, guard_begin);
             }
             out.tuple_types[i] = elem->type;
             out.tuple_variant_indices[i] =
@@ -16179,11 +16200,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 if (field_decl.name.eq({"err", 3}) && field_decl.is_error_type)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, expr.span, expr.field_inits[fi].name);
-                const i64 guard_begin = route->guards.len;
+                const auto guard_begin = checked_guard_count(route->guards.len);
                 auto field_value = analyze_expr(
                     *expr.field_inits[fi].value, route, mod, locals, local_count, binding);
                 if (!field_value) return core::make_unexpected(field_value.error());
-                const i64 guard_end = route->guards.len;
+                const auto guard_end = checked_guard_count(route->guards.len);
                 auto conversion = convert_integer(*field_value,
                                                   field_decl.type,
                                                   *route,
@@ -16209,12 +16230,12 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 if (!same_hir_type_shape(mod, field_value.value(), expected))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           expr.field_inits[fi].value->span);
-                if (guard_end != guard_begin) {
+                if (guard_end != guard_begin.value()) {
                     auto wrapped = embed_operand_guards(
                         field_value.value(), *route, mod, guard_begin, guard_end);
                     if (!wrapped) return core::make_unexpected(wrapped.error());
                     field_value.value() = wrapped.value();
-                    while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+                    rollback_guard_prefix(*route, guard_begin);
                 }
                 if (!route->exprs.push(field_value.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -16475,21 +16496,21 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (!pipe_stage_has_placeholder(*expr.rhs))
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.rhs->span, kPipePlaceholderDetail);
-        const i64 guard_begin = route->guards.len;
+        const auto guard_begin = checked_guard_count(route->guards.len);
         auto lhs = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
         if (!lhs) return core::make_unexpected(lhs.error());
-        const i64 lhs_guard_end = route->guards.len;
+        const auto lhs_guard_end = checked_guard_count(route->guards.len);
         if (lhs->checked_arithmetic)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.lhs->span,
                                   lit_str("checked arithmetic requires .value or .overflow before "
                                           "a pipe stage"));
-        if (lhs_guard_end != guard_begin) {
+        if (lhs_guard_end != guard_begin.value()) {
             auto wrapped =
                 embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
             if (!wrapped) return core::make_unexpected(wrapped.error());
             lhs.value() = wrapped.value();
-            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+            rollback_guard_prefix(*route, guard_begin);
         }
         if (expr.rhs->kind == AstExprKind::MethodCall && expr.rhs->lhs != nullptr &&
             expr.rhs->lhs->kind == AstExprKind::Placeholder && expr.rhs->lhs->int_value != 1) {
@@ -16840,13 +16861,13 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     }
     if (expr.kind == AstExprKind::Eq || expr.kind == AstExprKind::Lt ||
         expr.kind == AstExprKind::Gt) {
-        const i64 guard_begin = route->guards.len;
+        const auto guard_begin = checked_guard_count(route->guards.len);
         auto lhs = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
         if (!lhs) return core::make_unexpected(lhs.error());
-        const i64 lhs_guard_end = route->guards.len;
+        const auto lhs_guard_end = checked_guard_count(route->guards.len);
         auto rhs = analyze_expr(*expr.rhs, route, mod, locals, local_count, binding);
         if (!rhs) return core::make_unexpected(rhs.error());
-        const i64 rhs_guard_end = route->guards.len;
+        const auto rhs_guard_end = checked_guard_count(route->guards.len);
         auto project_safe_checked = [&](HirExpr& value) -> FrontendResult<void> {
             if (!value.checked_arithmetic) return {};
             if (value.tuple_len != 2) {
@@ -16946,7 +16967,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 }
             }
         }
-        if (rhs_guard_end != guard_begin) {
+        if (rhs_guard_end != guard_begin.value()) {
             auto left = embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
             if (!left) return core::make_unexpected(left.error());
             auto right =
@@ -16954,7 +16975,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (!right) return core::make_unexpected(right.error());
             lhs.value() = left.value();
             rhs.value() = right.value();
-            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+            rollback_guard_prefix(*route, guard_begin);
         }
         if (expr.kind == AstExprKind::Eq && (lhs_maybe_missing || rhs_maybe_missing)) {
             LexicalCallArguments evaluated{route, {}};
@@ -17716,15 +17737,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (pipe_lhs != nullptr || expr.args.len != 5)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr values[5]{};
-        i64 guard_begin[5]{};
-        i64 guard_end[5]{};
+        HirGuardCount guard_begin[5]{};
+        HirGuardCount guard_end[5]{};
         for (u32 i = 0; i < expr.args.len; ++i) {
             if (expr.args[i] == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            guard_begin[i] = route->guards.len;
+            guard_begin[i] = checked_guard_count(route->guards.len);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
-            guard_end[i] = route->guards.len;
+            guard_end[i] = checked_guard_count(route->guards.len);
             if (i == 4 && value->type == HirTypeKind::Int) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
@@ -17736,13 +17757,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             values[i] = value.value();
         }
         for (i64 i = 0; i < 5; ++i)
-            if (guard_end[i] != guard_begin[i]) {
+            if (guard_end[i] != guard_begin[i].value()) {
                 auto wrapped =
                     embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 values[i] = wrapped.value();
             }
-        while (route->guards.len > guard_begin[0]) route->guards.len--;
+        rollback_guard_prefix(*route, guard_begin[0]);
         HirExpr out{};
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
@@ -17765,15 +17786,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (pipe_lhs != nullptr || expr.args.len != 6)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr values[6]{};
-        i64 guard_begin[6]{};
-        i64 guard_end[6]{};
+        HirGuardCount guard_begin[6]{};
+        HirGuardCount guard_end[6]{};
         for (u32 i = 0; i < expr.args.len; ++i) {
             if (expr.args[i] == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            guard_begin[i] = route->guards.len;
+            guard_begin[i] = checked_guard_count(route->guards.len);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
-            guard_end[i] = route->guards.len;
+            guard_end[i] = checked_guard_count(route->guards.len);
             if (i == 5 && value->type == HirTypeKind::Int) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
@@ -17785,13 +17806,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             values[i] = value.value();
         }
         for (i64 i = 0; i < 6; ++i)
-            if (guard_end[i] != guard_begin[i]) {
+            if (guard_end[i] != guard_begin[i].value()) {
                 auto wrapped =
                     embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 values[i] = wrapped.value();
             }
-        while (route->guards.len > guard_begin[0]) route->guards.len--;
+        rollback_guard_prefix(*route, guard_begin[0]);
         HirExpr out{};
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
@@ -17815,15 +17836,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (pipe_lhs != nullptr || expr.args.len != 7)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr values[7]{};
-        i64 guard_begin[7]{};
-        i64 guard_end[7]{};
+        HirGuardCount guard_begin[7]{};
+        HirGuardCount guard_end[7]{};
         for (u32 i = 0; i < expr.args.len; ++i) {
             if (expr.args[i] == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            guard_begin[i] = route->guards.len;
+            guard_begin[i] = checked_guard_count(route->guards.len);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return value;
-            guard_end[i] = route->guards.len;
+            guard_end[i] = checked_guard_count(route->guards.len);
             if (i == 6 && value->type == HirTypeKind::Int) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
@@ -17835,13 +17856,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             values[i] = value.value();
         }
         for (i64 i = 0; i < 7; ++i)
-            if (guard_end[i] != guard_begin[i]) {
+            if (guard_end[i] != guard_begin[i].value()) {
                 auto wrapped =
                     embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
                 if (!wrapped) return core::make_unexpected(wrapped.error());
                 values[i] = wrapped.value();
             }
-        while (route->guards.len > guard_begin[0]) route->guards.len--;
+        rollback_guard_prefix(*route, guard_begin[0]);
         HirExpr out{};
         out.kind = HirExprKind::JsonOp;
         out.type = HirTypeKind::Str;
@@ -17950,7 +17971,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     };
     auto analyze_fallback_builtin_args = [&](HirExpr* out_lhs,
                                              HirExpr* out_rhs) -> FrontendResult<void> {
-        const i64 guard_base = route->guards.len;
+        const auto guard_base = checked_guard_count(route->guards.len);
         i64 pipe_placeholder_count = 0;
         if (pipe_lhs != nullptr) {
             for (i64 i = 0; i < expr.args.len; i++) {
@@ -17980,10 +18001,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         }
         auto lhs = analyze_builtin_arg(*expr.args[0]);
         if (!lhs) return core::make_unexpected(lhs.error());
-        const i64 lhs_guard_end = route->guards.len;
+        const auto lhs_guard_end = checked_guard_count(route->guards.len);
         auto rhs = analyze_builtin_arg(*expr.args[1]);
         if (!rhs) return core::make_unexpected(rhs.error());
-        const i64 rhs_guard_end = route->guards.len;
+        const auto rhs_guard_end = checked_guard_count(route->guards.len);
         if (hir_has_checked_arithmetic(lhs.value()) || hir_has_checked_arithmetic(rhs.value()) ||
             hir_contains_respond_guard_then(lhs.value()) ||
             hir_contains_respond_guard_then(rhs.value())) {
@@ -17995,7 +18016,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (!rhs_wrapped) return core::make_unexpected(rhs_wrapped.error());
             *out_lhs = lhs_wrapped.value();
             *out_rhs = rhs_wrapped.value();
-            while (route->guards.len > guard_base) route->guards.len--;
+            rollback_guard_prefix(*route, guard_base);
         } else {
             *out_lhs = lhs.value();
             *out_rhs = rhs.value();
@@ -18940,13 +18961,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 cached_pipe_source = &route->exprs[route->exprs.len - 1];
                 pipe_prebound = true;
             }
-            const i64 guard_begin = route->guards.len;
+            const auto guard_begin = checked_guard_count(route->guards.len);
             auto lhs = analyze_builtin_arg(*expr.args[0]);
             if (!lhs) return core::make_unexpected(lhs.error());
-            const i64 lhs_guard_end = route->guards.len;
+            const auto lhs_guard_end = checked_guard_count(route->guards.len);
             auto rhs = analyze_builtin_arg(*expr.args[1]);
             if (!rhs) return core::make_unexpected(rhs.error());
-            const i64 rhs_guard_end = route->guards.len;
+            const auto rhs_guard_end = checked_guard_count(route->guards.len);
             if (lhs->checked_arithmetic && lhs->checked_arithmetic_safe && lhs->tuple_len == 2 &&
                 integer_bits(lhs->tuple_types[0])) {
                 auto unwrapped = unwrap_safe_checked_arithmetic(lhs.value(), *route, mod);
@@ -18965,7 +18986,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (!int_typed || lhs->may_nil || lhs->may_error || rhs->may_nil || rhs->may_error ||
                 lhs->type != rhs->type || range_mismatch)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kMinMaxDetail);
-            if (rhs_guard_end != guard_begin) {
+            if (rhs_guard_end != guard_begin.value()) {
                 auto lhs_wrapped =
                     embed_operand_guards(lhs.value(), *route, mod, guard_begin, lhs_guard_end);
                 if (!lhs_wrapped) return core::make_unexpected(lhs_wrapped.error());
@@ -18974,7 +18995,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 if (!rhs_wrapped) return core::make_unexpected(rhs_wrapped.error());
                 lhs.value() = lhs_wrapped.value();
                 rhs.value() = rhs_wrapped.value();
-                while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+                rollback_guard_prefix(*route, guard_begin);
             }
             if (lhs->kind == HirExprKind::IntLit && rhs->kind == HirExprKind::IntLit) {
                 HirExpr out{};
@@ -19053,15 +19074,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!route || pipe_lhs || first_arg_override || expr.args.len != 3)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr values[3]{};
-        i64 guard_begin[3]{};
-        i64 guard_end[3]{};
+        HirGuardCount guard_begin[3]{};
+        HirGuardCount guard_end[3]{};
         for (u32 i = 0; i < 3; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            guard_begin[i] = route->guards.len;
+            guard_begin[i] = checked_guard_count(route->guards.len);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
             if (!value) return core::make_unexpected(value.error());
-            guard_end[i] = route->guards.len;
+            guard_end[i] = checked_guard_count(route->guards.len);
             if (i == 2 && value->type == HirTypeKind::Int) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
@@ -19072,13 +19093,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             values[i] = value.value();
         }
         for (i64 i = 0; i < 3; ++i) {
-            if (guard_end[i] == guard_begin[i]) continue;
+            if (guard_end[i] == guard_begin[i].value()) continue;
             auto wrapped =
                 embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
             if (!wrapped) return core::make_unexpected(wrapped.error());
             values[i] = wrapped.value();
         }
-        while (route->guards.len > guard_begin[0]) route->guards.len--;
+        rollback_guard_prefix(*route, guard_begin[0]);
         return make_json_op(json::Op::BytesConcat,
                             HirTypeKind::Bytes,
                             true,
@@ -19099,13 +19120,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             expr.args[2]->kind != AstExprKind::IntLit || expr.args[2]->int_value < 1 ||
             expr.args[2]->int_value > 64 || expr.args[3]->kind != AstExprKind::Ident)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-        const i64 guard_begin = route->guards.len;
+        const auto guard_begin = checked_guard_count(route->guards.len);
         auto input = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
         if (!input) return core::make_unexpected(input.error());
-        const i64 input_guard_end = route->guards.len;
+        const auto input_guard_end = checked_guard_count(route->guards.len);
         auto initial = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
         if (!initial) return core::make_unexpected(initial.error());
-        const i64 initial_guard_end = route->guards.len;
+        const auto initial_guard_end = checked_guard_count(route->guards.len);
         for (i64 i = 0; i < local_count; ++i)
             if (locals[i].name.eq(expr.args[3]->name))
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
@@ -19125,7 +19146,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                              &mod);
             if (!converted) return core::make_unexpected(converted.error());
         }
-        if (initial_guard_end != guard_begin) {
+        if (initial_guard_end != guard_begin.value()) {
             auto wrapped_input =
                 embed_operand_guards(input.value(), *route, mod, guard_begin, input_guard_end);
             if (!wrapped_input) return core::make_unexpected(wrapped_input.error());
@@ -19134,7 +19155,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (!wrapped_initial) return core::make_unexpected(wrapped_initial.error());
             input.value() = wrapped_input.value();
             initial.value() = wrapped_initial.value();
-            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+            rollback_guard_prefix(*route, guard_begin);
         }
         if (step.type_params.len || step.params.len != 2 ||
             step.params[0].type != HirTypeKind::Bytes || step.params[1].type != initial->type ||
@@ -19369,10 +19390,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                          IntRange dst_range_val) -> FrontendResult<HirExpr> {
         if (expr.args.len != 1 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
-        const i64 guard_begin = route->guards.len;
+        const auto guard_begin = checked_guard_count(route->guards.len);
         auto arg = analyze_builtin_arg(*expr.args[0]);
         if (!arg) return core::make_unexpected(arg.error());
-        const i64 guard_end = route->guards.len;
+        const auto guard_end = checked_guard_count(route->guards.len);
         if (arg->checked_arithmetic) {
             if (!arg->checked_arithmetic_safe)
                 return frontend_error(
@@ -19384,11 +19405,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         }
         if (!integer_bits(arg->type) || arg->may_nil || arg->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
-        if (guard_end != guard_begin) {
+        if (guard_end != guard_begin.value()) {
             auto wrapped = embed_operand_guards(arg.value(), *route, mod, guard_begin, guard_end);
             if (!wrapped) return core::make_unexpected(wrapped.error());
             arg.value() = wrapped.value();
-            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+            rollback_guard_prefix(*route, guard_begin);
         }
         if (integer_bits(dst_type) && dst_has_range && is_canonical_power_of_two(dst_range_val)) {
             dst_type = storage_type_kind<HirTypeKind>(dst_range_val.storage);
@@ -19510,10 +19531,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
         if (expr.args.len != 1 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
-        const i64 guard_begin = route->guards.len;
+        const auto guard_begin = checked_guard_count(route->guards.len);
         auto arg = analyze_builtin_arg(*expr.args[0]);
         if (!arg) return core::make_unexpected(arg.error());
-        const i64 guard_end = route->guards.len;
+        const auto guard_end = checked_guard_count(route->guards.len);
         if (arg->checked_arithmetic) {
             if (!arg->checked_arithmetic_safe)
                 return frontend_error(
@@ -19525,11 +19546,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         }
         if (!integer_bits(arg->type) || arg->may_nil || arg->may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
-        if (guard_end != guard_begin) {
+        if (guard_end != guard_begin.value()) {
             auto wrapped = embed_operand_guards(arg.value(), *route, mod, guard_begin, guard_end);
             if (!wrapped) return core::make_unexpected(wrapped.error());
             arg.value() = wrapped.value();
-            while (range_int{route->guards.len}.index() > guard_begin) route->guards.len--;
+            rollback_guard_prefix(*route, guard_begin);
         }
         const IntRange decl_range = resolved_int_range(*arg);
         const IntInterval decl_iv = interval_from_range(decl_range);
@@ -20095,11 +20116,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         }
     }
     HirExpr analyzed_args[AstExpr::kMaxArgs]{};
-    i64 arg_guard_begin[AstExpr::kMaxArgs]{};
-    i64 arg_guard_end[AstExpr::kMaxArgs]{};
-    const i64 call_guard_begin = (first_arg_override != nullptr && first_arg_guard_begin >= 0)
-                                     ? first_arg_guard_begin
-                                     : route->guards.len;
+    HirGuardCount arg_guard_begin[AstExpr::kMaxArgs]{};
+    HirGuardCount arg_guard_end[AstExpr::kMaxArgs]{};
+    const auto call_guard_begin = checked_guard_count(
+        (first_arg_override != nullptr && first_arg_guard_begin >= 0) ? first_arg_guard_begin
+                                                                      : route->guards.len);
     u32 placeholder_count = 0;
     const HirExpr* placeholder_source = pipe_lhs;
     Span respond_guard_span = expr.span;
@@ -20111,10 +20132,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 respond_guard_span.end = respond_guard_span.start;
         }
         const u32 param_index = i;
-        arg_guard_begin[param_index] =
+        arg_guard_begin[param_index] = checked_guard_count(
             (first_arg_override != nullptr && param_index == 0 && first_arg_guard_begin >= 0)
                 ? first_arg_guard_begin
-                : route->guards.len;
+                : route->guards.len);
         if (arg_expr.kind == AstExprKind::Placeholder) {
             if (pipe_lhs == nullptr)
                 return fail_call(arg_expr.span, "placeholder outside pipe", nullptr);
@@ -20143,10 +20164,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return fail_call(expr.args[i]->span,
                              "checked arithmetic results cannot escape through a function call",
                              nullptr);
-        arg_guard_end[param_index] =
+        arg_guard_end[param_index] = checked_guard_count(
             (first_arg_override != nullptr && param_index == 0 && first_arg_guard_end >= 0)
                 ? first_arg_guard_end
-                : route->guards.len;
+                : route->guards.len);
     }
     if (pipe_lhs != nullptr && placeholder_count == 0)
         return fail_call(expr.span, "pipe call missing placeholder", nullptr);
@@ -20188,13 +20209,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         uses_lexical_values(route);
     if (should_embed_arg_guards && route->guards.len > call_guard_begin) {
         for (i64 ai = 0; ai < effective_arg_count; ++ai) {
-            if (arg_guard_end[ai] <= arg_guard_begin[ai]) continue;
+            if (arg_guard_end[ai] <= arg_guard_begin[ai].value()) continue;
             auto wrapped = embed_operand_guards(
                 analyzed_args[ai], *route, mod, arg_guard_begin[ai], arg_guard_end[ai]);
             if (!wrapped) return core::make_unexpected(wrapped.error());
             analyzed_args[ai] = wrapped.value();
         }
-        while (route->guards.len > call_guard_begin) route->guards.len--;
+        rollback_guard_prefix(*route, call_guard_begin);
         has_guarded_argument = true;
     }
     if (fn.respond_guards.len != 0 && !has_embedded_respond_guard && has_guarded_argument) {
