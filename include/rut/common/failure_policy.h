@@ -54,10 +54,10 @@ static constexpr u32 kBoundedResponseBufferBytes = 4096;
         bounded_remainder<kBoundedResponseBufferBytes>(kRawHeader.to_u64());
     const auto kBodyRemainder =
         bounded_remainder<kBoundedResponseBufferBytes>(kBodyReceived.to_u64());
-    const i64 kRemainder =
-        (kHeaderRemainder.value() + kBodyRemainder.value()) % kBoundedResponseBufferBytes;
-    if (body_received < kRemainder) return 0;
-    return body_received - kRemainder;
+    const auto kRemainder = bounded_remainder<kBoundedResponseBufferBytes>(
+        (kHeaderRemainder + kBodyRemainder).to_u64());
+    const auto kRelease = (kBodyReceived - kRemainder).max(range_constant<0>());
+    return kRelease.value();
 }
 
 inline bool forward_response_buffering_mode_valid(ForwardResponseBufferingMode mode) {
