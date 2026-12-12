@@ -34,16 +34,26 @@ struct Writer {
     }
     void u64v(u64 v) {
         char tmp[20];
-        i64 n = 0;
+        range_int<0, 21> n;
         if (v == 0) {
             ch('0');
             return;
         }
         while (v > 0) {
-            tmp[n++] = last_decimal_digit(v);
+            range_int<1, 21> next;
+            if (!next.try_set_at_most(n + range_constant<1>(), range_constant<20>())) {
+                ok = false;
+                return;
+            }
+            (next - range_constant<1>()).at(tmp) = last_decimal_digit(v);
+            n = next;
             v /= 10;
         }
-        while (n > 0) ch(tmp[--n]);
+        while (n > 0) {
+            const auto index = n.max(range_constant<1>()) - range_constant<1>();
+            ch(index.at(tmp));
+            n = index;
+        }
     }
     // Append microseconds as a fixed-point seconds value: <int>.<6-digit frac>.
     void seconds_from_us(u64 us) {
@@ -52,11 +62,17 @@ struct Writer {
         u32 frac = static_cast<u32>(us % 1'000'000ull);
         // Zero-pad to 6 digits.
         char d[6];
-        for (i32 i = 5; i >= 0; i--) {
-            d[i] = last_decimal_digit(frac);
+        range_int<0, 7> remaining = range_constant<6>();
+        while (remaining > 0) {
+            const auto index = remaining.max(range_constant<1>()) - range_constant<1>();
+            index.at(d) = last_decimal_digit(frac);
             frac /= 10;
+            remaining = index;
         }
-        for (i64 i = 0; i < 6; i++) ch(d[i]);
+        range_int<0, 6> index;
+        do {
+            ch(index.at(d));
+        } while (index.try_set((index + range_constant<1>()).value()));
     }
 };
 

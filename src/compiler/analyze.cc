@@ -2277,37 +2277,29 @@ static void append_i128_decimal(std::string& out, __int128 value) {
         return;
     }
     if (value < 0) out += "neg";
-    auto digit_char = [](__int128 rem) -> char {
-        switch (rem < 0 ? -rem : rem) {
-            case 0:
-                return '0';
-            case 1:
-                return '1';
-            case 2:
-                return '2';
-            case 3:
-                return '3';
-            case 4:
-                return '4';
-            case 5:
-                return '5';
-            case 6:
-                return '6';
-            case 7:
-                return '7';
-            case 8:
-                return '8';
-            default:
-                return '9';
-        }
+    auto digit_char = [](range_int<-9, 10> rem) -> char {
+        const auto magnitude = (rem < 0 ? range_constant<0>() - rem : rem).max(range_constant<0>());
+        return (range_constant<'0'>() + magnitude).to<char>();
     };
     char digits[48]{};
-    std::size_t count = 0;
+    range_int<0, 49> count;
     while (value != 0) {
-        digits[count++] = digit_char(value % 10);
+        i64 scalar_digit = 0;
+        range_int<-9, 10> digit;
+        if (!try_narrow_integer(value % 10, &scalar_digit) || !digit.try_set(scalar_digit))
+            RUT_TRAP("i128 decimal remainder outside digit range");
+        range_int<1, 49> next;
+        if (!next.try_set_at_most(count + range_constant<1>(), range_constant<48>()))
+            RUT_TRAP("i128 decimal digits exceed scratch capacity");
+        (next - range_constant<1>()).at(digits) = digit_char(digit);
+        count = next;
         value /= 10;
     }
-    while (count != 0) out += digits[--count];
+    while (count > 0) {
+        const auto index = count.max(range_constant<1>()) - range_constant<1>();
+        out += index.at(digits);
+        count = index;
+    }
 }
 
 [[nodiscard]] static const char* int_storage_type_name(IntStorage storage) {
