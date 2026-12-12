@@ -13,16 +13,24 @@ observed. Record operand storage/type, enclosing function and branch/loop/index
 contexts. Per-site canonical integer type and storage category agree across
 observed variants; no old line-number classification is reused as evidence.
 
+A supplemental extraction of analyze.cc, mir_build.cc and codegen.cc repairs
+13 generic-lambda sites whose shared AST bodies have multiple parents. Walk
+all parents to resolve the nearest function and capture context; compare source
+function locations across template instances. All 13 are captured outer
+locals, not ordinary locals. Their context flags are also corrected. There
+are no unresolved function contexts in the final 1,443-row result. This changes
+only the classification probe, not the safety gate or its conservative rules.
+
 Mutually exclusive primary groups             ++       --       total
 for advancement expression                   161        5         166
 update inside a loop condition                 1        1           2
 member-backed state                          414       99         513
 array-element / dereferenced storage           39        5          44
-captured outer locals                         21        0          21
+captured outer locals                         34        0          34
 parameter or local-reference storage           17        1          18
 global/static storage                          4        1           5
 other local update under an array index       244       19         263
-remaining local updates                      393       18         411
+remaining local updates                      380       18         398
 Total                                      1,294      149       1,443
 
 Grouping priority follows this table: for step, loop condition, member,
@@ -30,8 +38,8 @@ indirect storage, captured local, parameter/reference, global/static,
 local index context, remaining local. For example, a field used as an array
 index belongs to member-backed state, not the local-index row. These are AST
 structures, not an automated classification of the reason a proof failed.
-A separate overlapping context count finds 942 inside loops, 1,002 postfix
-updates and 364 under array-index expressions. Do not sum those context flags.
+A separate overlapping context count finds 949 inside loops, 1,002 postfix
+updates and 365 under array-index expressions. Do not sum those context flags.
 
 Concrete patterns and next treatment
 
@@ -53,14 +61,14 @@ analyze.cc:21098: carrier_depth++ <= local_count + kMaxLocals. Both the bound
 expression and the final condition evaluation/advance need a representable
 margin. Its caller/local-count contract must be preserved when migrating.
 
-3. local accumulated counts, cursors and index uses (411 + 263)
+3. local accumulated counts, cursors and index uses (398 + 263)
 Examples: uri_normalize.h decoded++/write++, compiler verifier pending[--count],
 and formatting loops digits[--dn] with output[written++]. These commonly have
 input-length, buffer-capacity or stack-depth bounds. Keep the count, next state
 and index as distinct range_int values where necessary; check before indexing
 or advancing. A later output-length test alone is not a proof of the earlier
 increment. This follows the already migrated exact-path accumulator pattern.
-The 411 row also contains ordinary local updates; not every one has been
+The 398 row also contains ordinary local updates; not every one has been
 individually shown to be an accumulated count with a known maximum.
 
 4. member state (513)
@@ -82,7 +90,7 @@ count<INT64_MAX, and passive health increments a u8 counter only below its u8
 threshold. Preserve these bounds with local range_int values and checked
 write-back, including alias/caller-visible state and failure semantics.
 
-6. captured outer locals (21)
+6. captured outer locals (34)
 Examples: compiler liveness candidate_count in the admit lambda and formatting
 pos captured by output lambdas. Their capacity and error result may span many
 calls. Bound the captured object itself and keep checked advancement/failure
@@ -111,7 +119,7 @@ as separate implementation decisions. No category is exempted from the gate.
 Delivery/validation
 The archive contains every position in JSONL/CSV, summary counts, the input
 inventory, instrumented probe source/build/run/summarize scripts and all 144
-successful compilation records. Asserted exact target coverage and reconciled
+successful compilation records plus the three supplemental records. Asserted exact target coverage and reconciled
 all category totals. No production source, gate, annotation or baseline was
 changed; runtime/unit/sanitizer tests were not repeated for this classification.
 Earlier reports remain historical snapshots.
