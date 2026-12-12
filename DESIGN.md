@@ -368,6 +368,16 @@ bounded counting pass, so count overflow fails before output writes; the write
 count is admitted against the computed physical length before each byte store.
 A body index and its endpoint can have distinct intervals to represent the
 last valid index and the one-past endpoint without native integer overflow.
+Internal member state can carry `range_int` directly when its lifetime bound
+is established by the owning object. A fixed-capacity heap includes the full
+count in its size range and derives admitted push/pop indices before array
+access; ordering state also includes its terminal refusal value. Dynamic text
+cursors carry the validated `Str` endpoint through each guarded step, so their
+full nonnegative i64 domain does not require computing an overflowing MAX+1.
+Logical output lengths use the public result domain and fail before exceeding
+it, even after output truncation. Check object size/alignment and relevant
+field offsets when migrating storage; preserve protocol/ABI and compact record
+widths using checked conversions at the boundary.
 Lambda captures retain the same interval obligations across all calls.
 Copies of a by-reference closure share its counter; value-captured copies
 own separate counts and cannot independently account for a shared resource
