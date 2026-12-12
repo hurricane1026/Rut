@@ -1,6 +1,8 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/platform/socket.h"
 #include "rut/runtime/route_table.h"
@@ -243,14 +245,30 @@ private:
             for (u32 j = 0; j < UpstreamTarget::kMaxBackends; ++j) endpoint_counts[i][j] = 0;
     }
 
+    using FreeCount = range_int<0, __int128_t{kMaxConns} + 1>;
+
+    [[nodiscard]] FreeCount checked_free_count() const {
+        FreeCount count;
+        if (!count.try_set(free_top)) RUT_TRAP("UpstreamPool free count exceeds capacity");
+        return count;
+    }
+
     bool pop_free_slot(u32& slot) {
         if (free_top == 0) return false;
-        slot = free_stack[--free_top];
+        const auto remaining = checked_free_count().max(range_constant<1>()) - range_constant<1>();
+        free_top = remaining.to<decltype(free_top)>();
+        slot = remaining.at(free_stack);
         return true;
     }
 
     void push_free_slot(u32 slot) {
-        if (free_top < kMaxConns) free_stack[free_top++] = slot;
+        if (free_top >= kMaxConns) return;
+        const auto position = checked_free_count();
+        FreeCount next;
+        if (!next.try_set((position + range_constant<1>()).value()))
+            RUT_TRAP("UpstreamPool free count exceeds capacity");
+        position.min(range_constant<kMaxConns - 1>()).at(free_stack) = slot;
+        free_top = next.to<decltype(free_top)>();
     }
 
     void reset_idle_list() {

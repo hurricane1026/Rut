@@ -122,8 +122,11 @@ struct SlabPool {
 
     [[nodiscard]] PoolHandle<T> alloc_handle() {
         while (free_top != 0) {
+            const auto remaining =
+                checked_free_count().max(range_constant<1>()) - range_constant<1>();
+            free_top = remaining.template to<decltype(free_top)>();
             SlotIndex slot;
-            if (!try_slot(free_stack[--free_top], &slot) || !generations.initialized()) {
+            if (!try_slot(free_stack[remaining.index()], &slot) || !generations.initialized()) {
                 quarantine_slot();
                 continue;
             }
@@ -199,7 +202,12 @@ struct SlabPool {
             quarantine_slot();
             return;
         }
-        free_stack[free_top++] = slot.to<decltype(free_top)>();
+        const auto position = checked_free_count();
+        FreeCount next;
+        if (!next.try_set((position + range_constant<1>()).value()))
+            RUT_TRAP("SlabPool free count exceeds capacity");
+        free_stack[position.index()] = slot.to<decltype(free_top)>();
+        free_top = next.template to<decltype(free_top)>();
     }
 
     void free(PoolHandle<T> handle) {
@@ -239,7 +247,7 @@ struct SlabPool {
         if (!quarantined_range.try_set(quarantined_count))
             RUT_TRAP("SlabPool quarantined count invalid");
         u32 used;
-        if (!(capacity - range_int{free_top} - quarantined_range).to(&used))
+        if (!(capacity - checked_free_count() - quarantined_range).to(&used))
             RUT_TRAP("SlabPool free+quarantined count exceeds capacity");
         return used;
     }
@@ -277,6 +285,14 @@ private:
         if (!q.try_set(quarantined_count) || q.value() >= kCap)
             RUT_TRAP("SlabPool quarantined count invalid");
         quarantined_count = (q + range_int<1, 2>{}).value();
+    }
+
+    using FreeCount = range_int<0, __int128_t{Cap} + 1>;
+
+    [[nodiscard]] FreeCount checked_free_count() const {
+        FreeCount count;
+        if (!count.try_set(free_top)) RUT_TRAP("SlabPool free count exceeds capacity");
+        return count;
     }
 };
 
