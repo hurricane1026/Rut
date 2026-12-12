@@ -505,6 +505,24 @@ TEST_F(MetricsLoopF, 502_response_records_correct_status) {
 
 // === Prometheus text-format serializer ===
 
+TEST(prometheus, member_length_rejects_the_public_result_endpoint_before_writing) {
+    char output[] = {'a', 'b'};
+    prom_detail::Writer writer{output, 0};
+    writer.len = range_constant<UINT32_MAX - 1>();
+    writer.ch('x');
+    CHECK_FALSE(writer.ok);
+    CHECK_EQ(writer.len, UINT32_MAX);
+    writer.ch('y');
+    CHECK_EQ(writer.len, UINT32_MAX);
+    CHECK_EQ(output[0], 'a');
+    CHECK_EQ(output[1], 'b');
+    prom_detail::Writer null_writer{nullptr, 0};
+    null_writer.len = range_constant<UINT32_MAX>();
+    null_writer.ch('x');
+    CHECK_FALSE(null_writer.ok);
+    CHECK_EQ(null_writer.len, UINT32_MAX);
+}
+
 TEST(prometheus, decimal_scratch_boundaries_and_fraction_padding) {
     char output[128]{};
     prom_detail::Writer writer{output, sizeof(output)};

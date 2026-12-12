@@ -127,14 +127,15 @@ public:
 };
 
 template <typename Message, i32 Capacity>
+    requires(Capacity > 0)
 class ShardReadyHeap {
     struct Item {
         Message message;
         i64 order;
     };
     Item items_[Capacity]{};
-    i32 size_ = 0;
-    i64 next_order_ = 0;
+    range_int<0, __int128_t{Capacity} + 1> size_;
+    range_int<0> next_order_;
 
     static bool before(const Item& a, const Item& b) {
         const auto& x = a.message.schedule;
@@ -147,39 +148,51 @@ class ShardReadyHeap {
 
 public:
     bool empty() const { return size_ == 0; }
-    i32 available() const { return Capacity - size_; }
+    [[nodiscard]] decltype(Capacity) available() const {
+        return (range_constant<Capacity>() - size_).template to<decltype(Capacity)>();
+    }
 
     bool push(const Message& message) {
         if (size_ == Capacity || next_order_ == INT64_MAX) return false;
-        Item incoming{message, next_order_++};
-        i32 index = size_++;
+        Item incoming{message, next_order_.value()};
+        next_order_ = next_order_.min(range_constant<INT64_MAX - 1>()) + range_constant<1>();
+        const auto next = size_.min(range_constant<Capacity - 1>()) + range_constant<1>();
+        auto index = next - range_constant<1>();
+        size_ = next;
         while (index > 0) {
-            const i32 parent = (index - 1) / 2;
-            if (!before(incoming, items_[parent])) break;
-            items_[index] = items_[parent];
+            const auto parent =
+                (index.max(range_constant<1>()) - range_constant<1>()).template divided_by<2>();
+            if (!before(incoming, parent.at(items_))) break;
+            index.at(items_) = parent.at(items_);
             index = parent;
         }
-        items_[index] = incoming;
+        index.at(items_) = incoming;
         return true;
     }
 
     bool pop(Message& message) {
         if (empty()) return false;
         message = items_[0].message;
-        const Item last = items_[--size_];
+        const auto last_index = size_.max(range_constant<1>()) - range_constant<1>();
+        const Item last = last_index.at(items_);
+        size_ = last_index;
         if (empty()) {
-            next_order_ = 0;
+            next_order_ = range_constant<0>();
             return true;
         }
-        i32 index = 0;
-        while (index < size_ / 2) {
-            i32 child = index * 2 + 1;
-            if (child + 1 < size_ && before(items_[child + 1], items_[child])) ++child;
-            if (!before(items_[child], last)) break;
-            items_[index] = items_[child];
+        range_int<0, Capacity> index;
+        while (index < size_.template divided_by<2>().value()) {
+            auto child = (index.template scaled_by<2>() + range_constant<1>())
+                             .min(range_constant<Capacity - 1>());
+            const auto next_child = child + range_constant<1>();
+            const auto right = next_child.min(range_constant<Capacity - 1>());
+            if (next_child < size_.value() && before(right.at(items_), child.at(items_)))
+                child = right;
+            if (!before(child.at(items_), last)) break;
+            index.at(items_) = child.at(items_);
             index = child;
         }
-        items_[index] = last;
+        index.at(items_) = last;
         return true;
     }
 };

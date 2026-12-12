@@ -19,15 +19,20 @@ namespace prom_detail {
 struct Writer {
     char* buf;
     i64 cap;
-    i64 len = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> len;
     bool ok = true;
 
     void ch(char c) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> next;
+        if (!next.try_set((len + range_constant<1>()).value())) {
+            ok = false;
+            return;
+        }
         if (len < cap)
-            buf[len] = c;
+            buf[len.index()] = c;
         else
             ok = false;
-        len++;
+        len = next;
     }
     void str(const char* s) {
         while (*s != '\0') ch(*s++);
@@ -247,7 +252,7 @@ inline u32 format_prometheus(const ShardMetrics& m, char* buf, u32 cap) {
                 m.memory_connections_used);
 
     decltype(cap) written = 0;
-    return w.ok && range_int{w.len}.to(&written) ? written : 0;
+    return w.ok && w.len.to(&written) ? written : 0;
 }
 
 }  // namespace rut
