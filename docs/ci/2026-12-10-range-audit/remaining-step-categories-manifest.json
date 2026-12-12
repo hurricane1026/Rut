@@ -1,50 +1,55 @@
 {
   "source_commit": "09dea0130ae5936784c26de6ab3ee85a0cf19ff8",
+  "classification_base_commit": "652cb61d99e830241298c4a8348d2deb507f3f3a",
   "archive": {
     "path": "remaining-step-categories.tar.gz",
-    "bytes": 174009,
-    "sha256": "64c79662940895faeedf5b41d5e2533741c981bfc4159f8ec3df7d389a9b5887"
+    "bytes": 176607,
+    "sha256": "80f43a32cb4e4bd3ec295fe359732e32222d1d637e48efb165888dc22eee0b13"
   },
   "report": {
-    "bytes": 7112,
-    "sha256": "8335fd1388a29dc6cd081ab4fe7e9414aca088f577cd74b3aadc4a5135be5b0c"
+    "bytes": 7687,
+    "sha256": "575e22c48d456728942884c712bd8c556b483b73603753e9f1c214c20e716cd6"
   },
   "files": {
     "classified.jsonl": {
-      "bytes": 1431103,
-      "sha256": "7b0d55c82813f72b866ef8c1a04087a3333b69bbcc46d98ef2198494086bc972"
+      "bytes": 1439274,
+      "sha256": "0c6a1bef80bfe54efd09704fa987c7bf64b9112ca59b4f21c4567a56a419f610"
     },
     "classified.csv": {
-      "bytes": 492967,
-      "sha256": "f7f6a15456b8dcaf02468bdc02bf4b6e37e4cc828a10a55d99a58fbe49d5daff"
+      "bytes": 500888,
+      "sha256": "7482a9cae4af149daabbd6cc8dfe24915e4e3eba5cb8558f22a40b28a6e97431"
     },
     "summary.json": {
-      "bytes": 2164,
-      "sha256": "bf7e6e07a4c20bec7bbf4182b775c499b6301183ba47879a4e81b046a1680fe3"
+      "bytes": 2194,
+      "sha256": "eada827ac8c4adc583bf24ee4a1e2de04e4e2f05efccd2afc27734b6b59f4ee0"
     },
     "inventory.txt": {
       "bytes": 110255,
       "sha256": "abe1d297a842ff0a3a24486b7bfd041e665ae1eb249229152ea8568b0fa1f8d6"
     },
-    "prepare.py": {
-      "bytes": 4080,
-      "sha256": "c67d7e492df11312caf631d3286bad4a116b6791cd28216fc6a7393bb599425c"
-    },
     "build_probe.py": {
-      "bytes": 8342,
-      "sha256": "b77f1777ff83136354fb2c29d84a5f897ba28bae175dd30661b2a2834addd63d"
+      "bytes": 8450,
+      "sha256": "2f00f7a25b513cd88c730d708250125a17c5763f67f80931eeeb570ddc39a691"
+    },
+    "harden_probe.py": {
+      "bytes": 5933,
+      "sha256": "83328e7f1f0b4bcf892264571f32e60f16820b8c19e1c32ff440f885589212f7"
     },
     "probe.cc": {
-      "bytes": 195479,
-      "sha256": "c8bc3985e3d38d63180d598c528d07d8b01721e7955a9473a348e62e137b0544"
+      "bytes": 198058,
+      "sha256": "93d53b478b7076b2a733c5beb84c738c1e834e2e586cc0118ede536bfe680446"
     },
     "run_probe.py": {
       "bytes": 3216,
       "sha256": "7b1e79fd7f0cd33a3bc708981f44d41333f7c619d56c72500dd04b3583d4deab"
     },
     "summarize.py": {
-      "bytes": 2978,
-      "sha256": "e163d81f40448b73eadeb27ab877ff0ae3f7ef117343c880c7422757ee49a334"
+      "bytes": 3873,
+      "sha256": "c1ef021ebbfb74e0d75b1d3fc959253f19e541067f0a2b247f015b95aa113198"
+    },
+    "reproduce.sh": {
+      "bytes": 422,
+      "sha256": "191ff7330c454ce2faa48807093ec9877cedc39654d219274acbfd9921947c41"
     },
     "compile-summary.json": {
       "bytes": 13034,
@@ -57,6 +62,18 @@
     "missing.txt": {
       "bytes": 1,
       "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    "repair-inventory.txt": {
+      "bytes": 946,
+      "sha256": "0d6aa64f1fc2cc534b89de48ce9f9839c7581769882197b046a140ad525d1c96"
+    },
+    "repair-compile-summary.json": {
+      "bytes": 264,
+      "sha256": "bf17d263cb4200eb48540a24b6f6eeb2410cbd57f120e0d794e235fc18d7c76e"
+    },
+    "repair-extraction.log": {
+      "bytes": 89,
+      "sha256": "5ba63d2a76afae8c6f9bb1466abcfb07852847edf1dbbfb09c129d52d914b972"
     }
   }
 }
