@@ -1,0 +1,83 @@
+Guard-aware unary-negation proof
+
+The Clang arithmetic gate now propagates dominating if/else, conditional,
+short-circuit and early-return constraints through function-local immutable
+integers and read-only integer fields of by-value aggregates. All scalar
+initializers/assignments are unioned before a mutable local is used; mutable
+values are never narrowed using contextual guards. A function body with only
+constant integer returns can supply finite bounds; unknown and virtual calls
+stay conservative. Every intermediate operation must fit its native type.
+Analysis is bounded by depth, a per-proof budget, a cycle guard and a cache.
+
+The proof rejects field/whole-object mutation and escape, reference parameters,
+reference bindings (including conditional and aggregate references), captures,
+volatile data, unions, bases, non-aggregate constructors and nonconstant field
+initializers. The latter two can publish this before a call. Gotos/labels and
+assembly also disable this new inference. There is no trusted function-name
+or source-location list and no added annotation/baseline waiver.
+
+integer_type.h's interval arithmetic now rejects inverted known bounds at
+entry. This validates the ordering used by remainder bounds. For unknown or
+invalid intervals the existing unknown result is returned. No syntax, integer
+width, external dependency or range_int storage domain changes.
+
+Seven unary negations in integer_type.h, checked with the actual header:
+- -limit: the bit-width function has constant returns in [0,128]; preceding
+  returns exclude zero and 128, so 1 << (bits-1) is positive and fits i128.
+- -b.hi in min_abs_div: the preceding if/else excludes i128 MIN.
+- -min_abs_div: the positive b.lo branch and guarded -b.hi branch both exclude
+  MIN; their union also excludes MIN.
+- -b.lo: the preceding if/else excludes MIN.
+- -b.hi in abs_hi: entry proves lo<=hi, and this branch excludes lo==MIN,
+  hence hi cannot equal MIN.
+- Both -max_rem uses: all assignments are 0, MAX, or a representable absolute
+  endpoint maximum minus one. Their union excludes MIN.
+
+Tests and verification
+- Clang -verify fixtures passed, including the unsafe aliases/constructor/
+  initializer/assembly/jump cases and safe conditional/array reads.
+- 98,688 independent endpoint cases passed: 52,560 unsafe diagnosed and
+  46,128 safe accepted. The added 384 ordered-pair cases use an independent
+  endpoint oracle and both comparison orders near MIN and MAX.
+- Four real-driver regression probes passed.
+- 29 CI Python unit tests passed; lexical 32-bit, clang-format 20.1.8 and
+  git diff --check passed.
+- Fresh native Debug test_frontend build passed. Three selected frontend
+  tests passed (92 checks), including invalid intervals, modulo bounds and
+  flow refinement. No full frontend suite, cloud/macOS or sanitizer build
+  was run for this follow-up.
+- Independent runtime matcher passed: 76 TUs, 3,849 locations, zero findings.
+
+Final audit
+The final hardened plugin passed 144 production / 321 total compile commands,
+with 353 tracked Linux production source files observed and the three native
+kqueue sources excluded by the existing Linux policy. Native arithmetic:
+4,800 entries = 15 annotations + 4,785 unannotated legacy candidates.
+Compared with d56084ca3's inventory, 36 entries disappeared and none appeared.
+
+All 36 removed entries were inspected (newly-proved.txt):
+- 13 unary negations: the seven header sites detailed above; integer_type_range
+  (positive bit width <=64 before shifting); lower_rir's two constant-union
+  spans (1023 or 1024); two printer -(val+1) cases guarded by val<0; and the
+  zlib window (a conditional union of 9 and an unsigned byte fits signed int).
+- 23 ++ steps: each has a strict loop bound fitting its counter storage;
+  constant capacities, same/narrower integer bounds, or bounded local aliases
+  supply the margin before the step. Conditional/initializer-list value reads
+  previously caused LocalReads to reject these otherwise local proofs. This
+  establishes the individual increments, not every neighboring arithmetic
+  expression, array access, pointer/lifetime or whole-function obligation.
+
+Three unary negations remain unproved:
+- include/rut/runtime/format_integer.h:27:21, -(value+1): the sign predicate is
+  stored in a bool alias; this extension does not unfold predicate aliases.
+- src/compiler/analyze.cc:2281:27, -rem: a nonconstant caller remainder bound
+  requires argument-range propagation, outside constant-return summaries.
+- src/native_program.cc:393:26, -pid: a state/lifecycle invariant remains to
+  establish; a raw PID type alone does not exclude MIN.
+The remaining 4,785 legacy candidates have not all been proved safe or moved
+into range_int. A passing migration gate is not a blanket overflow proof.
+
+An initial development audit reached output generation but failed because its
+new inventory directory had not been created. The archived final-policy.log
+is the successful rerun with the final plugin and prepared output directory.
+Earlier archived follow-up reports remain historical snapshots.

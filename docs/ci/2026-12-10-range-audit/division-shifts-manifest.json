@@ -1,0 +1,106 @@
+{
+  "base_commit": "8e5b1d65dd9c24564b805d6ebf115581f181940a",
+  "archive": {
+    "path": "division-shifts.tar.gz",
+    "bytes": 19800,
+    "sha256": "51303cbd631c84104b9f5765780dc005a5c58cdc3de140f2145465667b9c206b"
+  },
+  "files": {
+    "commands.txt": {
+      "bytes": 1429,
+      "sha256": "5ffa6ea474ee74c71fcb87428ddfab1f7a100b143949ce3f87aac98461cfe932"
+    },
+    "codegen.log": {
+      "bytes": 103,
+      "sha256": "a5ee75f8b4a7a6b2b09a924e4db381b644498070dbcab44b4e98a4c3a89b62fa"
+    },
+    "policy.log": {
+      "bytes": 3252,
+      "sha256": "bd85b62010566b4b794ab078747515568a641b1660c9e02e54bbe3e20389e52c"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 75762,
+      "sha256": "5c77fb9c8aea56d666846254fdcabf7062e4f451fd1514cf85bdda2557b6ae3b"
+    },
+    "native-build.log": {
+      "bytes": 64435,
+      "sha256": "0666004c9b0d3e3db875b0f154263ead6d2e40483702fc543884909eed58b576"
+    },
+    "native-tests.log": {
+      "bytes": 1187,
+      "sha256": "2120def44fe625620c57ac5031e19049ffb19b5c388e784b56301ed3c78e6d1d"
+    },
+    "original/consistent_hash.h": {
+      "bytes": 5449,
+      "sha256": "874790e2ee6362ab8e2be77a5a9e1628563185a0302b2d392e3e4777c6eb76df"
+    },
+    "old/aarch64-O2.s": {
+      "bytes": 1872,
+      "sha256": "58fe0c37e03f1cc674c4aa9903ec0607ff1af885bbeac0af59ee0b31e4be74f1"
+    },
+    "old/aarch64-O3.s": {
+      "bytes": 1872,
+      "sha256": "58fe0c37e03f1cc674c4aa9903ec0607ff1af885bbeac0af59ee0b31e4be74f1"
+    },
+    "old/arithmetic.cc": {
+      "bytes": 409,
+      "sha256": "f277c0e491fbf81f8bc58c2ced1ee57c1a4430843ad521c626dab0e2d1574522"
+    },
+    "old/cost-O2.s": {
+      "bytes": 1524,
+      "sha256": "52e3fa0f3230b6ba97ecdd9728062557741e17c4109b22d420d1457193b8d4de"
+    },
+    "old/cost-O3.s": {
+      "bytes": 1524,
+      "sha256": "52e3fa0f3230b6ba97ecdd9728062557741e17c4109b22d420d1457193b8d4de"
+    },
+    "old/cost.cc": {
+      "bytes": 150,
+      "sha256": "15f58fb069f145fb0f87d8d9e8245e9375a5108f81ffba926772f1fa786e7df3"
+    },
+    "old/native-O2.s": {
+      "bytes": 1843,
+      "sha256": "8261f08299d3fbcfad18284ad22da4ce8fe82e9cafba2d3f4817aaf9cf011f25"
+    },
+    "old/native-O3.s": {
+      "bytes": 1843,
+      "sha256": "8261f08299d3fbcfad18284ad22da4ce8fe82e9cafba2d3f4817aaf9cf011f25"
+    },
+    "new/aarch64-O2.s": {
+      "bytes": 1872,
+      "sha256": "58fe0c37e03f1cc674c4aa9903ec0607ff1af885bbeac0af59ee0b31e4be74f1"
+    },
+    "new/aarch64-O3.s": {
+      "bytes": 1872,
+      "sha256": "58fe0c37e03f1cc674c4aa9903ec0607ff1af885bbeac0af59ee0b31e4be74f1"
+    },
+    "new/arithmetic.cc": {
+      "bytes": 417,
+      "sha256": "b35c7c699560663f5abc4a0f2644ff3711e20715ab4583ad10cf344149a3c039"
+    },
+    "new/cost-O2.s": {
+      "bytes": 1524,
+      "sha256": "52e3fa0f3230b6ba97ecdd9728062557741e17c4109b22d420d1457193b8d4de"
+    },
+    "new/cost-O3.s": {
+      "bytes": 1524,
+      "sha256": "52e3fa0f3230b6ba97ecdd9728062557741e17c4109b22d420d1457193b8d4de"
+    },
+    "new/cost.cc": {
+      "bytes": 151,
+      "sha256": "aa7e518fb1311fcd870f7df3d3c213141cc9de0e64d9a6147fdad40c561c29a2"
+    },
+    "new/native-O2.s": {
+      "bytes": 1843,
+      "sha256": "8261f08299d3fbcfad18284ad22da4ce8fe82e9cafba2d3f4817aaf9cf011f25"
+    },
+    "new/native-O3.s": {
+      "bytes": 1843,
+      "sha256": "8261f08299d3fbcfad18284ad22da4ce8fe82e9cafba2d3f4817aaf9cf011f25"
+    },
+    "division-shifts.txt": {
+      "bytes": 3032,
+      "sha256": "d3e4ddfe20efa3cf9d87c8c15791a4c331563fa6a659338e623e6a50a69a62e5"
+    }
+  }
+}

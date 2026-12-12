@@ -1,0 +1,124 @@
+Range-carrying internal member fields (2026-12-12)
+===============================================
+
+Migrate five internal fields across four objects, carrying intermediate
+index/count bounds through updates. No new dependency, core range_int API,
+arithmetic annotation, baseline expansion or detector exemption. DESIGN.md
+records lifetime bounds, terminal states and layout/boundary requirements.
+
+ShardReadyHeap
+--------------
+size_ becomes [0,Capacity+1), next_order_ the full nonnegative i64 interval.
+Push first excludes full capacity and the existing INT64_MAX order refusal;
+carry those upper margins via min, derive next count and next-1 index, then
+write through .at(). Parent calculation under index>0 uses max(1)-1 before
+halving. Pop derives its last index from the positive size, then assigns that
+index back as the next count. Child arithmetic stays typed; loop geometry
+proves the child and optional right child are below remaining size, and min
+carries the capacity ceiling into .at()'s type. Clamps preserve actual values
+under these guards. Empty pop leaves output untouched; the final pop resets
+ordering to zero, preserving stable FIFO ties and reuse.
+
+The size field uses the previous i32 field's alignment padding before the
+existing i64 order member. Object size, alignment and later member offsets
+remain unchanged. available() keeps the same capacity-derived return type,
+uses a checked final conversion and now has the required [[nodiscard]].
+Positive capacity is an explicit template requirement. Protocol message
+schedule fields and Item.order retain their existing widths.
+
+Prometheus Writer
+-----------------
+len becomes [0,UINT32_MAX+1), the public u32 result domain, with unchanged
+8-byte storage. Admit a positive next count before writing at the current
+.index(). On normal output truncation retain the previous behavior of
+counting requested bytes while ok stays false. At the public result domain's
+maximum, reject the next increment, keep len at UINT32_MAX and set ok=false
+before writing. The former private i64 counter could continue beyond that
+publicly unrepresentable length; such output was already rejected by the
+public return conversion. No valid public serialization result is lost.
+Remove the redundant reconstruction of a range at the final conversion.
+
+WebSocket extension parser
+--------------------------
+Cursor.offset and Value.digits retain the full nonnegative i64 domain as
+range_int members, rather than imposing a new header-size limit. advance()
+checks offset<value.len, carries the endpoint margin through
+  offset.min(value.len-range_constant<1>())+range_constant<1>()
+and returns false without mutation at the endpoint. Every caller checks its
+result. Use .index() at byte loads and scalar conversion only at slice API
+boundaries. The digits update preserves its exact count, checks digits<=offset
+and carries the same upper margin, including quoted escapes. It does not
+saturate the digit count or change leading-zero/two-digit classification.
+Inputs retain their existing backing-storage and lifetime requirements; the
+entry point still checks non-null storage for a nonempty field. No native
+MAX+1 computation is introduced.
+
+Validation
+----------
+- Native Clang 22 Debug rut, test_timer_model, test_metrics and
+  test_ws_extensions builds passed (JIT/eBPF disabled, pinned static OpenSSL).
+- Timer models: 26 tests / 7,854,941 checks, including a new capacity-one
+  full/empty/reuse test. Metrics: 48 / 195, including an injected public length
+  endpoint and no-write checks. WebSocket extensions: 8 / 799.
+- Runtime no-C++ dependency CTest, lexical, affected-file clang-format 20.1.8
+  and git diff --check passed.
+- Full integer gate passed 144 production / 321 total compile commands,
+  observing 353 Linux production files and excluding the existing three
+  kqueue files. Existing 103,308 independent guard cases passed. Gate code
+  and all existing arithmetic proof annotations remain unchanged.
+- Standalone Clang 22 ASan/UBSan/bounds differential passed in default-char
+  and -funsigned-char. Each compared 120,035 heap old/new/independent-order
+  operations over capacities 1/2/3/6/16/31; 926 writer/serialization capacity
+  cases (including negative/zero capacity and u64 MAX); and 247,530 old/new
+  WebSocket parses. These exhaust suffixes through length four over a
+  13-byte alphabet with quotes, escapes, invalid bytes, offer fallback and
+  response modes. An exact-size trailing-escape span exercises the endpoint.
+- Numeric contracts advance an actual extracted new Cursor from INT64_MAX-1
+  to INT64_MAX, then reject another advance without dereferencing its synthetic
+  span. Digit arithmetic represents the same maximum. Injected heap ordering
+  at INT64_MAX retains the existing refusal, then pop/reset permits reuse.
+  Heap test copies expose private fields only for these boundary/layout probes;
+  regular randomized comparisons use the actual new production heap class.
+- Layout contracts compare original/extracted/new classes and relevant member
+  offsets. Representative before/after sizes: heap<Message,6> 208/208;
+  Writer 32/32; Value 40/40; Cursor 24/24 bytes. Heap size equality also holds
+  for all six tested capacities. Changed types remain standard-layout and
+  trivially copyable. These are layout/safety checks, not a timing claim.
+
+Inventory and remaining work
+----------------------------
+4,155 -> 4,134 native arithmetic positions = 15 existing proof annotations +
+4,119 unannotated candidates. Source/column-normalized comparison removes
+exactly 21 rows and adds none; all unchanged-file rows are identical. Removed:
+14 ++, one --, three binary additions, two subtractions and one product.
+Remaining ++/--: 1,244 / 143 = 1,387. Other totals: binary +/- 2,099;
++=/-= 296; multiplication 141; division 12; remainder 24; left shifts 145;
+right shifts 13; unary negation 2. These are unproved source positions, not
+confirmed vulnerabilities. A green migration gate does not prove all legacy
+arithmetic safe.
+
+The historical 513-member-step AST classification maps to 499 current
+locations: this batch removes 13 member increments and one member decrement.
+The additional eliminated child increment is local heap state. member-sites.json
+contains every remaining current location and original AST metadata, mapped
+through diff hunks; no new whole-AST extraction is claimed. The separate 16
+remaining captured steps are unaffected by this migration.
+
+Remaining member fields include compact Connection pending-I/O counts,
+compiler/parser cursors, container lengths, resource pools and protocol/JIT
+metadata. Each needs its owning lifetime/capacity proof and storage review;
+being a member is not itself an exemption or a reason to widen ABI/hot records.
+Use typed admission and checked boundary write-back when fixed storage widths
+must remain unchanged. This batch does not migrate every member field.
+
+Reproduce differential from the archive (REPO points to the checkout):
+  clang++-22 -std=c++23 -O1 -fno-exceptions -fno-rtti \
+    -fsanitize=address,undefined,bounds -fno-sanitize-recover=all \
+    -I"$REPO/include" differential.cc -o differential
+  ./differential
+Repeat with -funsigned-char. The archive includes actual before definitions,
+extracted references, inventory comparison/classification scripts and logs.
+Local repository/plugin/database paths in preparation/gate scripts must be
+substituted on a fresh environment. Source and evidence hashes are recorded.
+Full frontend/network/LLVM execution/cloud/macOS, enabled kernel eBPF and
+whole-runtime sanitizer suites were not repeated. No performance claim.

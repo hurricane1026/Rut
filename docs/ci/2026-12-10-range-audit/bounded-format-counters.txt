@@ -1,0 +1,72 @@
+Bounded local decimal counters and indices
+=========================================
+
+Scope: seven local loop counters/indices across twelve loops in Prometheus
+Writer formatting, RIR PrintBuf formatting, and append_i128_decimal. Decimal
+scratch capacities are 10/20/48; fractional-seconds scratch capacity is 6.
+No public layout, new core API, detector exemption, annotation, or migration
+baseline expansion is introduced. DESIGN.md records the bounded scratch rule.
+
+Forward writes admit next count into [1,N+1), then use next-1 in [0,N) with
+.at(). Reverse reads require count>0; max(1) carries that lower bound into
+the type without changing the guarded value, then subtracting one produces
+the typed index and next count. The six-character forward traversal also
+uses a typed index and terminates on checked admission failure.
+
+Full-width input values remain native integers, including all signed i128
+values. Its remainder is checked into [-9,10), the magnitude is carried as
+[0,10), and adding '0' gives a checked character conversion. Zero and the
+existing "neg" prefix are preserved. Impossible scratch-bound failures use
+the existing Writer/PrintBuf failure flag, or RUT_TRAP in the compiler helper.
+Output truncation, failure flags, length semantics and canary bytes match the
+previous implementation. Writer::len remains a separate member-state audit
+candidate; this report does not claim every local counter is migrated.
+
+Inventory delta
+---------------
+Previous full inventory: 4,207 = 15 annotations + 4,192 unannotated candidates.
+Current full inventory:  4,196 = 15 annotations + 4,181 unannotated candidates.
+Removed: five ++, five --, and one native unary negation of i128 remainder.
+No new native diagnostic was added. Unchanged-file inventories are identical;
+changed-file comparisons normalize source lines/columns across the edit.
+Remaining ++/--: 1,289 / 144 = 1,433. The previous AST classification remains
+a historical snapshot, not a newly recomputed grouping for these counts.
+Remaining unary negations: format_integer's bool-predicate-alias magnitude
+and native_program's PID lifecycle invariant. Other operators: binary +/-
+2,107; +=/-= 298; multiplication 142; division 17; remainder 24; left shifts
+145; right shifts 13. These are proof candidates, not vulnerability counts.
+A green migration gate does not prove all legacy arithmetic safe.
+
+Validation
+----------
+Native Clang 22 Debug builds of test_metrics, test_rir, test_frontend and rut
+passed (JIT/eBPF disabled, pinned static OpenSSL). Metrics: 47 tests/188 checks;
+RIR: 104 tests/2,562 checks; selected frontend range/conversion/constant-bound
+cases: 3 tests/176 checks. Runtime no-C++ dependency CTest passed.
+Full production integer gate passed: 144 production / 321 total compile
+commands, 353 Linux production files with the existing three kqueue files
+excluded, and 103,308 independent guard cases. Lexical, affected-file
+clang-format 20.1.8 and git diff --check passed.
+
+Standalone Clang 22 UBSan/bounds differential passed with both default char
+and -funsigned-char: each ran 2,623,920 scalar/capacity cases comparing actual
+old/new formatting implementations and libc output, plus 4,341 signed-i128
+cases comparing old/new implementations and an independent unsigned-magnitude
+oracle. Values include u64 0..65535, extrema, decimal boundaries, random i128,
+signed decimal-power neighborhoods, eight output capacities, all buffer and
+canary bytes, flags and lengths. Existing i128 "neg" spelling is preserved.
+Compile-time/runtime type contracts passed capacities 6/10/20/48, rejecting
+next=N+1, reverse-index bounds and signed digit/character ranges.
+
+Differential reproduction (from extracted archive, REPO points to checkout):
+  clang++-22 -std=c++23 -O1 -fno-exceptions -fno-rtti \
+    -fsanitize=undefined,bounds -fno-sanitize-recover=all \
+    -I"$REPO/include" differential.cc -o differential
+  ./differential
+Repeat compilation with -funsigned-char. Extracted before/after helpers are
+exact implementation copies inside separate namespaces; see included files.
+The production gate driver and all inventories are included. Its absolute
+build/plugin/database paths require substitution for a fresh environment.
+
+Full frontend/live-kernel/cloud/macOS suites and a whole-runtime sanitizer
+build were not repeated. No performance or zero-overhead claim is made.

@@ -1,0 +1,126 @@
+Remaining ++ / -- categories (2026-12-12)
+
+Snapshot: 09dea0130. The latest successful integer inventory has 4,192
+unannotated positions. Of these, 1,443 are integer ++/--: 1,294 increments
+and 149 decrements. Pointer increments and overloaded C++ iterators are not
+part of this integer-arithmetic population. These are unproved source sites,
+not confirmed bugs or template-instantiation counts.
+
+Re-extracted current AST metadata with an instrumented copy of the existing
+plugin over all 144 production commands, including standalone headers, SIMD
+profiles and forced-enabled ebpf_plan. All 1,443 target source positions were
+observed. Record operand storage/type, enclosing function and branch/loop/index
+contexts. Per-site canonical integer type and storage category agree across
+observed variants; no old line-number classification is reused as evidence.
+
+A supplemental extraction of analyze.cc, mir_build.cc and codegen.cc repairs
+13 generic-lambda sites whose shared AST bodies have multiple parents. Walk
+all parents to resolve the nearest function and capture context; compare source
+function locations across template instances. All 13 are captured outer
+locals, not ordinary locals. Their context flags are also corrected. There
+are no unresolved function contexts in the final 1,443-row result. This changes
+only the classification probe, not the safety gate or its conservative rules.
+
+Mutually exclusive primary groups             ++       --       total
+for advancement expression                   161        5         166
+update inside a loop condition                 1        1           2
+member-backed state                          414       99         513
+array-element / dereferenced storage           39        5          44
+captured outer locals                         34        0          34
+parameter or local-reference storage           17        1          18
+global/static storage                          4        1           5
+other local update under an array index       244       19         263
+remaining local updates                      380       18         398
+Total                                      1,294      149       1,443
+
+Grouping priority follows this table: for step, loop condition, member,
+indirect storage, captured local, parameter/reference, global/static,
+local index context, remaining local. For example, a field used as an array
+index belongs to member-backed state, not the local-index row. These are AST
+structures, not an automated classification of the reason a proof failed.
+A separate overlapping context count finds 949 inside traditional for/while/do
+loops, 1,002 postfix updates and 365 under array-index expressions. Range-for
+is not included in that additional loop-context flag. Do not sum context flags.
+
+Concrete patterns and next treatment
+
+1. for step (166)
+forward_target.h:35: i++ can follow an additional i+=2 in the body when a
+percent escape is consumed. A single syntactic i<length guard is not the
+complete update contract. Use a bounded range_int cursor and typed strides.
+forward_target_transform.h:42 uses i<=length to process an end-of-input
+sentinel. The counter must cover that state; a sentinel must not be indexed.
+Five remaining reverse for steps likewise need a nonnegative initial count
+and a safe terminal transition rather than just a wider primitive integer.
+
+2. loop-condition updates (2)
+concurrency_verifier.cc:131: for(u32 i=action_count; i-- > 0;).
+Even when old i is zero and the condition is false, unsigned i is decremented
+and wraps. The body does not run, but the arithmetic still occurs. This is a
+candidate for a checked range_int reverse cursor that tests before decrement.
+analyze.cc:21098: carrier_depth++ <= local_count + kMaxLocals. Both the bound
+expression and the final condition evaluation/advance need a representable
+margin. Its caller/local-count contract must be preserved when migrating.
+
+3. local accumulated counts, cursors and index uses (398 + 263)
+Examples: uri_normalize.h decoded++/write++, compiler verifier pending[--count],
+and formatting loops digits[--dn] with output[written++]. These commonly have
+input-length, buffer-capacity or stack-depth bounds. Keep the count, next state
+and index as distinct range_int values where necessary; check before indexing
+or advancing. A later output-length test alone is not a proof of the earlier
+increment. This follows the already migrated exact-path accumulator pattern.
+The 398 row also contains ordinary local updates; not every one has been
+individually shown to be an accumulated count with a known maximum.
+
+4. member state (513)
+Examples: FixedVec::len, RateLimitKeySpec::count, NodePool chunk counts,
+HirGeneratedNames refs++, --refs, grpc.active and pending_cancel_count.
+Some have immediate capacity/nonzero guards; others need an ownership,
+reference-count or connection-lifecycle invariant. A member declaration's
+native width alone is not that invariant. Do not enlarge compact/protocol/ABI
+fields wholesale to eight-byte range_int objects. Prefer typed local admission,
+range arithmetic and a checked/representable write-back preserving the field's
+required type; handle the failure according to the owning API's contract.
+
+5. indirect storage (44) and parameter/reference updates (18)
+Examples: --*backend_active, ++*counter, next_target[ni]++, JSON parser p++
+through an i64 reference, and a reference alias to timer_fire_count[slot].
+A pointer's non-null check is not a positive count proof for decrement.
+Conversely, some updates already have useful guards: fire_due_timers checks
+count<INT64_MAX, and passive health increments a u8 counter only below its u8
+threshold. Preserve these bounds with local range_int values and checked
+write-back, including alias/caller-visible state and failure semantics.
+
+6. captured outer locals (34)
+Examples: compiler liveness candidate_count in the admit lambda and formatting
+pos captured by output lambdas. Their capacity and error result may span many
+calls. Bound the captured object itself and keep checked advancement/failure
+in the lambda; a range for one individual call is not a lifetime call-count bound.
+
+7. global/static state (5)
+One import-analysis counter, two regex-generation increments, and regex live
+handle count increment/decrement. Source explicitly skips zero and checks
+collisions after regex-generation advancement: preserve that wrapping-token
+semantics, using an explicitly named modular operation if refactored. Do not
+silently shrink the u64 token domain to range_int's i64 domain or saturate it.
+The live handle count has a registry capacity/registration lifetime contract;
+it needs a different proof than the generation token.
+
+Canonical storage widths (one type per observed source site)
+u32 796; i64 490; u64 72; i32 47; u8 30; u16 7; i16 1. Total 1,443.
+The most concentrated files are iouring_event_loop.h 126, analyze.cc 118,
+parser.cc 77, mir_build.cc 63, main.cc 63 and callbacks_impl.h 61.
+
+Priority
+Continue typed local cursors/index-count pairs with explicit buffer/iteration
+bounds, then captured accumulators and bounded container-field write-backs.
+Keep compact storage, lifecycle counters and deliberately wrapping identifiers
+as separate implementation decisions. No category is exempted from the gate.
+
+Delivery/validation
+The archive contains every position in JSONL/CSV, summary counts, the input
+inventory, instrumented probe source/build/run/summarize scripts and all 144
+successful compilation records plus the three supplemental records. Asserted exact target coverage and reconciled
+all category totals. No production source, gate, annotation or baseline was
+changed; runtime/unit/sanitizer tests were not repeated for this classification.
+Earlier reports remain historical snapshots.

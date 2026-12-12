@@ -16863,9 +16863,8 @@ TEST(timer_clamp, zero_tick_coerced_to_one) {
 
 // === Copilot round 4 regression tests ===
 
-// io_uring init returns -errno (not -1) on failure.
-// We can't easily make mmap fail, but verify the convention:
-// successful MockBackend init returns success.
+// Backend initialization returns Expected with a positive Error code on failure.
+// Verify that successful MockBackend initialization carries a value.
 TEST(copilot4, init_returns_success) {
     SmallLoop loop;
     loop.setup();
@@ -91355,6 +91354,14 @@ TEST(iouring_accept_rearm, transient_error_rearms_immediately) {
     }
 }
 
+TEST(iouring_accept_rearm, minimum_result_is_deferred_without_negation) {
+    ScopedAcceptRearmLoop g;
+    REQUIRE(g.init());
+    g.accept_cqe(INT32_MIN, /*more=*/false);
+    CHECK_EQ(g.count_accept_sqes(), 0u);
+    CHECK(g.loop->accept_rearm_pending);
+}
+
 TEST(iouring_accept_rearm, terminal_cqe_with_valid_fd_still_rearms) {
     ScopedAcceptRearmLoop g;
     REQUIRE(g.init());
@@ -92956,3 +92963,24 @@ TEST(upstream_health, initial_success_latch_blocks_pending_across_selectors) {
     CHECK_LT(select_forward_backend(&cfg, 0, rr, 0, 2, 105), 2u);
     reset_backend_health();
 }
+
+#ifdef __linux__
+TEST(iouring_error_boundary, malformed_flush_result_is_protocol_error) {
+    IoUringBackend backend{};
+    backend.pending = 1;
+    CHECK_FALSE(backend.test_flush_pending_nonblocking([] { return INT32_MIN; }));
+    CHECK_EQ(backend.failure_code(), EPROTO);
+    CHECK_EQ(backend.pending, 1u);
+}
+
+TEST(iouring_error_boundary, interrupted_flush_retains_work_without_sticky_failure) {
+    IoUringBackend backend{};
+    backend.pending = 1;
+    CHECK_FALSE(backend.test_flush_pending_nonblocking([] { return -EINTR; }));
+    CHECK_EQ(backend.failure_code(), 0);
+    CHECK_EQ(backend.pending, 1u);
+    CHECK(backend.test_flush_pending_nonblocking([] { return 0; }));
+    CHECK_EQ(backend.failure_code(), 0);
+    CHECK_EQ(backend.pending, 1u);
+}
+#endif

@@ -2529,6 +2529,51 @@ static std::string make_ident_stream(u32 count) {
     return source;
 }
 
+TEST(frontend, parser_validates_token_storage_and_eof_before_access) {
+    MappedArray<LexedTokens> storage;
+    REQUIRE(storage.init(1));
+    auto& tokens = storage.data()[0];
+    auto empty = parse_file_heap(tokens);
+    REQUIRE_FALSE(empty);
+    CHECK(empty.error().code == FrontendError::UnexpectedEof);
+    tokens.tokens.len = LexedTokens::kMaxTokens + 1;
+    auto oversized = parse_file_heap(tokens);
+    REQUIRE_FALSE(oversized);
+    CHECK(oversized.error().code == FrontendError::TooManyTokens);
+    tokens.tokens.len = 0;
+    Token eof{};
+    eof.type = TokenType::Eof;
+    REQUIRE(tokens.tokens.push(eof));
+    auto valid = parse_file_heap(tokens);
+    REQUIRE(valid);
+    CHECK_EQ(valid->items.len, 0);
+    tokens.tokens.data[0].type = TokenType::IntLit;
+    tokens.tokens.data[0].start = 7;
+    tokens.tokens.data[0].end = 8;
+    auto missing_eof = parse_file_heap(tokens);
+    REQUIRE_FALSE(missing_eof);
+    CHECK(missing_eof.error().code == FrontendError::UnexpectedEof);
+    CHECK_EQ(missing_eof.error().span.start, 7);
+    CHECK_EQ(missing_eof.error().span.end, 8);
+}
+
+TEST(frontend, parser_reaches_eof_at_the_full_token_capacity) {
+    constexpr i64 kTerms = (LexedTokens::kMaxTokens - 8) / 2;
+    std::string source = "func capacity() -> Int { 1";
+    for (i64 term = 1; term < kTerms; ++term) source += "+1";
+    source += " }";
+    auto tokens = lex(Str{source.data(), source.size()});
+    REQUIRE(tokens);
+    REQUIRE_EQ(tokens->tokens.len, LexedTokens::kMaxTokens);
+    AstLimits limits = global_ast_limits();
+    limits.max_expr_pool = AstFile::kMaxExprPoolCap;
+    auto result = parse_file(tokens.value(), limits);
+    REQUIRE(result);
+    std::unique_ptr<AstFile> file{result.value()};
+    CHECK_EQ(file->items.len, 1);
+    CHECK_GT(file->expr_pool.len, AstFile::kMaxExprPool);
+}
+
 TEST(frontend, lex_token_capacity_boundaries_are_exact) {
     {
         const std::string source = make_ident_stream(639);
@@ -56214,6 +56259,16 @@ route POST "/flags" {
         auto hir = analyze_file_heap(ast.value());
         CHECK_FALSE(hir);
     }
+}
+
+TEST(frontend, interval_arithmetic_rejects_inverted_input_bounds) {
+    constexpr auto kInvalidLeft =
+        compute_interval_arith(IntervalArithOp::Mod, {2, 1, true}, {1, 2, true});
+    constexpr auto kInvalidRight =
+        compute_interval_arith(IntervalArithOp::Mod, {1, 2, true}, {2, 1, true});
+    static_assert(!kInvalidLeft.ok && !kInvalidRight.ok);
+    CHECK_FALSE(kInvalidLeft.ok);
+    CHECK_FALSE(kInvalidRight.ok);
 }
 
 TEST(frontend, phase2_mod_non_wrapping_bounds_and_guard_short_circuit) {

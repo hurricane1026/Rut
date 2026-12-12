@@ -31,16 +31,21 @@ inline bool forward_target_valid(Str target) {
     if (target.ptr == nullptr || target.len.value() <= 0 ||
         target.len.value() > kMaxForwardTargetBytes || target.ptr[0] != '/')
         return false;
-    const i64 kLength = range_int{target.len.value()}.to<i64>();
-    for (i64 i = 0; i < kLength; i++) {
-        const u8 kValue = static_cast<u8>(target.ptr[i]);
+    range_int<1, kMaxForwardTargetBytes + 1> length;
+    if (!length.try_set(target.len.value())) return false;
+    constexpr auto kOne = range_constant<1>();
+    for (range_int<0, kMaxForwardTargetBytes + 1> i; i < length.value();
+         i = i.min(length - kOne) + kOne) {
+        const u8 kValue = byte_value(target.ptr[i.index()]);
         if (kValue <= 0x20 || kValue == 0x7f || kValue == '#') return false;
         if (kValue == '%') {
-            const i64 kRemaining = kLength - i;
-            if (kRemaining < 3 || !detail::kForwardTargetHexTable.contains(target.ptr[i + 1]) ||
-                !detail::kForwardTargetHexTable.contains(target.ptr[i + 2]))
+            const auto kRemaining = length - i;
+            if (kRemaining < 3 ||
+                !detail::kForwardTargetHexTable.contains(target.ptr[(i + kOne).index()]) ||
+                !detail::kForwardTargetHexTable.contains(
+                    target.ptr[(i + range_constant<2>()).index()]))
                 return false;
-            i += 2;
+            if (!i.try_set_at_most(i + range_constant<2>(), length - kOne)) return false;
         }
     }
     return true;

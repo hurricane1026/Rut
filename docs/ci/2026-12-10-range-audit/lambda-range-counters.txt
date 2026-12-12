@@ -1,0 +1,144 @@
+Range-carrying shared counters and budgets (2026-12-12)
+====================================================
+
+Use the same checked-next-state rule for captured counters, indices, sums and
+visit budgets. No new range_int API, dependency, gate rule, annotation or
+migration-baseline expansion. All production captures changed here are by
+reference; the counter lives in the owning scope across every call. DESIGN.md
+also distinguishes shared-reference closure copies from independent mutable
+value-captured copies: the latter cannot each account for one shared resource.
+
+Changes
+-------
+- call_live_values: candidate_count is range_int<0,1048577> from creation.
+  Validate the source value_count into the same bound. Before storing a new
+  distinct candidate, admit the next one-based count against value_count;
+  next-1 is the typed candidates index, next is converted to the existing
+  field-derived compact index type. Duplicate uses do not increment. Remove
+  the later scalar-to-range reconstruction; keep word rounding typed and use
+  a range-carrying loop/index for the final live candidate scan.
+- Strict local response source table: the referenced-policy count is bounded
+  by the validated 0..16 source cardinality. Reject duplicate IDs and failed
+  next-count admission before marking referenced storage or publishing the
+  lambda's output index. Preserve zero-table neutrality, exact-source shape
+  validation, error returns and public table layouts. The separate legacy
+  method-table counter remains a distinct unproved location.
+- HTTP/2 SETTINGS: use count [0,7), admit next [1,7) before each payload write,
+  and derive the byte offset from header+(next-1)*6. All six optional call sites
+  propagate failure. Preserve setting order, full field widths and public
+  return type; no raw pointer advancement or narrow counter increment.
+- Five recursive compiler/MIR walks: preserve the existing 4096-visit budget
+  as [0,4097). Checked admission replaces increment-then-test, preserving the
+  conservative boolean and existing depth checks. A failed admission leaves
+  the counter at 4096 and rejects subsequent calls instead of ever wrapping.
+- MIR terminal decisions: keep the successful distinct-node count typed to
+  HirRoute::kMaxTerminalDecisions. Carry each checked positive arm count into
+  a [0,17) total-arm budget; preserve the existing rejection above 16.
+- String KMP match counting: keep count_size typed from the first match and
+  admit against the checked text_size. The void callback records admission
+  failure for the outer operation before allocation/output publication. Pass
+  typed counts directly into removal/replacement/output-size arithmetic.
+- Simulation formatting: both output positions use the u32 buffer-capacity
+  domain as a range, with checked next-count admission before writing at
+  next-1. Keep capacity-minus-one, newline space and NUL position typed.
+  Reuse the existing format_integer_wide helper for nonnegative full-width
+  u16/u32/u64 output, removing four duplicate decimal scratch loops and their
+  native digit counters/divisions. Preserve zero, u64 MAX, padding, newline,
+  truncation, returned lengths and canary bytes. Bound the padding scan to
+  20, the only path prefix relevant to padding; C-string inputs retain their
+  existing NUL-termination contract. No allocation is added.
+- LLVM string-helper argument and string-offset descriptors: retain counts
+  [0,12)/[0,17), admit before writing with .at(), and derive the required C API
+  count type using decltype(LLVMCountParamTypes(...)). Excessive shape leaves
+  preserve the existing conservative failure; impossible fixed argument
+  overflow traps before writing. Final C API counts are checked conversions.
+
+Inventory
+---------
+Full native inventory: 4,190 -> 4,155 = 15 existing proof annotations + 4,140
+unannotated candidates. Source/column-normalized comparison removes exactly
+35 rows and adds none; all unchanged-file rows are identical. Removed operators:
+29 ++, one +=, four / and one /=. Current remaining ++/--: 1,258 / 144 = 1,402.
+Other remaining totals: binary +/- 2,104; +=/-= 296; multiplication 142;
+division (including /=) 12; remainder 24; left shifts 145; right shifts 13;
+unary negation 2. Source locations are proof candidates, not vulnerabilities.
+A green migration gate does not prove every legacy operation safe.
+
+Of the prior 34 captured ++ sites, 18 are now removed. Map original locations
+through git diff hunks into the current diagnostic inventory; this avoids
+confusing identical counter lines in other functions. This is not a fresh
+whole-AST grouping extraction. remaining-captures.json contains all 16 current
+positions and their original function/AST metadata:
+- TimerWheel::tick: one lifecycle count. A bound must cover callbacks that may
+  remove/rearm connections and the whole traversal, not just one invocation.
+- analyze_ws_tree_branch: one shared u32 reference updated across recursive
+  helpers. Carry the range through the parameter/caller graph, not a temporary
+  copy at a single lambda invocation.
+- timeout_term_count: one count aggregated by several control-body callbacks;
+  derive its cumulative HIR bound or explicitly preserve its 0/1/2/many role.
+- MIR route_step_seq: seven captured sequence positions. Preserve chronological
+  ordering and carry the aggregated route-step bound through order_seq writes.
+- WebSocket regex_seq: one symbolic sequence. Carry the validated whole-handler
+  guard/regex bound through names and native artifact expectations.
+- Native artifact view/relocation/symbol enumeration: three counters. Preserve
+  first-pass allocation counts, second-pass admission and relocation/blob
+  offset arithmetic together.
+- Query count/seen: two callbacks. Preserve the signed count ABI's -1 error
+  sentinel and distinguish scan-stop from failure before changing write-back.
+These are remaining migrations, not detector exemptions or claims that no
+range solution exists. The prior for-step category remains historical.
+
+Validation
+----------
+Native Clang 22 Debug builds passed for rut, test_http2, test_route_art,
+test_rir, test_frontend, test_string_ops and test_sim (JIT/eBPF disabled,
+pinned static OpenSSL). Results:
+  HTTP/2: 20 tests / 2,387 checks (all 64 optional setting combinations).
+  Route ART/config: 47 / 1,517 (new full 16-reference capacity, duplicate,
+    missing/non-neutral source and zero-table cases).
+  RIR: 104 / 2,562 (includes compact candidate word boundaries).
+  String operations: 5 / 21,103.
+  Simulation: 20 / 69 (includes live local network cases and output cases).
+  Selected frontend/MIR guards, recursive race decisions and scoped binds:
+    7 / 140; 1,765 other tests not selected.
+Runtime no-C++ dependency CTest, lexical, clang-format 20.1.8 on affected
+regions and git diff --check passed.
+
+Full integer gate passed 144 production / 321 total commands, observing 353
+Linux production files with the existing three kqueue exclusions. Existing
+103,308 independent guard cases passed. This includes production syntax and
+integer analysis of codegen.cc; native LLVM/JIT execution was not run.
+
+ASan/UBSan/bounds differential passed in default-char and -funsigned-char.
+Each uses actual extracted old/new implementations and current unmodified
+supporting runtime code: 64 SETTINGS configurations with all output/canary
+bytes; 86,016 result/summary scalar/capacity cases with capacity 0..255, long
+and short paths, u16/u32 extrema and u64 MAX; 5,508 policy tables with source
+count/neutrality/ID mutations; 96 KMP replacement cases up to the full 8192
+matches and output-limit rejection; eight liveness graphs with duplicate uses
+and 63/64/65/127/128/129 boundaries. Liveness requires both versions to accept
+and all expected saved flags to equal one. The complete runtime archive is
+not sanitizer-instrumented; modified header/extracted functions are.
+
+Type/lifetime contracts passed copied reference closures sharing capacity,
+independent value-captured closure copies, capacities 6/11/16 with no writes
+on exhausted admission, 4096-visit exhaustion and repeated rejected calls,
+the 1048576-candidate endpoint, the 16-arm budget and typed array-index
+availability. This covers the admission machinery, not full LLVM execution.
+
+Reproduction from archive (REPO=checkout, BUILD=native Debug build):
+  clang++-22 -std=c++23 -O1 -fno-exceptions -fno-rtti \
+    -fsanitize=address,undefined,bounds -fno-sanitize-recover=all \
+    -I"$REPO/include" \
+    -isystem "$BUILD/src/third_party/openssl/install/include" \
+    differential.cc "$BUILD/src/librut_runtime.a" -lpthread -o differential
+  ./differential
+Repeat with -funsigned-char. Compile type-contracts.cc with the same sanitizer
+flags and repository include directory. prepare-probes.py extracts references
+from the archived before headers/source and the current source. The gate
+driver has local plugin/database paths to replace for a fresh environment.
+Manifest hashes cover changed source and evidence. Reports preserve earlier
+snapshots rather than rewriting them.
+
+Full frontend, full network/cloud/macOS, enabled kernel eBPF and whole-runtime
+sanitizer suites were not run. No formatting or whole-CI timing claim is made.

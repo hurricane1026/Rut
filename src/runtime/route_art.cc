@@ -1,11 +1,19 @@
 #include "rut/runtime/route_art.h"
 
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/runtime/route_canon.h"
 
 namespace rut {
 
 namespace {
+
+template <i64 Capacity>
+[[nodiscard]] range_int<0, Capacity> checked_art_slot(i64 count) {
+    range_int<0, Capacity> slot;
+    if (!slot.try_set(count)) RUT_TRAP("ART count exceeds its node capacity");
+    return slot;
+}
 
 // insert() canonicalizes the registered route path through the same
 // shared helper that the request side uses, so a route registered
@@ -114,33 +122,37 @@ u16 ArtTrie::pick_terminal(const ArtNodeHeader& h, u32 slot) {
 
 ArtChildRef ArtTrie::alloc_n4() {
     if (n4_pool_len_ >= kMaxN4) return kArtInvalidChildRef;
-    const u16 i = static_cast<u16>(n4_pool_len_++);
-    n4_pool_[i] = ArtNode4{};
-    return art_pack(kArtN4, i);
+    const auto index = checked_art_slot<kMaxN4>(n4_pool_len_);
+    n4_pool_len_ = (index + range_constant<1>()).to<decltype(n4_pool_len_)>();
+    index.at(n4_pool_) = ArtNode4{};
+    return art_pack(kArtN4, index.to<ArtChildRef>());
 }
 
 ArtChildRef ArtTrie::alloc_n16() {
     if (n16_pool_len_ >= kMaxN16) return kArtInvalidChildRef;
-    const u16 i = static_cast<u16>(n16_pool_len_++);
-    n16_pool_[i] = ArtNode16{};
+    const auto index = checked_art_slot<kMaxN16>(n16_pool_len_);
+    n16_pool_len_ = (index + range_constant<1>()).to<decltype(n16_pool_len_)>();
+    index.at(n16_pool_) = ArtNode16{};
     is_uniform_n4_ = false;
-    return art_pack(kArtN16, i);
+    return art_pack(kArtN16, index.to<ArtChildRef>());
 }
 
 ArtChildRef ArtTrie::alloc_n48() {
     if (n48_pool_len_ >= kMaxN48) return kArtInvalidChildRef;
-    const u16 i = static_cast<u16>(n48_pool_len_++);
-    n48_pool_[i] = ArtNode48{};
+    const auto index = checked_art_slot<kMaxN48>(n48_pool_len_);
+    n48_pool_len_ = (index + range_constant<1>()).to<decltype(n48_pool_len_)>();
+    index.at(n48_pool_) = ArtNode48{};
     is_uniform_n4_ = false;
-    return art_pack(kArtN48, i);
+    return art_pack(kArtN48, index.to<ArtChildRef>());
 }
 
 ArtChildRef ArtTrie::alloc_n256() {
     if (n256_pool_len_ >= kMaxN256) return kArtInvalidChildRef;
-    const u16 i = static_cast<u16>(n256_pool_len_++);
-    n256_pool_[i] = ArtNode256{};
+    const auto index = checked_art_slot<kMaxN256>(n256_pool_len_);
+    n256_pool_len_ = (index + range_constant<1>()).to<decltype(n256_pool_len_)>();
+    index.at(n256_pool_) = ArtNode256{};
     is_uniform_n4_ = false;
-    return art_pack(kArtN256, i);
+    return art_pack(kArtN256, index.to<ArtChildRef>());
 }
 
 ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
@@ -149,9 +161,10 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
         case kArtN4: {
             ArtNode4& n = n4_pool_[pi];
             if (n.child_count < 4) {
-                n.keys[n.child_count] = b;
-                n.children[n.child_count] = child;
-                n.child_count++;
+                const auto index = checked_art_slot<4>(n.child_count);
+                n.child_count = (index + range_constant<1>()).to<decltype(n.child_count)>();
+                index.at(n.keys) = b;
+                index.at(n.children) = child;
                 return parent;
             }
             // Upgrade to Node16. Allocate fresh, copy state.
@@ -171,20 +184,21 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
         case kArtN16: {
             ArtNode16& n = n16_pool_[pi];
             if (n.child_count < 16) {
-                n.keys[n.child_count] = b;
-                n.children[n.child_count] = child;
-                n.child_count++;
+                const auto index = checked_art_slot<16>(n.child_count);
+                n.child_count = (index + range_constant<1>()).to<decltype(n.child_count)>();
+                index.at(n.keys) = b;
+                index.at(n.children) = child;
                 return parent;
             }
             const ArtChildRef new_ref = alloc_n48();
             if (new_ref == kArtInvalidChildRef) return kArtInvalidChildRef;
             ArtNode48& n48 = n48_pool_[art_idx(new_ref)];
             n48.hdr = n.hdr;
-            for (i64 k = 0; k < 16; k++) {
-                n48.children[k] = n.children[k];
-                range_int<0, 17> slot1;
-                if (!slot1.try_set(k + 1)) return kArtInvalidChildRef;
-                n48.child_index[n.keys[k]] = slot1.to<u8>();
+            for (range_int<0, 16> k;;) {
+                k.at(n48.children) = k.at(n.children);
+                const auto slot1 = k + range_constant<1>();
+                range_int{k.at(n.keys)}.at(n48.child_index) = slot1.to<decltype(n48.child_count)>();
+                if (!k.try_set(slot1.value())) break;
             }
             n48.children[16] = child;
             n48.child_index[b] = 17;
@@ -194,10 +208,11 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
         case kArtN48: {
             ArtNode48& n = n48_pool_[pi];
             if (n.child_count < 48) {
-                const u8 slot = n.child_count;
-                n.children[slot] = child;
-                n.child_index[b] = u8((range_int{slot} + range_int<1, 2>{}).template to<i64>());
-                n.child_count++;
+                const auto slot = checked_art_slot<48>(n.child_count);
+                n.child_count = (slot + range_constant<1>()).to<decltype(n.child_count)>();
+                slot.at(n.children) = child;
+                range_int{b}.at(n.child_index) =
+                    (slot + range_constant<1>()).to<decltype(n.child_count)>();
                 return parent;
             }
             const ArtChildRef new_ref = alloc_n256();
@@ -219,8 +234,9 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
             ArtNode256& n = n256_pool_[pi];
             // Caller guarantees b is unseen, so this is always an
             // append (no overwrite of an existing child slot).
-            n.children[b] = child;
-            n.child_count++;
+            const auto count = checked_art_slot<256>(n.child_count);
+            range_int{b}.at(n.children) = child;
+            n.child_count = (count + range_constant<1>()).to<decltype(n.child_count)>();
             return parent;
         }
     }

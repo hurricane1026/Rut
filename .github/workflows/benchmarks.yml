@@ -86,7 +86,7 @@ jobs:
 
       - name: Bench across x86 SIMD ISAs
         run: |
-          mkdir -p /tmp/bench-results /tmp/dispatch-results
+          mkdir -p /tmp/bench-results
           # GitHub-hosted x86 runners' CPUs vary (Intel Xeon / AMD EPYC).
           # Skip ISAs the CPU can't execute. Per-arch isolation keeps a
           # single failure from aborting the whole job.
@@ -134,22 +134,6 @@ jobs:
           echo "==============================================================="
           for arch in scalar sse2 avx2 avx512; do
             f="/tmp/bench-results/$arch.txt"
-            if [ ! -f "$f" ]; then
-              echo
-              echo "--- $arch (skipped: CPU lacks support) ---"
-              continue
-            fi
-            echo
-            echo "--- $arch ---"
-            cat "$f"
-          done
-
-          echo
-          echo "==============================================================="
-          echo "dispatch comparison — linear scan vs scalar ART vs JIT ART"
-          echo "==============================================================="
-          for arch in scalar sse2 avx2 avx512; do
-            f="/tmp/dispatch-results/$arch.txt"
             if [ ! -f "$f" ]; then
               echo
               echo "--- $arch (skipped: CPU lacks support) ---"

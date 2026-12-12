@@ -14,7 +14,7 @@ struct HuffCode {
     u8 bits;
 };
 
-constexpr u32 kSymCount = 257;  // 0..255 + EOS
+constexpr i64 kSymCount = 257;  // 0..255 + EOS
 
 constexpr HuffCode kHuff[kSymCount] = {
     {0x1ff8, 13},     {0x7fffd8, 23},   {0xfffffe2, 28},  {0xfffffe3, 28},  {0xfffffe4, 28},
@@ -76,7 +76,7 @@ constexpr i16 kEosSym = 256;
 // Compile-time decode trie. Each node has two children (bit 0 / bit 1); a leaf
 // stores its symbol. Built once at compile time from kHuff — no runtime init,
 // no allocation, inherently thread-safe (read-only).
-constexpr u32 kMaxNodes = 600;  // <= 2*257-1 internal+leaf nodes
+constexpr i64 kMaxNodes = 600;  // <= 2*257-1 internal+leaf nodes
 struct HuffTrie {
     i16 child[kMaxNodes][2];
     i16 sym[kMaxNodes];
@@ -86,13 +86,13 @@ struct HuffTrie {
 [[nodiscard]] consteval HuffTrie build_trie() {
     static_assert(kMaxNodes <= INT16_MAX && kSymCount <= INT16_MAX);
     HuffTrie t{};
-    for (u32 i = 0; i < kMaxNodes; i++) {
+    for (i64 i = 0; i < kMaxNodes; i++) {
         t.child[i][0] = -1;
         t.child[i][1] = -1;
         t.sym[i] = -1;
     }
     t.node_count = 1;  // node 0 = root
-    for (u32 s = 0; s < kSymCount; s++) {
+    for (i64 s = 0; s < kSymCount; s++) {
         range_int<0, kSymCount> bounded_symbol;
         if (!bounded_symbol.try_set(s)) RUT_TRAP("HPACK Huffman symbol exceeds its signed range");
         const i16 symbol = bounded_symbol.to<i16>();
@@ -107,10 +107,11 @@ struct HuffTrie {
             // RUT_INTEGER_RANGE: bit_position proves the shift is within the 32-bit code.
             const auto kBit = bounded_remainder<2>(kCode >> bit_position.value());
             if (t.child[node][kBit.index()] < 0) {
-                if (t.node_count == range_int{kMaxNodes}.value())
+                range_int<1, kMaxNodes> node_count;
+                if (!node_count.try_set(t.node_count))
                     RUT_TRAP("HPACK Huffman tree exceeds its node capacity");
-                t.child[node][kBit.index()] = t.node_count;
-                t.node_count++;
+                t.child[node][kBit.index()] = node_count.to<i16>();
+                t.node_count = (node_count + range_constant<1>()).to<i16>();
             }
             node = t.child[node][kBit.index()];
         }
@@ -149,12 +150,14 @@ struct HuffFsm {
             f.fail[n][v] = 0;
         }
     }
-    for (i16 n = 0; n < kTrie.node_count; n++) {
+    for (i64 n = 0; n < kTrie.node_count; n++) {
+        range_int<0, kMaxNodes> node_index;
+        if (!node_index.try_set(n)) RUT_TRAP("HPACK Huffman state exceeds its node capacity");
         for (i64 v = 0; v < 16; v++) {
-            i16 cur = n;
+            i16 cur = node_index.to<i16>();
             u16 emitted = kNoHuffmanByte;
             u8 failed = 0;
-            for (i32 b = 3; b >= 0; b--) {
+            for (i64 b = 3; b >= 0; b--) {
                 const i64 kBit = (v >> b) & 1;
                 cur = kTrie.child[cur][kBit];
                 if (cur < 0) break;  // unreachable: code is complete
@@ -175,7 +178,7 @@ struct HuffFsm {
     // at depth 1..7.
     f.pad_ok[0] = 1;
     i16 node = 0;
-    for (u32 depth = 1; depth <= 7; depth++) {
+    for (i64 depth = 1; depth <= 7; depth++) {
         node = kTrie.child[node][1];
         if (node < 0) break;
         f.pad_ok[node] = 1;
@@ -232,7 +235,7 @@ constexpr HuffFsm kFsm = build_fsm();
         out[i++] = (bounded_remainder<128>(range_int{remainder}.max(range_constant<0>()).to_u64()) +
                     range_int<128, 129>{})
                        .to<u8>();
-        remainder >>= 7;
+        remainder /= 128;
     }
     out[i++] =
         bounded_remainder<128>(range_int{remainder}.max(range_constant<0>()).to_u64()).to<u8>();
@@ -422,7 +425,7 @@ constexpr StaticEntry kStatic[] = {
     {"www-authenticate", 16, "", 0},
 };
 
-constexpr u32 kStaticCount = sizeof(kStatic) / sizeof(kStatic[0]);  // 61
+constexpr i64 kStaticCount = sizeof(kStatic) / sizeof(kStatic[0]);  // 61
 
 [[nodiscard]] bool str_eq(Str a, const char* b, u16 blen) {
     const i64 len = range_int{blen}.value();
@@ -456,16 +459,20 @@ void dyn_clear(DynamicTable& d) {
     if (!next_used.try_set((range_int(d.byte_used) - payload).value()) ||
         !(range_int(d.table_size) - cost).to(&next_size))
         return false;
-    u32 destination = 0;
-    for (u32 i = 1; i < d.nent; ++i) {
-        auto entry = d.ents[i];
+    for (i64 i = 1; i < range_int{d.nent}; ++i) {
+        range_int<1, DynamicTable::kMaxEntries> position;
+        if (!position.try_set(i)) {
+            dyn_clear(d);
+            return false;
+        }
+        auto entry = d.ents[position.index()];
         if (!(range_int(entry.off) - payload).to(&entry.off)) {
             // The metadata was inconsistent. Drop the partial compaction and
             // report failure so the caller stops using this HPACK context.
             dyn_clear(d);
             return false;
         }
-        d.ents[destination++] = entry;
+        d.ents[(position - range_constant<1>()).index()] = entry;
     }
     __builtin_memmove(d.buf, d.buf + payload.index(), next_used.to_u64());
     d.byte_used = next_used.to<decltype(d.byte_used)>();
@@ -569,21 +576,26 @@ constexpr auto kFirstDynamicIndex =
     return resolve_full(d, idx, name, &value);
 }
 
-[[nodiscard]] u32 static_find_full(Str name, Str value) {
-    u32 index = 1;
-    for (const auto& entry : kStatic) {
-        if (str_eq(name, entry.name, entry.nlen) && str_eq(value, entry.value, entry.vlen))
-            return index;
-        ++index;
+[[nodiscard]] i64 static_find_full(Str name, Str value) {
+    for (i64 slot = 0; slot < kStaticCount; ++slot) {
+        const auto& entry = kStatic[slot];
+        if (str_eq(name, entry.name, entry.nlen) && str_eq(value, entry.value, entry.vlen)) {
+            range_int<0, kStaticCount> position;
+            if (!position.try_set(slot)) RUT_TRAP("HPACK static index exceeds its table capacity");
+            return (position + range_constant<1>()).value();
+        }
     }
     return 0;
 }
 
-[[nodiscard]] u32 static_find_name(Str name) {
-    u32 index = 1;
-    for (const auto& entry : kStatic) {
-        if (str_eq(name, entry.name, entry.nlen)) return index;
-        ++index;
+[[nodiscard]] i64 static_find_name(Str name) {
+    for (i64 slot = 0; slot < kStaticCount; ++slot) {
+        const auto& entry = kStatic[slot];
+        if (str_eq(name, entry.name, entry.nlen)) {
+            range_int<0, kStaticCount> position;
+            if (!position.try_set(slot)) RUT_TRAP("HPACK static index exceeds its table capacity");
+            return (position + range_constant<1>()).value();
+        }
     }
     return 0;
 }
@@ -591,27 +603,32 @@ constexpr auto kFirstDynamicIndex =
 constexpr auto kMaxDynamicEntries =
     range_int<DynamicTable::kMaxEntries, __int128_t{DynamicTable::kMaxEntries} + 1>{};
 
-[[nodiscard]] u32 dyn_find_full(const DynamicTable& d, Str name, Str value) {
-    u32 remaining = range_int{d.nent}.min(kMaxDynamicEntries).to<u32>();
-    for (u32 index = kFirstDynamicIndex.to<u32>(); remaining > 0; ++index) {
-        const auto& entry = d.ents[--remaining];
+[[nodiscard]] i64 dyn_find_full(const DynamicTable& d, Str name, Str value) {
+    const auto count = range_int{d.nent}.min(kMaxDynamicEntries);
+    for (i64 remaining = count.to<i64>(); remaining > 0; --remaining) {
+        range_int<1, __int128_t{DynamicTable::kMaxEntries} + 1> current;
+        if (!current.try_set(remaining)) RUT_TRAP("HPACK dynamic index exceeds its table capacity");
+        const auto& entry = d.ents[(current - range_constant<1>()).index()];
         const auto offset = range_int{entry.off};
         const Str entry_name{reinterpret_cast<const char*>(d.buf + offset.index()), entry.nlen};
         const Str entry_value{
             reinterpret_cast<const char*>(d.buf + (offset + range_int{entry.nlen}).index()),
             entry.vlen};
-        if (entry_name.eq(name) && entry_value.eq(value)) return index;
+        if (entry_name.eq(name) && entry_value.eq(value))
+            return (kFirstDynamicIndex + count - current).value();
     }
     return 0;
 }
 
-[[nodiscard]] u32 dyn_find_name(const DynamicTable& d, Str name) {
-    u32 remaining = range_int{d.nent}.min(kMaxDynamicEntries).to<u32>();
-    for (u32 index = kFirstDynamicIndex.to<u32>(); remaining > 0; ++index) {
-        const auto& entry = d.ents[--remaining];
+[[nodiscard]] i64 dyn_find_name(const DynamicTable& d, Str name) {
+    const auto count = range_int{d.nent}.min(kMaxDynamicEntries);
+    for (i64 remaining = count.to<i64>(); remaining > 0; --remaining) {
+        range_int<1, __int128_t{DynamicTable::kMaxEntries} + 1> current;
+        if (!current.try_set(remaining)) RUT_TRAP("HPACK dynamic index exceeds its table capacity");
+        const auto& entry = d.ents[(current - range_constant<1>()).index()];
         const Str entry_name{reinterpret_cast<const char*>(d.buf + range_int{entry.off}.index()),
                              entry.nlen};
-        if (entry_name.eq(name)) return index;
+        if (entry_name.eq(name)) return (kFirstDynamicIndex + count - current).value();
     }
     return 0;
 }
@@ -730,10 +747,10 @@ void DynamicTable::init(i64 settings_max) {
     u32 physical_name_len = 0;
     u32 physical_value_len = 0;
     if (!name.len.to(&physical_name_len) || !value.len.to(&physical_value_len)) return -1;
-    const u32 kFull = static_find_full(name, value);
+    const i64 kFull = static_find_full(name, value);
     if (kFull > 0) return encode_integer(out, kFull, 7, 0x80);
 
-    const u32 kNameIdx = static_find_name(name);
+    const i64 kNameIdx = static_find_name(name);
     // Literal without indexing (0000xxxx): name index (0 = literal name).
     i64 o = encode_integer(out, kNameIdx, 4, 0x00);
     if (kNameIdx == 0)
@@ -753,14 +770,14 @@ void DynamicTable::init(i64 settings_max) {
     // indices). Check the dynamic table first: in steady state most fields hit
     // it, and it is far smaller than the 61-entry static table, so this skips
     // the static scan on the common path. Either index is valid per §2.3.3.
-    const u32 kDynFull = dyn_find_full(dyn, name, value);
+    const i64 kDynFull = dyn_find_full(dyn, name, value);
     if (kDynFull > 0) return encode_integer(out, kDynFull, 7, 0x80);
-    const u32 kStaticFull = static_find_full(name, value);
+    const i64 kStaticFull = static_find_full(name, value);
     if (kStaticFull > 0) return encode_integer(out, kStaticFull, 7, 0x80);
 
     // Otherwise Literal with Incremental Indexing (§6.2.1, 6-bit name index)
     // and add the field so the next occurrence indexes to 1 byte.
-    u32 nidx = static_find_name(name);
+    i64 nidx = static_find_name(name);
     if (nidx == 0) nidx = dyn_find_name(dyn, name);
     i64 o = encode_integer(out, nidx, 6, 0x40);
     if (nidx == 0)

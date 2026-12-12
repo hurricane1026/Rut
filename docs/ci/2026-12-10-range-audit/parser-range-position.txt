@@ -1,0 +1,125 @@
+Range-carrying Parser.pos (2026-12-12)
+===================================
+
+Parser.pos and all of its saved/backtracked positions now retain range_int.
+No new DSL syntax, keyword, dependency, core range_int API, gate rule,
+arithmetic annotation or migration-baseline exemption. DESIGN.md and the
+parse_file header record the representation/input contract.
+
+Representation and access
+-------------------------
+Position is [0,6145), including the one-past token-count state. TokenCount is
+[1,6145); TokenIndex is [0,6144). At parse_file entry, validate the storage
+count before indexing. Empty storage returns UnexpectedEof, a count above
+6144 returns TooManyTokens, and a missing final EOF returns UnexpectedEof
+at the final registered token span. A normal lexer stream already satisfies
+this contract; EOF-only input remains valid. Invalid forged storage used to
+lack this validation and is no longer allowed to index past its registered
+range. The original treatment of an earlier EOF in an otherwise sentinel-
+terminated stream is not changed.
+
+Cache the validated typed token-count witness once in the Parser; tokens are
+read-only throughout parsing. current_index() derives min(pos,count-1) and
+all current/previous/lookahead accesses use .at() on the actual token array.
+peek() admits its i64 argument into a bounded distance before addition, then
+selects EOF when beyond the endpoint. Negative or oversized internal peek
+arguments select EOF rather than permitting an unsigned wrapping sum.
+Ordinary parser callers still use the same small lookahead values.
+
+advance<1/2>() computes the wider typed candidate and admits no value beyond
+the terminal token count. This also keeps repeated end-of-stream advancement
+safe. consume() returns the typed pre-advance index so references still refer
+to the same token storage. Rewind returns false at zero; the two braced-arm
+rewinds preserve their existing control flow and propagate a diagnostic if
+that internal precondition fails. prev() subtracts only after its nonzero
+precondition (violation traps), and carries the positive lower bound through
+max(1)-1. Backtracking snapshots remain typed, including generic-call probes
+and schedule/reschedule lookahead. The span-end sites now use prev().end.
+No remaining pos++/--/+=, raw pos array indices or scalar cursor snapshots.
+
+The internal anonymous Parser grows from 40 to 48 bytes: the position widens
+into the prior layout's padding, and the cached typed endpoint costs eight
+bytes. No token, AST, protocol or public API record layout changes. No new
+allocation is introduced by cursor operations. This cache avoids rebuilding
+and checking a scalar count at each token read; no timing claim is made.
+
+Verification
+------------
+Native Clang 22 Debug test_frontend and rut builds passed (JIT/eBPF disabled,
+pinned static OpenSSL). Runtime no-C++ dependency CTest, lexical, clang-format
+20.1.8 on affected regions and git diff --check passed.
+
+Frontend execution covered every pre-existing test: all 1,772 passed. Two new
+boundary tests also passed after correcting the new capacity fixture to the
+currently supported expression-function syntax. The first full execution had
+1,773 passes and one failure in that initial test fixture, not in a production
+regression; its raw log is retained. Only test input was corrected (production
+parser implementation unchanged), then both new tests were rerun: 2 passed,
+17 checks. frontend-aggregate.json reconciles all 1,774 unique tests and
+explicitly preserves these separate executions; a second wholly green
+full-suite invocation is not claimed.
+
+New cases cover empty/oversized token storage, EOF-only success, missing EOF
+with exact diagnostic span, and a valid expression function using every one
+of the 6,144 token slots, including the final EOF. The latter exercises an
+expression pool above its default size with the existing configured maximum.
+
+Full integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+Existing 103,308 independent guard cases passed; all changed paths pass without
+new annotation, function-name exemption or baseline expansion.
+
+Standalone Clang 22 ASan/UBSan/bounds compiled both complete parser translation
+units, renaming only their public entry points and appending observation/test
+wrappers. It compared 188 accepted and 563 rejected old/new parser cases;
+20 other inputs were rejected by the unchanged lexer before parsing. Inputs
+include 169 repository examples, every prefix of selected grammar/backtracking
+fixtures, 256 deterministic random token-like byte strings, and the complete
+6,144-token expression. Acceptance, diagnostic codes/spans/details, pool/item
+cardinalities, top-level kind/span/name/path facts and pooled expression scalar
+facts/child indices agree; this is not a proof of all AST field equivalence.
+Modified parser code is sanitizer-instrumented; the unmodified lexer/runtime
+archives are not a whole-runtime sanitizer build. Default char configuration
+only; no unsigned-char or LLVM execution claim for this follow-up.
+
+196,608 contracts exercise the actual new Parser helpers for every endpoint
+1..6144, representative start/middle/final/terminal positions, zero/one/two/
+large/UINT32_MAX/INT64_MAX/negative lookahead, pre-advance token identity,
+checked rewind/restore and repeated terminal advancement. The implementation
+and wrappers are regenerated by prepare-probes.py. Actual sizeof observations
+confirm Parser 40 -> 48 bytes.
+
+Inventory
+---------
+4,134 -> 4,063 native arithmetic positions = 15 existing proof annotations +
+4,048 unannotated candidates. Source/column-normalized comparison removes
+exactly 71 rows and adds none; all unchanged-file rows are identical. Removed:
+58 ++, two --, six +=, one binary + and four binary -. Parser.pos's 60 step
+sites are all gone. Remaining ++/-- overall: 1,186 / 141 = 1,327. Other totals:
+binary +/- 2,094; +=/-= 290; multiplication 141; division 12; remainder 24;
+left shifts 145; right shifts 13; unary negation 2. These are proof candidates,
+not confirmed bugs; a passing migration gate does not prove all legacy math.
+
+The previous 499-member-step inventory maps to 439 current positions (343 ++ /
+96 --); all 60 removed member steps belong to Parser.pos. Historical metadata
+is mapped through diff hunks to current diagnostics, not re-extracted from
+all ASTs. The prior 499-row/12-category report remains a historical snapshot.
+Eight member steps remain in parser.cc: the separate delimiter nesting pair,
+tuple binding count, hidden-header count, upstream failover/weight/backend
+counts and header count. They are not part of this position migration.
+The separate 16 captured-step obligations remain unchanged.
+
+Reproduce sanitizer probes
+-------------------------
+Build native compiler/runtime archives first, extract the evidence, and set:
+  RUT_PARSER_REPO=/path/to/checkout \
+  RUT_PARSER_BUILD=/path/to/native-build bash run-probe.sh
+The script compiles exact before/after Parser sources with ASan/UBSan/bounds,
+links the existing compiler/runtime archives, and uses sorted example inputs.
+The source snapshot must match the manifest hashes. The production gate driver
+uses absolute local plugin/database paths that require substitution for a
+fresh environment. Full frontend logs, corrected boundary retest, per-test
+aggregation, probe sources/inputs and all inventories are archived and hashed.
+
+Cloud/macOS, enabled kernel eBPF, LLVM execution and whole-runtime sanitizer
+suites were not repeated. No parser or whole-CI performance claim is made.

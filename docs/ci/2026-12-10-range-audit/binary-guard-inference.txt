@@ -1,0 +1,105 @@
+Binary addition/subtraction from preceding guards
+
+Scope
+Extend the existing conservative GuardedRanges engine to native binary + and
+-, using the actual promoted computation type. No runtime implementation,
+integer storage type, external dependency, local proof annotation or migration
+baseline changes. Compound assignments retain their existing separate rule.
+
+Proofs
+- Infer operand intervals from immutable locals, readonly integer fields of
+  eligible local by-value aggregates, constant-return bodies and existing
+  range_int getter bounds. Union all visible scalar assignments; do not apply
+  contextual narrowing to mutable operands.
+- Preserve the relation a>=b when proving immutable unsigned a-b, rather than
+  relying solely on independent endpoint intervals. Signed a>=b alone remains
+  insufficient: MAX-MIN can still exceed the result type.
+- Propagate constant headroom checks: a<=C-b bounds a+b; a>=C+b bounds a-b.
+  Both comparison orientations and commuted addition are supported. The guard
+  arithmetic itself must first fit its native type at the comparison. Do not
+  derive a proof from an already overflowing a+b comparison or from a guard
+  whose subtraction/addition can wrap.
+- Refuse ordering-changing signed/unsigned conversions. Escapes, mutation,
+  references, captures, unsupported record constructors/initializers, volatile
+  storage, goto/labels and assembly retain conservative diagnostics.
+- Each intermediate operation keeps its own diagnostic. Destination narrowing,
+  array indices and pointer/lifetime obligations retain their separate gates.
+
+Cost control
+Cache function/control-flow, variable eligibility, immutability and assignment
+facts within the AST visitor. Assignment summaries use stable map storage so
+recursive inference cannot invalidate an active summary. Bound each proof by
+the existing depth/budget/cycle checks. New binary inference also stops after
+8,192 AST statement/expression nodes per function; exceeding this retains
+unproved diagnostics. Existing unary inference keeps its prior scope.
+
+An uninstantiated template may give a concrete integer local a dependent
+initializer. Check type/dependence before querying its integer width; unknown
+initializers widen conservatively. The first development audit exposed this
+crash in regex_capture's dependency templates. Two minimal template fixtures,
+a direct production regex compile, and the final full audit pass after the fix.
+The initial failure log is archived separately from the successful final run.
+
+Validation
+- Latest fixed Clang -verify fixtures passed: signed/unsigned spans, reversed
+  order, short circuit and conditional branches, upper/lower headroom, actual
+  guard overflow, post-overflow widening, mixed conversions, mutation/escape,
+  goto/asm, bounded assignments, fields/getters, dependent initializers, and
+  full-width signed/unsigned i128 positive and negative cases.
+- 103,308 independent guard cases passed: 55,158 unsafe endpoint cases diagnosed
+  and 48,150 safe cases accepted. Added 4,620 binary cases use endpoint-band
+  enumeration for constant deltas and representative full-width operand pairs
+  for relational/headroom checks. These are independent mathematical oracles,
+  not a copy of the detector's interval algorithm.
+- Four real-driver regression probes and 29 CI Python tests passed.
+- Lexical 32-bit, clang-format 20.1.8 and git diff --check passed.
+- Final hardened policy audit passed 144 production / 321 total commands;
+  353 tracked Linux production files observed and three native kqueue files
+  excluded under the existing Linux policy. No new annotations or waiver.
+- No runtime/frontend rebuild, runtime matcher repeat, cloud/macOS CI or
+  sanitizer build was run for this tooling-only extension.
+
+Results
+4,800 -> 4,214 native inventory positions: 15 existing annotations and 4,199
+unannotated legacy positions remain. Exactly 586 diagnostics disappeared:
+262 binary additions and 324 binary subtractions; no new location appeared.
+No other operator category disappeared as a side effect. Full lists of newly
+proved and remaining positions are in the archive.
+
+Representative source checks
+- byte_span.h:72, used-len: len>=0 and used>=len imply both operands nonnegative,
+  so the difference fits i64. This does not by itself prove every span operation.
+- failure_policy.h:58, two bounded remainder getters: each is below 4096, so
+  their sum is below 8192 and fits the native type. The later remainder-derived
+  subtraction at line 60 remains diagnostic; remainder-result propagation is
+  outside this extension.
+- types.h:90, end-start: start>=0 and end>=start bound the signed subtraction.
+- hir.h recursion depth+1: the prior depth limit provides the upper margin.
+- response_body_chain.h:269, kMaxBodyI64-received+1: entry bounds received and
+  the constant capacity; both intermediate native operations fit.
+- Narrow protocol fields widened through range_int getters retain finite
+  native bounds. Arithmetic representability does not establish index validity
+  or unrelated state/lifetime invariants.
+
+Remaining (4,199 positions, not a vulnerability count)
+- Binary + 934; binary - 1,177: 2,111 total.
+- += 269; -= 29: 298 total.
+- ++ 1,296; -- 149: 1,445 total.
+- * / *= 143; / / /= 17; % 24; << / <<= 145; >> / >>= 13.
+- Unary negation 3, unchanged: format_integer's bool predicate alias,
+  analyze's caller-derived remainder, native_program's PID lifecycle.
+Unknown/written state, predicate aliases, argument range contracts, compound
+relations, wide functions exceeding the analysis budget, and result bounds of
+unsupported operations can still need further inference or range_int refactoring.
+
+Local cost sample (same production flags, final plugin, no other audit running)
+- analyze.cc: old 9.302 s / new 9.748 s.
+- lower_rir.cc: old 1.872 s / new 1.914 s.
+- http_parser.cc: old 0.087 s / new 0.097 s.
+These are one old/new sample per TU, not a CI benchmark or speedup claim.
+The larger TU overhead is about 5% in this sample. Cache/budget controls bound
+work; whole-CI timing still needs measurement in the actual workflow.
+
+The passing migration gate does not establish safety of all 4,199 remaining
+positions or show that all integer calculations are controlled by range_int.
+Earlier archived reports are historical snapshots.

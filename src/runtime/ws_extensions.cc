@@ -14,38 +14,44 @@ struct Value {
     bool present = false;
     range_int<0, 100> number;
     bool decimal = true;
-    i64 digits = 0;
+    range_int<0> digits;
     bool leading_zero = false;
 };
 struct Cursor {
     Str value;
-    i64 offset = 0;
+    range_int<0> offset;
+    [[nodiscard]] bool advance() {
+        if (offset >= value.len.value()) return false;
+        offset = offset.min(value.len - range_constant<1>()) + range_constant<1>();
+        return true;
+    }
     void whitespace() {
         while (offset < value.len.value() &&
-               (value.ptr[offset] == ' ' || value.ptr[offset] == '\t'))
-            ++offset;
+               (value.ptr[offset.index()] == ' ' || value.ptr[offset.index()] == '\t'))
+            if (!advance()) return;
     }
     [[nodiscard]] Str token() {
-        const i64 kStart = offset;
-        while (offset < value.len.value() && is_http_tchar(byte_value(value.ptr[offset]))) ++offset;
-        return value.slice(kStart, offset);
+        const auto start = offset;
+        while (offset < value.len.value() && is_http_tchar(byte_value(value.ptr[offset.index()])))
+            if (!advance()) return {};
+        return value.slice(start.value(), offset.value());
     }
     [[nodiscard]] bool parameter_value(Value& result) {
         result.present = true;
         if (offset >= value.len.value()) return false;
-        const bool kQuoted = value.ptr[offset] == '"';
-        if (kQuoted) ++offset;
+        const bool kQuoted = value.ptr[offset.index()] == '"';
+        if (kQuoted && !advance()) return false;
         bool closed = !kQuoted;
         while (offset < value.len.value()) {
-            u8 byte = byte_value(value.ptr[offset]);
+            u8 byte = byte_value(value.ptr[offset.index()]);
             if (kQuoted && byte == '"') {
-                ++offset;
+                if (!advance()) return false;
                 closed = true;
                 break;
             }
             if (kQuoted && byte == '\\') {
-                if (++offset == value.len.value()) return false;
-                byte = byte_value(value.ptr[offset]);
+                if (!advance() || offset == value.len.value()) return false;
+                byte = byte_value(value.ptr[offset.index()]);
             } else if (!kQuoted && !is_http_tchar(byte)) {
                 break;
             }
@@ -62,8 +68,10 @@ struct Cursor {
                     return false;
                 result.number = prefix.scaled_by<10>() + digit;
             }
-            ++result.digits;
-            ++offset;
+            if (result.digits > offset.value()) return false;
+            result.digits = result.digits.min(offset.min(value.len - range_constant<1>())) +
+                            range_constant<1>();
+            if (!advance()) return false;
         }
         return closed && result.digits != 0;
     }
@@ -101,16 +109,16 @@ struct Cursor {
             WsDeflateAgreement candidate{};
             cursor.whitespace();
             while (cursor.offset < cursor.value.len.value() &&
-                   cursor.value.ptr[cursor.offset] == ';') {
-                ++cursor.offset;
+                   cursor.value.ptr[cursor.offset.index()] == ';') {
+                if (!cursor.advance()) return false;
                 cursor.whitespace();
                 const Str kParameter = cursor.token();
                 if (!kParameter.len.value()) return false;
                 cursor.whitespace();
                 Value value{};
                 if (cursor.offset < cursor.value.len.value() &&
-                    cursor.value.ptr[cursor.offset] == '=') {
-                    ++cursor.offset;
+                    cursor.value.ptr[cursor.offset.index()] == '=') {
+                    if (!cursor.advance()) return false;
                     cursor.whitespace();
                     if (!cursor.parameter_value(value)) return false;
                     cursor.whitespace();
@@ -147,8 +155,8 @@ struct Cursor {
                 selected = candidate;
             }
             if (cursor.offset == cursor.value.len.value()) break;
-            if (cursor.value.ptr[cursor.offset] != ',') return false;
-            ++cursor.offset;
+            if (cursor.value.ptr[cursor.offset.index()] != ',') return false;
+            if (!cursor.advance()) return false;
             cursor.whitespace();
             if (cursor.offset == cursor.value.len.value()) return false;
         }

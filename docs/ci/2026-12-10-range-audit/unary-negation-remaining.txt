@@ -1,0 +1,74 @@
+剩余 37 处一元取负的逐项分类
+
+快照：08056a79a 的完整 144 生产 / 321 总编译命令审计。
+当前 Linux 清单的实际取负类型均为 signed（int/i32/i64/__int128/pid_t），没有直接对原生 unsigned 取负的候选。
+这是未被 gate 证明的清单，不是 37 个溢出漏洞；分类不会豁免告警。本次未修改代码。
+
+系统错误码的正负转换（20 处）
+20 处：12 个 -errno、4 个 -err、2 个 -result、1 个 -ring_fd、1 个 -rc。
+依赖 errno/系统调用/CQE 或内部错误码约定；仅证明值<0并不能排除 MIN。应在边界表达已验证错误码范围或使用 checked 取负，不能泛化成任意 int 都可取负。
+
+- include/rut/runtime/io_uring_backend.h:591:63  -result  [i32]
+- include/rut/runtime/iouring_event_loop.h:9632:17  -result  [i32]
+- src/runtime/epoll_backend.cc:1135:35  -errno  [int]
+- src/runtime/epoll_backend.cc:1352:40  -err  [i32]
+- src/runtime/epoll_backend.cc:1539:34  -errno  [int]
+- src/runtime/epoll_backend.cc:171:16  -err  [i32]
+- src/runtime/epoll_backend.cc:1744:45  -errno  [int]
+- src/runtime/epoll_backend.cc:753:41  -errno  [int]
+- src/runtime/epoll_backend.cc:77:32  -errno  [int]
+- src/runtime/epoll_backend.cc:780:40  -errno  [int]
+- src/runtime/epoll_backend.cc:837:41  -err  [i32]
+- src/runtime/epoll_backend.cc:890:77  -errno  [int]
+- src/runtime/epoll_backend.cc:921:81  -err  [i32]
+- src/runtime/io_uring_backend.cc:118:28  -errno  [int]
+- src/runtime/io_uring_backend.cc:129:29  -errno  [int]
+- src/runtime/io_uring_backend.cc:155:29  -errno  [int]
+- src/runtime/io_uring_backend.cc:160:29  -errno  [int]
+- src/runtime/io_uring_backend.cc:2288:38  -errno  [int]
+- src/runtime/io_uring_backend.cc:336:19  -ring_fd  [i32]
+- src/runtime/io_uring_backend.cc:551:50  -rc  [i32]
+
+编译器类型范围、余数区间和循环边界（10 处）
+10 处：类型上下界 2、取余的区间推导 6、循环 max_span 2。
+需要把位宽、区间 lo<=hi、MIN 的特殊分支、常量循环跨度上限等关系带到取负位置。不能为了消除告警缩小源语言整数的合法值域。
+
+- include/rut/compiler/integer_type.h:107:21  -limit  [__int128]
+- include/rut/compiler/integer_type.h:349:68  -b.hi  [__int128]
+- include/rut/compiler/integer_type.h:350:43  -min_abs_div  [__int128]
+- include/rut/compiler/integer_type.h:363:52  -b.lo  [__int128]
+- include/rut/compiler/integer_type.h:364:52  -b.hi  [__int128]
+- include/rut/compiler/integer_type.h:367:56  -max_rem  [__int128]
+- include/rut/compiler/integer_type.h:367:74  -max_rem  [__int128]
+- src/compiler/analyze.cc:5091:21  -(one << (bits - 1))  [__int128]
+- src/compiler/lower_rir.cc:8083:69  -max_span  [i64]
+- src/compiler/lower_rir.cc:8085:48  -max_span  [i64]
+
+十进制格式化和数字幅值（4 处）
+4 处：3 个 -(value+1)/-(val+1)，1 个 -rem。
+前三处均在 value/val<0 分支，value+1 在 [MIN+1,0]，随后取负在 [0,MAX]，避免直接 -MIN。
+-rem 的唯一调用来源是 value%10，rem 在 [-9,9]。这些指定表达式已有清晰数学证明；gate 尚缺复合表达式/调用实参范围的传播。此结论不等于整个函数的所有操作均已证明。
+
+- include/rut/runtime/format_integer.h:27:21  -(value + 1)  [__int128]
+- src/compiler/analyze.cc:2281:27  -rem  [__int128]
+- src/compiler/rir_printer.cc:101:36  -(val + 1)  [i64]
+- src/compiler/rir_printer.cc:92:34  -(val + 1)  [int]
+
+有符号幅值转换（1 处）
+1 处：try_signed_magnitude 中的 -value。
+成功的 try_u64_to_i64 调用保证来自无符号 magnitude 的 value 在 [0,INT64_MAX]；INT64_MIN 幅值由单独分支处理。指定取负表达式安全，gate 尚未消费 helper 成功后的输出范围。
+
+- include/rut/common/integer_conversion.h:23:27  -value  [i64]
+
+进程组 PID（1 处）
+1 处：kill(-pid,SIGKILL)，负号表示向进程组发送信号。
+需确认 Child 生命周期中 pid 的所有写入、创建失败和取消路径都保持有效正 PID；不能只看这一行就认为已经排除 MIN。
+
+- src/native_program.cc:393:26  -pid  [pid_t]
+
+zlib 窗口参数（1 处）
+1 处：deflateInit2(...,-kWindow,...)，负窗口表示 raw DEFLATE。
+入口先限制 send_window 在 [8,15]，kWindow=(send_window==8?9:send_window)，故实际在 [9,15]，取负安全。gate 尚缺对三元表达式和成员前置条件的组合推导。
+
+- src/runtime/ws_deflate.cc:124:74  -kWindow  [int]
+

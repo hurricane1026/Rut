@@ -90,7 +90,8 @@ route POST "/upload" {
   Current resume values are `3 = Timer`, `5 = Recv`, `6 = Send`,
   `7 = UpstreamConnect`, `8 = UpstreamRecv`, and `9 = UpstreamSend`.
   `4 = Any` is only a requested wait kind; resumes report the actual event arm.
-- `result`: raw `IoEvent::result`.
+- `result`: raw `IoEvent::result`; negative values represent negative errno,
+  while nonnegative values are operation-specific successful results.
 - `ok`: true when `result >= 0`.
 - `eof`: true only for recv-like events (`downstream.recv` and
   `upstream.recv`) when `result == 0`; false for timer/connect/send events.

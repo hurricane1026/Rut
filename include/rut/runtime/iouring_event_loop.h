@@ -210,7 +210,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
             u64 value = phases[k];
             u32 bin = 0;
             while (value > 1 && bin < 31) {
-                value >>= 1;
+                value /= 2;
                 ++bin;
             }
             ++study_small_phase_hist[k][bin];
@@ -243,7 +243,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
         u64 us = ns / 1000;
         u32 bin = 0;
         while (us > 1 && bin < 31) {
-            us >>= 1;
+            us /= 2;
             ++bin;
         }
         ++study_wait_hist[kind][bin];
@@ -254,7 +254,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
         u64 us = ns / 1000;
         u32 bin = 0;
         while (us > 1 && bin < 31) {
-            us >>= 1;
+            us /= 2;
             ++bin;
         }
         ++study_syscall_hist[kind][bin];
@@ -3609,7 +3609,7 @@ public:
 
     void defer_recv_rearm(const Connection& c) {
         if (c.id >= connection_capacity || recv_rearm_words.data() == nullptr) return;
-        u64& word = recv_rearm_words[c.id >> 6];
+        u64& word = recv_rearm_words[c.id / 64];
         const u64 bit = u64{1} << (c.id & 63u);
         if ((word & bit) != 0) return;
         word |= bit;
@@ -3618,7 +3618,7 @@ public:
 
     void clear_deferred_recv(u32 cid) {
         if (recv_rearm_count == 0 || cid >= connection_capacity) return;
-        u64& word = recv_rearm_words[cid >> 6];
+        u64& word = recv_rearm_words[cid / 64];
         const u64 bit = u64{1} << (cid & 63u);
         if ((word & bit) == 0) return;
         word &= ~bit;
@@ -6799,7 +6799,7 @@ public:
             body_pump_ready_words.data() == nullptr)
             return;
         c.response_read_deadline_post_commit_pump_pending = true;
-        body_pump_ready_words[c.id >> 6] |= u64{1} << (c.id & 63u);
+        body_pump_ready_words[c.id / 64] |= u64{1} << (c.id & 63u);
         response_read_deadline_body_pump_pending = true;
     }
 
@@ -9629,26 +9629,26 @@ private:
             rearm_accept();
             return;
         }
-        switch (-result) {
+        switch (result) {
             // Immediate: the failing connection was consumed from the backlog,
             // so the next accept makes progress.
-            case ECONNABORTED:
-            case EINTR:
-            case EAGAIN:
-            case EPROTO:
-            case ENOPROTOOPT:
-            case ENETDOWN:
-            case ENONET:
-            case EHOSTDOWN:
-            case EHOSTUNREACH:
-            case ENETUNREACH:
+            case -ECONNABORTED:
+            case -EINTR:
+            case -EAGAIN:
+            case -EPROTO:
+            case -ENOPROTOOPT:
+            case -ENETDOWN:
+            case -ENONET:
+            case -EHOSTDOWN:
+            case -EHOSTUNREACH:
+            case -ENETUNREACH:
                 rearm_accept();
                 return;
             // Permanent: the listener itself is unusable.
-            case EBADF:
-            case ENOTSOCK:
-            case EINVAL:
-            case EOPNOTSUPP:
+            case -EBADF:
+            case -ENOTSOCK:
+            case -EINVAL:
+            case -EOPNOTSUPP:
                 return;
             // Deferred to the next tick: the backlog entry was not consumed
             // (EMFILE/ENFILE/ENOBUFS/ENOMEM, LSM EPERM/EACCES), so an immediate

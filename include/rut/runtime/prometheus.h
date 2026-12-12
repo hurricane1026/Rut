@@ -19,31 +19,46 @@ namespace prom_detail {
 struct Writer {
     char* buf;
     i64 cap;
-    i64 len = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> len;
     bool ok = true;
 
     void ch(char c) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> next;
+        if (!next.try_set((len + range_constant<1>()).value())) {
+            ok = false;
+            return;
+        }
         if (len < cap)
-            buf[len] = c;
+            buf[len.index()] = c;
         else
             ok = false;
-        len++;
+        len = next;
     }
     void str(const char* s) {
         while (*s != '\0') ch(*s++);
     }
     void u64v(u64 v) {
         char tmp[20];
-        i64 n = 0;
+        range_int<0, 21> n;
         if (v == 0) {
             ch('0');
             return;
         }
         while (v > 0) {
-            tmp[n++] = last_decimal_digit(v);
+            range_int<1, 21> next;
+            if (!next.try_set_at_most(n + range_constant<1>(), range_constant<20>())) {
+                ok = false;
+                return;
+            }
+            (next - range_constant<1>()).at(tmp) = last_decimal_digit(v);
+            n = next;
             v /= 10;
         }
-        while (n > 0) ch(tmp[--n]);
+        while (n > 0) {
+            const auto index = n.max(range_constant<1>()) - range_constant<1>();
+            ch(index.at(tmp));
+            n = index;
+        }
     }
     // Append microseconds as a fixed-point seconds value: <int>.<6-digit frac>.
     void seconds_from_us(u64 us) {
@@ -52,11 +67,17 @@ struct Writer {
         u32 frac = static_cast<u32>(us % 1'000'000ull);
         // Zero-pad to 6 digits.
         char d[6];
-        for (i32 i = 5; i >= 0; i--) {
-            d[i] = last_decimal_digit(frac);
+        range_int<0, 7> remaining = range_constant<6>();
+        while (remaining > 0) {
+            const auto index = remaining.max(range_constant<1>()) - range_constant<1>();
+            index.at(d) = last_decimal_digit(frac);
             frac /= 10;
+            remaining = index;
         }
-        for (i64 i = 0; i < 6; i++) ch(d[i]);
+        range_int<0, 6> index;
+        do {
+            ch(index.at(d));
+        } while (index.try_set((index + range_constant<1>()).value()));
     }
 };
 
@@ -231,7 +252,7 @@ inline u32 format_prometheus(const ShardMetrics& m, char* buf, u32 cap) {
                 m.memory_connections_used);
 
     decltype(cap) written = 0;
-    return w.ok && range_int{w.len}.to(&written) ? written : 0;
+    return w.ok && w.len.to(&written) ? written : 0;
 }
 
 }  // namespace rut

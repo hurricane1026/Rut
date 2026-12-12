@@ -30,25 +30,22 @@ inline bool forward_target_transform_clean_prefix(Str value) {
     if (!length.try_set(value.len.value())) return false;
     constexpr auto kOne = range_int<1, 2>{};
     if (value.len.value() > 1 && value.ptr[(length - kOne).index()] != '/') return false;
-    for (i64 i = 1; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    for (range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> i; i < length.value();
+         i = i.min(length - kOne) + kOne) {
+        const u8 c = byte_value(value.ptr[i.index()]);
         if (c < 0x21 || c == 0x7f || c == '%' || c == '?' || c == '#') return false;
-        if (value.ptr[i] == '/') {
-            range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> position;
-            if (!position.try_set(i) || value.ptr[(position - kOne).index()] == '/') return false;
-        }
+        if (value.ptr[i.index()] == '/' && value.ptr[(i - kOne).index()] == '/') return false;
     }
-    i64 segment_start = 1;
-    for (i64 i = 1; i <= value.len.value(); i++) {
-        if (i != value.len.value() && value.ptr[i] != '/') continue;
-        range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> position, start;
-        if (!position.try_set(i) || !start.try_set(segment_start)) return false;
-        const auto segment_len = position - start;
-        if (segment_len == 1 && value.ptr[segment_start] == '.') return false;
-        if (segment_len == 2 && value.ptr[segment_start] == '.' &&
-            value.ptr[(start + kOne).index()] == '.')
+    range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> segment_start;
+    for (range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> i; i <= length.value();
+         i = i.min(length) + kOne) {
+        if (i != length.value() && value.ptr[i.index()] != '/') continue;
+        const auto segment_len = i - segment_start;
+        if (segment_len == 1 && value.ptr[segment_start.index()] == '.') return false;
+        if (segment_len == 2 && value.ptr[segment_start.index()] == '.' &&
+            value.ptr[(segment_start + kOne).index()] == '.')
             return false;
-        if (!(position + kOne).to(&segment_start)) return false;
+        segment_start = i.min(length) + kOne;
     }
     return true;
 }
@@ -59,22 +56,25 @@ inline bool forward_target_transform_replacement_prefix(Str value) {
         value.len.value() > kMaxForwardTargetTransformPrefixLen)
         return false;
 
-    i64 query_delimiter = value.len.value();
-    for (i64 i = 0; i < value.len.value(); i++) {
-        if (value.ptr[i] != '?') continue;
-        if (query_delimiter != value.len.value()) return false;
+    range_int<2, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> length;
+    if (!length.try_set(value.len.value())) return false;
+    constexpr auto kOne = range_constant<1>();
+    range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> query_delimiter = length;
+    for (range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> i; i < length.value();
+         i = i.min(length - kOne) + kOne) {
+        if (value.ptr[i.index()] != '?') continue;
+        if (query_delimiter != length.value()) return false;
         query_delimiter = i;
     }
-    if (query_delimiter == value.len.value() ||
-        !forward_target_transform_clean_prefix({value.ptr, query_delimiter}))
+    if (query_delimiter == length.value() ||
+        !forward_target_transform_clean_prefix({value.ptr, query_delimiter.value()}))
         return false;
 
-    range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> delimiter;
-    if (!delimiter.try_set(query_delimiter)) return false;
-    i64 query_begin = 0;
-    if (!(delimiter + range_int<1, 2>{}).to(&query_begin)) return false;
-    for (i64 i = query_begin; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    const auto query_begin = query_delimiter + kOne;
+    for (range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> i = query_begin;
+         i < length.value();
+         i = i.min(length - kOne) + kOne) {
+        const u8 c = byte_value(value.ptr[i.index()]);
         const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         const bool digit = c >= '0' && c <= '9';
         if (!alpha && !digit && c != '.' && c != '_' && c != '~' && c != '-' && c != '=' &&

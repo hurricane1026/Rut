@@ -1,0 +1,60 @@
+Range-carrying loop variables (2026-12-12)
+
+Migrate five fixed nonempty loops without extending or weakening the gate:
+- ebpf_bytecode.h: prefix copy [0,13), parser tail [0,9), verdict tail [0,18).
+- consistent_hash.h: sixteen seed bytes [0,16), two nibbles [0,2).
+Loop variables themselves are range_int. The eBPF tail offsets use interval
+addition and .at(), so [0,9)+13=[13,22) and [0,18)+13=[13,31) are checked
+against the actual destination arrays at compile time. Source/destination
+array lengths also constrain .at(); copy bounds derive from the source arrays.
+Seed character offsets use scaled_by<2>()+j in [0,32), followed by .index();
+seed stores use .at() on the sixteen-byte output array.
+
+Progression and termination
+The body counter retains [0,N), not a range containing an invalid array index.
+Compute i+range_constant<1>() in the representable [1,N+1), then use the
+existing checked try_set to admit the next iteration. When the candidate is
+N, admission fails, the previous value is retained, and do/while exits. No
+unchecked ++, narrowed assignment, ignored admission failure or saturation is
+introduced. The loop is statically nonempty; this pattern must not be applied
+to a possibly empty dynamic loop without an entry check.
+No new range_int API, allocation, library or ABI change is needed. AGENTS.md
+and DESIGN.md now record range_int loop variables as the implementation rule,
+including the terminal-state/index-narrowing alternative where needed.
+
+Validation
+- Native Debug test_hash rebuilt and all 27 tests passed (701,125 checks).
+  Added seed first/last-nibble, full decoded-array, invalid first/last digit
+  and 31/33-byte input checks; existing digest and weighted-hash tests passed.
+- UBSan/bounds standalone old/new differential passed. All 424 bytes of
+  generated eBPF parser/verdict code match the prior implementation, with both
+  output structs initially poisoned. For each of 32 seed positions, every
+  byte value 0..255 was compared (8,192 mutations): return values and output
+  bytes, including partially written outputs on failure, are identical.
+- Compile-time contract checks passed: [0,9)+13 can .at() a 22-element array;
+  [0,10)+13 cannot. Advancing from 8 produces a representable candidate 9,
+  which is rejected by range_int<0,9> without modifying the stored value.
+- Native rut rebuilt and test_runtime_no_cxx_dependencies passed.
+- Full integer policy passed: 144 production / 321 total compile commands,
+  353 tracked Linux production files observed, three native kqueue sources
+  excluded. Existing 103,308 independent guard cases passed as part of its
+  self-tests. Lexical 32-bit, clang-format 20.1.8 and diff checks passed.
+- Native x86 Clang 22 -O2 wrapper inspection: eBPF emitter disassembly is
+  identical after excluding the object filename header. Seed decoder code
+  differs (49 vs 45 instruction lines); no assembly-identity or runtime
+  speedup claim is made for that function or for other compilers/targets.
+- The native build has RUT_ENABLE_EBPF=OFF. The standalone probe executes the
+  actual emitter, and the policy's forced enabled ebpf_plan compile covers
+  that source configuration. Enabled end-to-end export/kernel eBPF execution,
+  cloud/macOS CI, a full sanitizer build and the independent runtime matcher
+  were not run for this follow-up; the differential probe alone uses UBSan.
+
+Inventory
+4,214 -> 4,210 native positions = 15 existing annotations + 4,195 unannotated
+legacy positions. The four eliminated expressions are the two eBPF i+13
+expressions and the seed decoder's i*2+j (three additions and one product).
+The eBPF bytecode header and seed decoder have no remaining arithmetic proof
+locations. Other consistent-hash operations and the repository's other loops
+remain subject to their existing obligations; this is not a whole-repository
+loop migration or a blanket overflow/underflow proof. No baseline expansion,
+new local annotation or detector exemption was added.

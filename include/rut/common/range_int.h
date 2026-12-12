@@ -1,6 +1,6 @@
 #pragma once
 
-#include "rut/common/integer_conversion.h"
+#include "rut/common/integer_conversion_base.h"
 
 #include <limits.h>
 

@@ -327,6 +327,125 @@ as canonical aliases of `Int<Min...Max>`:
 
 See [docs/range-integers.md](docs/range-integers.md) for the full specification.
 
+The C++ implementation's arithmetic gate separately proves unary negation
+and native binary addition/subtraction in their actual promoted computation
+types. It propagates dominating branch and
+return guards through immutable local integers and read-only integer fields
+of local by-value aggregates with constant field initializers, including
+ordered bounds and exclusion of signed MIN. It unions all visible assignment
+values for eligible mutable locals; only immutable values receive contextual
+narrowing. Constant-return function bodies can supply finite bounds; virtual dispatch and unknown returns cannot.
+Each intermediate native operation must fit its type before its interval is
+used. Escapes, reference bindings, captures, field mutation, volatile storage,
+unsafe jumps, assembly, and exhausted analysis budgets keep diagnostics.
+This is a conservative source proof, with no function-name exemptions.
+Binary subtraction also preserves direct operand ordering, so an immutable
+unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
+checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must
+first be representable at the comparison. A comparison of an already
+wrapped sum does not provide this proof. Each nested operation is still
+checked independently, and destination narrowing retains its separate gate.
+Function/control-flow and variable-use facts are cached. Binary inference
+has an additional traversal budget of 8,192 AST statement/expression nodes
+per function; exceeding it retains diagnostics rather than accepting an
+unproved expression.
+Integer loop variables carry their body bounds in `range_int`, and offsets
+remain interval arithmetic until indexing or a boundary conversion. For a
+fixed nonempty loop over `[0,N)`, the next value is computed as
+`i + range_constant<1>()` in `[1,N+1)`; `try_set` admits it back into the body
+range or rejects the upper-bound value and ends the loop without changing the
+counter. This allows `.at()` to verify the complete array index statically,
+including constant offsets, without teaching the gate a loop invariant.
+Empty/dynamic loops need an appropriate entry check; loops that publish a
+terminal counter state must include that state and narrow before indexing.
+Intermediate implementation values keep their `range_int` bounds through
+arithmetic; scalar extraction is reserved for checked APIs and final boundary
+values. For example, bounded response release adds typed remainders, takes a
+typed bounded remainder again, then subtracts and clamps while retaining the
+interval. Accumulated counts use a proven iteration/capacity bound and checked
+admission before advancing. Path normalization validates the input before its
+bounded counting pass, so count overflow fails before output writes; the write
+count is admitted against the computed physical length before each byte store.
+A body index and its endpoint can have distinct intervals to represent the
+last valid index and the one-past endpoint without native integer overflow.
+Resource pools retain their compact native count fields at storage boundaries.
+Carry the free-stack position and next count in `range_int` while borrowing or
+returning a slot: decrement only a positive count, and admit an increment
+against the actual capacity before writing the stack. Slice cache counts and
+bulk loan counts obey the same rule; ordinary growth admits each published
+free count against the newly committed extent. Cached-prefix boundaries stay
+typed until indexing. Preserve LIFO/cache ordering, duplicate-return checks,
+zeroing and lazy mapping behavior. An invalid internal count traps rather than
+wrapping; ordinary exhaustion and rejected returns keep their existing result.
+Fixed ART node pools and child tables keep packed native lengths for the
+runtime/JIT layout contract. Admit the current count to `[0,capacity)` before
+indexing, derive the next endpoint with typed `+1`, and convert only when
+publishing the length or packed reference. Epoll admits a positive harvested
+batch against its 16 physical entries; body indices exclude the endpoint while
+its published cursor may reach it. Yield-heap helpers admit counts against the
+validated connection-capacity ceiling plus 256, retain compaction counters and
+parent/child arithmetic as ranges, and check dynamic mapped capacity at the
+owner boundary. Shared native size-pointer APIs convert at entry/exit; preserve
+heap order and removal of every matching owner without widening stored fields.
+Guard-prefix rollback is a shortening operation: use the smaller of the
+current checked count and the saved count, then convert to the existing
+container-length field. Keep guard snapshots and operand-guard endpoints in
+`range_int<0,kMaxGuards+1>`; reverse guard lifting derives `remaining-1` only
+under a positive remaining count and accesses the fixed array with `.at()`.
+No guard element is destroyed by reducing the logical prefix. Exact speculative
+restores remain distinct from shortening. Optional cross-call sentinel values
+remain scalar until their presence check selects an active count for admission.
+The parser keeps its position, token-count witness and backtracking snapshots
+as bounded integers. Validate the nonempty token count and final EOF before
+reading token storage. Derive current/lookahead indices with `.at()` against
+the fixed token array and the actual endpoint; lookahead beyond that endpoint
+selects EOF, while advancing admits at most the terminal token-count state.
+A checked rewind refuses position zero. Keep previous-token subtraction and
+two-token skips in interval arithmetic instead of reconstructing proof after
+ordinary integer updates. These internal representation changes add no DSL
+syntax or language capability.
+Internal member state can carry `range_int` directly when its lifetime bound
+is established by the owning object. A fixed-capacity heap includes the full
+count in its size range and derives admitted push/pop indices before array
+access; ordering state also includes its terminal refusal value. Dynamic text
+cursors carry the validated `Str` endpoint through each guarded step, so their
+full nonnegative i64 domain does not require computing an overflowing MAX+1.
+Logical output lengths use the public result domain and fail before exceeding
+it, even after output truncation. Check object size/alignment and relevant
+field offsets when migrating storage; preserve protocol/ABI and compact record
+widths using checked conversions at the boundary.
+Lambda captures retain the same interval obligations across all calls.
+Copies of a by-reference closure share its counter; value-captured copies
+own separate counts and cannot independently account for a shared resource
+budget. Keep
+bounded shared counters as `range_int` in the owning scope, admit a candidate
+before committing a count or writing its indexed element, and return failure
+through the existing caller contract. Distinct candidate/reference counts are
+bounded by the validated source cardinality, not by a single invocation.
+Recursive visitation counters use their existing global visit budget as the
+range and reject further admission; on failure retain the count and propagate
+the existing conservative result. A callback with no return channel records
+admission failure for its enclosing operation before output publication.
+A `for` induction variable can carry both the body range and its terminal
+state. For a checked positive endpoint `n`, `i < n` permits progression as
+`i.min(n - range_constant<1>()) + range_constant<1>()`; `i <= n` permits
+`i.min(n) + range_constant<1>()`. The min preserves the value under the
+loop condition while carrying its upper bound into the progression type.
+Comparisons use `n.value()`; arithmetic retains the typed endpoint.
+The counter must admit `n` or `n+1`, respectively. Body updates must preserve
+the progression's bound; percent-escape skipping admits its next position
+against `n-1` before the regular step. `continue` still runs the for step.
+Formatting scratch uses the array capacity as the counter bound: admit the
+next count in `[1,N+1)` before storing at `next-1` in `[0,N)`. On a reverse
+traversal guarded by `count > 0`, `count.max(range_constant<1>())` carries the
+positive lower bound into the type; subtracting one yields an index suitable
+for `.at()` and the next count. The max operation preserves the actual value
+under that guard. Full-width values being formatted retain their native
+numeric type; only their bounded counts, digits and indices use these ranges.
+The compiler interval-arithmetic entry point rejects inverted known bounds
+(`lo > hi`) before computing results, preserving the ordering needed by its
+remainder bounds and signed-MIN checks.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of
@@ -5851,12 +5970,12 @@ The runtime supports two I/O backends behind a compile-time interface (no virtua
 struct IoEvent {
     u32 conn_id;
     u8  type;     // ACCEPT, RECV, SEND, UPSTREAM_CONNECT, UPSTREAM_RECV, TIMEOUT
-    i32 result;   // bytes transferred or error code
+    i32 result;   // nonnegative operation result, or negative errno on failure
     u16 buf_id;   // provided buffer id (io_uring only, 0 for epoll)
 };
 
 // Backend interface (satisfied by both IoUringBackend and EpollBackend):
-//   void init(u32 shard_id);
+//   core::Expected<void, Error> init(u32 shard_id, i32 listen_fd, u32 capacity);
 //   void add_accept(int listen_fd);
 //   void add_recv(int fd, u32 conn_id, void* buf, u32 len);
 //   void add_send(int fd, u32 conn_id, const void* buf, u32 len);
@@ -5864,6 +5983,57 @@ struct IoEvent {
 //   void cancel(int fd, u32 conn_id);
 //   u32  wait(IoEvent* events, u32 max_events);  // returns event count
 ```
+
+#### Error representation and completion results
+
+Ordinary runtime `Error` objects carry a positive error code and a `Source`
+identifying where the failure occurred. Internal initialization and syscall
+wrappers use the existing `core::Expected<T, Error>` to separate a successful
+value from an error. A successful value may be zero; success must not be
+inferred from the numeric value of `T`. A zero error code is not a valid failure.
+Libc syscall failures return `-1` with a positive `errno`; wrappers capture that
+`errno` immediately into `Error` instead of encoding it as a negative integer
+and later decoding it again.
+
+Completed I/O uses a different, shared result convention:
+
+- `IoEvent.result >= 0` is an operation-specific successful result, such as a
+  byte count or an accepted file descriptor. Zero means EOF only for receive-like
+  operations; it can mean ordinary success for other operations.
+- `IoEvent.result < 0` is negative errno. This follows the native io_uring CQE
+  convention and permits one result field to carry either a successful value or
+  an error. Epoll and kqueue adapters produce the same completion semantics, so
+  callbacks do not depend on the selected backend.
+
+The negative-result convention is a completion boundary contract, not the
+storage convention for `Error`. Preserve it when forwarding kernel completions;
+compare negative results directly with constants such as `-EAGAIN`. Do not
+negate an arbitrary dynamic result just to inspect its error.
+
+The named errno constants used by the runtime are checked with `static_assert`
+in `error.h`: each must be positive, fit the error-code storage type, and have
+an exact negative result after integer promotion. Constant comparisons such as
+`result == -EAGAIN` therefore need no runtime validation. This compile-time
+proof does not establish the range of a dynamic `errno` or CQE result; those
+values still follow the checked boundary conversion below.
+
+When a boundary requires conversion, use `Error::negative_result()` for a
+positive error code and `Error::from_negative_result()` for an error-only
+negative result. These methods use checked `range_int` subtraction. Zero,
+wrong-sign inputs, and magnitudes whose positive code cannot fit in the signed
+code type produce `EPROTO` (or `-EPROTO` in a negative-result destination).
+In particular, `INT32_MIN` must never be negated as an `i32`.
+
+Legacy synchronous epoll registration/TLS adapters retain their compatible
+zero-or-negative result convention and use the same checked boundary methods.
+New internal wrappers should use `Expected<T, Error>` instead of adding further
+mixed value/error integer interfaces. Logs, initialization diagnostics and
+sticky backend failure codes retain positive error codes. This design does not
+introduce mixed-sign `Error` storage or a new custom error-code domain.
+
+The language-facing wait result exposes the raw completion result and defines
+`ok` as `result >= 0`; see [Wait](docs/wait.md). Changing completion signs would
+therefore change observable language behavior, not just backend implementation.
 
 #### io_uring Backend (Linux 6.0+, preferred)
 

@@ -348,6 +348,26 @@ TEST(cross_shard, ordering_and_deadline_policies) {
     CHECK_FALSE(ShardWorkSchedule{}.expires_before_start(20, ShardDeadlinePolicy::Hard));
 }
 
+TEST(cross_shard, single_slot_member_range_survives_full_empty_and_reuse) {
+    struct Message {
+        ShardWorkSchedule schedule;
+        i64 id;
+    };
+    ShardReadyHeap<Message, 1> heap;
+    Message output{{}, -1};
+    for (i64 cycle = 0; cycle < 128; ++cycle) {
+        CHECK_EQ(heap.available(), 1);
+        REQUIRE(heap.push({{10, ShardWorkPriority::Normal}, cycle}));
+        CHECK_FALSE(heap.push({{1, ShardWorkPriority::High}, -2}));
+        CHECK_EQ(heap.available(), 0);
+        REQUIRE(heap.pop(output));
+        CHECK_EQ(output.id, cycle);
+        CHECK(heap.empty());
+        CHECK_FALSE(heap.pop(output));
+        CHECK_EQ(output.id, cycle);
+    }
+}
+
 TEST(cross_shard, wake_only_once_per_idle_arm) {
     ShardWakeChannel wake;
     i32 signals = 0;

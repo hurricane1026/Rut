@@ -207,6 +207,42 @@ TEST(http2_settings, serialize_then_parse_nondefaults) {
     CHECK_EQ(parsed.max_concurrent_streams, 128u);
 }
 
+TEST(http2_settings, every_append_combination_preserves_length_and_canaries) {
+    for (i64 mask = 0; mask < 64; ++mask) {
+        Http2Settings settings;
+        settings.set_defaults();
+        if (mask & 1) settings.enable_connect_protocol = 1;
+        if (mask & 2) settings.header_table_size = kDefaultHeaderTableSize + 1;
+        if (mask & 4) settings.enable_push = 0;
+        if (mask & 8) {
+            settings.has_max_concurrent_streams = true;
+            settings.max_concurrent_streams = 73;
+        }
+        if (mask & 16) settings.initial_window_size = kDefaultInitialWindowSize + 1;
+        if (mask & 32) settings.max_frame_size = 32768;
+        u8 output[54];
+        __builtin_memset(output, 0xa5, sizeof(output));
+        const auto size = write_settings_frame(output, settings);
+        i64 entries = 0;
+        for (i64 bit = 0; bit < 6; ++bit)
+            if (mask & (1u << bit)) ++entries;
+        CHECK_EQ(size.value(), kFrameHeaderSize + 6 * entries);
+        Http2Settings parsed;
+        parsed.set_defaults();
+        REQUIRE(parse_settings(output + kFrameHeaderSize,
+                               size.value() - kFrameHeaderSize,
+                               &parsed) == Http2Error::NoError);
+        CHECK_EQ(parsed.enable_connect_protocol, settings.enable_connect_protocol);
+        CHECK_EQ(parsed.header_table_size, settings.header_table_size);
+        CHECK_EQ(parsed.enable_push, settings.enable_push);
+        CHECK_EQ(parsed.has_max_concurrent_streams, settings.has_max_concurrent_streams);
+        CHECK_EQ(parsed.max_concurrent_streams, settings.max_concurrent_streams);
+        CHECK_EQ(parsed.initial_window_size, settings.initial_window_size);
+        CHECK_EQ(parsed.max_frame_size, settings.max_frame_size);
+        for (i64 at = size.value(); at < sizeof(output); ++at) CHECK_EQ(output[at], 0xa5u);
+    }
+}
+
 TEST(http2_frame, settings_ack) {
     u8 buf[kFrameHeaderSize];
     i64 n = write_settings_ack(buf).value();

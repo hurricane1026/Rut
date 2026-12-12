@@ -2337,13 +2337,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 refs[ref_count++] = bind.ref_index;
             }
 
-            i64 scoped_read_visits = 0;
+            range_int<0, 4097> scoped_read_visits;
             const auto scoped_read_is_dominated = [&](const HirExpr& root,
                                                       i64 phase,
                                                       i64 bind_index,
                                                       auto&& self,
                                                       i64 depth = 0) -> bool {
-                if (++scoped_read_visits > 4096 || depth > 64) return false;
+                if (!scoped_read_visits.try_set(
+                        (scoped_read_visits + range_constant<1>()).value()) ||
+                    depth > 64)
+                    return false;
                 if (root.kind == HirExprKind::LocalRef) {
                     for (i64 li = 0; li < source_route.locals.len; ++li)
                         if (source_route.locals[li].ref_index == root.local_index) return true;
@@ -3361,8 +3364,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         return true;
                     };
                     u8 colors[HirRoute::kMaxTerminalDecisions]{};
-                    i64 visited = 0;
-                    i64 total_arms = 0;
+                    range_int<0, __int128_t{HirRoute::kMaxTerminalDecisions} + 1> visited;
+                    range_int<0, 17> total_arms;
                     auto validate_node = [&](i64 index,
                                              i64 owner_wait,
                                              u8 owner_arm,
@@ -3395,8 +3398,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!same_def_metadata(node.subject,
                                                source_route.exprs[node.subject_expr_index]))
                             return false;
-                        total_arms += node.arms.len;
-                        if (total_arms > 16) return false;
+                        range_int<1, __int128_t{HirTerminalDecision::kMaxArms} + 1> arm_count;
+                        if (!arm_count.try_set(node.arms.len) ||
+                            !total_arms.try_set((total_arms + arm_count).value()))
+                            return false;
                         if (node.kind == HirTerminalDecision::Kind::If) {
                             if (node.arms.len != 2) return false;
                             if (!node.bind_value &&
@@ -3413,10 +3418,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 !same_def_metadata(pooled_subject, node.subject))
                                 return false;
                         }
-                        i64 subject_visits = 0;
+                        range_int<0, 4097> subject_visits;
                         const auto subject_reads_are_dominated =
                             [&](const HirExpr& root, auto&& walk, i64 walk_depth = 0) -> bool {
-                            if (++subject_visits > 4096 || walk_depth > 64) return false;
+                            if (!subject_visits.try_set(
+                                    (subject_visits + range_constant<1>()).value()) ||
+                                walk_depth > 64)
+                                return false;
                             if (root.args.len > HirExpr::kMaxArgs ||
                                 root.field_inits.len > HirExpr::kMaxFieldInits)
                                 return false;
@@ -3465,13 +3473,16 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 child.scoped_binds.len > HirMatchArm::kMaxScopedBinds ||
                                 child.effect_expr_indices.len > HirMatchArm::kMaxEffects)
                                 return false;
-                            i64 read_visits = 0;
+                            range_int<0, 4097> read_visits;
                             const auto read_is_dominated = [&](const HirExpr& root,
                                                                i64 phase,
                                                                i64 bind_limit,
                                                                auto&& walk,
                                                                i64 depth = 0) -> bool {
-                                if (++read_visits > 4096 || depth > 64) return false;
+                                if (!read_visits.try_set(
+                                        (read_visits + range_constant<1>()).value()) ||
+                                    depth > 64)
+                                    return false;
                                 if (root.args.len > HirExpr::kMaxArgs ||
                                     root.field_inits.len > HirExpr::kMaxFieldInits)
                                     return false;
@@ -3689,8 +3700,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 return false;
                             }
                         }
+                        if (!visited.try_set((visited + range_constant<1>()).value())) return false;
                         colors[index] = 2;
-                        ++visited;
                         return true;
                     };
                     for (i64 ai = 0; ai < match_arm_count; ++ai) {

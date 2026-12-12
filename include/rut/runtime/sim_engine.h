@@ -5,6 +5,7 @@
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/connection.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/route_table.h"
@@ -227,49 +228,29 @@ inline SimResult sim_one(u16 server_port, const CaptureEntry& entry) {
 // Format: "MATCH  GET  /path          200 → 200  0.12ms"
 //    or:  "MISS   POST /api/users     200 → 404  0.15ms  upstream: api-v1"
 inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
-    const i64 cap = buf_size;
-    const i64 limit = cap > 0 ? cap - 1 : 0;
-    i64 pos = 0;
-    auto put = [&](const char* s) {
-        while (*s && pos < limit) buf[pos++] = *s++;
+    constexpr auto kOne = range_constant<1>();
+    const auto cap = range_int{buf_size};
+    const auto limit = (cap - kOne).max(range_constant<0>());
+    range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+    const auto append = [&](char byte, auto bound) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> next;
+        if (!next.try_set_at_most(pos + kOne, bound)) return false;
+        buf[(next - kOne).index()] = byte;
+        pos = next;
+        return true;
     };
-    auto put_u16 = [&](u16 v) {
-        char tmp[6];
-        i64 n = 0;
-        if (v == 0) {
-            tmp[n++] = '0';
-        } else {
-            u16 d = 10000;
-            bool started = false;
-            while (d > 0) {
-                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
-                if (c != '0' || started) {
-                    tmp[n++] = c;
-                    started = true;
-                }
-                d /= 10;
-            }
+    const auto put = [&](const char* text) {
+        while (*text) {
+            if (!append(*text++, limit)) break;
         }
-        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
-    auto put_u32 = [&](u32 v) {
-        char tmp[11];
-        i64 n = 0;
-        if (v == 0) {
-            tmp[n++] = '0';
-        } else {
-            u32 d = 1000000000;
-            bool started = false;
-            while (d > 0) {
-                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
-                if (c != '0' || started) {
-                    tmp[n++] = c;
-                    started = true;
-                }
-                d /= 10;
-            }
+    const auto put_unsigned = [&](u64 value) {
+        char scratch[kWideFormatIntegerBufferSize];
+        const auto digits = format_integer_wide(value, scratch);
+        for (range_int<0, kWideFormatIntegerBufferSize + 1> i; i < digits.len.value();
+             i = i.min(range_constant<kWideFormatIntegerBufferSize - 1>()) + kOne) {
+            if (!append(digits.ptr[i.index()], limit)) break;
         }
-        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
 
     // Verdict
@@ -297,18 +278,19 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
 
     // Path (padded to 20 chars for alignment)
     put(r.path);
-    i64 plen = 0;
-    while (r.path[plen]) plen++;
-    for (i64 i = plen; i < 20 && pos < limit; i++) buf[pos++] = ' ';
+    range_int<0, 21> plen;
+    while (plen < 20 && r.path[plen.index()]) plen = plen.min(range_constant<19>()) + kOne;
+    for (range_int<0, 21> i = plen; i < 20; i = i.min(range_constant<19>()) + kOne)
+        if (!append(' ', limit)) break;
 
     // Status: expected → actual
-    put_u16(r.expected_status);
+    put_unsigned(r.expected_status);
     put(" -> ");
-    put_u16(r.actual_status);
+    put_unsigned(r.actual_status);
 
     // Latency
     put("  ");
-    put_u32(r.latency_us);
+    put_unsigned(r.latency_us);
     put("us");
 
     // Upstream (if set)
@@ -317,96 +299,72 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
         put(r.upstream);
     }
 
-    if (pos < cap) buf[pos++] = '\n';
-    if (pos < cap) buf[pos] = '\0';
-    decltype(buf_size) out_pos = 0;
-    if (!range_int{pos}.to(&out_pos)) return 0;
-    return out_pos;
+    if (!append('\n', cap)) return pos.to<decltype(buf_size)>();
+    if (pos < cap.value()) buf[pos.index()] = '\0';
+    return pos.to<decltype(buf_size)>();
 }
 
 // Format a SimSummary as a text block.
 inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
-    const i64 cap = buf_size;
-    const i64 limit = cap > 0 ? cap - 1 : 0;
-    i64 pos = 0;
-    auto put = [&](const char* str) {
-        while (*str && pos < limit) buf[pos++] = *str++;
+    constexpr auto kOne = range_constant<1>();
+    const auto cap = range_int{buf_size};
+    const auto limit = (cap - kOne).max(range_constant<0>());
+    range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+    const auto append = [&](char byte, auto bound) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> next;
+        if (!next.try_set_at_most(pos + kOne, bound)) return false;
+        buf[(next - kOne).index()] = byte;
+        pos = next;
+        return true;
     };
-    auto put_u32 = [&](u32 v) {
-        char tmp[11];
-        i64 n = 0;
-        if (v == 0) {
-            tmp[n++] = '0';
-        } else {
-            u32 d = 1000000000;
-            bool started = false;
-            while (d > 0) {
-                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
-                if (c != '0' || started) {
-                    tmp[n++] = c;
-                    started = true;
-                }
-                d /= 10;
-            }
+    const auto put = [&](const char* text) {
+        while (*text) {
+            if (!append(*text++, limit)) break;
         }
-        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
-    auto put_u64 = [&](u64 v) {
-        char tmp[21];
-        i64 n = 0;
-        if (v == 0) {
-            tmp[n++] = '0';
-        } else {
-            u64 d = 10000000000000000000ULL;
-            bool started = false;
-            while (d > 0) {
-                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
-                if (c != '0' || started) {
-                    tmp[n++] = c;
-                    started = true;
-                }
-                d /= 10;
-            }
+    const auto put_unsigned = [&](u64 value) {
+        char scratch[kWideFormatIntegerBufferSize];
+        const auto digits = format_integer_wide(value, scratch);
+        for (range_int<0, kWideFormatIntegerBufferSize + 1> i; i < digits.len.value();
+             i = i.min(range_constant<kWideFormatIntegerBufferSize - 1>()) + kOne) {
+            if (!append(digits.ptr[i.index()], limit)) break;
         }
-        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
 
     put("--- Simulation Summary ---\n");
     put("Total:      ");
-    put_u32(s.total);
+    put_unsigned(s.total);
     put("\n");
     put("Succeeded:  ");
-    put_u32(s.succeeded);
+    put_unsigned(s.succeeded);
     put("\n");
     put("Matched:    ");
-    put_u32(s.matched);
+    put_unsigned(s.matched);
     put("\n");
     put("Mismatched: ");
-    put_u32(s.mismatched);
+    put_unsigned(s.mismatched);
     put("\n");
     put("Failed:     ");
-    put_u32(s.failed);
+    put_unsigned(s.failed);
     put("\n");
     put("Latency avg: ");
-    put_u32(s.latency_avg());
+    put_unsigned(s.latency_avg());
     put("us\n");
     put("Latency min: ");
-    put_u32(s.latency_min);
+    put_unsigned(s.latency_min);
     put("us\n");
     put("Latency max: ");
-    put_u32(s.latency_max);
+    put_unsigned(s.latency_max);
     put("us\n");
     put("Connections: ");
-    put_u64(s.connections_total);
+    put_unsigned(s.connections_total);
     put("\n");
     put("Requests:   ");
-    put_u64(s.requests_total);
+    put_unsigned(s.requests_total);
     put("\n");
 
-    if (pos < cap) buf[pos] = '\0';
-    decltype(buf_size) out_pos = 0;
-    if (!range_int{pos}.to(&out_pos)) return 0;
-    return out_pos;
+    if (pos < cap.value()) buf[pos.index()] = '\0';
+    return pos.to<decltype(buf_size)>();
 }
 
 }  // namespace rut

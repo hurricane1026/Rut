@@ -28,6 +28,8 @@
 
 namespace rut::jit {
 
+using LlvmCount = decltype(LLVMCountParamTypes(LLVMTypeRef{}));
+
 u32 format_handler_symbol(Str name, char* out, u32 out_size) {
     if (!out || out_size == 0) return 0;
 
@@ -2744,10 +2746,15 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const auto len = LLVMBuildAlloca(c.builder, c.i64_ty, "string.output.len");
             LLVMValueRef args[11]{};
             LLVMTypeRef types[11]{};
-            u32 count = 0;
+            range_int<0, 12> count;
             const auto add = [&](LLVMValueRef value, LLVMTypeRef type) {
-                args[count] = value;
-                types[count++] = type;
+                range_int<1, 12> next;
+                if (!next.try_set((count + range_constant<1>()).value()))
+                    RUT_TRAP("string helper argument count exceeds ABI capacity");
+                const auto index = next - range_constant<1>();
+                index.at(args) = value;
+                index.at(types) = type;
+                count = next;
             };
             const auto add_text = [&](LLVMValueRef value) {
                 add(LLVMBuildExtractValue(c.builder, value, 0, "string.ptr"), c.ptr_ty);
@@ -2765,10 +2772,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             add(ptr, c.ptr_ty);
             add(len, c.ptr_ty);
             const char* name = regex ? "rut_helper_regex_replace" : "rut_helper_str_transform";
-            const auto type = LLVMFunctionType(c.i8_ty, types, count, 0);
+            const auto type = LLVMFunctionType(c.i8_ty, types, count.to<LlvmCount>(), 0);
             auto helper = LLVMGetNamedFunction(c.llvm_mod, name);
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, name, type);
-            const auto state = LLVMBuildCall2(c.builder, type, helper, args, count, "string.has");
+            const auto state =
+                LLVMBuildCall2(c.builder, type, helper, args, count.to<LlvmCount>(), "string.has");
             auto opt = LLVMGetUndef(c.opt_str_ty);
             opt = LLVMBuildInsertValue(c.builder, opt, state, 0, "string.optional.has");
             opt = LLVMBuildInsertValue(c.builder,
@@ -3151,14 +3159,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef offsets[16]{};
             LLVMValueRef path[10]{};
             path[0] = LLVMConstInt(c.i32_ty, 0, 0);
-            u32 strings = 0;
+            range_int<0, 17> strings;
             const auto describe = [&](auto&& self, const rir::Type* type, u32 depth) -> bool {
                 if (depth >= 10) return false;
                 if (type->kind == rir::TypeKind::Str) {
-                    if (strings == 16) return false;
+                    range_int<1, 17> next;
+                    if (!next.try_set((strings + range_constant<1>()).value())) return false;
                     const auto address =
                         LLVMConstGEP2(element_type, LLVMConstNull(c.ptr_ty), path, depth);
-                    offsets[strings++] = LLVMConstPtrToInt(address, c.i32_ty);
+                    (next - range_constant<1>()).at(offsets) = LLVMConstPtrToInt(address, c.i32_ty);
+                    strings = next;
                 } else if (type->kind == rir::TypeKind::Struct) {
                     for (u32 i = 0; i < type->struct_def->field_count; ++i) {
                         path[depth] = LLVMConstInt(c.i32_ty, i, 0);
@@ -3172,10 +3182,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // Shapes with excessive text leaves fail allocation without
             // constructing a malformed descriptor or partially visible array.
             const bool described = describe(describe, element, 1);
-            if (described && strings) {
-                const auto type = LLVMArrayType(c.i32_ty, strings);
+            if (described && strings != 0) {
+                const auto type = LLVMArrayType(c.i32_ty, strings.to<LlvmCount>());
                 offset_pointer = LLVMAddGlobal(c.llvm_mod, type, "collect.string.offsets");
-                LLVMSetInitializer(offset_pointer, LLVMConstArray(c.i32_ty, offsets, strings));
+                LLVMSetInitializer(offset_pointer,
+                                   LLVMConstArray(c.i32_ty, offsets, strings.to<LlvmCount>()));
                 LLVMSetGlobalConstant(offset_pointer, 1);
                 LLVMSetLinkage(offset_pointer, LLVMPrivateLinkage);
             }
@@ -3189,7 +3200,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMBuildIntCast2(c.builder, LLVMSizeOf(element_type), c.i32_ty, 0, ""),
                 LLVMConstInt(c.i32_ty, inst.imm.i32_val, 0),
                 offset_pointer,
-                LLVMConstInt(c.i32_ty, described ? strings : 17, 0)};
+                LLVMConstInt(c.i32_ty, described ? strings.to_u64() : 17, 0)};
             const auto pointer =
                 LLVMBuildCall2(c.builder, type, helper, arguments, 6, "collect.new");
             const auto has = LLVMBuildICmp(

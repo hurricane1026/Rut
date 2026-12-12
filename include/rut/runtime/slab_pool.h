@@ -76,15 +76,22 @@ struct SlabPool {
         }
         in_use_map = static_cast<u8*>(map_mem);  // mmap zeroes = all free
 
-        for (u32 i = 0; i < Cap; i++) free_stack[i] = i;
+        constexpr i64 kCapacity = Cap;
+        for (i64 i = 0; i < kCapacity; i++) {
+            range_int<0, 0x100000000LL> slot;
+            if (!slot.try_set(i)) RUT_TRAP("SlabPool index exceeds its capacity");
+            free_stack[slot.index()] = slot.template to<decltype(free_top)>();
+        }
         return {};
     }
 
     T* alloc() {
         if (free_top == 0) return nullptr;
-        u32 idx = free_stack[--free_top];
-        if (in_use_map) in_use_map[idx] = 1;
-        return &objects[idx];
+        const auto remaining = checked_free_count().max(range_constant<1>()) - range_constant<1>();
+        free_top = remaining.template to<decltype(free_top)>();
+        const auto idx = range_int{free_stack[remaining.index()]};
+        if (in_use_map) in_use_map[idx.index()] = 1;
+        return &objects[idx.index()];
     }
 
     T* alloc_with_id(u32& out_idx) {
@@ -92,7 +99,9 @@ struct SlabPool {
             out_idx = 0;
             return nullptr;
         }
-        out_idx = free_stack[--free_top];
+        const auto remaining = checked_free_count().max(range_constant<1>()) - range_constant<1>();
+        free_top = remaining.template to<decltype(free_top)>();
+        out_idx = free_stack[remaining.index()];
         if (in_use_map) in_use_map[out_idx] = 1;
         return &objects[out_idx];
     }
@@ -101,7 +110,12 @@ struct SlabPool {
         if (idx >= Cap || free_top >= Cap || !free_stack) return;
         if (in_use_map && !in_use_map[idx]) return;  // double-free
         if (in_use_map) in_use_map[idx] = 0;
-        free_stack[free_top++] = idx;
+        const auto position = checked_free_count();
+        FreeCount next;
+        if (!next.try_set((position + range_constant<1>()).value()))
+            RUT_TRAP("SlabPool free count exceeds capacity");
+        free_stack[position.index()] = idx;
+        free_top = next.template to<decltype(free_top)>();
     }
 
     void free(T* obj) { free(index_of(obj)); }
@@ -126,10 +140,7 @@ struct SlabPool {
     u32 available() const { return free_top; }
     [[nodiscard]] u32 in_use() const {
         constexpr auto capacity = range_int<Cap, __int128_t{Cap} + 1>{};
-        u32 used;
-        if (!(capacity - range_int{free_top}).to(&used))
-            RUT_TRAP("SlabPool free count exceeds capacity");
-        return used;
+        return (capacity - checked_free_count()).template to<decltype(free_top)>();
     }
 
     void destroy() {
@@ -146,6 +157,15 @@ struct SlabPool {
             objects = nullptr;
         }
         free_top = 0;
+    }
+
+private:
+    using FreeCount = range_int<0, __int128_t{Cap} + 1>;
+
+    [[nodiscard]] FreeCount checked_free_count() const {
+        FreeCount count;
+        if (!count.try_set(free_top)) RUT_TRAP("SlabPool free count exceeds capacity");
+        return count;
     }
 };
 

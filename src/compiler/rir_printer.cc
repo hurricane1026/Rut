@@ -77,12 +77,23 @@ void PrintBuf::put_u32(u32 val) {
         return;
     }
     char tmp[10];
-    i32 i = 0;
+    range_int<0, 11> i;
     while (val > 0) {
-        tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(val)).to<char>();
+        range_int<1, 11> next;
+        if (!next.try_set_at_most(i + range_constant<1>(), range_constant<10>())) {
+            overflow = true;
+            return;
+        }
+        (next - range_constant<1>()).at(tmp) =
+            (range_constant<'0'>() + bounded_remainder<10>(val)).to<char>();
+        i = next;
         val /= 10;
     }
-    while (i > 0) put(tmp[--i]);
+    while (i > 0) {
+        const auto index = i.max(range_constant<1>()) - range_constant<1>();
+        put(index.at(tmp));
+        i = index;
+    }
 }
 
 void PrintBuf::put_i32(i32 val) {
@@ -105,12 +116,23 @@ void PrintBuf::put_i64(i64 val) {
             return;
         }
         char tmp[20];
-        i32 i = 0;
+        range_int<0, 21> i;
         while (abs > 0) {
-            tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(abs)).to<char>();
+            range_int<1, 21> next;
+            if (!next.try_set_at_most(i + range_constant<1>(), range_constant<20>())) {
+                overflow = true;
+                return;
+            }
+            (next - range_constant<1>()).at(tmp) =
+                (range_constant<'0'>() + bounded_remainder<10>(abs)).to<char>();
+            i = next;
             abs /= 10;
         }
-        while (i > 0) put(tmp[--i]);
+        while (i > 0) {
+            const auto index = i.max(range_constant<1>()) - range_constant<1>();
+            put(index.at(tmp));
+            i = index;
+        }
     } else {
         u64 v = static_cast<u64>(val);
         if (v == 0) {
@@ -118,12 +140,23 @@ void PrintBuf::put_i64(i64 val) {
             return;
         }
         char tmp[20];
-        i32 i = 0;
+        range_int<0, 21> i;
         while (v > 0) {
-            tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
+            range_int<1, 21> next;
+            if (!next.try_set_at_most(i + range_constant<1>(), range_constant<20>())) {
+                overflow = true;
+                return;
+            }
+            (next - range_constant<1>()).at(tmp) =
+                (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
+            i = next;
             v /= 10;
         }
-        while (i > 0) put(tmp[--i]);
+        while (i > 0) {
+            const auto index = i.max(range_constant<1>()) - range_constant<1>();
+            put(index.at(tmp));
+            i = index;
+        }
     }
 }
 
