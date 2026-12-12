@@ -368,6 +368,15 @@ bounded counting pass, so count overflow fails before output writes; the write
 count is admitted against the computed physical length before each byte store.
 A body index and its endpoint can have distinct intervals to represent the
 last valid index and the one-past endpoint without native integer overflow.
+Resource pools retain their compact native count fields at storage boundaries.
+Carry the free-stack position and next count in `range_int` while borrowing or
+returning a slot: decrement only a positive count, and admit an increment
+against the actual capacity before writing the stack. Slice cache counts and
+bulk loan counts obey the same rule; ordinary growth admits each published
+free count against the newly committed extent. Cached-prefix boundaries stay
+typed until indexing. Preserve LIFO/cache ordering, duplicate-return checks,
+zeroing and lazy mapping behavior. An invalid internal count traps rather than
+wrapping; ordinary exhaustion and rejected returns keep their existing result.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

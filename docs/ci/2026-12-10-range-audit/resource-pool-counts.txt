@@ -1,0 +1,175 @@
+Range-carrying core resource-pool counts (2026-12-12)
+==================================================
+
+Review the current resource-pool/cache/ready-heap member category, then migrate
+SlabPool, SlicePool and UpstreamPool free-stack/cache/loan arithmetic. The
+historical purpose group still maps to 39 current member steps before this
+batch; 20 are migrated here and the other 19 are inspected separately below.
+No new dependency, range_int API, detector rule, proof annotation or exemption.
+DESIGN.md records the storage/arithmetic boundary contract.
+
+Core pool changes
+-----------------
+SlabPool: retain u32 free_top and packed stack indices. Admit the current count
+into range_int<0,Cap+1>; derive a positive-count decrement and keep the remaining
+count typed through stack indexing. Both alloc and alloc_with_id use this path.
+For return, admit position+1 into the bounded count before writing the stack,
+then publish its compact field value. in_use subtracts the admitted count from
+the constant capacity. Allocation failure, full/empty behavior, invalid-pointer
+and duplicate-return guards remain unchanged. No new object construction or
+allocation occurs on alloc/free.
+
+SlicePool: keep every existing field and packed/deferred-clear index width.
+Internal increment_count accepts typed current/capacity witnesses, computes
+current+1 in the wider range, and uses try_set_at_most before publishing it.
+The ordinary stack is bounded by committed count, growth by its new committed
+endpoint, cache count by cache_limit, and bulk stack/cache/loan counts by
+bulk_max_count. decrement_count rejects zero and derives max(current,1)-1.
+Caller guards still handle normal exhaustion and double returns. Cache-prefix
+subtraction remains typed through indexing instead of extracting a u32 before
+later access. Bulk-map reverse initialization and ordinary growth indices stay
+typed through advancement. Preserve hot-cache priority, discarded-slot insertion,
+zeroing/deferred body scrub, bitmap ownership, lazy mapping, trim budget, study
+peak counters and mapping-failure behavior. This does not migrate every scalar
+operation elsewhere in the header.
+
+UpstreamPool: keep free_top and the 4096-entry slot arrays unchanged. Admit
+counts into range_int<0,4097>; pop computes the positive predecessor and uses
+.at(). Push retains its full-stack refusal, admits the next count, refines the
+old position under the existing capacity guard, and uses .at(). Socket
+ownership, endpoint quotas, idle-list links, atomic idle observation, expiration
+and close/probe paths are unchanged. endpoint_counts indexed ++/-- are separate
+indirect-storage obligations and remain in the native inventory.
+
+All three object sizes/alignments remain unchanged; no stored member type or
+layout changes. The differential includes compile-time layout checks and
+SlicePool/UpstreamPool counter offsets. Checks trap invalid admitted internal
+states rather than wrapping; existing early-return rejection paths stay intact.
+There is no timing, zero-overhead or whole-CI performance claim.
+
+Verification
+------------
+Native Clang 22 Debug builds of rut, test_arena, test_network, test_integration,
+test_http2_conn and test_ws_bulk passed with pinned static OpenSSL and JIT/eBPF
+disabled. Final separate test executions passed:
+  test_arena:             101 tests / 1,878,273 checks
+  selected test_network:  108 tests /   282,751 checks (1,625 skipped)
+  test_http2_conn:        149 tests /    19,203 checks
+  test_ws_bulk:             5 tests /     1,558 checks
+  selected integration:    1 test  /         5 checks (415 skipped)
+Total listed executions: 364 passes / 2,181,790 checks. Network filters are
+combined in the final execution to avoid overlapping upstream-pool cases.
+Coverage includes mmap/mprotect failure cleanup, pool exhaustion/recovery,
+foreign/misaligned/double returns, dirty-body ownership, adaptive cache trimming,
+zero-filled reuse, HTTP/2 resource release and upstream reuse/drain/expiry.
+Full network/integration/frontend suites were not repeated. Runtime no-C++
+dependency CTest, lexical, changed-region clang-format 20.1.8 and diff checks
+passed. run-tests.sh provides the final commands; retained test logs are separate
+executions, not a claim of one uninterrupted combined runner invocation.
+
+The final full integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+All 103,308 independent guard cases passed (55,158 unsafe diagnosed / 48,150
+safe accepted). New/changed arithmetic and conversions pass without exemptions.
+
+Standalone Clang 22 ASan/UBSan/bounds differential compiled the complete before/
+after definitions of these three pools. Type names are renamed to coexist;
+private helper access is exposed only in the generated probe headers, and the
+Error::Source enum names are preserved. Default-char and unsigned-char modes
+each passed 367,721 old/new operations. Slab capacities 0/1/2/7/257 cover empty,
+full, LIFO, repeated returns and object contents. 210 slice configurations cross
+capacities 1/2/7/255/256/257/513, lazy/full preallocation, cache limits 0/1/256 and
+bulk capacities 0/1/7/65/130. Compare returned slot identities, free-stack order,
+cache/loan/peak/trim accounting, bitmap and zeroing facts through mixed alloc/
+free/overwrite/dirty-return operations. Upstream private stack helpers compare
+all 4096 positions through three full pop/push cycles and full/empty refusals;
+actual socket lifecycle coverage comes from the native network tests.
+
+Full-u32 count endpoint contracts pass without allocating huge pools. Four
+child processes confirm SIGILL refusal for decrement at zero, increment beyond
+a full dynamic capacity, increment at UINT32_MAX, and a Slab count above Cap.
+Core dumps are disabled in these children. Only probe headers/harness are
+sanitizer-instrumented; the existing runtime archive is not a whole-runtime
+sanitizer build. Cloud/macOS, enabled kernel eBPF, native LLVM execution and
+complete backend cancellation/shutdown suites were not repeated.
+
+Inventory
+---------
+4,038 -> 4,017 native arithmetic positions = 15 existing proof annotations +
+4,002 unannotated candidates. Source/column-normalized comparison removes
+exactly 21 rows and adds none: 12 ++ / nine --. Twenty are member steps in the
+three core pools; the extra -- is the bulk-map reverse-loop local index. All
+unchanged-file rows are identical. alloc_with_id's removed source decrement
+was not a separate position in the production inventory, so it is not counted
+as another removed candidate.
+
+Current native steps: 1,174 ++ / 108 -- = 1,282. Other totals: binary +/- 2,093;
++=/-= 290; multiplication 141; division 12; remainder 24; left shifts 145;
+right shifts 13; unary negation two. These are unresolved proof candidates,
+not confirmed vulnerabilities. A green migration gate does not prove all legacy
+arithmetic safe.
+
+Previous member inventory: 415 -> 395 (331 ++ / 64 --), after removing 12 ++ /
+eight --. Historical AST metadata maps through diff hunks to current diagnostics;
+this is not a fresh whole-AST extraction. Resource purpose classification joins
+file/operator/operand/function metadata to those current sites: 39 -> 19.
+The historical 499-row purpose CSV is retained unchanged. The separate 16
+captured-step obligations are unchanged.
+
+Remaining resource member review (19 current sites)
+--------------------------------------------------
+Six connection free-stack sites: epoll alloc/free (two), io_uring allocation,
+immediate release and two deferred reclaim paths (four). Their numerical bound
+is connection_capacity. A follow-up should retain a typed free-count witness
+across all return paths, while preserving the rule that quarantined slots and
+slots with pending kernel ownership must not re-enter the stack. Numerical
+bounds alone do not prove correct single return; teardown/reclamation cases
+need joint validation. Shared EventLoop/kqueue implementations also have raw
+free_top operations found by rg; this 19-row production classification is not
+an inventory of every platform/template source occurrence.
+
+Two epoll YieldHeap size sites: capacity+256 supplies the numerical bound.
+Migration must also account for remove_by_conn's shared i64* size interface and
+sift helpers, rather than changing only the stored field. A typed local boundary
+or a coordinated helper change can preserve the endpoint/parent/child witnesses.
+
+Four NodePool sites: push/emplace each advances chunk_count_ and len. len has an
+explicit UINT32_MAX refusal, while chunk_count_ is tied to directory_capacity_,
+chunk size and allocation success. Preserve public len truncation, stable node
+addresses and failure publication when refactoring these together. Inspect the
+adjacent directory growth too: push uses native u32 capacity*2, whereas emplace
+computes a wider candidate then checks conversion. A guard on len++ alone does
+not establish the directory-growth invariant; no confirmed exploitable overflow
+or safe whole-pool proof is asserted for these remaining sites.
+
+Four ART node-pool allocation sites: guards bound counts to fixed capacities
+256/64/32/8 before increment. Use typed slot/next-count intermediates and retain
+the packed u16 child reference conversion. Keep the public native length fields:
+route_art.h explicitly declares their layout part of the runtime/JIT contract.
+
+Two RegexScratchCache count sites: reserve bounds the slot capacity to 2^30,
+so a maintained count<=cap invariant supplies headroom; remove_at already checks
+idx<count before decrement. Keep reserve/get/remove and failure ownership in
+one proof chain. A future typed count must preserve its zero/full endpoints and
+the hash index's below-50-percent load invariant.
+
+One EpollBackend ready_head++: its body requires ready_head<ready_count, and a
+successful epoll_wait harvest is at most kReadyBatch=16. Admit that returned
+cardinality at the syscall boundary, then retain a typed endpoint and body index
+through stale-generation skipping. The external kernel bound is not yet carried
+by the current member type.
+
+These 19 remain explicitly unresolved by the gate in this follow-up; inspection
+identifies the required invariants and does not silently approve them. Individual
+current source positions are in remaining-resource-members.json.
+
+Reproduce
+---------
+Extract evidence and build the native runtime archive, then set:
+  RUT_POOL_REPO=/path/to/checkout RUT_POOL_BUILD=/path/to/native-build \
+    bash run-probe.sh
+The script regenerates the probe definitions from the archived previous headers
+and current source. Source hashes must match the manifest. run-tests.sh records
+native test commands. The production gate driver has absolute local database/
+plugin paths requiring substitution on another machine. Archive/report/source
+and per-file evidence hashes are included in the manifest.
