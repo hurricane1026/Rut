@@ -327,17 +327,28 @@ as canonical aliases of `Int<Min...Max>`:
 
 See [docs/range-integers.md](docs/range-integers.md) for the full specification.
 
-The C++ implementation's arithmetic gate separately proves unary negation in
-its actual promoted computation type. It propagates dominating branch and
+The C++ implementation's arithmetic gate separately proves unary negation
+and native binary addition/subtraction in their actual promoted computation
+types. It propagates dominating branch and
 return guards through immutable local integers and read-only integer fields
 of local by-value aggregates with constant field initializers, including
-ordered bounds and exclusion of signed MIN. It unions all visible assignment values for eligible mutable locals;
-only immutable values receive contextual narrowing. Constant-return function
+ordered bounds and exclusion of signed MIN. It unions all visible assignment
+values for eligible mutable locals; only immutable values receive contextual
+narrowing. Constant-return function
 bodies can supply finite bounds; virtual dispatch and unknown returns cannot.
 Each intermediate native operation must fit its type before its interval is
 used. Escapes, reference bindings, captures, field mutation, volatile storage,
 unsafe jumps, assembly, and exhausted analysis budgets keep diagnostics.
 This is a conservative source proof, with no function-name exemptions.
+Binary subtraction also preserves direct operand ordering, so an immutable
+unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
+checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must
+first be representable at the comparison. A comparison of an already
+wrapped sum does not provide this proof. Each nested operation is still
+checked independently, and destination narrowing retains its separate gate.
+Function/control-flow and variable-use facts are cached. Binary inference
+has an additional traversal budget of 8,192 AST statement/expression nodes
+per function; exceeding it retains diagnostics rather than accepting an unproved expression.
 The compiler interval-arithmetic entry point rejects inverted known bounds
 (`lo > hi`) before computing results, preserving the ordering needed by its
 remainder bounds and signed-MIN checks.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify guarded updates and negation with independent finite-domain oracles."""
+"""Verify guarded arithmetic with independent finite-domain and endpoint oracles."""
 
 import argparse
 import operator
@@ -109,6 +109,87 @@ def main():
                              f'if (!({condition})) return 0; return -pair.hi; }}{expected}')
                 total += 1
                 unsafe_count += unsafe
+    # A full-width binary operation can fail only in a small endpoint band
+    # for these fixed deltas. Enumerate that band independently; this does not
+    # mirror the gate's interval propagation or its guard implementation.
+    for storage, minimum, maximum, amounts in (
+            ('i64', -(1 << 63), (1 << 63) - 1, (-4, -1, 1, 4)),
+            ('u64', 0, (1 << 64) - 1, (1, 4))):
+        def literal(value):
+            if storage == 'u64':
+                return f'{value}ULL'
+            if value == minimum:
+                return '(-9223372036854775807LL - 1)'
+            return f'({value}LL)'
+        for bound in [minimum + n for n in range(8)] + [maximum - n for n in range(8)]:
+            for symbol, compare in comparisons.items():
+                for reverse in (False, True):
+                    predicate = (lambda n: compare(bound, n)) if reverse else (lambda n: compare(n, bound))
+                    samples = [minimum, maximum, bound - 1, bound, bound + 1]
+                    if not any(minimum <= n <= maximum and predicate(n) for n in samples):
+                        continue  # Unreachable paths may conservatively remain diagnostics.
+                    condition = (f'{literal(bound)} {symbol} n' if reverse
+                                 else f'n {symbol} {literal(bound)}')
+                    for amount in amounts:
+                        for operation in ('+', '-'):
+                            delta = amount if operation == '+' else -amount
+                            danger = (range(maximum - delta + 1, maximum + 1) if delta > 0
+                                      else range(minimum, minimum - delta))
+                            unsafe = any(predicate(n) for n in danger)
+                            expected = (' // expected-warning {{integer arithmetic needs a range proof}}'
+                                        if unsafe else '')
+                            expression = f'n {operation} {literal(amount)}'
+                            for body in (f'if ({condition}) return {expression}; return 0;',
+                                         f'if (!({condition})) return 0; return {expression};'):
+                                lines.append(f'{storage} probe_{total}({storage} n) {{ {body} }}{expected}')
+                                total += 1
+                                unsafe_count += unsafe
+    # Relation cases use exhaustive small representative sets containing both
+    # endpoints. They distinguish <, =, > and actual overflowing sums/diffs.
+    for storage, minimum, maximum, mode in (
+            ('u64', 0, (1 << 64) - 1, 'difference'),
+            ('u64', 0, (1 << 64) - 1, 'sum'),
+            ('i64', -(1 << 63), (1 << 63) - 1, 'sum'),
+            ('i64', -(1 << 63), (1 << 63) - 1, 'negative_sum'),
+            ('i64', -(1 << 63), (1 << 63) - 1, 'subtract_positive'),
+            ('i64', -(1 << 63), (1 << 63) - 1, 'subtract_negative')):
+        upper = 'UINT64_MAX' if storage == 'u64' else 'INT64_MAX'
+        if mode == 'difference':
+            rhs, prefix, op = 'b', '', '-'
+            guard_bound = lambda b: b
+        elif mode == 'sum':
+            rhs, prefix, op = f'{upper} - b', ('if (b < 0) return 0;' if storage == 'i64' else ''), '+'
+            guard_bound = lambda b: maximum - b
+        elif mode == 'negative_sum':
+            rhs, prefix, op = 'INT64_MIN - b', 'if (b > 0) return 0;', '+'
+            guard_bound = lambda b: minimum - b
+        elif mode == 'subtract_positive':
+            rhs, prefix, op = 'INT64_MIN + b', 'if (b < 0) return 0;', '-'
+            guard_bound = lambda b: minimum + b
+        else:
+            rhs, prefix, op = 'INT64_MAX + b', 'if (b > 0) return 0;', '-'
+            guard_bound = lambda b: maximum + b
+        values = sorted({minimum, minimum + 1, -1, 0, 1, maximum - 1, maximum})
+        values = [n for n in values if minimum <= n <= maximum]
+        pairs = [(a, b) for a in values for b in values
+                 if ((mode not in ('sum', 'subtract_positive') or b >= 0)
+                     and (mode not in ('negative_sum', 'subtract_negative') or b <= 0))]
+        for symbol, compare in comparisons.items():
+            unsafe = any(compare(a, guard_bound(b)) and
+                         not minimum <= (a + b if op == '+' else a - b) <= maximum
+                         for a, b in pairs)
+            expected = (' // expected-warning {{integer arithmetic needs a range proof}}'
+                        if unsafe else '')
+            for reverse in (False, True):
+                # Reverse the syntax, preserving the logical predicate.
+                reversed_symbol = {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}[symbol]
+                condition = f'({rhs}) {reversed_symbol} a' if reverse else f'a {symbol} ({rhs})'
+                for commuted in ((False, True) if op == '+' else (False,)):
+                    expression = f'b + a' if commuted else f'a {op} b'
+                    lines.append(f'{storage} probe_{total}({storage} a, {storage} b) {{ '
+                                 f'{prefix} if (!({condition})) return 0; return {expression}; }}{expected}')
+                    total += 1
+                    unsafe_count += unsafe
     with tempfile.TemporaryDirectory(prefix='rut-integer-step-gate-') as directory:
         source = Path(directory) / 'byte-guards.cc'
         source.write_text('\n'.join(lines) + '\n')

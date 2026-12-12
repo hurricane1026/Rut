@@ -999,8 +999,174 @@ __int128 guarded_shift_negation(GuardWidth kind) {
     const auto bits = guard_width(kind);
     if (!bits) return 0;
     if (bits == 128) return 0;
-    // expected-warning@+2 {{integer arithmetic needs a range proof}}
+    // Only the shift is still outside this binary +/- inference.
     // expected-warning@+1 {{integer arithmetic needs a range proof}}
     const auto limit = __int128{1} << (bits - 1);
     return -limit;
+}
+
+i64 guarded_span_difference(i64 used, i64 len) {
+    if (len < 0 || used < len) return 0;
+    return used - len;
+}
+i64 missing_span_nonnegative(i64 used, i64 len) {
+    if (used < len) return 0;
+    return used - len;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 ordered_unsigned_difference(u64 used, u64 len) {
+    if (used < len) return 0;
+    return used - len;
+}
+u64 reversed_unsigned_difference(u64 used, u64 len) {
+    if (len > used) return 0;
+    return used - len;
+}
+u64 unsigned_wrong_order(u64 used, u64 len) {
+    if (used > len) return 0;
+    return used - len;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 short_circuit_difference(u64 used, u64 len) {
+    return used >= len && used - len > 5;
+}
+u64 unsigned_ordered_choice(u64 used, u64 len) {
+    return used >= len ? used - len : len - used;
+}
+i64 bounded_signed_sum(i64 a, i64 b) {
+    if (a < 0 || a > 100 || b < 0 || b > 200) return 0;
+    return a + b;
+}
+u64 guarded_unsigned_sum(u64 a, u64 b) {
+    if (a > UINT64_MAX - b) return 0;
+    return a + b;
+}
+u64 commuted_unsigned_sum(u64 a, u64 b) {
+    if (UINT64_MAX - a < b) return 0;
+    return a + b;
+}
+i64 guarded_positive_signed_sum(i64 a, i64 b) {
+    if (a < 0 || b < 0) return 0;
+    if (a > INT64_MAX - b) return 0;
+    return a + b;
+}
+i64 guarded_negative_signed_sum(i64 a, i64 b) {
+    if (a > 0 || b > 0) return 0;
+    if (a < INT64_MIN - b) return 0;
+    return a + b;
+}
+i64 signed_subtract_positive(i64 a, i64 b) {
+    if (b < 0) return 0;
+    if (a < INT64_MIN + b) return 0;
+    return a - b;
+}
+i64 signed_subtract_negative(i64 a, i64 b) {
+    if (b > 0) return 0;
+    if (a > INT64_MAX + b) return 0;
+    return a - b;
+}
+u64 unsafe_guard_sum(u64 a, u64 b) {
+    if (a + b < a) return 0;  // expected-warning {{integer arithmetic needs a range proof}}
+    return a + b;             // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 overflowing_headroom(i64 a, i64 b) {
+    if (a > INT64_MAX - b) return 0;  // expected-warning {{integer arithmetic needs a range proof}}
+    return a + b;                     // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 underflowing_headroom(u64 a, u64 b) {
+    if (a < 0ULL - b) return 0;  // expected-warning {{integer arithmetic needs a range proof}}
+    return a + b;                // expected-warning {{integer arithmetic needs a range proof}}
+}
+__int128 overflow_before_widen(i64 a, i64 b) {
+    if (a < 0 || b < 0) return 0;
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    return static_cast<__int128>(a + b);
+}
+u64 wrong_signed_comparison(i64 a, u64 b) {
+    if (a >= b) return a - b;  // expected-warning {{integer arithmetic needs a range proof}}
+    return 0;
+}
+void alter_u64(u64*);
+u64 escaped_ordered_difference(u64 a, u64 b) {
+    if (a < b) return 0;
+    alter_u64(&a);
+    return a - b;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 mutated_ordered_difference(u64 a, u64 b) {
+    if (a < b) return 0;
+    a = 0;
+    return a - b;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 jump_over_order(u64 a, u64 b, bool jump) {
+    if (jump) goto unchecked_difference;
+    if (a < b) return 0;
+unchecked_difference:
+    return a - b;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 asm_after_order(u64 a, u64 b) {
+    if (a < b) return 0;
+    asm volatile("" : "+r"(a));
+    return a - b;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 repeated_alias_writes(i64 n) {
+    i64 result = 0;
+    if (n > 0) result = n;
+    return result + 1;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 bounded_assignments(i64 n) {
+    i64 result = 0;
+    if (n > 0 && n < 100) result = n;
+    return result + 1;
+}
+struct UnsignedPair {
+    u64 lo;
+    u64 hi;
+};
+u64 ordered_fields(UnsignedPair pair) {
+    if (pair.lo > pair.hi) return 0;
+    return pair.hi - pair.lo;
+}
+u64 aliased_fields(UnsignedPair& pair) {
+    if (pair.lo > pair.hi) return 0;
+    return pair.hi - pair.lo;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 range_getter_sum(range_int<0, 10> a, range_int<0, 100> b) {
+    return a.value() + b.value();
+}
+
+// The operation is concrete even before a dependent initializer is resolved.
+template <typename Source>
+i64 dependent_binary_initializer(Source source) {
+    i64 count = source.size();
+    return count + 1;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+template <typename Source>
+i64 dependent_negation_initializer(Source source) {
+    i64 count = source.size();
+    return -count;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+__int128 wide_guarded_difference(__int128 used, __int128 len) {
+    if (len < 0 || used < len) return 0;
+    return used - len;
+}
+__int128 wide_order_without_sign(__int128 used, __int128 len) {
+    if (used < len) return 0;
+    return used - len;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+unsigned __int128 wide_unsigned_sum(unsigned __int128 a, unsigned __int128 b) {
+    constexpr auto kMaximum = ~static_cast<unsigned __int128>(0);
+    if (a > kMaximum - b) return 0;
+    return a + b;
+}
+unsigned __int128 wide_unchecked_sum(unsigned __int128 a, unsigned __int128 b) {
+    return a + b;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+__int128 wide_lower_difference(__int128 a, __int128 b) {
+    if (b < 0) return 0;
+    if (a < kWideMin + b) return 0;
+    return a - b;
+}
+__int128 wide_guard_does_not_bound_result(__int128 a, __int128 b) {
+    if (b > 0) return 0;
+    if (a < kWideMin + b) return 0;  // expected-warning {{integer arithmetic needs a range proof}}
+    return a - b;                    // expected-warning {{integer arithmetic needs a range proof}}
 }
