@@ -368,6 +368,15 @@ bounded counting pass, so count overflow fails before output writes; the write
 count is admitted against the computed physical length before each byte store.
 A body index and its endpoint can have distinct intervals to represent the
 last valid index and the one-past endpoint without native integer overflow.
+A `for` induction variable can carry both the body range and its terminal
+state. For a checked positive endpoint `n`, `i < n` permits progression as
+`i.min(n - range_constant<1>()) + range_constant<1>()`; `i <= n` permits
+`i.min(n) + range_constant<1>()`. The min preserves the value under the
+loop condition while carrying its upper bound into the progression type.
+Comparisons use `n.value()`; arithmetic retains the typed endpoint.
+The counter must admit `n` or `n+1`, respectively. Body updates must preserve
+the progression's bound; percent-escape skipping admits its next position
+against `n-1` before the regular step. `continue` still runs the for step.
 Formatting scratch uses the array capacity as the counter bound: admit the
 next count in `[1,N+1)` before storing at `next-1` in `[0,N)`. On a reverse
 traversal guarded by `count > 0`, `count.max(range_constant<1>())` carries the

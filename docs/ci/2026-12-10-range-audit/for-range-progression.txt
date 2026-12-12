@@ -1,0 +1,78 @@
+Range-carrying for progression (2026-12-12)
+==========================================
+
+Migrate all five for induction variables in forward_target_valid, clean
+transform-prefix validation (two loops), and replacement-prefix validation
+(two loops). Keep dynamic checked endpoints typed: target [1,8193), clean
+prefix [1,129), replacement prefix [2,129). Their query delimiter, query
+begin and segment-start intermediates also retain range_int. No new API,
+annotation, baseline expansion, detector exemption or public layout change.
+Use the existing byte_value boundary instead of retaining a legacy static_cast.
+
+For i<n, carry the guard's upper bound into progression using
+  i = i.min(n - range_constant<1>()) + range_constant<1>();
+For i<=n, use
+  i = i.min(n) + range_constant<1>();
+The min operation leaves the value unchanged under the condition (and any
+body update must preserve that bound). It gives the type system a bounded
+operand before addition. Counters include the terminal n or n+1 state.
+Comparison reads n.value(); all intermediate arithmetic remains typed.
+Continue executes the for step as before, so there is no skipped advancement.
+DESIGN.md records these proof rules.
+
+The percent-escape body advances two extra positions only after validating
+three remaining bytes and both hex digits. Checked admission against n-1
+preserves the regular for-step invariant; a failed admission returns false
+without changing the counter. Prefix segmentation retains the endpoint
+iteration, root/empty-segment behavior and literal URI spellings. Index
+conversion occurs at .index() boundaries. This is an arithmetic migration,
+not a whole-repository for-loop migration or a claim that all indices are
+validated by their type alone; dynamic buffer length guards still matter.
+
+Validation
+----------
+- Native Clang 22 Debug test_target_transform and rut builds passed (JIT and
+  eBPF disabled, pinned static OpenSSL). All 22 target tests / 131,633 checks
+  passed, including existing prefix capacity/query compatibility contracts.
+- Runtime no-C++ dependency CTest passed. Lexical, affected-file clang-format
+  20.1.8 and git diff --check passed.
+- ASan/UBSan/bounds old/new differential passed with default char and
+  -funsigned-char. Each configuration compares three predicates over 345,983
+  inputs: exhaustive length-0..5 strings over a twelve-byte alphabet, all byte
+  values at endpoint positions, 128/8192 capacity boundaries and one-past
+  lengths, percent tails, 65,536 random strings, and exact-size root/prefix
+  arrays without spare terminator bytes. Return values match old code.
+- Type contracts reject unchecked full-domain write-back and .at() using a
+  range containing the terminal index. A narrowed body range is accepted.
+  All endpoints 1..128 verify < and <= progression, continue, exact visit
+  counts and terminal values. Percent-skip failed admission preserves state.
+- Full production integer gate passed: 144 production / 321 total compile
+  commands; 353 Linux production files observed, existing three kqueue files
+  excluded; 103,308 independent guard cases passed. Detector code unchanged.
+
+Inventory: 4,196 -> 4,190 native positions = 15 proof annotations + 4,175
+unannotated candidates. Six removed: two ++, one += and three binary +/-.
+The other three migrated for steps were already accepted by the gate; they
+now carry their bounds in the variable rather than reconstructing it locally.
+Both edited headers have zero remaining native arithmetic inventory entries.
+All unchanged-file inventory rows are identical. Remaining ++/--: 1,287/144,
+total 1,431. The prior 166-position for-step category loses two positions;
+164 remain from that historical classification. No new AST grouping extraction
+was run. Remaining operator totals: binary +/- 2,104; +=/-= 297; ++/-- 1,431;
+multiplication 142; division 17; remainder 24; left shifts 145; right shifts 13;
+unary negation 2. These are unproved positions, not confirmed vulnerabilities.
+A passing migration gate does not prove all legacy arithmetic safe.
+
+Reproduce differential/type checks from the archive (REPO=checkout path):
+  clang++-22 -std=c++23 -O1 -fno-exceptions -fno-rtti \
+    -fsanitize=address,undefined,bounds -fno-sanitize-recover=all \
+    -I"$REPO/include" differential.cc -o differential
+  ./differential
+Repeat with -funsigned-char. Compile type-contracts.cc with the same include
+and sanitizer flags. Archived reference headers are exact previous function
+bodies in a separate namespace; prepare-probes.py documents extraction. The
+production driver uses absolute local plugin/database paths, which must be
+substituted on a fresh environment. Manifest hashes cover source and evidence.
+
+Full frontend/network/kernel/cloud/macOS and whole-runtime sanitizer suites
+were not repeated. No whole-CI timing or zero-overhead performance claim.
