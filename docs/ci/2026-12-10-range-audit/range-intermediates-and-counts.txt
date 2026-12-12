@@ -1,0 +1,84 @@
+Carry intermediate ranges and accumulated counts (2026-12-12)
+
+Response release
+bounded_response_release_target keeps the two component remainders in
+range_int<0,4096>, adds them as range_int<0,8191>, and converts that nonnegative
+sum only at the existing bounded_remainder API. The returned remainder stays
+range_int<0,4096>. Subtraction from the nonnegative received-byte range produces
+[-4095,INT64_MAX], which fits i64; typed max(0) restores [0,INT64_MAX] before
+the final scalar return. No intermediate .value()+.value() or raw %/- remains.
+The helper's public i64 API, invalid-input behavior and terminal response
+behavior are preserved. No range_int API or detector exemption was added.
+
+Path counters
+normalize_exact_path_slashes uses range_int for all three scanning indices,
+the path endpoint, normalized length and written length. A body index has
+[0,INT64_MAX); its +1 candidate can represent INT64_MAX, and the separate
+StrLength endpoint can store that one-past value. Checked admission ends the
+iteration without incrementing a native full-width counter.
+
+Normalized and written counts are [0,63), using the existing 62-byte capacity
+limit. A count update is admitted against that limit before storage. Input
+validation remains a separate first pass: a later invalid fragment/control
+still takes precedence over OutputOverflow, even for an overlong path. Count
+overflow ends before output writes; long raw slash runs can still normalize
+within the limit. Physical length is a typed copy of the count, without
+extracting and readmitting a scalar.
+
+Before each output byte, admit the next written count as range_int<1,63>
+against the computed physical length. Subtracting the exact singleton one
+produces a typed [0,62) write index. The written count then receives this
+already proven value. The original input/output/length alias and address-wrap
+checks remain before writing, and the final output-pointer conversion infers
+its existing ABI type. The checked conversion compiles without a range check
+because every possible written value fits that type. Stable valid input yields
+the same counting and writing decisions in both passes; the per-write admission
+also prevents writing beyond the precomputed length.
+
+AGENTS.md and DESIGN.md record the rule: carry middle values in range_int;
+use a proven iteration/capacity bound for accumulators and validate the next
+state before advancing. This is an implementation change, not a DSL semantic
+or syntax change. No external dependency, allocation, field/ABI width change,
+new local annotation or migration baseline expansion is introduced.
+
+Validation
+- Native exact-path test target rebuilt: 15 tests, 422 checks passed. Added
+  invalid-suffix versus count-overflow precedence/transactional-output cases.
+- The selected native response-release test passed: one case, 19 checks;
+  the other 1,732 network cases were unselected, not reported as executed.
+- Standalone UBSan/bounds old/new differential passed 592,104 path cases:
+  exhaustive five-symbol inputs through length seven at six capacities, plus
+  longer boundary/slash/query/invalid-suffix inputs through 256 bytes. Compare
+  status, output length and all output bytes, including failed calls.
+- 16,779,878 response-release old/new/independent-i128-oracle cases passed:
+  every 4096x4096 remainder pair plus signed/zero/MAX/terminal/declared-length
+  boundary combinations. The oracle uses a widened header+body alignment
+  formula rather than the implementation's separate remainder pipeline.
+- Compile-time contracts passed for the remainder sum, nonnegative release,
+  [0,62) write index, rejected count 63 with unchanged count 62, and a valid
+  INT64_MAX endpoint without overflowing the preceding body index.
+- Native rut rebuilt; no-C++ runtime dependency check passed.
+- Full final integer policy passed 144 production / 321 total compile commands,
+  observing 353 tracked Linux production files and excluding the existing
+  three native kqueue sources. Its 103,308 independent guard cases passed.
+- Independent runtime matcher passed 76 TUs, 3,840 locations, zero findings.
+- Lexical 32-bit, clang-format 20.1.8 and git diff --check passed.
+
+The first lexical run rejected a new explicit u32 spelling at the final output
+conversion. Use the existing pointer-deduced conversion instead; the final
+lexical run, isolated normalizer rebuild/differential and final audits above
+all pass. Archive only the successful final audit outputs.
+
+No full live-network/backend lifecycle suite, full frontend suite, enabled
+kernel eBPF integration, cloud/macOS CI, whole-runtime sanitizer build or
+runtime performance benchmark was run for this follow-up. Only the standalone
+differential is sanitizer-instrumented; it is not a whole-runtime ASan claim.
+
+Inventory
+4,210 -> 4,207 native positions = 15 existing annotations + 4,192 unannotated
+legacy positions. Exactly the prior response-release subtraction and the two
+path accumulated-counter ++ locations disappear. Both changed headers have
+no remaining arithmetic proof positions, and every other inventory position
+is unchanged. The repository's remaining operations/counters still need their
+own proof or migration; the passing migration gate is not a blanket safety
+statement. Earlier archived reports remain snapshots.

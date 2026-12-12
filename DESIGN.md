@@ -358,6 +358,16 @@ counter. This allows `.at()` to verify the complete array index statically,
 including constant offsets, without teaching the gate a loop invariant.
 Empty/dynamic loops need an appropriate entry check; loops that publish a
 terminal counter state must include that state and narrow before indexing.
+Intermediate implementation values keep their `range_int` bounds through
+arithmetic; scalar extraction is reserved for checked APIs and final boundary
+values. For example, bounded response release adds typed remainders, takes a
+typed bounded remainder again, then subtracts and clamps while retaining the
+interval. Accumulated counts use a proven iteration/capacity bound and checked
+admission before advancing. Path normalization validates the input before its
+bounded counting pass, so count overflow fails before output writes; the write
+count is admitted against the computed physical length before each byte store.
+A body index and its endpoint can have distinct intervals to represent the
+last valid index and the one-past endpoint without native integer overflow.
 The compiler interval-arithmetic entry point rejects inverted known bounds
 (`lo > hi`) before computing results, preserving the ordering needed by its
 remainder bounds and signed-MIN checks.

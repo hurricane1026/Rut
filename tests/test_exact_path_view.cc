@@ -112,6 +112,18 @@ TEST(exact_path_view, long_raw_slash_run_may_normalize_within_bound) {
     CHECK(normalized_equals({raw, sizeof(raw)}, lit_str("/a/b/")));
 }
 
+TEST(exact_path_view, invalid_suffix_precedes_count_overflow) {
+    char raw[kMaxExactPathViewLen + 2];
+    __builtin_memset(raw, 'a', sizeof(raw));
+    raw[0] = '/';
+    raw[sizeof(raw) - 1] = '#';
+    CHECK(failure_leaves_output_unchanged({raw, sizeof(raw)},
+                                          ExactPathNormalizationResult::InvalidInput));
+    raw[sizeof(raw) - 1] = '?';
+    CHECK(failure_leaves_output_unchanged({raw, sizeof(raw)},
+                                          ExactPathNormalizationResult::OutputOverflow));
+}
+
 TEST(exact_path_view, input_is_never_mutated) {
     char raw[] = "/a//b///?q=//";
     char before[sizeof(raw)];
