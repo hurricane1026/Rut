@@ -1200,7 +1200,8 @@ void EpollBackend::cancel_accept() {
         return pop_pending();
     }
 
-    u32 r;
+    using ReadyIndex = range_int<0, kReadyBatch>;
+    ReadyIndex r;
     for (;;) {
         if (ready_head == ready_count) {
             const bool probe_pending = pending_count > 0;
@@ -1225,27 +1226,37 @@ void EpollBackend::cancel_accept() {
                 }
                 return 0;
             }
-            for (i32 i = 0; i < harvested; i++) {
+            range_int<1, __int128_t{kReadyBatch} + 1> batch_count;
+            if (!batch_count.try_set(harvested)) RUT_TRAP("epoll ready batch exceeds capacity");
+            for (ReadyIndex i;;) {
                 u32 cid;
                 IoEventType t;
                 u32 episode;
-                ready_slot[i] = kNoReadySlot;
-                if (decode_data(ready[i].data.u64, cid, t, episode) && cid < connection_capacity) {
+                i.at(ready_slot) = kNoReadySlot;
+                if (decode_data(i.at(ready).data.u64, cid, t, episode) &&
+                    cid < connection_capacity) {
                     u32 slot = 0;
                     if (fd_interest_slot(cid, t, &slot)) {
-                        ready_slot[i] = slot;
-                        ready_gen[i] = fd_interest[slot].gen;
+                        i.at(ready_slot) = slot;
+                        i.at(ready_gen) = fd_interest[slot].gen;
                     }
                 }
+                const auto next = i + range_constant<1>();
+                if (next >= batch_count.value()) break;
+                if (!i.try_set(next.value())) RUT_TRAP("epoll ready index exceeds capacity");
             }
             ready_head = 0;
-            ready_count = static_cast<u32>(harvested);
+            ready_count = batch_count.to<decltype(ready_count)>();
         }
-        r = ready_head++;
-        if (ready_slot[r] == kNoReadySlot || fd_interest[ready_slot[r]].gen == ready_gen[r]) break;
+        if (!r.try_set(ready_head) || r >= ready_count)
+            RUT_TRAP("epoll ready cursor exceeds harvested count");
+        ready_head = (r + range_constant<1>()).to<decltype(ready_head)>();
+        if (r.at(ready_slot) == kNoReadySlot ||
+            fd_interest[r.at(ready_slot)].gen == r.at(ready_gen))
+            break;
     }
     pending_streak = 0;
-    const struct epoll_event ep_events[1] = {ready[r]};
+    const struct epoll_event ep_events[1] = {r.at(ready)};
     const i32 n = 1;
 
     u32 out = 0;
