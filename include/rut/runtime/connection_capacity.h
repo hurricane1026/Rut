@@ -21,6 +21,56 @@ using ConnectionSlotIndex = range_int<0, kMaxConnectionCapacity>;
     return index;
 }
 
+using ConnectionSlotCount = range_int<0, __int128_t{kMaxConnectionCapacity} + 1>;
+
+[[nodiscard]] inline ConnectionSlotCount checked_connection_count(i64 count, i64 capacity) {
+    ConnectionSlotCount limit;
+    ConnectionSlotCount admitted;
+    if (!limit.try_set(capacity) || !admitted.try_set(count) || admitted > limit.value())
+        RUT_TRAP("connection count outside initialized capacity");
+    return admitted;
+}
+
+[[nodiscard]] inline ConnectionSlotCount advance_connection_count(ConnectionSlotCount count,
+                                                                  ConnectionSlotCount limit) {
+    ConnectionSlotCount next;
+    if (!next.try_set_at_most(count + range_constant<1>(), limit))
+        RUT_TRAP("connection count exceeds capacity");
+    return next;
+}
+
+// Stack storage retains its packed representation; arithmetic stays typed until
+// the final length-field write. The caller controls when ownership permits return.
+template <typename Slot, typename StoredCount>
+inline void append_connection_slot(Slot* slots,
+                                   StoredCount* length,
+                                   ConnectionSlotCount capacity,
+                                   ConnectionSlotIndex slot) {
+    const auto position = checked_connection_count(*length, capacity.value());
+    const auto next = advance_connection_count(position, capacity);
+    const auto admitted = checked_connection_slot(slot.value(), capacity.value());
+    if (slots == nullptr) RUT_TRAP("connection stack has no storage");
+    if constexpr (__is_same(Slot, ConnectionSlotIndex))
+        slots[position.index()] = admitted;
+    else
+        slots[position.index()] = admitted.template to<Slot>();
+    *length = next.template to<StoredCount>();
+}
+
+template <typename Slot, typename StoredCount>
+[[nodiscard]] inline ConnectionSlotIndex pop_connection_slot(Slot* slots,
+                                                             StoredCount* length,
+                                                             ConnectionSlotCount capacity) {
+    const auto count = checked_connection_count(*length, capacity.value());
+    if (count == 0) RUT_TRAP("connection stack is empty");
+    const auto remaining = count.max(range_constant<1>()) - range_constant<1>();
+    if (slots == nullptr) RUT_TRAP("connection stack has no storage");
+    const auto slot =
+        checked_connection_slot(range_int{slots[remaining.index()]}.value(), capacity.value());
+    *length = remaining.template to<StoredCount>();
+    return slot;
+}
+
 [[nodiscard]] constexpr bool validate_connection_capacity(i64 capacity) {
     return capacity >= 1 && capacity <= range_int{kMaxConnectionCapacity}.value();
 }

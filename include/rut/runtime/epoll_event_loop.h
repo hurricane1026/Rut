@@ -528,8 +528,9 @@ public:
     }
 
     u32 active_count() const {
-        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
-                            range_int{free_top}.template to<u32>());
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        const auto available = checked_connection_count(free_top, capacity.value());
+        return (capacity - available).max(range_constant<0>()).template to<decltype(free_top)>();
     }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
@@ -685,6 +686,7 @@ public:
     // --- CRTP implementations (no if constexpr — epoll only) ---
 
     Connection* alloc_conn_impl() {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (free_top == 0) return nullptr;
         SliceLease rs = pool.alloc_lease();
         if (!rs) return nullptr;
@@ -696,7 +698,8 @@ public:
         decltype(Connection::id) id = 0;
         bool acquired = false;
         while (free_top != 0) {
-            id = free_stack[--free_top].template to<decltype(Connection::id)>();
+            id = pop_connection_slot(free_stack.data(), &free_top, capacity)
+                     .template to<decltype(Connection::id)>();
             if (conn_generations.acquire(id)) {
                 acquired = true;
                 break;
@@ -729,6 +732,7 @@ public:
     }
 
     void free_conn_impl(Connection& c) {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (c.health_probe_guard_inherited) release_health_probe_guard(c);
         close_response_splice_pipe(c);
         c.json_arena.destroy();
@@ -758,7 +762,10 @@ public:
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
         if (!gen_exhausted)
-            free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
+            append_connection_slot(free_stack.data(),
+                                   &free_top,
+                                   capacity,
+                                   checked_connection_slot(cid, connection_capacity));
     }
 
     static constexpr i64 kResponseSpliceMinimum = 65'536L;

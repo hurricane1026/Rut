@@ -387,6 +387,16 @@ validated connection-capacity ceiling plus 256, retain compaction counters and
 parent/child arithmetic as ranges, and check dynamic mapped capacity at the
 owner boundary. Shared native size-pointer APIs convert at entry/exit; preserve
 heap order and removal of every matching owner without widening stored fields.
+Connection free and deferred-slot stacks share bounded count admission against
+the initialized connection capacity. Their push/pop helpers keep positions,
+predecessors and next endpoints in `range_int`, validate each slot against that
+same capacity, and convert only at compact storage boundaries. Deferred scans
+retain typed original endpoints and kept counts; tail-swap removal pops through
+the same checked boundary. Only the existing lifetime predicates authorize a
+return: outstanding kernel/timer/relay owners and quarantined slots retain their
+prior treatment. Numerical bounds do not replace single-return ownership.
+Active-count differences use admitted capacity/free witnesses rather than
+modular subtraction. Backends keep their existing stored field/array layouts.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

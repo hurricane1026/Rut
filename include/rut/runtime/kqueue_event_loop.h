@@ -6,6 +6,7 @@
 #include "rut/runtime/access_log_live_producer.h"
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/connection.h"
+#include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/drain.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/event_loop.h"
@@ -413,7 +414,11 @@ public:
         backend.wake();
     }
 
-    u32 active_count() const { return kMaxConns - free_top; }
+    decltype(free_top) active_count() const {
+        const auto capacity = checked_connection_count(kMaxConns, kMaxConns);
+        const auto available = checked_connection_count(free_top, capacity.value());
+        return (capacity - available).max(range_constant<0>()).template to<decltype(free_top)>();
+    }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
     // keep a reserve for real client accepts (kqueue frees slots synchronously,
@@ -556,6 +561,7 @@ public:
     // --- CRTP implementations (no if constexpr — kqueue only) ---
 
     Connection* alloc_conn_impl() {
+        const auto capacity = checked_connection_count(kMaxConns, kMaxConns);
         if (free_top == 0) return nullptr;
         SliceLease rs = pool.alloc_lease();
         if (!rs) return nullptr;
@@ -567,7 +573,8 @@ public:
         decltype(Connection::id) id = 0;
         bool acquired = false;
         while (free_top != 0) {
-            id = free_stack[--free_top];
+            id = pop_connection_slot(free_stack, &free_top, capacity)
+                     .template to<decltype(Connection::id)>();
             if (conn_generations.acquire(id)) {
                 acquired = true;
                 break;
@@ -601,6 +608,7 @@ public:
     }
 
     void free_conn_impl(Connection& c) {
+        const auto capacity = checked_connection_count(kMaxConns, kMaxConns);
         if (c.health_probe_guard_inherited) release_health_probe_guard(c);
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
@@ -622,7 +630,9 @@ public:
         c.h2.release(h2_pool);
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
-        if (!gen_exhausted) free_stack[free_top++] = cid;
+        if (!gen_exhausted)
+            append_connection_slot(
+                free_stack, &free_top, capacity, checked_connection_slot(cid, kMaxConns));
     }
 
     bool submit_recv_impl(Connection& c) {

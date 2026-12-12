@@ -1,0 +1,144 @@
+Range-carrying connection-slot stacks (2026-12-12)
+================================================
+
+Continue the resource-pool migration across epoll, io_uring, shared EventLoop
+and kqueue free stacks. Preserve native count fields, packed slot storage,
+Connection/loop layouts and normal return values. No new dependency, range_int
+API, detector rule, arithmetic annotation, migration exemption or allocation.
+DESIGN.md records the numerical and ownership boundary contract.
+
+Count and stack boundaries
+-------------------------
+ConnectionSlotCount covers [0,kMaxConnectionCapacity+1), including an empty or
+full table. checked_connection_count admits both native initialized capacity
+and count, requiring count<=capacity. advance_connection_count computes typed
++1 and admits it against the actual endpoint. A shared append helper derives
+the old position and admitted next count, validates the returned slot against
+the same capacity, writes the existing compact slot representation, then
+publishes the native length. A shared pop helper requires a positive admitted
+count, derives max(count,1)-1, reads/admit-checks the slot, then publishes the
+native remaining length. Both reject absent stack storage before dereference.
+Native length pointers passed to these internal helpers must be valid; callers
+supply their existing owning count fields. Helpers support both the typed
+MappedArray slot representation and kqueue's packed u32 array.
+
+All free_stack pop/append expressions in these four implementations now use
+these helpers. Existing allocation-before-slot-commit behavior stays intact:
+if acquiring either receive/send slice fails, return acquired slices and leave
+the slot stack unchanged. Existing immediate/deferred return, quarantine and
+pending-kernel/timer/relay-owner conditions remain unchanged. The io_uring
+lazy-construction watermark's slot+1 also stays range arithmetic rather than
+using modular addition. Active-count reporting subtracts admitted free count
+from admitted capacity; min/max representation refinement follows the checked
+ordering, not a repair of invalid data by clamping. Invalid internal states
+trap instead of wrapping; ordinary exhaustion still returns nullptr.
+
+Deferred lists
+--------------
+Shared EventLoop and io_uring pending lists retain typed scan endpoints,
+positions and kept counts. Direct reclamation removes its selected entry by
+popping the last pending slot and writing it over the selected position, exactly
+preserving tail-swap behavior and duplicate-final no-op treatment. Bulk scans
+compact unreclaimed entries in stable order and convert the typed kept count
+only at final publication. These shard-owned cleanup calls do not enqueue into
+the pending list during the scan; the original endpoint remains valid.
+
+Only existing owner predicates authorize return. io_uring continues to exclude
+batch-pinned, strict-retirement-blocked, direct-receive/relay/timer-owned and
+quarantined slots as before. Direct reclaim_slot callers still require ordinary
+operations drained; the refactor does not invent a new pending_ops guard there.
+Count bounds alone do not prove uniqueness or replace the lifetime ledger.
+No new allocation, callback, scheduling or close/cancel operation is introduced.
+
+Verification
+------------
+Native Clang 22 Debug builds of rut, test_network, test_timer_model,
+test_traffic_replay, test_ws_shutdown_deadline, test_ws_lifecycle, test_drain
+and test_splice passed, with pinned static OpenSSL and JIT/eBPF disabled.
+Separate final test executions passed:
+  selected network:       517 tests /   170,466 checks (1,216 skipped)
+  timer models:            26 tests / 7,854,941 checks
+  traffic replay:          43 tests /       370 checks
+  WebSocket deadlines:     27 tests /       605 checks
+  WebSocket lifecycle:      3 tests /        58 checks
+  drain:                   23 tests /       377 checks
+  splice:                  12 tests /       376 checks
+Total listed: 651 passes / 8,027,193 checks. Network filters cover legacy_loop,
+io_uring, epoll, async_reclaim, connection_capacity and state_invariant cases,
+including successor ownership, duplicate finals, deferred reclamation, slot
+quarantine and capacity reuse. Full network/frontend/integration suites were
+not repeated. Runtime no-C++ dependency CTest, lexical, changed-region
+clang-format 20.1.8 and diff checks passed.
+
+Full integer gate passed 144 production / 321 total compile commands, observing
+353 Linux production files with the existing three kqueue exclusions. All
+103,308 independent guard cases passed (55,158 unsafe diagnosed / 48,150 safe
+accepted). All changed arithmetic, conversions and index paths pass without
+new annotations or baseline expansion.
+
+Standalone Clang 22 ASan/UBSan/bounds passed in both default-char and
+unsigned-char configurations. Each mode covers 150,000 old raw-stack versus
+new packed/typed-stack operations over capacities 1/2/7/256/16384, checking slot
+identity, stack order, count and independent borrowed membership. Both new
+storage representations use the actual production helpers.
+
+Actual before/after reclaim_slot and reclaim_pending bodies are extracted
+from shared EventLoop and io_uring into probe owners. Each mode compares 3,200
+states across per-slot masks, pending ops, timer target ownership, pinned batch,
+strict retirement, direct receive, relay read/close flags and quarantine. Real
+Connection/MappedArray/SlicePool types provide storage and slice clearing;
+external cleanup and pin/retirement queries use controlled fixtures. Compare
+free/pending stack order and counts, cleanup-call order facts, slice loan flags,
+receive capacities and pool bitmap/counts. Direct-final fixtures respect the
+existing pending_ops==0 caller precondition; duplicate direct reclamation,
+invalid owner IDs and final owner release are included. This is a method-level
+ownership-fixture comparison, not a whole-backend sanitizer or proof of real
+kernel cancellation. Native network tests provide complementary lifecycle
+coverage.
+
+Eight child processes confirm SIGILL refusal for empty pop, full append,
+negative count, count above dynamic capacity, capacity above the 24-bit domain,
+a slot outside the initialized table, absent pop storage and advancement at the
+global maximum. Core dumps are disabled. The maximum-capacity next endpoint is
+checked without allocating millions of connection objects. Existing runtime
+archives are not whole-runtime sanitizer builds. Native macOS/kqueue, cloud,
+LLVM execution, enabled kernel eBPF and whole-runtime sanitizer suites were not
+run. kqueue's portable packed-stack helper representation is exercised, but its
+complete backend/header was not compiled natively on Linux. No timing or
+whole-CI performance claim.
+
+Inventory
+---------
+3,997 -> 3,987 native arithmetic locations = 15 existing proof annotations +
+3,972 unannotated candidates. Source/column-normalized comparison removes
+exactly ten rows and adds none: seven ++ / three --. Eight removed member sites
+are six free_top updates and the two io_uring pending_free_count updates. Two
+more are shared/io_uring local compaction counts. Other replaced source steps
+were already accepted or outside the production inventory and are not counted
+as additional resolved obligations. All unchanged-file rows are identical.
+
+Current native steps: 1,155 ++ / 104 -- = 1,259. Other totals: binary +/- 2,088;
++=/-= 290; multiplication 139; division 12; remainder 24; left shifts 145;
+right shifts 13; unary negation two. These are unresolved proof candidates,
+not confirmed bugs. A passing migration gate does not prove all legacy math.
+
+Mapped member steps: 384 -> 376 (316 ++ / 60 --). Resource/cache/ready-heap
+purpose category: 12 -> six, removing the six epoll/io_uring free-stack sites.
+The pending-list member pair was classified separately. Remaining resource
+members: four NodePool chunk/length updates and two regex scratch-cache count
+updates; their adjacent growth/allocation and load-factor invariants remain
+unresolved as reviewed in resource-pool-counts.txt. Historical metadata maps
+through diff hunks to current diagnostics; no fresh whole-AST extraction is
+claimed. The historical 499-row CSV is unchanged. The separate 16 captured-step
+obligations are unchanged.
+
+Reproduce
+---------
+Build native runtime archives, extract evidence, then set:
+  RUT_SLOT_REPO=/path/to/checkout RUT_SLOT_BUILD=/path/to/native-build \
+    bash run-probe.sh
+Probe methods are regenerated from archived prior headers and current checkout;
+source hashes must match the manifest. run-tests.sh records native commands;
+retained logs are separate executions. Gate driver database/plugin paths require
+substitution on another machine. Archive, report, source and every evidence
+file are hashed in the manifest.

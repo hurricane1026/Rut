@@ -1006,8 +1006,9 @@ public:
     }
 
     u32 active_count() const {
-        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
-                            range_int{free_top}.template to<u32>());
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        const auto available = checked_connection_count(free_top, capacity.value());
+        return (capacity - available).max(range_constant<0>()).template to<decltype(free_top)>();
     }
     u32 free_conn_slots() const { return free_top; }
 
@@ -3345,11 +3346,13 @@ public:
         free_tls_in_buf(c);
         free_tls_out_buf(c);
         if (reset_slot) c.reset();
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (!c.upstream_episode_quarantined && !c.flight_accounting_quarantined && !gen_exhausted)
-            free_stack[free_top++] = slot;
+            append_connection_slot(free_stack.data(), &free_top, capacity, slot);
     }
 
     void reclaim_slot(u32 cid) {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (cid >= slots_initialized) return;
         QuiescentProof proof = FlightLedger::try_prove_quiescent(
             range_int{cid}.value(),
@@ -3357,10 +3360,12 @@ public:
         if (!proof) return;
         bool was_pending = false;
         ConnectionSlotIndex pending_slot;
-        for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
-            if (pending_free[i] == cid) {
-                pending_slot = pending_free[i];
-                pending_free[i] = pending_free[--pending_free_count];
+        const auto pending = checked_connection_count(pending_free_count, capacity.value());
+        for (ConnectionSlotCount i; i < pending.value(); i = advance_connection_count(i, pending)) {
+            if (pending_free.data()[i.index()] == cid) {
+                pending_slot = pending_free.data()[i.index()];
+                pending_free.data()[i.index()] =
+                    pop_connection_slot(pending_free.data(), &pending_free_count, capacity);
                 was_pending = true;
                 break;
             }
@@ -3376,9 +3381,11 @@ public:
     }
 
     void reclaim_pending() {
-        decltype(pending_free_count) remaining = 0;
-        for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
-            const auto slot = pending_free[i];
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        ConnectionSlotCount remaining;
+        const auto pending = checked_connection_count(pending_free_count, capacity.value());
+        for (ConnectionSlotCount i; i < pending.value(); i = advance_connection_count(i, pending)) {
+            const auto slot = pending_free.data()[i.index()];
             const auto cid = slot.template to<decltype(Connection::id)>();
             QuiescentProof proof = FlightLedger::try_prove_quiescent(
                 range_int{cid}.value(),
@@ -3387,10 +3394,11 @@ public:
                 finalize_quiescent_slot(
                     conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
             } else {
-                pending_free[remaining++] = slot;
+                pending_free.data()[remaining.index()] = slot;
+                remaining = advance_connection_count(remaining, pending);
             }
         }
-        pending_free_count = remaining;
+        pending_free_count = remaining.template to<decltype(pending_free_count)>();
     }
 
     // --- CRTP implementations (io_uring: async, with armed/pending_ops) ---
@@ -3410,6 +3418,7 @@ public:
     }
 
     Connection* alloc_conn_impl() {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (free_top == 0) return nullptr;
         SliceLease rs = pool.alloc_lease();
         if (!rs) return nullptr;
@@ -3421,7 +3430,8 @@ public:
         decltype(Connection::id) id = 0;
         bool acquired = false;
         while (free_top != 0) {
-            id = free_stack[--free_top].template to<decltype(Connection::id)>();
+            id = pop_connection_slot(free_stack.data(), &free_top, capacity)
+                     .template to<decltype(Connection::id)>();
             if (conn_generations.acquire(id)) {
                 acquired = true;
                 break;
@@ -3436,7 +3446,9 @@ public:
         // the next one past the watermark; initialize_slots_to also covers any
         // gap so the prefix invariant does not depend on hand-out order.
         if (id >= slots_initialized)
-            initialize_slots_to(wrapping_add(range_int{id}.template to<u32>(), u32{1}));
+            initialize_slots_to(
+                (checked_connection_slot(id, connection_capacity) + range_constant<1>())
+                    .template to<decltype(slots_initialized)>());
         // A free slot has drained every target and cancel completion. Failed
         // sends can leave unsent bytes in the backend proactor even after the
         // connection's close ledger drains; those bytes belong to the old fd.
@@ -3464,6 +3476,7 @@ public:
     }
 
     void free_conn_impl(Connection& c) {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
         c.ws_handshake_slice.release(pool);
@@ -3580,7 +3593,10 @@ public:
         conns[cid].response_read_deadline_send_close_cancel_owned =
             deadline_send_close_cancel_owned;
         conns[cid].epoch_leave_deferred = epoch_leave_deferred;
-        pending_free[pending_free_count++] = checked_connection_slot(cid, connection_capacity);
+        append_connection_slot(pending_free.data(),
+                               &pending_free_count,
+                               capacity,
+                               checked_connection_slot(cid, connection_capacity));
     }
 
     void defer_recv_rearm(const Connection& c) {

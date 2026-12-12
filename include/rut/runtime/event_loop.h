@@ -1673,7 +1673,9 @@ public:
         c.upstream_recv_slice.release(pool);
         c.response_header_slice.release(pool);
         if (reset_slot) c.reset();
-        if (!c.flight_accounting_quarantined && !gen_exhausted) free_stack[free_top++] = slot;
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        if (!c.flight_accounting_quarantined && !gen_exhausted)
+            append_connection_slot(free_stack.data(), &free_top, capacity, slot);
     }
 
     // Reclaim a single slot from pending_free by conn_id. Frees slices,
@@ -1681,16 +1683,19 @@ public:
     // Called inline from dispatch() when a stale CQE completes reclamation,
     // so a later Accept in the same batch can reuse the slot immediately.
     void reclaim_slot(u32 cid) {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (cid >= connection_capacity) return;
         QuiescentProof proof = FlightLedger::try_prove_quiescent(range_int{cid}.value(),
                                                                  quiescence_input_for(conns[cid]));
         if (!proof) return;
         bool was_pending = false;
         ConnectionSlotIndex pending_slot;
-        for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
-            if (pending_free[i] == cid) {
-                pending_slot = pending_free[i];
-                pending_free[i] = pending_free[--pending_free_count];
+        const auto pending = checked_connection_count(pending_free_count, capacity.value());
+        for (ConnectionSlotCount i; i < pending.value(); i = advance_connection_count(i, pending)) {
+            if (pending_free.data()[i.index()] == cid) {
+                pending_slot = pending_free.data()[i.index()];
+                pending_free.data()[i.index()] =
+                    pop_connection_slot(pending_free.data(), &pending_free_count, capacity);
                 was_pending = true;
                 break;
             }
@@ -1707,9 +1712,11 @@ public:
     // fully completed and the precise response-read timer has no kernel owner.
     // Slots still waiting for either class remain in pending_free.
     void reclaim_pending() {
-        decltype(pending_free_count) remaining = 0;
-        for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
-            const auto slot = pending_free[i];
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        ConnectionSlotCount remaining;
+        const auto pending = checked_connection_count(pending_free_count, capacity.value());
+        for (ConnectionSlotCount i; i < pending.value(); i = advance_connection_count(i, pending)) {
+            const auto slot = pending_free.data()[i.index()];
             const auto cid = slot.template to<decltype(Connection::id)>();
             QuiescentProof proof = FlightLedger::try_prove_quiescent(
                 range_int{cid}.value(), quiescence_input_for(conns[cid]));
@@ -1717,10 +1724,11 @@ public:
                 finalize_quiescent_slot(
                     conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
             } else {
-                pending_free[remaining++] = slot;
+                pending_free.data()[remaining.index()] = slot;
+                remaining = advance_connection_count(remaining, pending);
             }
         }
-        pending_free_count = remaining;
+        pending_free_count = remaining.template to<decltype(pending_free_count)>();
     }
 
     // Begin graceful drain. New requests get Connection: close.
@@ -1789,8 +1797,9 @@ public:
     // Includes pending_free slots: they're closed but still waiting for
     // CQEs, so drain must keep running until they're reclaimed too.
     u32 active_count() const {
-        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
-                            range_int{free_top}.template to<u32>());
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        const auto available = checked_connection_count(free_top, capacity.value());
+        return (capacity - available).max(range_constant<0>()).template to<decltype(free_top)>();
     }
 
     // Allocatable Connection slots remaining (free_stack depth). Used by
@@ -1800,6 +1809,7 @@ public:
     // --- CRTP implementations ---
 
     Connection* alloc_conn_impl() {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (free_top == 0) return nullptr;
         // Allocate buffer slices from pool before committing the conn slot.
         SliceLease rs = pool.alloc_lease();
@@ -1812,7 +1822,8 @@ public:
         decltype(Connection::id) id = 0;
         bool acquired = false;
         while (free_top != 0) {
-            id = free_stack[--free_top].template to<decltype(Connection::id)>();
+            id = pop_connection_slot(free_stack.data(), &free_top, capacity)
+                     .template to<decltype(Connection::id)>();
             if (conn_generations.acquire(id)) {
                 acquired = true;
                 break;
@@ -1837,6 +1848,7 @@ public:
     }
 
     void free_conn_impl(Connection& c) {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         c.json_arena.destroy();
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
@@ -1882,7 +1894,10 @@ public:
             conns[cid].upstream_recv_slice = us;
             conns[cid].response_header_slice = hs;
             conns[cid].pending_ops = ops;
-            pending_free[pending_free_count++] = checked_connection_slot(cid, connection_capacity);
+            append_connection_slot(pending_free.data(),
+                                   &pending_free_count,
+                                   capacity,
+                                   checked_connection_slot(cid, connection_capacity));
         } else {
             // Sync backend (epoll): kernel is done with buffers when
             // read/write returns. Return slices to pool immediately.
@@ -1894,7 +1909,10 @@ public:
             c.response_header_slice.release(pool);
             c.reset();
             if (!gen_exhausted)
-                free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
+                append_connection_slot(free_stack.data(),
+                                       &free_top,
+                                       capacity,
+                                       checked_connection_slot(cid, connection_capacity));
         }
     }
 
