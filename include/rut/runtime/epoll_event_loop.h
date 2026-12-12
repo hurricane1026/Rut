@@ -106,33 +106,48 @@ struct YieldHeap {
     const Entry& top() const { return entries[0]; }
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
-        if (capacity == 0 ||
-            size >= range_int{capacity}.template to<i64>() + range_int{256}.template to<i64>())
-            return false;
-        i64 i = size++;
-        entries.data()[i] = {deadline_ns, handler_gen, conn_id};
-        sift_up(i);
+        const auto limit = range_int{capacity} + range_constant<256>();
+        if (capacity == 0 || limit <= size) return false;
+        const auto position = checked_size();
+        const auto next =
+            yield_heap::advance_count(position, yield_heap::checked_count(entries.size()));
+        entries.data()[position.index()] = {deadline_ns, handler_gen, conn_id};
+        size = next.value();
+        sift_up(position);
         return true;
     }
 
     [[nodiscard]] i64 remove_by_conn(i64 conn_id) {
-        return yield_heap::remove_by_conn(entries.data(), &size, conn_id);
+        const auto count = checked_size();
+        i64 native_size = count.value();
+        const auto removed = yield_heap::remove_by_conn(entries.data(), &native_size, conn_id);
+        size = native_size;
+        return removed;
     }
 
     void pop() {
         if (size == 0) return;
-        entries[0] = entries.data()[--size];
+        const auto remaining = checked_size().max(range_constant<1>()) - range_constant<1>();
+        entries[0] = entries.data()[remaining.index()];
+        size = remaining.value();
         yield_heap::sift_down(entries.data(), size, 0);
     }
 
 private:
-    void sift_up(i64 i) {
+    [[nodiscard]] yield_heap::Count checked_size() const {
+        const auto count = yield_heap::checked_count(size);
+        if (count > entries.size()) RUT_TRAP("yield heap exceeds mapped capacity");
+        return count;
+    }
+
+    void sift_up(yield_heap::Count i) {
         while (i > 0) {
-            const i64 parent = (i - 1) / 2;
-            if (entries.data()[parent].deadline_ns <= entries.data()[i].deadline_ns) break;
-            Entry tmp = entries.data()[parent];
-            entries.data()[parent] = entries.data()[i];
-            entries.data()[i] = tmp;
+            const auto parent = (i.max(range_constant<1>()) - range_constant<1>()).divided_by<2>();
+            if (entries.data()[parent.index()].deadline_ns <= entries.data()[i.index()].deadline_ns)
+                break;
+            Entry tmp = entries.data()[parent.index()];
+            entries.data()[parent.index()] = entries.data()[i.index()];
+            entries.data()[i.index()] = tmp;
             i = parent;
         }
     }

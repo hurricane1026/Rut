@@ -377,6 +377,16 @@ free count against the newly committed extent. Cached-prefix boundaries stay
 typed until indexing. Preserve LIFO/cache ordering, duplicate-return checks,
 zeroing and lazy mapping behavior. An invalid internal count traps rather than
 wrapping; ordinary exhaustion and rejected returns keep their existing result.
+Fixed ART node pools and child tables keep packed native lengths for the
+runtime/JIT layout contract. Admit the current count to `[0,capacity)` before
+indexing, derive the next endpoint with typed `+1`, and convert only when
+publishing the length or packed reference. Epoll admits a positive harvested
+batch against its 16 physical entries; body indices exclude the endpoint while
+its published cursor may reach it. Yield-heap helpers admit counts against the
+validated connection-capacity ceiling plus 256, retain compaction counters and
+parent/child arithmetic as ranges, and check dynamic mapped capacity at the
+owner boundary. Shared native size-pointer APIs convert at entry/exit; preserve
+heap order and removal of every matching owner without widening stored fields.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in
