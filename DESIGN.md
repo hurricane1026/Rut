@@ -368,6 +368,18 @@ bounded counting pass, so count overflow fails before output writes; the write
 count is admitted against the computed physical length before each byte store.
 A body index and its endpoint can have distinct intervals to represent the
 last valid index and the one-past endpoint without native integer overflow.
+Lambda captures retain the same interval obligations across all calls.
+Copies of a by-reference closure share its counter; value-captured copies
+own separate counts and cannot independently account for a shared resource
+budget. Keep
+bounded shared counters as `range_int` in the owning scope, admit a candidate
+before committing a count or writing its indexed element, and return failure
+through the existing caller contract. Distinct candidate/reference counts are
+bounded by the validated source cardinality, not by a single invocation.
+Recursive visitation counters use their existing global visit budget as the
+range and reject further admission; on failure retain the count and propagate
+the existing conservative result. A callback with no return channel records
+admission failure for its enclosing operation before output publication.
 A `for` induction variable can carry both the body range and its terminal
 state. For a checked positive endpoint `n`, `i < n` permits progression as
 `i.min(n - range_constant<1>()) + range_constant<1>()`; `i <= n` permits

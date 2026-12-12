@@ -592,6 +592,57 @@ ExactStrictLocalResponseBinding exact_local_binding(const char* path,
 }
 }  // namespace
 
+TEST(route_config, source_reference_capture_reaches_capacity_and_rejects_reuse) {
+    StrictLocalResponsePolicySpec policies[kMaxStrictLocalResponsePolicies]{};
+    u16 pre_route[kStrictLocalResponseMethodSlots]{};
+    u16 unmatched[kStrictLocalResponseMethodSlots]{};
+    ExactStrictLocalResponseBinding exact[kMaxExactStrictLocalResponseBindings]{};
+    const char* paths[] = {"/a",
+                           "/b",
+                           "/c",
+                           "/d",
+                           "/e",
+                           "/f",
+                           "/g",
+                           "/h",
+                           "/i",
+                           "/j",
+                           "/k",
+                           "/l",
+                           "/m",
+                           "/n",
+                           "/o",
+                           "/p"};
+    for (i64 i = 0; i < kMaxStrictLocalResponsePolicies; ++i) {
+        policies[i] = local_policy({"OK", 2},
+                                   {"text/plain", 10},
+                                   {"rut", 3},
+                                   {"ok", 2},
+                                   200,
+                                   StrictLocalResponseHeadMode::SuppressBody);
+        range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> id;
+        REQUIRE(id.try_set(i + 1));
+        exact[i] = exact_local_binding(paths[i], kRouteMethodGet, id.to<u16>());
+    }
+    const auto valid = [&](i64 policy_count, i64 binding_count) {
+        return strict_local_response_source_table_valid(
+            policies, policy_count, pre_route, unmatched, exact, binding_count);
+    };
+    REQUIRE(valid(kMaxStrictLocalResponsePolicies, kMaxExactStrictLocalResponseBindings));
+    CHECK_FALSE(valid(kMaxStrictLocalResponsePolicies, kMaxExactStrictLocalResponseBindings - 1));
+    exact[kMaxExactStrictLocalResponseBindings - 1].policy_id = 1;
+    CHECK_FALSE(valid(kMaxStrictLocalResponsePolicies, kMaxExactStrictLocalResponseBindings));
+    exact[kMaxExactStrictLocalResponseBindings - 1].policy_id = kMaxStrictLocalResponsePolicies;
+    pre_route[kRouteMethodGet] = 1;
+    CHECK_FALSE(valid(kMaxStrictLocalResponsePolicies, kMaxExactStrictLocalResponseBindings));
+    pre_route[kRouteMethodGet] = 0;
+    CHECK_FALSE(valid(0, 0));
+    __builtin_memset(exact, 0, sizeof(exact));
+    CHECK(valid(0, 0));
+    CHECK_FALSE(valid(-1, 0));
+    CHECK_FALSE(valid(kMaxStrictLocalResponsePolicies + 1, 0));
+}
+
 TEST(route_config, unmatched_owned_table_exact_pool_dedup_and_atomic_rejection) {
     const std::string reason1(1, 'a'), type1(1, 'b'), server1(1, 'c');
     const std::string reason2(1, 'd'), type2(1, 'e'), server2(1, 'f');
