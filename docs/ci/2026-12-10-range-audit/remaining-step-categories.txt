@@ -38,8 +38,9 @@ indirect storage, captured local, parameter/reference, global/static,
 local index context, remaining local. For example, a field used as an array
 index belongs to member-backed state, not the local-index row. These are AST
 structures, not an automated classification of the reason a proof failed.
-A separate overlapping context count finds 949 inside loops, 1,002 postfix
-updates and 365 under array-index expressions. Do not sum those context flags.
+A separate overlapping context count finds 949 inside traditional for/while/do
+loops, 1,002 postfix updates and 365 under array-index expressions. Range-for
+is not included in that additional loop-context flag. Do not sum context flags.
 
 Concrete patterns and next treatment
 
