@@ -431,6 +431,7 @@ public:
     static constexpr u32 kH2PoolCap = 2048;
     SlabPool<Http2Conn, kH2PoolCap> h2_pool;
     MappedArray<Connection> conns;
+    ConnGenerationTable conn_generations;
     MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
     // Initialised-prefix watermark for `conns`. Slots [0, slots_initialized)
@@ -606,6 +607,16 @@ public:
             conns.destroy();
             return core::make_unexpected(rearm_words.error());
         }
+        auto gens = conn_generations.init(capacity);
+        if (!gens) {
+            recv_rearm_words.destroy();
+            body_pump_ready_words.destroy();
+            backend.destroy_send_state_storage();
+            pending_free.destroy();
+            free_stack.destroy();
+            conns.destroy();
+            return core::make_unexpected(gens.error());
+        }
         recv_rearm_count = 0;
         recv_rearm_cursor = 0;
         // conns[] is mapped but neither constructed nor reset (lazy pages);
@@ -631,6 +642,7 @@ public:
         deferred_relay_read_count = 0;
         free_top = 0;
         response_read_deadline_body_pump_pending = false;
+        conn_generations.destroy();
         body_pump_ready_words.destroy();
         recv_rearm_words.destroy();
         recv_rearm_count = 0;
@@ -3341,7 +3353,8 @@ public:
         conns[cid].response_body_tail.release();
         free_tls_in_buf(conns[cid]);
         free_tls_out_buf(conns[cid]);
-        if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = pending_slot;
+        if (!conns[cid].upstream_episode_quarantined && !conn_generations.exhausted(cid))
+            free_stack[free_top++] = pending_slot;
     }
 
     void reclaim_pending() {
@@ -3395,7 +3408,8 @@ public:
                 conns[cid].response_body_tail.release();
                 free_tls_in_buf(conns[cid]);
                 free_tls_out_buf(conns[cid]);
-                if (!conns[cid].upstream_episode_quarantined) free_stack[free_top++] = slot;
+                if (!conns[cid].upstream_episode_quarantined && !conn_generations.exhausted(cid))
+                    free_stack[free_top++] = slot;
             } else {
                 pending_free[remaining++] = slot;
             }
@@ -3421,14 +3435,27 @@ public:
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u8* rs = pool.alloc();
-        u8* ss = pool.alloc();
-        if (!rs || !ss) {
-            if (rs) pool.free(rs);
-            if (ss) pool.free(ss);
+        SliceLease rs = pool.alloc_lease();
+        if (!rs) return nullptr;
+        SliceLease ss = pool.alloc_lease();
+        if (!ss) {
+            rs.release(pool);
             return nullptr;
         }
-        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
+        decltype(Connection::id) id = 0;
+        bool acquired = false;
+        while (free_top != 0) {
+            id = free_stack[--free_top].template to<decltype(Connection::id)>();
+            if (conn_generations.acquire(id)) {
+                acquired = true;
+                break;
+            }
+        }
+        if (!acquired) {
+            ss.release(pool);
+            rs.release(pool);
+            return nullptr;
+        }
         // Fresh ids pop in ascending order, so a never-used slot is exactly
         // the next one past the watermark; initialize_slots_to also covers any
         // gap so the prefix invariant does not depend on hand-out order.
@@ -3445,9 +3472,10 @@ public:
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
-        conns[id].bind_request_receive_buffer(rs, SlicePool::kSliceSize);
-        conns[id].send_slice = ss;
-        conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
+        u8* const send_ptr = ss.release_ownership();
+        conns[id].send_slice = send_ptr;
+        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf =
                 capture_region_ +
@@ -3457,14 +3485,16 @@ public:
 
     bool alloc_h2_impl(Connection& c) {
         if (c.h2) return true;  // already attached
-        Http2Conn* h = h2_pool.alloc();
-        if (!h) return false;
-        c.h2 = h;
+        auto lease = h2_pool.alloc_lease();
+        if (!lease) return false;
+        c.h2 = lease.get();
+        (void)lease.release_handle();
         return true;
     }
 
     void free_conn_impl(Connection& c) {
         u32 cid = c.id;
+        const bool gen_exhausted = conn_generations.release(cid);
         free_ws_handshake_slice(c.ws_handshake_slice);
         c.ws_handshake_slice = nullptr;
         c.ws_handshake_offers_len = 0;
@@ -3479,7 +3509,7 @@ public:
         // now even with ops in flight (unlike the recv/send slices below).
         if (c.h2) {
             h2_clear_outbound(*c.h2);
-            h2_pool.free(c.h2);
+            h2_pool.free(h2_pool.handle_of(c.h2));
             c.h2 = nullptr;
         }
         // The TlsEngine owns only the SSL object (+ its custom BIO), never the
@@ -3521,7 +3551,7 @@ public:
             free_tls_out_buf(c);
             release_deferred_epoch(c);
             c.reset();
-            if (!c.upstream_episode_quarantined)
+            if (!c.upstream_episode_quarantined && !gen_exhausted)
                 free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
             return;
         }

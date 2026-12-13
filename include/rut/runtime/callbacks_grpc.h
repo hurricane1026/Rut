@@ -1166,17 +1166,21 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
         g.tls_verified = true;
     }
     GrpcClientDispatch<Loop> dispatch{loop, &conn};
-    h.cb_ctx = &dispatch;
-    h.on_headers = &grpc_response_headers<Loop>;
-    h.on_trailers = &grpc_response_trailers<Loop>;
-    h.on_data = &grpc_response_data<Loop>;
-    h.on_reset = &grpc_response_reset<Loop>;
+    ScopedH2Dispatch<Loop, Connection> dispatch_guard(loop,
+                                                      conn,
+                                                      &dispatch,
+                                                      &grpc_response_headers<Loop>,
+                                                      &grpc_response_trailers<Loop>,
+                                                      &grpc_response_data<Loop>,
+                                                      &grpc_response_reset<Loop>);
     const bool settings_seen_before = h.peer_settings_seen;
     g.busy = true;
     i64 written = 0;
     struct DownstreamSnapshot {
-        Connection* conn;
-        Http2Conn* h2;
+        ConnHandle conn_handle;
+        H2Handle h2_handle;
+        Connection* fallback_conn;
+        Http2Conn* fallback_h2;
         u32 handler_gen;
     } downstreams[64];
     u32 downstream_count = 0;
@@ -1184,10 +1188,20 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
         if (!x || !x->downstream) continue;
         bool seen = false;
         for (u32 i = 0; i < downstream_count; i++)
-            if (downstreams[i].conn == x->downstream) seen = true;
-        if (!seen)
-            downstreams[downstream_count++] = {
-                x->downstream, x->downstream->h2, x->downstream->handler_gen};
+            if (downstreams[i].fallback_conn == x->downstream) seen = true;
+        if (!seen) {
+            ConnHandle conn_handle = ConnHandle::invalid();
+            if constexpr (requires { loop->conn_handle_of(*x->downstream); })
+                conn_handle = loop->conn_handle_of(*x->downstream);
+            H2Handle h2_handle = H2Handle::invalid();
+            if constexpr (requires { loop->h2_handle_of(*x->downstream); })
+                h2_handle = loop->h2_handle_of(*x->downstream);
+            downstreams[downstream_count++] = {conn_handle,
+                                               h2_handle,
+                                               x->downstream,
+                                               x->downstream->h2,
+                                               x->downstream->handler_gen};
+        }
     }
     if (g.control_len < 0 || g.control_len > range_constant<sizeof(g.control)>().value()) {
         g.busy = false;
@@ -1236,11 +1250,21 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
     // A timer-arm failure can leave a downstream error parked indefinitely.
     for (u32 i = 0; i < downstream_count; i++) {
         auto& snapshot = downstreams[i];
-        if (!snapshot.conn || snapshot.conn->h2 != snapshot.h2 ||
-            snapshot.conn->handler_gen != snapshot.handler_gen)
+        Connection* resolved_conn = snapshot.fallback_conn;
+        if constexpr (requires { loop->resolve_conn(snapshot.conn_handle); }) {
+            if (snapshot.conn_handle.valid())
+                resolved_conn = loop->resolve_conn(snapshot.conn_handle);
+        }
+        if (!resolved_conn) continue;
+        Http2Conn* resolved_h2 = snapshot.fallback_h2;
+        if constexpr (requires { loop->resolve_h2(snapshot.h2_handle); }) {
+            if (snapshot.h2_handle.valid()) resolved_h2 = loop->resolve_h2(snapshot.h2_handle);
+        }
+        if (!resolved_h2 || resolved_conn->h2 != resolved_h2 ||
+            resolved_conn->handler_gen != snapshot.handler_gen)
             continue;
-        grpc_refresh_timer(loop, *snapshot.conn);
-        grpc_kick_downstream(loop, *snapshot.conn);
+        grpc_refresh_timer(loop, *resolved_conn);
+        grpc_kick_downstream(loop, *resolved_conn);
     }
     grpc_drive_upstream(loop, conn);
     if (conn.h2 && !loop->submit_recv(conn)) loop->close_conn(conn);
@@ -1368,9 +1392,10 @@ template <typename Loop>
             break;
         }
     }
-    auto* x = reinterpret_cast<GrpcExchange*>(loop->pool.alloc_bulk());
-    if (!x) return false;
+    SliceLease exchange_lease = loop->pool.alloc_bulk_lease();
+    if (!exchange_lease) return false;
     static_assert(sizeof(GrpcExchange) <= SlicePool::kBulkSliceSize);
+    auto* x = exchange_lease.as<GrpcExchange>();
     x->init();
     x->websocket = kWebsocket;
     ParsedRequest inspected_request;
@@ -1381,7 +1406,7 @@ template <typename Loop>
         if (!x->ws || !ws_h2_prepare_request(*x->ws, req, &inspected_request)) {
             if (x->ws) downstream_stream->websocket_open_error = 400;
             ws_h2_destroy(loop->pool, x->ws);
-            loop->pool.free(reinterpret_cast<u8*>(x));
+            exchange_lease.release(loop->pool);
             return false;
         }
         x->ws->callback.request_config = cfg;
@@ -1392,13 +1417,13 @@ template <typename Loop>
                           *opening_request, x->ws_offers, sizeof(x->ws_offers), &offers_len) !=
                           WsHandshakeRequestResult::Ready) {
         ws_h2_destroy(loop->pool, x->ws);
-        loop->pool.free(reinterpret_cast<u8*>(x));
+        exchange_lease.release(loop->pool);
         return false;
     }
     if (!grpc_snapshot_response_mutations(down, *x)) {
         grpc_release_backend_active(*x);
         ws_h2_destroy(loop->pool, x->ws);
-        loop->pool.free(reinterpret_cast<u8*>(x));
+        exchange_lease.release(loop->pool);
         return false;
     }
     if (kWebsocket) {
@@ -1411,7 +1436,7 @@ template <typename Loop>
                 http_header_name_eq_ci(kName.ptr, kName.len.value(), "sec-websocket-accept", 20) ||
                 http_header_name_eq_ci(kName.ptr, kName.len.value(), "sec-websocket-key", 17)) {
                 ws_h2_destroy(loop->pool, x->ws);
-                loop->pool.free(reinterpret_cast<u8*>(x));
+                exchange_lease.release(loop->pool);
                 return false;
             }
         }
@@ -1423,7 +1448,7 @@ template <typename Loop>
         if (!up) {
             grpc_release_backend_active(*x);
             ws_h2_destroy(loop->pool, x->ws);
-            loop->pool.free(reinterpret_cast<u8*>(x));
+            exchange_lease.release(loop->pool);
             return false;
         }
         up->set_metrics_client(false);
@@ -1431,7 +1456,7 @@ template <typename Loop>
             loop->close_conn(*up);
             grpc_release_backend_active(*x);
             ws_h2_destroy(loop->pool, x->ws);
-            loop->pool.free(reinterpret_cast<u8*>(x));
+            exchange_lease.release(loop->pool);
             return false;
         }
         up->h2->init_client();
@@ -1461,7 +1486,7 @@ template <typename Loop>
     if (!stream || !down_stream) {
         grpc_release_backend_active(*x);
         ws_h2_destroy(loop->pool, x->ws);
-        loop->pool.free(reinterpret_cast<u8*>(x));
+        exchange_lease.release(loop->pool);
         if (fresh) loop->close_conn(*up);
         return false;
     }
@@ -1521,7 +1546,7 @@ template <typename Loop>
         stream->state = Http2StreamState::Closed;
         grpc_release_backend_active(*x);
         ws_h2_destroy(loop->pool, x->ws);
-        loop->pool.free(reinterpret_cast<u8*>(x));
+        exchange_lease.release(loop->pool);
         if (fresh) loop->close_conn(*up);
         return false;
     }
@@ -1541,7 +1566,7 @@ template <typename Loop>
             stream->state = Http2StreamState::Closed;
             grpc_release_backend_active(*x);
             ws_h2_destroy(loop->pool, x->ws);
-            loop->pool.free(reinterpret_cast<u8*>(x));
+            exchange_lease.release(loop->pool);
             if (fresh) loop->close_conn(*up);
             return false;
         }
@@ -1573,6 +1598,7 @@ template <typename Loop>
         entry.upstream[i] = target.name[i];
         if (!target.name[i]) break;
     }
+    x = exchange_lease.release_ownership_as<GrpcExchange>();
     grpc_attach(*down.h2, x);
     grpc_attach(*up->h2, x);
     stream->manual_window = down_stream->manual_window = true;

@@ -5,6 +5,7 @@
 #include "rut/runtime/hpack.h"
 #include "rut/runtime/http2_frame.h"
 #include "rut/runtime/http_parser.h"
+#include "rut/runtime/pool_handle.h"
 #include "rut/runtime/route_params.h"
 #include "rut/runtime/route_table.h"
 
@@ -281,6 +282,65 @@ struct Http2Conn {
 
     // Look up a stream by id, or null.
     [[nodiscard]] Http2Stream* find_stream(Http2WireStreamId id);
+};
+
+// Scoped binding of stack-allocated dispatch context & callbacks onto an
+// Http2Conn. Guarantees that `cb_ctx` never remains a dangling stack pointer
+// after any return path, while validating generational ownership via `H2Handle`
+// so closing and reusing the underlying Http2Conn slot inside a callback cannot
+// clobber a new connection's callbacks on scope exit.
+template <typename Loop, typename Conn>
+class ScopedH2Dispatch {
+    Loop* loop_ptr = nullptr;
+    H2Handle h2_handle = H2Handle::invalid();
+    Conn* fallback_conn = nullptr;
+    Http2Conn* fallback_h2 = nullptr;
+
+public:
+    ScopedH2Dispatch(Loop* loop,
+                     Conn& conn,
+                     void* ctx,
+                     Http2Conn::OnHeaders on_headers,
+                     Http2Conn::OnHeaders on_trailers,
+                     Http2Conn::OnData on_data,
+                     Http2Conn::OnReset on_reset)
+        : loop_ptr(loop), fallback_conn(&conn), fallback_h2(conn.h2) {
+        if constexpr (requires { loop->h2_handle_of(conn); }) {
+            if (loop != nullptr) h2_handle = loop->h2_handle_of(conn);
+        }
+        if (conn.h2 != nullptr) {
+            conn.h2->cb_ctx = ctx;
+            conn.h2->on_headers = on_headers;
+            conn.h2->on_trailers = on_trailers;
+            conn.h2->on_data = on_data;
+            conn.h2->on_reset = on_reset;
+        }
+    }
+
+    ScopedH2Dispatch(const ScopedH2Dispatch&) = delete;
+    ScopedH2Dispatch& operator=(const ScopedH2Dispatch&) = delete;
+
+    ~ScopedH2Dispatch() {
+        Http2Conn* target = nullptr;
+        if constexpr (requires { loop_ptr->resolve_h2(h2_handle); }) {
+            if (loop_ptr != nullptr && h2_handle.valid()) {
+                target = loop_ptr->resolve_h2(h2_handle);
+            } else if (fallback_conn != nullptr && fallback_conn->h2 == fallback_h2) {
+                target = fallback_h2;
+            }
+        } else {
+            if (fallback_conn != nullptr && fallback_conn->h2 == fallback_h2) {
+                target = fallback_h2;
+            }
+        }
+        if (target != nullptr) {
+            target->cb_ctx = nullptr;
+            target->on_headers = nullptr;
+            target->on_trailers = nullptr;
+            target->on_data = nullptr;
+            target->on_reset = nullptr;
+        }
+    }
 };
 
 // --- Response serialization (stateless; encoder never indexes) ---

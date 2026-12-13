@@ -14,11 +14,11 @@ template <typename Pool>
     const i64 used = conn.recv_buf.len();
     constexpr i64 kCapacity = SlicePool::kBulkSliceSize;
     if (minimum > kCapacity || used > kCapacity - minimum) return false;
-    u8* storage = pool.alloc_bulk();
+    SliceLease storage = pool.alloc_bulk_lease();
     if (!storage) return false;
-    if (used) __builtin_memcpy(storage, conn.recv_buf.data(), used);
+    if (used) __builtin_memcpy(storage.data(), conn.recv_buf.data(), used);
     pool.free(conn.recv_slice);
-    conn.bind_request_receive_buffer(storage, SlicePool::kBulkSliceSize);
+    conn.bind_request_receive_buffer(storage.release_ownership(), SlicePool::kBulkSliceSize);
     conn.recv_buf.commit(used);
     return true;
 }

@@ -111,16 +111,35 @@ struct TimerWheel {
 
     template <typename Fn>
     void advance(Fn on_expire) {
+        // Splice the current bucket into a local stack sentinel in O(1) before
+        // invoking callbacks, and always pop the live head (`expiring.next`) on
+        // each iteration rather than caching `node->next` across `on_expire()`.
+        //
+        // Reentrancy safety:
+        // - If `on_expire(A)` closes a peer connection `B` sitting in the same
+        //   bucket (`timer.remove(B)`), `B` detaches cleanly from `expiring`
+        //   and is never visited after close.
+        // - If `on_expire(A)` refreshes `B` into another bucket, `B` leaves
+        //   `expiring` without redirecting iteration into the target bucket.
+        // - If `on_expire(A)` arms a new node at offset 0, it enters the now-
+        //   empty wheel bucket rather than mutating `expiring`.
+        ListNode expiring;
+        expiring.init();
         ListNode* head = &slots[slot_after(0)];
-        ListNode* node = head->next;
-        while (node != head) {
-            ListNode* next = node->next;
+        if (!head->empty()) {
+            expiring.next = head->next;
+            expiring.prev = head->prev;
+            expiring.next->prev = &expiring;
+            expiring.prev->next = &expiring;
+            head->init();
+        }
+        while (!expiring.empty()) {
+            ListNode* node = expiring.next;
             node->detach();
             // container_of: timer_node is at a known offset in Connection
             auto* conn =
                 reinterpret_cast<Connection*>(reinterpret_cast<char*>(node) - timer_node_offset());
             on_expire(conn);
-            node = next;
         }
         cursor = tick_after(1);
     }

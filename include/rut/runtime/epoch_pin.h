@@ -1,0 +1,147 @@
+#pragma once
+
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/linear_type.h"
+#include "rut/common/trap.h"
+#include "rut/common/types.h"
+#include "rut/runtime/shard_control.h"
+#include <atomic>
+
+namespace rut {
+
+struct RouteConfig;
+struct PinnedConfigSlot;
+
+inline void advance_shard_epoch(ShardEpoch* epoch) {
+    if (epoch != nullptr) {
+        const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
+        epoch->epoch.store(next, std::memory_order_release);
+    }
+}
+
+// Linear stack handle binding an RCU RouteConfig pointer to its shard epoch
+// enter/leave lifetime.
+//
+// Enforced at compile time by Clang -Werror=consumed:
+//   - Callers cannot read `config()` until checking `if (!lease)`.
+//   - Every control-flow path must either `release()` (performing the matching
+//     epoch_leave) or transfer ownership into a `PinnedConfigSlot`.
+//   - Reading after release, double-releasing, or leaking an epoch pin on any
+//     branch is a compile error.
+class RUT_CONSUMABLE(unknown) EpochLease {
+    struct Raw {
+        ShardEpoch* epoch_slot;
+        const RouteConfig* route_config;
+    };
+    struct LiveTag {};
+
+    ShardEpoch* epoch_slot = nullptr;
+    const RouteConfig* route_config = nullptr;
+
+    EpochLease(ShardEpoch* epoch, const RouteConfig* cfg) : epoch_slot(epoch), route_config(cfg) {}
+
+    RUT_RETURN_TYPESTATE(unconsumed)
+    EpochLease(LiveTag, ShardEpoch* epoch, const RouteConfig* cfg)
+        : epoch_slot(epoch), route_config(cfg) {}
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    Raw detach_raw() {
+        const Raw raw{epoch_slot, route_config};
+        epoch_slot = nullptr;
+        route_config = nullptr;
+        return raw;
+    }
+
+    friend struct PinnedConfigSlot;
+
+public:
+    RUT_RETURN_TYPESTATE(consumed) EpochLease() = default;
+    EpochLease(const EpochLease&) = delete;
+    EpochLease& operator=(const EpochLease&) = delete;
+    EpochLease(EpochLease&&) = delete;
+    EpochLease& operator=(EpochLease&&) = delete;
+
+    // Move ownership into a new local EpochLease, consuming `*this`.
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    RUT_RETURN_TYPESTATE(unconsumed)
+    [[nodiscard]] EpochLease transfer() {
+        const Raw raw = detach_raw();
+        return EpochLease{LiveTag{}, raw.epoch_slot, raw.route_config};
+    }
+
+    RUT_CALLABLE_WHEN(consumed)
+    ~EpochLease() {
+        if (route_config != nullptr) RUT_TRAP("EpochLease destroyed while unconsumed");
+    }
+
+    // Pin `cfg` under `epoch`. If `cfg == nullptr`, returns an empty (consumed)
+    // lease without advancing the epoch.
+    [[nodiscard]] static EpochLease pin(ShardEpoch* epoch, const RouteConfig* cfg) {
+        if (cfg != nullptr) advance_shard_epoch(epoch);
+        return EpochLease{cfg != nullptr ? epoch : nullptr, cfg};
+    }
+
+    RUT_TEST_TYPESTATE(unconsumed)
+    explicit operator bool() const { return route_config != nullptr; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    [[nodiscard]] const RouteConfig& config() const { return *route_config; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    [[nodiscard]] const RouteConfig* config_ptr() const { return route_config; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    void release() {
+        const Raw raw = detach_raw();
+        advance_shard_epoch(raw.epoch_slot);
+    }
+};
+
+// Trivially constructible/destructible RCU pin slot for SlabPool/mmap-backed
+// objects (e.g. ConnectionBase, Http2Conn, health probes).
+//
+// Keeps the RouteConfig pointer and its ShardEpoch leave responsibility bound
+// together in one atomic unit: a slot cannot hold a config pointer without
+// owning its matching leave, and `release()` is strictly idempotent.
+struct PinnedConfigSlot {
+    ShardEpoch* epoch_slot;
+    const RouteConfig* route_config;
+
+    [[nodiscard]] bool pinned() const { return route_config != nullptr; }
+
+    [[nodiscard]] const RouteConfig* config_ptr() const RUT_LIFETIMEBOUND { return route_config; }
+
+    [[nodiscard]] EpochLease take() {
+        ShardEpoch* const epoch = epoch_slot;
+        const RouteConfig* const cfg = route_config;
+        epoch_slot = nullptr;
+        route_config = nullptr;
+        return EpochLease{epoch, cfg};
+    }
+
+    void store(RUT_CONSUME_PARAM EpochLease&& lease) {
+        release();
+        const auto raw = lease.detach_raw();
+        epoch_slot = raw.epoch_slot;
+        route_config = raw.route_config;
+    }
+
+    void release() {
+        if (route_config != nullptr) {
+            ShardEpoch* const epoch = epoch_slot;
+            epoch_slot = nullptr;
+            route_config = nullptr;
+            advance_shard_epoch(epoch);
+        }
+    }
+};
+
+static_assert(__is_trivially_constructible(PinnedConfigSlot),
+              "PinnedConfigSlot must remain trivially constructible for SlabPool/mmap storage");
+static_assert(__is_trivially_destructible(PinnedConfigSlot),
+              "PinnedConfigSlot must remain trivially destructible for SlabPool/mmap storage");
+
+}  // namespace rut

@@ -6,6 +6,7 @@
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
+#include "rut/runtime/pool_handle.h"
 
 #include <sys/mman.h>
 
@@ -30,14 +31,18 @@ struct SlabPool {
 
     T* objects = nullptr;
     u32* free_stack = nullptr;
-    u8* in_use_map = nullptr;  // 1 byte per slot: 0=free, 1=allocated
+    u8* in_use_map = nullptr;    // 1 byte per slot: 0=free, 1=allocated
+    u32* generations = nullptr;  // non-wrapping per-slot generation counter
     u32 free_top = 0;
+    u32 quarantined_count = 0;
     u64 objects_size = 0;
     u64 stack_size = 0;
     u64 map_size = 0;
+    u64 gen_size = 0;
 
     core::Expected<void, Error> init() {
         free_top = Cap;
+        quarantined_count = 0;
 
         constexpr auto kSlots = range_int<Cap, __int128_t{Cap} + 1>{};
         static_assert(Cap == 0 || sizeof(T) <= SIZE_MAX / Cap);
@@ -76,31 +81,107 @@ struct SlabPool {
         }
         in_use_map = static_cast<u8*>(map_mem);  // mmap zeroes = all free
 
+        gen_size = kSlots.to_u64() * sizeof(u32);
+        void* gen_mem =
+            mmap(nullptr, gen_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (gen_mem == MAP_FAILED) {
+            auto err = Error::from_errno(Error::Source::SlabPool);
+            munmap(in_use_map, map_size);
+            in_use_map = nullptr;
+            munmap(free_stack, stack_size);
+            free_stack = nullptr;
+            munmap(objects, objects_size);
+            objects = nullptr;
+            free_top = 0;
+            return core::make_unexpected(err);
+        }
+        generations = static_cast<u32*>(gen_mem);  // mmap zeroes = never allocated
+
         for (u32 i = 0; i < Cap; i++) free_stack[i] = i;
         return {};
     }
 
     T* alloc() {
-        if (free_top == 0) return nullptr;
-        u32 idx = free_stack[--free_top];
-        if (in_use_map) in_use_map[idx] = 1;
-        return &objects[idx];
+        u32 idx = 0;
+        return alloc_with_id(idx);
     }
 
     T* alloc_with_id(u32& out_idx) {
-        if (free_top == 0) {
+        PoolHandle<T> handle = alloc_handle();
+        if (!handle.valid()) {
             out_idx = 0;
             return nullptr;
         }
-        out_idx = free_stack[--free_top];
-        if (in_use_map) in_use_map[out_idx] = 1;
-        return &objects[out_idx];
+        out_idx = handle.index;
+        return &objects[handle.index];
+    }
+
+    [[nodiscard]] PoolHandle<T> alloc_handle() {
+        while (free_top != 0) {
+            const u32 idx = free_stack[--free_top];
+            u32 gen = 0;
+            if (!generations || !advance_pool_generation(generations[idx], &gen)) {
+                // Exhausted slot is permanently quarantined: never re-push.
+                ++quarantined_count;
+                continue;
+            }
+            if (in_use_map) in_use_map[idx] = 1;
+            return PoolHandle<T>{idx, gen};
+        }
+        return PoolHandle<T>::invalid();
+    }
+
+    [[nodiscard]] SlabLease<T, SlabPool> alloc_lease() {
+        const PoolHandle<T> handle = alloc_handle();
+        if (!handle.valid()) return SlabLease<T, SlabPool>{PoolHandle<T>::invalid(), nullptr};
+        return SlabLease<T, SlabPool>{handle, &objects[handle.index]};
+    }
+
+    [[nodiscard]] bool is_live(PoolHandle<T> handle) const {
+        return handle.valid() && handle.index < Cap && objects != nullptr &&
+               in_use_map != nullptr && generations != nullptr && in_use_map[handle.index] != 0 &&
+               generations[handle.index] == handle.gen;
+    }
+
+    [[nodiscard]] T* resolve(PoolHandle<T> handle) {
+        return is_live(handle) ? &objects[handle.index] : nullptr;
+    }
+
+    [[nodiscard]] const T* resolve(PoolHandle<T> handle) const {
+        return is_live(handle) ? &objects[handle.index] : nullptr;
+    }
+
+    template <typename Fn>
+    bool with(PoolHandle<T> handle, Fn&& fn) {
+        T* obj = resolve(handle);
+        if (obj == nullptr) return false;
+        fn(*obj);
+        return true;
+    }
+
+    [[nodiscard]] PoolHandle<T> handle_of(const T* obj) const {
+        const u32 idx = index_of(obj);
+        if (idx == kInvalidIndex || in_use_map == nullptr || generations == nullptr ||
+            in_use_map[idx] == 0)
+            return PoolHandle<T>::invalid();
+        return PoolHandle<T>{idx, generations[idx]};
+    }
+
+    void free(PoolHandle<T> handle) {
+        if (!is_live(handle)) return;
+        free(handle.index);
     }
 
     void free(u32 idx) {
         if (idx >= Cap || free_top >= Cap || !free_stack) return;
         if (in_use_map && !in_use_map[idx]) return;  // double-free
         if (in_use_map) in_use_map[idx] = 0;
+        // Quarantine slots that have issued their final representable generation
+        // so no future allocation can ever reuse a previously issued handle.
+        if (generations && pool_generation_exhausted(generations[idx])) {
+            ++quarantined_count;
+            return;
+        }
         free_stack[free_top++] = idx;
     }
 
@@ -124,15 +205,20 @@ struct SlabPool {
 
     u32 capacity() const { return Cap; }
     u32 available() const { return free_top; }
+    u32 quarantined() const { return quarantined_count; }
     [[nodiscard]] u32 in_use() const {
         constexpr auto capacity = range_int<Cap, __int128_t{Cap} + 1>{};
         u32 used;
-        if (!(capacity - range_int{free_top}).to(&used))
-            RUT_TRAP("SlabPool free count exceeds capacity");
+        if (!(capacity - range_int{free_top} - range_int{quarantined_count}).to(&used))
+            RUT_TRAP("SlabPool free+quarantined count exceeds capacity");
         return used;
     }
 
     void destroy() {
+        if (generations) {
+            munmap(generations, gen_size);
+            generations = nullptr;
+        }
         if (in_use_map) {
             munmap(in_use_map, map_size);
             in_use_map = nullptr;
@@ -146,6 +232,7 @@ struct SlabPool {
             objects = nullptr;
         }
         free_top = 0;
+        quarantined_count = 0;
     }
 };
 

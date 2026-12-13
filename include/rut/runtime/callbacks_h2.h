@@ -2547,11 +2547,13 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     u8 resp[kRespStorageCap];
     H2Dispatch<Loop> d{loop, &conn, resp, kRespCap, 0, false, false};
 
-    conn.h2->cb_ctx = &d;
-    conn.h2->on_headers = &h2_on_headers_cb<Loop>;
-    conn.h2->on_trailers = &grpc_request_trailers<Loop>;
-    conn.h2->on_data = &h2_on_data_cb<Loop>;             // accumulates request bodies
-    conn.h2->on_reset = &h2_on_reset_dispatch_cb<Loop>;  // cancels a parked stream on RST_STREAM
+    ScopedH2Dispatch<Loop, Connection> dispatch_guard(loop,
+                                                      conn,
+                                                      &d,
+                                                      &h2_on_headers_cb<Loop>,
+                                                      &grpc_request_trailers<Loop>,
+                                                      &h2_on_data_cb<Loop>,
+                                                      &h2_on_reset_dispatch_cb<Loop>);
     // Pin the RCU config epoch BEFORE snapshotting and matching the config, so a
     // hot reload (poll_command runs once per loop iteration, after this dispatch
     // batch) can't reclaim a RouteConfig/RouteEntry that a stream parks on —

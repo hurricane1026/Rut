@@ -1,0 +1,178 @@
+#pragma once
+
+#include "rut/common/linear_type.h"
+#include "rut/common/trap.h"
+#include "rut/common/types.h"
+
+namespace rut {
+
+struct SlicePool;
+struct SliceSlot;
+
+// Linear stack handle owning one buffer borrowed from SlicePool (ordinary 16KB
+// slice or 256KB bulk slice).
+//
+// Enforced at compile time by Clang's path-sensitive -Werror=consumed analysis:
+//   1. Callers must test `if (!lease)` before accessing `data()` / `as<T>()`.
+//   2. Every control-flow path must terminate ownership via `release*()`,
+//      `store()`, or explicit ownership transfer (`release_ownership*()`).
+//   3. Using, double-releasing, or leaking a lease on ANY branch fails to
+//      compile.
+class RUT_CONSUMABLE(unknown) SliceLease {
+    struct Raw {
+        u8* data_ptr;
+        u32 byte_cap;
+    };
+    struct LiveTag {};
+
+    u8* data_ptr = nullptr;
+    u32 byte_cap = 0;
+
+    SliceLease(u8* ptr, u32 cap) : data_ptr(ptr), byte_cap(cap) {}
+
+    RUT_RETURN_TYPESTATE(unconsumed)
+    SliceLease(LiveTag, u8* ptr, u32 cap) : data_ptr(ptr), byte_cap(cap) {}
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    Raw detach_raw() {
+        const Raw raw{data_ptr, byte_cap};
+        data_ptr = nullptr;
+        byte_cap = 0;
+        return raw;
+    }
+
+    friend struct SlicePool;
+    friend struct SliceSlot;
+
+public:
+    RUT_RETURN_TYPESTATE(consumed) SliceLease() = default;
+    SliceLease(const SliceLease&) = delete;
+    SliceLease& operator=(const SliceLease&) = delete;
+    // Delete the move constructor so ownership transfer always goes through
+    // `transfer()` or a `RUT_CONSUME_PARAM SliceLease&&` sink; Clang's
+    // -Wconsumed updates source typestate on call expressions, not move ctors.
+    SliceLease(SliceLease&&) = delete;
+    SliceLease& operator=(SliceLease&&) = delete;
+
+    // Move ownership into a new local SliceLease, consuming `*this`.
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    RUT_RETURN_TYPESTATE(unconsumed)
+    [[nodiscard]] SliceLease transfer() {
+        const Raw raw = detach_raw();
+        return SliceLease{LiveTag{}, raw.data_ptr, raw.byte_cap};
+    }
+
+    // Intentionally non-defaulted so Clang's -Wconsumed checks destructor
+    // invocation against RUT_CALLABLE_WHEN(consumed) on every exit path.
+    // Under -O2, the trap check folds away when every path consumes the lease.
+    RUT_CALLABLE_WHEN(consumed)
+    ~SliceLease() {
+        if (data_ptr != nullptr) RUT_TRAP("SliceLease destroyed while unconsumed");
+    }
+
+    RUT_TEST_TYPESTATE(unconsumed)
+    explicit operator bool() const { return data_ptr != nullptr; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    [[nodiscard]] u8* data() const { return data_ptr; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    [[nodiscard]] u32 capacity() const { return byte_cap; }
+
+    template <typename T>
+    RUT_CALLABLE_WHEN(unconsumed)
+    [[nodiscard]] T* as() const {
+        return reinterpret_cast<T*>(data_ptr);
+    }
+
+    // Return the slice to its owning SlicePool.
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    void release(SlicePool& pool);
+
+    // Return the slice to its owning SlicePool when only `written` prefix bytes
+    // were modified (avoids full 256KB zeroing on bulk slices).
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    void release_written(SlicePool& pool, i64 written);
+
+    // Return a bulk buffer borrowed via alloc_bulk_overwrite_lease().
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    void release_after_overwrite(SlicePool& pool);
+
+    // Transfer raw ownership into a legacy/TCB owner (such as an intrusive
+    // connection field or in-flight descriptor) and immediately consume this
+    // lease so the caller cannot touch or free it again on any subsequent path.
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    [[nodiscard]] u8* release_ownership() {
+        const Raw raw = detach_raw();
+        return raw.data_ptr;
+    }
+
+    template <typename T>
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed) [[nodiscard]] T* release_ownership_as() {
+        const Raw raw = detach_raw();
+        return reinterpret_cast<T*>(raw.data_ptr);
+    }
+
+    // Wrap a raw pointer owned by a TCB/legacy boundary back into a linear
+    // lease so the caller can drive it under -Werror=consumed.
+    [[nodiscard]] static SliceLease adopt_raw(u8* ptr, u32 cap) {
+        return SliceLease{ptr, ptr != nullptr ? cap : u32{0}};
+    }
+};
+
+// Trivially constructible/destructible storage slot for SlabPool / mmap-backed
+// objects (e.g. ConnectionBase, Http2Conn, in-flight I/O slots).
+//
+// Because Clang's -Wconsumed tracks local variables and parameters rather than
+// struct members, long-lived structs store a SliceSlot and move ownership onto
+// the stack via `take()` whenever manipulating or transferring the buffer.
+struct SliceSlot {
+    u8* data_ptr;
+    u32 byte_cap;
+
+    [[nodiscard]] bool empty() const { return data_ptr == nullptr; }
+    [[nodiscard]] u32 capacity() const { return byte_cap; }
+    [[nodiscard]] u8* data() const RUT_LIFETIMEBOUND { return data_ptr; }
+
+    // Move ownership out of the slot into a stack linear SliceLease.
+    [[nodiscard]] SliceLease take() {
+        u8* const ptr = data_ptr;
+        const u32 cap = byte_cap;
+        data_ptr = nullptr;
+        byte_cap = 0;
+        return SliceLease{ptr, cap};
+    }
+
+    // Store a live lease into this slot, consuming the caller's lease.
+    // If the slot already held a buffer, safely returns the prior buffer first.
+    void store(SlicePool& pool, RUT_CONSUME_PARAM SliceLease&& lease);
+
+    // Store a live lease into an empty slot without requiring a pool reference.
+    // Traps if the slot is already occupied (prevents silent overwrite leaks).
+    void store_into_empty(RUT_CONSUME_PARAM SliceLease&& lease) {
+        const auto raw = lease.detach_raw();
+        if (data_ptr != nullptr) RUT_TRAP("SliceSlot::store_into_empty on occupied slot");
+        data_ptr = raw.data_ptr;
+        byte_cap = raw.byte_cap;
+    }
+
+    // Release whatever buffer is currently stored in this slot.
+    void release(SlicePool& pool);
+
+    // Release whatever buffer is currently stored, scrubbing only `written` bytes.
+    void release_written(SlicePool& pool, i64 written);
+};
+
+static_assert(__is_trivially_constructible(SliceSlot),
+              "SliceSlot must remain trivially constructible for SlabPool/mmap storage");
+static_assert(__is_trivially_destructible(SliceSlot),
+              "SliceSlot must remain trivially destructible for SlabPool/mmap storage");
+
+}  // namespace rut

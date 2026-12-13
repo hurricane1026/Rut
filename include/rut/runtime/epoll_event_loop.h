@@ -204,6 +204,7 @@ public:
     static constexpr u32 kH2PoolCap = 2048;
     SlabPool<Http2Conn, kH2PoolCap> h2_pool;
     MappedArray<Connection> conns;
+    ConnGenerationTable conn_generations;
     MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
 
@@ -250,6 +251,14 @@ public:
             conns.destroy();
             return core::make_unexpected(b.error());
         }
+        auto g = conn_generations.init(capacity);
+        if (!g) {
+            backend.destroy_state_storage();
+            yield_heap.destroy();
+            free_stack.destroy();
+            conns.destroy();
+            return core::make_unexpected(g.error());
+        }
         for (u32 i = 0; i < capacity; i++) {
             conns[i].reset();
             conns[i].id = i;
@@ -264,6 +273,7 @@ public:
     void destroy_slot_storage() {
         connection_capacity = 0;
         free_top = 0;
+        conn_generations.destroy();
         backend.destroy_state_storage();
         yield_heap.destroy();
         free_stack.destroy();
@@ -675,23 +685,37 @@ public:
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u8* rs = pool.alloc();
-        u8* ss = pool.alloc();
-        if (!rs || !ss) {
-            if (rs) pool.free(rs);
-            if (ss) pool.free(ss);
+        SliceLease rs = pool.alloc_lease();
+        if (!rs) return nullptr;
+        SliceLease ss = pool.alloc_lease();
+        if (!ss) {
+            rs.release(pool);
             return nullptr;
         }
-        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
+        decltype(Connection::id) id = 0;
+        bool acquired = false;
+        while (free_top != 0) {
+            id = free_stack[--free_top].template to<decltype(Connection::id)>();
+            if (conn_generations.acquire(id)) {
+                acquired = true;
+                break;
+            }
+        }
+        if (!acquired) {
+            ss.release(pool);
+            rs.release(pool);
+            return nullptr;
+        }
         backend.forget_fd_interest(id);
         conns[id].reset();
         conns[id].id = id;
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
-        conns[id].bind_request_receive_buffer(rs, SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
         conns[id].json_arena.backend.pool = &pool;
-        conns[id].send_slice = ss;
-        conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
+        u8* const send_ptr = ss.release_ownership();
+        conns[id].send_slice = send_ptr;
+        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf =
                 capture_region_ +
@@ -701,9 +725,10 @@ public:
 
     bool alloc_h2_impl(Connection& c) {
         if (c.h2) return true;  // already attached
-        Http2Conn* h = h2_pool.alloc();
-        if (!h) return false;
-        c.h2 = h;
+        auto lease = h2_pool.alloc_lease();
+        if (!lease) return false;
+        c.h2 = lease.get();
+        (void)lease.release_handle();
         return true;
     }
 
@@ -712,6 +737,7 @@ public:
         close_response_splice_pipe(c);
         c.json_arena.destroy();
         u32 cid = c.id;
+        const bool gen_exhausted = conn_generations.release(cid);
         timer.remove(&c);
         free_ws_handshake_slice(c.ws_handshake_slice);
         c.ws_handshake_slice = nullptr;
@@ -732,11 +758,12 @@ public:
         if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
         if (c.h2) {
             h2_clear_outbound(*c.h2);
-            h2_pool.free(c.h2);
+            h2_pool.free(h2_pool.handle_of(c.h2));
         }
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
-        free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
+        if (!gen_exhausted)
+            free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
     }
 
     static constexpr i64 kResponseSpliceMinimum = 65'536L;
