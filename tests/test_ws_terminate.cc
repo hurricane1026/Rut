@@ -2804,6 +2804,68 @@ TEST(ws_terminate, closing_reader_rejects_forged_partial_control_state_and_pong_
     CHECK_EQ(output[1], 0u);
 }
 
+TEST(ws_terminate, frame_cursors_preserve_bounds_and_reject_stale_progress) {
+    const u8 input[] = {0x89, 1, 'a', 0x89, 1, 'b'};
+    u8 output[sizeof(input)]{}, message[64]{};
+    i64 consumed = 0, produced = 0;
+    Recorder recorder;
+    auto st = make_state(false);
+    REQUIRE(ws_inspect(st,
+                       input,
+                       sizeof(input),
+                       output,
+                       INT64_MAX,
+                       message,
+                       sizeof(message),
+                       record,
+                       &recorder,
+                       &consumed,
+                       &produced) == WsInspectStatus::Ok);
+    CHECK_EQ(consumed, sizeof(input));
+    CHECK_EQ(produced, sizeof(input));
+    CHECK_EQ(memcmp(output, input, sizeof(input)), 0);
+
+    REQUIRE(st.partial_payload_len.try_set(1));
+    CHECK(ws_inspect(st,
+                     input,
+                     2,
+                     output,
+                     sizeof(output),
+                     message,
+                     sizeof(message),
+                     record,
+                     &recorder,
+                     &consumed,
+                     &produced) == WsInspectStatus::Error);
+    CHECK_EQ(consumed, 0);
+    CHECK_EQ(produced, 0);
+
+    st.partial_data_frame = true;
+    st.partial_header = {};
+    st.partial_header.opcode = WsOpcode::Binary;
+    st.partial_header.fin = true;
+    st.partial_header.payload_len = 0;
+    CHECK(ws_inspect(st,
+                     input,
+                     sizeof(input),
+                     output,
+                     sizeof(output),
+                     message,
+                     sizeof(message),
+                     record,
+                     &recorder,
+                     &consumed,
+                     &produced) == WsInspectStatus::Error);
+    CHECK_EQ(consumed, 0);
+    CHECK_EQ(produced, 0);
+    i64 ping_len = 0;
+    u8 ping[kWsMaxControlPayload]{};
+    CHECK(ws_read_closing(st, input, sizeof(input), ping, &ping_len, &consumed) ==
+          WsClosingRead::Error);
+    CHECK_EQ(consumed, 0);
+    CHECK_EQ(ping_len, 0);
+}
+
 // === Partial frames across chunks ===
 
 TEST(ws_terminate, partial_data_payload_consumed_incrementally) {

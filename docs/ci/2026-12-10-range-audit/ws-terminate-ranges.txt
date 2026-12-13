@@ -1,0 +1,33 @@
+WebSocket termination ranges
+
+Base 7643e1c600f98e65aed8cd7ecff1e1bb248a51a7
+Scope src/runtime/ws_terminate.cc and tests/test_ws_terminate.cc
+
+A window validates the cursor against the full nonnegative i64 buffer length
+and subtracts the transfer from the available suffix. Both data readers use
+the same bounded header, payload remainder, chunk and cumulative count.
+Control frames stay atomic. Inspection rejects a stale partial payload count
+on a control frame. Emission and compression validate frame boundaries before
+accessing output. No changes to public signatures or inspector layout.
+
+The integer inventory fell from 3,295 to 3,276 positions. The delta consists
+of nine additions, seven subtractions and three compound additions in
+ws_terminate.cc, with zero new positions. Across the project 12 annotations
+and 3,264 unannotated candidates remain. These counts track review work.
+The existing gate covered 144 production and 321 total commands and passed
+103,308 guard cases. The three kqueue exclusions remain unchanged.
+
+Clang 22 Linux Debug with JIT and eBPF disabled for native tests.
+All eight test_ws_ CTest targets passed. Within those targets, termination,
+extension and upgrade admission accounted for 115 tests and 81,220 checks.
+Runtime ELF dependencies, lexical type checks and changed-region formatting
+passed. Regressions cover two controls at INT64_MAX output capacity, stale
+progress and a partial count exceeding the declared payload in both readers.
+
+Signed and unsigned char builds each passed the 86 termination tests with
+80,173 checks under ASan, UBSan and bounds instrumentation. Each mode also
+passed 63,981 checks against a 128-bit arithmetic reference including
+18,375 frame-read cases. The probe exercises extreme metadata without
+allocating buffers of those sizes. Only the implementation under test, its
+test translation unit and the probe were instrumented. Linked dependencies
+used the native build. No whole-server sanitizer or throughput run.

@@ -17,6 +17,43 @@ namespace rut {
 namespace {
 using WsControlLength = range_int<0, __int128_t{kWsMaxControlPayload} + 1>;
 
+// A single call can span many frames. Keep the full i64 buffer domain and
+// derive the next position from the unused suffix, without adding to a cursor.
+struct WsWindow {
+    StrLength limit;
+    StrLength offset;
+    StrLength available;
+
+    [[nodiscard]] bool init(i64 length, i64 used) {
+        return limit.try_set(length) && offset.try_set(used) &&
+               available.try_set((limit - offset).value());
+    }
+
+    [[nodiscard]] bool advance(StrLength count, StrLength* next) const {
+        StrLength left;
+        return left.try_set((available - count).value()) && next->try_set((limit - left).value());
+    }
+};
+
+struct WsFrameRead {
+    WsBufferedBytes remaining;
+    WsBufferedBytes chunk;
+    WsBufferedBytes received;
+    StrLength next;
+
+    [[nodiscard]] bool prepare(const WsWindow& input,
+                               range_int<0, kWsMaxHeaderSize + 1> header,
+                               WsBufferedBytes payload,
+                               WsBufferedBytes previous) {
+        StrLength available;
+        if (!available.try_set((input.available - header).value()) ||
+            !remaining.try_set((payload - previous).value()))
+            return false;
+        chunk = remaining.min(available);
+        return received.try_set((previous + chunk).value()) && input.advance(header + chunk, &next);
+    }
+};
+
 [[nodiscard]] bool ws_buffered_length(Str value, WsBufferedBytes* out) {
     return out->try_set(value.len.value());
 }
@@ -440,24 +477,23 @@ namespace {
     const i64 output_len = (suffix_offset + suffix_count).value();
     WsBufferedBytes wire_payload;
     if (!wire_payload.try_set(output_len)) return false;
-    const i64 header_length =
-        ws_write_header(hdr, op, /*fin=*/true, masked, key, wire_payload.to_u64(), compressed);
-    if (header_length == 0) return false;
-    const i64 cursor = *produced;
-    if (cursor < 0 || cursor > out_cap || header_length > out_cap - cursor ||
-        output_len > out_cap - cursor - header_length)
+    range_int<2, kWsMaxHeaderSize + 1> header;
+    WsWindow output;
+    StrLength next;
+    if (!header.try_set(
+            ws_write_header(hdr, op, true, masked, key, wire_payload.to_u64(), compressed)) ||
+        !output.init(out_cap, *produced) || !output.advance(header + wire_payload, &next))
         return false;
-    const i64 payload_start = cursor + header_length;
-    u8* frame = out + cursor;
-    for (i64 i = 0; i < header_length; ++i) frame[i] = hdr[i];
-    u8* dst = out + payload_start;
+    u8* frame = out + output.offset.index();
+    memcpy(frame, hdr, header.to_u64());
+    u8* dst = frame + header.index();
     for (i64 i = 0; i < prefix_count.value(); ++i) dst[i] = byte_value(prefix.ptr[i]);
     u8* const body = dst + prefix_count.index();
     for (i64 i = 0; i < payload_count.value(); ++i) body[i] = payload[i];
     u8* const suffix_start = dst + suffix_offset.index();
     for (i64 i = 0; i < suffix_count.value(); ++i) suffix_start[i] = byte_value(suffix.ptr[i]);
     if (masked) ws_unmask(dst, wire_payload.to_u64(), key);
-    *produced = payload_start + output_len;
+    *produced = next.value();
     return true;
 }
 
@@ -473,24 +509,26 @@ namespace {
                                             u8* scratch,
                                             i64 scratch_capacity) {
     if (!st.encoder || *produced == begin) return true;
-    if (begin < 0 || begin > *produced) return false;
-    const i64 frame_len = *produced - begin;
+    WsWindow frame;
+    if (!frame.init(*produced, begin) || frame.limit > out_cap) return false;
     WsFrameHeader header{};
-    if (ws_parse_header(out + begin, frame_len, st.masked, &header) != ParseStatus::Complete ||
+    u8* const start = out + frame.offset.index();
+    if (ws_parse_header(start, frame.available.value(), st.masked, &header) !=
+            ParseStatus::Complete ||
         (header.opcode != WsOpcode::Text && header.opcode != WsOpcode::Binary))
         return false;
-    const i64 kHeader = header.header_len;
-    const i64 payload_length = frame_len - kHeader;
-    if (header.payload_len != payload_length) return false;
-    u8* const kPayload = out + (begin + kHeader);
-    if (st.masked)
-        ws_unmask(
-            kPayload, range_int{payload_length}.max(range_constant<0>()).to_u64(), header.mask_key);
+    const auto header_size = range_int{header.header_len};
+    WsBufferedBytes payload;
+    if (!payload.try_set((frame.available - header_size).value()) ||
+        header.payload_len != payload.value())
+        return false;
+    u8* const kPayload = start + header_size.index();
+    if (st.masked) ws_unmask(kPayload, payload.to_u64(), header.mask_key);
     i64 length = 0;
     const auto kStatus = ws_deflate_payload(
-        *st.encoder, kPayload, payload_length, scratch, scratch_capacity, &length);
+        *st.encoder, kPayload, payload.value(), scratch, scratch_capacity, &length);
     if (kStatus == WsDeflateStatus::Error) return false;
-    if (kStatus == WsDeflateStatus::Ok && length < payload_length) {
+    if (kStatus == WsDeflateStatus::Ok && length < payload.value()) {
         range_int<0, kWsMaxMessageCapacity + 1> physical_length;
         if (!physical_length.try_set(length)) return false;
         *produced = begin;
@@ -506,9 +544,7 @@ namespace {
                           {},
                           true);
     }
-    if (st.masked)
-        ws_unmask(
-            kPayload, range_int{payload_length}.max(range_constant<0>()).to_u64(), header.mask_key);
+    if (st.masked) ws_unmask(kPayload, payload.to_u64(), header.mask_key);
     return true;
 }
 #endif
@@ -771,16 +807,18 @@ WsInspectStatus ws_inspect(WsInspector& st,
         return WsInspectStatus::Error;
 
     for (;;) {
-        const i64 avail = in_len - *consumed;
-        if (avail == 0) break;
-        const u8* p = in + *consumed;
+        WsWindow input, output;
+        if (!input.init(in_len, *consumed) || !output.init(out_cap, *produced))
+            return WsInspectStatus::Error;
+        if (input.available == 0) break;
+        const u8* p = in + input.offset.index();
 
         WsFrameHeader h;
         if (st.partial_data_frame) {
             h = st.partial_header;
         } else {
             const ParseStatus kParseStatus =
-                ws_parse_header(p, avail, st.masked, &h, st.decoder != nullptr);
+                ws_parse_header(p, input.available.value(), st.masked, &h, st.decoder != nullptr);
             if (kParseStatus == ParseStatus::Incomplete)
                 break;  // partial header — wait for more bytes
             if (kParseStatus == ParseStatus::Error) return WsInspectStatus::Error;
@@ -812,7 +850,8 @@ WsInspectStatus ws_inspect(WsInspector& st,
         WsBufferedBytes message_total;
         WsControlLength control_length;
         if (control) {
-            if (st.partial_data_frame || !control_length.try_set(frame_payload.value()))
+            if (st.partial_data_frame || st.partial_payload_len != 0 ||
+                !control_length.try_set(frame_payload.value()))
                 return WsInspectStatus::Error;
         } else {
             // The header alone proves an invalid fragment sequence. Reject it
@@ -833,18 +872,18 @@ WsInspectStatus ws_inspect(WsInspector& st,
         }
 
         // Control payloads are small and processed whole; data payloads can span reads.
-        const i64 header_len = st.partial_data_frame ? 0 : h.header_len;
-        const i64 remain = (frame_payload - st.partial_payload_len).value();
-        if (remain < 0) return WsInspectStatus::Error;
-        const i64 frame_total = header_len + remain;
-        if (avail < frame_total && (control || *produced != 0)) break;
+        range_int<0, kWsMaxHeaderSize + 1> header;
+        WsFrameRead read;
+        if ((!st.partial_data_frame && !header.try_set(h.header_len)) ||
+            !read.prepare(input, header, frame_payload, st.partial_payload_len))
+            return WsInspectStatus::Error;
+        if (read.chunk < read.remaining.value() && (control || *produced != 0)) break;
         // A completed fragmented message can be larger than this input chunk. Flush
         // already-produced frames first when the next output might not fit; leave this
         // frame and the assembler state untouched for the next call.
         if (*produced != 0) {
-            const i64 available_output = out_cap - *produced;
             if (control) {
-                if (frame_total > available_output) break;
+                if (header + frame_payload > output.available.value()) break;
             } else if (h.fin) {
                 const WsBufferedBytes original_size = kCompressed ? decoded_limit : message_total;
                 auto rewritten_size = [original_size, &st](const WsTextRewrite& rewrite) -> u64 {
@@ -888,10 +927,10 @@ WsInspectStatus ws_inspect(WsInspector& st,
                 u64 needed;
                 if (add_overflow(data_size, kWsMaxHeaderSize, &needed))
                     return WsInspectStatus::Error;
-                if (needed > available_output) break;
+                if (needed > output.available.to_u64()) break;
             }
         }
-        const u8* payload = p + header_len;
+        const u8* payload = p + header.index();
 
         if (control) {
             // Copy + unmask the control payload (<=125 bytes) so we can validate it and
@@ -928,7 +967,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                             st.mask_rng)) {
                 return WsInspectStatus::Error;
             }
-            *consumed += frame_total;
+            *consumed = read.next.value();
             if (h.opcode == WsOpcode::Close) return WsInspectStatus::Close;
             continue;
         }
@@ -936,9 +975,6 @@ WsInspectStatus ws_inspect(WsInspector& st,
         // Data frame (Text/Binary or continuation).
         // Accumulate the (unmasked) payload into the reassembly buffer (bound already
         // checked above), then ask the reassembler whether the message is complete.
-        if (avail < header_len) return WsInspectStatus::Error;
-        const i64 available_payload = avail - header_len;
-        const i64 chunk = remain < available_payload ? remain : available_payload;
         if (!st.partial_data_frame && h.opcode != WsOpcode::Continuation) {
             st.compressed_message = kCompressed;
 #if RUT_ENABLE_WEBSOCKET
@@ -951,8 +987,8 @@ WsInspectStatus ws_inspect(WsInspector& st,
             i64 decoded = 0;
             if (ws_inflate_chunk(*st.decoder,
                                  payload,
-                                 chunk,
-                                 h.fin && chunk == remain,
+                                 read.chunk.value(),
+                                 h.fin && read.chunk == read.remaining.value(),
                                  msg_buf,
                                  msg_cap,
                                  &decoded,
@@ -965,18 +1001,13 @@ WsInspectStatus ws_inspect(WsInspector& st,
             // The uncompressed cursor is the previous complete frames plus this
             // frame's already buffered prefix.
             u8* dst = msg_buf + (st.message_len + st.partial_payload_len).index();
-            for (i64 i = 0; i < chunk; i++) dst[i] = payload[i];
+            if (read.chunk != 0) memmove(dst, payload, read.chunk.to_u64());
             if (st.masked)
-                ws_unmask_chunk(dst,
-                                range_int{chunk}.max(range_constant<0>()).to_u64(),
-                                h.mask_key,
-                                st.partial_payload_len.to_u64());
+                ws_unmask_chunk(
+                    dst, read.chunk.to_u64(), h.mask_key, st.partial_payload_len.to_u64());
         }
-        // The wire bound above caps this frame, and chunk is at most the remainder.
-        const i64 received = st.partial_payload_len.value() + chunk;
-        if (received > frame_payload.value() || !st.partial_payload_len.try_set(received))
-            return WsInspectStatus::Error;
-        *consumed += header_len + chunk;
+        st.partial_payload_len = read.received;
+        *consumed = read.next.value();
         if (st.partial_payload_len.value() < frame_payload.value()) {
             st.partial_data_frame = true;
             st.partial_header = h;
@@ -1163,7 +1194,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             const u8 header_size = st.masked ? 6 : 2;
             // Preserve the legacy empty-status fallback only for code-only closes.
             // A configured reason must fit whole; never truncate UTF-8 or silently discard it.
-            if ((range_int{header_size} + body).value() > out_cap - *produced) {
+            if (range_int{header_size} + body > output.available.value()) {
                 if (kSelected.reason.len.value() != 0) return WsInspectStatus::Error;
                 body = {};
             }
@@ -1218,14 +1249,15 @@ WsClosingRead ws_read_closing(
 #endif
     if (st.received_close) return WsClosingRead::Close;
     while (*consumed < in_len) {
-        const u8* p = in + *consumed;
-        const i64 kAvailable = in_len - *consumed;
+        WsWindow input;
+        if (!input.init(in_len, *consumed)) return WsClosingRead::Error;
+        const u8* p = in + input.offset.index();
         WsFrameHeader header;
         if (st.partial_data_frame) {
             header = st.partial_header;
         } else {
-            const ParseStatus kStatus =
-                ws_parse_header(p, kAvailable, st.masked, &header, st.decoder != nullptr);
+            const ParseStatus kStatus = ws_parse_header(
+                p, input.available.value(), st.masked, &header, st.decoder != nullptr);
             if (kStatus == ParseStatus::Incomplete) return WsClosingRead::NeedMore;
             if (kStatus == ParseStatus::Error) return WsClosingRead::Error;
         }
@@ -1235,8 +1267,8 @@ WsClosingRead ws_read_closing(
                 return WsClosingRead::Error;
             const auto header_size = range_int{header.header_len};
             const auto total = header_size + count;
-            if (kAvailable < total.value()) return WsClosingRead::NeedMore;
-            const i64 next = *consumed + total.value();
+            StrLength next;
+            if (!input.advance(total, &next)) return WsClosingRead::NeedMore;
             u8 body[kWsMaxControlPayload];
             memcpy(body, p + header_size.index(), count.to_u64());
             if (header.masked) ws_unmask(body, count.to_u64(), header.mask_key);
@@ -1246,12 +1278,12 @@ WsClosingRead ws_read_closing(
                 if (!decode_close_payload(body, count, &code, reason) ||
                     !st.set_echo_close_reason(reason))
                     return WsClosingRead::Error;
-                *consumed = next;
+                *consumed = next.value();
                 st.echo_close_code = code;
                 st.received_close = true;
                 return WsClosingRead::Close;
             }
-            *consumed = next;
+            *consumed = next.value();
             if (header.opcode == WsOpcode::Ping) {
                 memcpy(ping_payload, body, count.to_u64());
                 *ping_len = count.value();
@@ -1277,15 +1309,13 @@ WsClosingRead ws_read_closing(
             st.assembler.accumulated_len > remaining_wire.value())
             return WsClosingRead::Error;
         st.compressed_message = kCompressed;
-        const i64 kHeaderLen = st.partial_data_frame ? 0 : header.header_len;
-        const i64 remaining = (frame_payload - st.partial_payload_len).value();
-        if (remaining < 0 || kAvailable < kHeaderLen) return WsClosingRead::Error;
-        const i64 kAvailablePayload = kAvailable - kHeaderLen;
-        const i64 kTake = remaining < kAvailablePayload ? remaining : kAvailablePayload;
-        const i64 received = st.partial_payload_len.value() + kTake;
-        if (received > frame_payload.value() || !st.partial_payload_len.try_set(received))
+        range_int<0, kWsMaxHeaderSize + 1> header_size;
+        WsFrameRead read;
+        if ((!st.partial_data_frame && !header_size.try_set(header.header_len)) ||
+            !read.prepare(input, header_size, frame_payload, st.partial_payload_len))
             return WsClosingRead::Error;
-        *consumed += kHeaderLen + kTake;
+        st.partial_payload_len = read.received;
+        *consumed = read.next.value();
         if (st.partial_payload_len.value() != frame_payload.value()) {
             st.partial_header = header;
             st.partial_data_frame = true;

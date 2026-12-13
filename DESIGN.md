@@ -752,6 +752,20 @@ selected/declared remaining bytes stay typed through the final comparisons.
 This adds no limit to streamed cumulative counts and changes no compact state
 layout, callback, generation or ownership contract.
 
+WebSocket termination keeps per-call input and output cursors in the
+nonnegative i64 domain. A window validates the used prefix against capacity,
+subtracts a transfer from the available suffix, then derives the next cursor
+from the unused suffix. The header and payload counts stay bounded separately
+so even a maximum-sized payload plus framing fits the intermediate sum.
+
+Inspection and closing reads share the partial data-frame calculation.
+Only a new frame consumes header bytes. Subtract the previous payload count
+from the declared length and take at most the available input after the header.
+Compute the next cursor before copying and publish it only after successful
+processing of that chunk. Control frames require the complete payload and
+cannot inherit a partial data count. Backpressure leaves the next frame
+unconsumed.
+
 WebSocket extension rewrites accept the full nonnegative i64 capacity range.
 The line cursor reserves one byte for LF. The first pass subtracts removed
 lines from the original header length. Before any mutation, reserve the
