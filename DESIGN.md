@@ -9960,6 +9960,17 @@ failures poison the lease; the profile does not retry, restore permits, accept a
 query/body target, or invalidate other tokens with the same subject/jti. See
 `docs/jwt-sessions.md` for the exact contract and two-backend native/TLS evidence.
 
+### Fixed-account browser session families
+
+[Browser login and renewal](docs/browser-session-login.md) composes the
+password worker and Redis client in separate routes. A 60-second signed
+ticket selects a fresh login family. Atomic SET NX EXAT enrolls the pair once.
+The family stores the exact access and refresh digests under one Redis key.
+Rotation replaces both in one script and keeps the original expiration.
+Authenticated refresh reuse and logout revoke both. Mutation responses wait
+for local AOF confirmation and connection cleanup. This example keeps the
+existing verifier rules, shard ownership and native ABI unchanged.
+
 ### Trusted fixed-subject session issuance
 
 `POST /sessions` in the online JWT example accepts only an independent configured

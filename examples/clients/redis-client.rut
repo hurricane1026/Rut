@@ -247,7 +247,7 @@ func redisInitializeStream() -> Resp2Stream {
 }
 func redisInitializeFeed(_ stream: Resp2Stream, _ chunk: Bytes) {
     guard let bytes = concatBytes(stream.bytes, chunk, stream.cursor.limit) else { nil }
-    guard let steps = collectBytes(bytes, stream.cursor, 2, resp2StreamStep) else { nil }
+    guard let steps = collectBytes(bytes, stream.cursor, 2, resp2StatusStep) else { nil }
     guard let cursor = steps.get((steps.count - 1).value) else { nil }
     resp2StreamFinish(bytes, cursor)
 }

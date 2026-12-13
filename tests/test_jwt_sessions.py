@@ -38,7 +38,8 @@ def permit_key(token, namespace=NAMESPACE):
 
 
 class Peer:
-    def __init__(self, certificates, tls):
+    def __init__(self, certificates, tls, *, eval_reply=None):
+        self.eval_reply = eval_reply
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.mode = "normal"
@@ -177,6 +178,9 @@ class Peer:
                                 connection.sendall(reply[:1])
                                 time.sleep(.02)
                                 reply = reply[1:]
+                    elif command == b"EVAL" and self.eval_reply is not None:
+                        assert user == "gateway" and database == 1
+                        reply = self.eval_reply(arguments, mode)
                     elif command == b"WAITAOF":
                         assert user == "gateway" and database == 1
                         assert arguments == [b"WAITAOF", b"1", b"0", b"500"]

@@ -6,6 +6,8 @@ audience, time, the configured subject and the `refresh` scope, then updates the
 family on an authoritative Redis 7.2+ instance. It neither accepts access
 tokens nor returns one. An access-token issuer, browser session or other
 consumer of this profile must complete its own authorization separately.
+The [browser login example](browser-session-login.md) uses its own Redis
+record to renew access and refresh credentials together.
 
 ## Configure and enroll a family
 
@@ -70,3 +72,13 @@ AOF barrier and connection cleanup succeed. Failure returns 503 and a
 remote mutation may have occurred. If rotation races with logout, rotation
 may return a new token before logout takes effect. After confirmed logout,
 the family rejects that token too. Access-token permits are independent.
+
+## Validation
+
+Run `ctest --test-dir build -R '^test_refresh_family_' --output-on-failure`
+for both Linux backends. The `wire` cases use an independent RESP2 peer over
+TLS without Docker. They check the rotation and logout commands, fragmented
+acknowledgements, malformed replies, lost AOF confirmation and failed RESET.
+The Docker cases execute the scripts on Redis and check concurrent reuse,
+logout races, expiry and restart. Both fixtures remove the Rut source and
+imported modules after the gateway starts.

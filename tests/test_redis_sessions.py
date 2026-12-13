@@ -445,6 +445,8 @@ route POST "/{route}" {{
                                   (b'-WRONGPASS x\r\n-NOAUTH x\r\n', b'401'),
                                   (b'+OK\r\n-ERR db\r\n', b'409'),
                                   (b'+PONG\r\n+OK\r\n', b'422'),
+                                  (b'-ERR\ninvalid\r\n+OK\r\n', b'422'),
+                                  (b'+OK\r\n-ERR\rinvalid\r\n', b'422'),
                                   (b'+OK\r\n$2\r\nOK\r\n', b'422'),
                                   (b'+OK\r\n+OK\r\n+EXTRA\r\n', b'422'),
                                   (b'+OK\r\n', b'422'), (b'*0\r\n+OK\r\n', b'422')):

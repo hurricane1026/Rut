@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from test_auth_replay_durable import DurableStore
-from test_jwt_sessions import KEY, signed
+from test_jwt_sessions import KEY, Peer, signed
 
 NAMESPACE = 'refresh:fixture'
 FAMILY = NAMESPACE.encode() + b':' + hashlib.sha256(b'alice').hexdigest().encode()
@@ -76,6 +76,9 @@ def gateway(args, store):
                     raise SystemExit(77)
                 raise AssertionError(output.decode(errors='replace'))
             port = int(match.group(1))
+            path.unlink()
+            shutil.rmtree(root / 'clients')
+            shutil.rmtree(root / 'middleware')
             context = ssl.create_default_context(cafile=str(cert))
 
             def refresh(value, duplicate=False, path="/refresh"):
@@ -102,6 +105,44 @@ def gateway(args, store):
                 process.kill()
                 output += process.communicate()[0]
             assert KEY.encode() not in output and b'service-password' not in output
+
+
+def exercise_wire(args):
+    initial = credential()
+
+    def eval_reply(arguments, mode):
+        assert arguments[2:4] == [b'1', FAMILY]
+        assert len(arguments) in (4, 6)
+        if len(arguments) == 6:
+            assert arguments[4] == digest(initial)
+            assert re.fullmatch(rb'[0-9a-f]{64}', arguments[5])
+            assert arguments[5] != arguments[4]
+        return b'+OK\r\n' if mode == 'eval-type' else b':1\r\n'
+
+    peer = Peer(Path(args.testdata), args.tls, eval_reply=eval_reply)
+    try:
+        with gateway(args, peer) as refresh:
+            for path in ('/refresh', '/refresh/logout'):
+                for mode in ('eval-type', 'aof-timeout', 'aof-short', 'aof-eof',
+                             'reset-error', 'reset-wrong', 'aof-fragmented'):
+                    with peer.lock:
+                        peer.mode = mode
+                        before = len(peer.commands)
+                    status, body, cache = refresh(initial, path=path)
+                    with peer.lock:
+                        commands = peer.commands[before:]
+                    assert [c[0] for c in commands[:4]] == [b'AUTH', b'SELECT', b'EVAL', b'WAITAOF'], mode
+                    assert len(commands[2]) == (6 if path == '/refresh' else 4)
+                    if mode != 'aof-fragmented':
+                        assert (status, body) == (503, 'Service Unavailable'), (path, mode, status)
+                        continue
+                    assert commands[4:] == [(b'RESET',)] and cache == 'no-store'
+                    if path == '/refresh':
+                        assert status == 200 and digest(body) == commands[2][5]
+                    else:
+                        assert status == 204 and not body
+    finally:
+        peer.close()
 
 
 def exercise_script(store, script):
@@ -225,7 +266,11 @@ def main():
     parser.add_argument('--backend', choices=('epoll', 'io_uring'), required=True)
     parser.add_argument('--opt', type=int, choices=(0, 2), default=2)
     parser.add_argument('--tls', action='store_true', help='use TLS for the Redis link')
+    parser.add_argument('--wire', action='store_true', help='exercise RESP2 faults without Docker')
     args = parser.parse_args()
+    if args.wire:
+        exercise_wire(args)
+        return 0
     if not shutil.which('docker') or subprocess.run(
             ['docker', 'info', '--format', '{{.ServerVersion}}'],
             capture_output=True, timeout=15).returncode:

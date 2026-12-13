@@ -5,8 +5,12 @@ verification with a fresh authenticated Redis session-permit lookup for every
 request. A token must pass both checks. An unknown, removed or expired permit
 cannot fall back to signature verification alone. This is a resource-server
 permit profile with trusted fixed-subject issuance/enrollment and self-service
-logout endpoints. End-user login, refresh endpoints, cookie sessions and CSRF
-protection remain separate.
+logout endpoints. The [browser example](#exchange-an-enrolled-bearer-session-for-a-browser-cookie)
+uses an enrolled token and checks same-origin headers on mutations.
+The [refresh example](refresh-family.md) rotates a separately enrolled
+credential. For one application that enrolls a password login and renews
+both cookies, use the [browser login and renewal profile](browser-session-login.md).
+It uses a separate key namespace and one record per login.
 
 ## Request flow
 

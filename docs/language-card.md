@@ -4648,6 +4648,15 @@ credential payload. Its GET/SET session helpers always close after use and never
 pool authenticated state. Existing framing/I/O bounds and no-replay behavior
 remain unchanged. See [authenticated clients](client-authentication.md).
 
+## Fixed-account browser session example
+
+The [browser login program](../examples/browser-session-login.rut) puts
+`passwordVerifyHeader` first in `POST /login`. The compiler disallows combining
+this worker prefix and TCP calls in the same route. `POST /session` exchanges
+the signed ticket for an access and refresh pair after Redis enrollment.
+`POST /refresh` rotates both credentials and `POST /logout` revokes the
+family. See the [configuration and lifetime rules](browser-session-login.md).
+
 ## Online HS256 JWT session permits
 
 Import `middleware/jwt_session.rut` alongside `clients/redis-client.rut`.

@@ -13,29 +13,6 @@ func redisRefreshFamilyLogoutScript() -> Bytes {
     Bytes("if #KEYS~=1 or #ARGV~=0 or #KEYS[1]==0 or #KEYS[1]>256 then return -1 end local v=redis.call('GET',KEYS[1]) if not v then return 0 end if redis.call('PTTL',KEYS[1])<0 then return -1 end if v~='revoked' and (#v~=67 or string.sub(v,1,3)~='v1:' or string.find(string.sub(v,4),'[^0-9a-f]')) then return -1 end redis.call('SET',KEYS[1],'revoked','KEEPTTL') return 1")
 }
 
-func redisRefreshFamilyRequestFinish(_ count: Bytes, _ family: Bytes, _ old: Bytes, _ replacement: Bytes) {
-    guard let keyed = concatBytes(count, family, 8192) else { nil }
-    guard let previous = concatBytes(keyed, old, 8192) else { nil }
-    guard let mutation = concatBytes(previous, replacement, 8192) else { nil }
-    concatBytes(mutation, b"*4\r\n$7\r\nWAITAOF\r\n$1\r\n1\r\n$1\r\n0\r\n$3\r\n500\r\n", 8192)
-}
-func redisRefreshFamilyLogoutRequest(_ key: Bytes) {
-    guard let source = resp2BulkArgument(redisRefreshFamilyLogoutScript(), 8192) else { nil }
-    guard let family = resp2BulkArgument(key, 8192) else { nil }
-    guard let command = concatBytes(b"*4\r\n$4\r\nEVAL\r\n", source, 8192) else { nil }
-    guard let count = concatBytes(command, b"$1\r\n1\r\n", 8192) else { nil }
-    redisRefreshFamilyRequestFinish(count, family, b"", b"")
-}
-
-func redisRefreshFamilyRequest(_ key: Bytes, _ presented: Bytes, _ next: Bytes) {
-    guard let source = resp2BulkArgument(redisRefreshFamilyScript(), 8192) else { nil }
-    guard let family = resp2BulkArgument(key, 8192) else { nil }
-    guard let old = resp2BulkArgument(presented, 8192) else { nil }
-    guard let replacement = resp2BulkArgument(next, 8192) else { nil }
-    guard let start = concatBytes(b"*6\r\n$4\r\nEVAL\r\n", source, 8192) else { nil }
-    guard let count = concatBytes(start, b"$1\r\n1\r\n", 8192) else { nil }
-    redisRefreshFamilyRequestFinish(count, family, old, replacement)
-}
 // Map only exact canonical integer acknowledgements. Unexpected replies poison
 // the lease and all initialization or cleanup failures remain uncertain.
 func redisRefreshFamilyReply(_ reply: Resp2Token) -> RedisSessionResult {
@@ -51,7 +28,7 @@ func redisRefreshFamilyReply(_ reply: Resp2Token) -> RedisSessionResult {
 func redisRefreshFamilyConfirmedReply(_ frame: Bytes) -> RedisSessionResult {
     guard let reply = resp2Token(frame, 0) else { RedisSessionResult.replyFailure }
     guard let barrier = frame.slice(reply.next, frame.count) else { RedisSessionResult.replyFailure }
-    guard redisReplayDurableBarrier(barrier) else { RedisSessionResult.replyFailure }
+    guard resp2LocalAofAcknowledged(barrier) else { RedisSessionResult.replyFailure }
     redisRefreshFamilyReply(reply)
 }
 
@@ -59,7 +36,7 @@ func redisRefreshFamilyExecute(_ connection: TcpConnection, _ request: Bytes) ->
     guard request.count > 0 else { RedisSessionResult.requestFailure }
     let sending = connection.send(request, 1000)
     guard let sent = sending else { RedisSessionResult.transportFailure(netError()) }
-    let reading = redisReplayDurableRead(connection)
+    let reading = resp2ReadLocalAofReply(connection)
     guard let frame = reading else { redisSessionFromGet(redisGetReadFailure(netError())) }
     redisRefreshFamilyConfirmedReply(frame)
 }
@@ -117,7 +94,7 @@ route POST "/refresh" {
     guard let plan = refreshIssue(token, env("REFRESH_SUBJECT"), tokenId) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }
-    let status = redisRefreshFamilyOperation(connection, Bytes(env("REDIS_USERNAME")), Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1), redisRefreshFamilyRequest(plan.family, plan.currentDigest, plan.nextDigest).or(b""))
+    let status = redisRefreshFamilyOperation(connection, Bytes(env("REDIS_USERNAME")), Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1), redisFamilyRequest(redisRefreshFamilyScript(), plan.family, plan.currentDigest, plan.nextDigest).or(b""))
     guard status != -1 else { return 503 }
     guard status == 1 else { return 401 }
     let issuedToken = plan.token
@@ -129,7 +106,7 @@ route POST "/refresh/logout" {
     guard let family = jwt_session.key(env("REFRESH_SUBJECT"), env("REFRESH_NAMESPACE")) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }
-    let status = redisRefreshFamilyOperation(connection, Bytes(env("REDIS_USERNAME")), Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1), redisRefreshFamilyLogoutRequest(family).or(b""))
+    let status = redisRefreshFamilyOperation(connection, Bytes(env("REDIS_USERNAME")), Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1), redisFamilyLogoutRequest(redisRefreshFamilyLogoutScript(), family).or(b""))
     guard status == 0 || status == 1 else { return 503 }
     return response(204, headers: {"Cache-Control": "no-store"})
 }
