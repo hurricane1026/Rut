@@ -431,8 +431,11 @@ void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc,
     c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
     REQUIRE(rig.loop->submit_connect(*c, &target.addrs[0], sizeof(target.addrs[0])));
     const u32 episode = c->upstream_episode;
-    const u32 transport_id = tls ? c->h1_tls_upstream->transport->id : id;
-    const u32 transport_episode = tls ? c->h1_tls_upstream->transport->upstream_episode : episode;
+    const auto* tls_transport =
+        tls ? h1_tls_resolve_transport(rig.loop, c->h1_tls_upstream) : nullptr;
+    if (tls) REQUIRE(tls_transport != nullptr);
+    const auto transport_id = tls ? tls_transport->id : id;
+    const auto transport_episode = tls ? tls_transport->upstream_episode : episode;
     arm_connect_timeout(rig.loop, *c, target);
     rig.pump();  // Submit any queued io_uring SQE and detect unexpected completion.
     REQUIRE_EQ(c->connect_timeout_episode, episode);
@@ -529,7 +532,10 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
     REQUIRE(rig.loop->submit_connect(*c, &target.addrs[0], sizeof(target.addrs[0])));
     REQUIRE(rig.loop->submit_recv(*c));
-    const u32 old_transport_id = tls ? c->h1_tls_upstream->transport->id : c->id;
+    const auto* old_tls_transport =
+        tls ? h1_tls_resolve_transport(rig.loop, c->h1_tls_upstream) : nullptr;
+    if (tls) REQUIRE(old_tls_transport != nullptr);
+    const auto old_transport_id = tls ? old_tls_transport->id : c->id;
     const u32 old_transport_episode = rig.loop->conns[old_transport_id].upstream_episode;
     arm_connect_timeout(rig.loop, *c, target);
     rig.pump();
@@ -619,7 +625,9 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
         CHECK_EQ(c->upstream_attempts, 2u);
         CHECK_EQ(c->upstream_backend_idx, 1u);
         REQUIRE(c->h1_tls_upstream);
-        CHECK(c->h1_tls_upstream->transport->id != old_transport_id ||
+        const auto* current_tls_transport = h1_tls_resolve_transport(rig.loop, c->h1_tls_upstream);
+        REQUIRE(current_tls_transport != nullptr);
+        CHECK(current_tls_transport->id != old_transport_id ||
               rig.loop->conns[old_transport_id].pending_ops == 0);
         REQUIRE(rig.until([&] { return rig.loop->conns[old_transport_id].pending_ops == 0; }));
         for (u32 i = 0; i < 10; ++i) rig.pump();
@@ -1195,25 +1203,29 @@ TEST(health_probe, iouring_tls_guard_survives_transport_reclaim) {
 TEST(health_probe, tls_transport_close_transfers_guard_before_owner_callback) {
     ProbeRig<EpollEventLoop> rig;
     REQUIRE(rig.init());
-    Connection owner{};
-    Connection transport{};
-    owner.is_health_probe = true;
-    owner.upstream_idx = 0;
-    owner.upstream_backend_idx = 0;
-    owner.on_upstream_send = [](void*, Connection& c, IoEvent) { release_health_probe_guard(c); };
+    Connection* owner = rig.loop->alloc_conn();
+    Connection* transport = rig.loop->alloc_conn();
+    REQUIRE(owner != nullptr);
+    REQUIRE(transport != nullptr);
+    owner->is_health_probe = true;
+    owner->upstream_idx = 0;
+    owner->upstream_backend_idx = 0;
+    owner->on_upstream_send = [](void*, Connection& c, IoEvent) { release_health_probe_guard(c); };
     set_probe_in_flight(0, 0, true);
     auto* state = reinterpret_cast<H1TlsUpstream*>(rig.loop->pool.alloc());
     REQUIRE(state != nullptr);
     *state = {};
-    state->owner = &owner;
-    state->transport = &transport;
-    owner.h1_tls_upstream = state;
-    transport.h1_tls_transport = state;
-    h1_tls_closed<EpollEventLoop>(rig.loop, transport);
+    state->owner_handle = rig.loop->conn_handle_of(*owner);
+    state->transport_handle = rig.loop->conn_handle_of(*transport);
+    owner->h1_tls_upstream = state;
+    transport->h1_tls_transport = state;
+    h1_tls_closed<EpollEventLoop>(rig.loop, *transport);
     CHECK(probe_in_flight(0, 0));
-    CHECK(transport.health_probe_guard_inherited);
-    release_health_probe_guard(transport);
+    CHECK(transport->health_probe_guard_inherited);
+    release_health_probe_guard(*transport);
     CHECK_FALSE(probe_in_flight(0, 0));
+    rig.loop->free_conn(*transport);
+    rig.loop->free_conn(*owner);
 }
 
 TEST(health_probe, iouring_tls_detach_keeps_guard_until_recv_cancel_drains) {
@@ -1229,27 +1241,29 @@ TEST(health_probe, iouring_tls_detach_keeps_guard_until_recv_cancel_drains) {
     REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sockets), 0);
     Socket peer;
     peer.fd = sockets[1];
-    Connection owner{};
-    owner.is_health_probe = true;
-    owner.upstream_idx = 0;
-    owner.upstream_backend_idx = 0;
+    Connection* owner = rig.loop->alloc_conn();
+    REQUIRE(owner != nullptr);
+    owner->is_health_probe = true;
+    owner->upstream_idx = 0;
+    owner->upstream_backend_idx = 0;
     Connection* transport = rig.loop->alloc_conn();
     REQUIRE(transport != nullptr);
     transport->fd = sockets[0];
     auto* state = reinterpret_cast<H1TlsUpstream*>(rig.loop->pool.alloc());
     REQUIRE(state != nullptr);
     *state = {};
-    state->owner = &owner;
-    state->transport = transport;
-    owner.h1_tls_upstream = state;
+    state->owner_handle = rig.loop->conn_handle_of(*owner);
+    state->transport_handle = rig.loop->conn_handle_of(*transport);
+    owner->h1_tls_upstream = state;
     transport->h1_tls_transport = state;
     transport->on_close = &h1_tls_closed<IoUringEventLoop>;
     set_probe_in_flight(0, 0, true);
     REQUIRE(rig.loop->submit_recv(*transport));
     rig.pump();  // Submit the receive before detach requests its cancellation.
     REQUIRE(transport->pending_ops > 0);
-    h1_tls_detach(rig.loop, owner);
-    release_health_probe_guard(owner);
+    h1_tls_detach(rig.loop, *owner);
+    release_health_probe_guard(*owner);
+    rig.loop->free_conn(*owner);
     CHECK(probe_in_flight(0, 0));
     CHECK_FALSE(start_health_probe(rig.loop, 0, 0));
     rig.loop->sweep_health_probes();

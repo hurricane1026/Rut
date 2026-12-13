@@ -6804,15 +6804,17 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
     // recording its verdict or detaching it.
     if (c.h1_tls_upstream) {
         auto* state = c.h1_tls_upstream;
-        if (state->owner != &c || state->owner_upstream_episode != episode || !state->transport ||
-            state->transport->h1_tls_transport != state || state->ready ||
-            state->transport->upstream_fd != c.upstream_fd ||
-            state->transport->on_upstream_send != &h1_tls_connected<Loop>) {
+        Connection* state_owner = h1_tls_resolve_owner(loop, state);
+        Connection* transport = h1_tls_resolve_transport(loop, state);
+        if (state_owner != &c || state->owner_upstream_episode != episode || !transport ||
+            transport->h1_tls_transport != state || state->ready ||
+            transport->upstream_fd != c.upstream_fd ||
+            transport->on_upstream_send != &h1_tls_connected<Loop>) {
             loop->close_conn(c);
             return;
         }
         if constexpr (requires { loop->begin_upstream_retirement(c, kUpstreamOpConnect); }) {
-            if (!state->transport->upstream_connect_armed) {
+            if (!transport->upstream_connect_armed) {
                 loop->close_conn(c);
                 return;
             }
