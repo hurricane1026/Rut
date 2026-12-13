@@ -4133,3 +4133,233 @@ TEST(RirVerifier, Phase2IntervalFlagsAndInvariants) {
     CHECK(verify_function(fn).ok);
     tc.destroy();
 }
+
+TEST(RirBuilder, ModuleAppendLimitsAndOomKeepCounts) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    const auto used = ctx.arena.space_used();
+    ctx.mod.struct_count = ctx.mod.struct_cap;
+    CHECK_FALSE(b.create_struct(lit("full"), nullptr, 0).has_value());
+    ctx.mod.func_count = ctx.mod.func_cap;
+    CHECK_FALSE(b.create_function(lit("full"), lit("/"), 1).has_value());
+    CHECK_EQ(ctx.arena.space_used(), used);
+    ctx.mod.struct_cap = UINT32_MAX;
+    ctx.mod.struct_count = UINT32_MAX;
+    ctx.mod.func_cap = UINT32_MAX;
+    ctx.mod.func_count = UINT32_MAX;
+    CHECK_FALSE(b.create_struct(lit("full"), nullptr, 0).has_value());
+    CHECK_FALSE(b.create_function(lit("full"), lit("/"), 1).has_value());
+    CHECK_EQ(ctx.arena.space_used(), used);
+    ctx.mod.struct_count = 0;
+    ctx.mod.func_count = 0;
+    auto* current = ctx.arena.current;
+    ctx.arena.current = nullptr;
+    CHECK_FALSE(b.create_struct(lit("oom"), nullptr, 0).has_value());
+    CHECK_FALSE(b.create_function(lit("oom"), lit("/"), 1).has_value());
+    CHECK_EQ(ctx.mod.struct_count, 0u);
+    CHECK_EQ(ctx.mod.func_count, 0u);
+    ctx.arena.current = current;
+    ctx.destroy();
+}
+
+TEST(RirBuilder, BlockGrowthKeepsInsertionPointAndInstructionData) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("growth"), lit("/"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto first = V(b.emit_const_i32(17));
+    auto* old_blocks = fn->blocks;
+    for (i64 i = 0; i < 32; ++i) V(b.create_block(fn, lit("extra")));
+    CHECK(fn->blocks != old_blocks);
+    CHECK(b.cur_block == &fn->blocks[entry.id]);
+    CHECK_EQ(fn->block_count, 33u);
+    CHECK_EQ(fn->block_cap, 64u);
+    V(b.emit_const_i32(23));
+    CHECK_EQ(fn->blocks[entry.id].inst_count, 2u);
+    CHECK_EQ(fn->values[first.id].def_block, entry);
+    CHECK_EQ(fn->blocks[entry.id].insts[0].imm.i32_val, 17);
+    CHECK_EQ(fn->blocks[entry.id].insts[1].imm.i32_val, 23);
+    ctx.destroy();
+}
+
+TEST(RirBuilder, GrowthRejectsInvalidCapacitiesAndCountsBeforeAllocation) {
+    using NativeCount = decltype(Function::value_count);
+    const NativeCount invalid_caps[] = {0, Builder::kMaxCap + 1, UINT32_MAX};
+    for (i64 kind = 0; kind < 3; ++kind) {
+        for (i64 scenario = 0; scenario < 5; ++scenario) {
+            TestContext ctx;
+            REQUIRE(ctx.init());
+            Builder b;
+            b.init(&ctx.mod);
+            auto* fn = V(b.create_function(lit("growth"), lit("/"), 1));
+            auto entry = V(b.create_block(fn, lit("entry")));
+            b.set_insert_point(fn, entry);
+            auto& cap = kind == 0   ? fn->value_cap
+                        : kind == 1 ? b.cur_block->inst_cap
+                                    : fn->block_cap;
+            auto& count = kind == 0   ? fn->value_count
+                          : kind == 1 ? b.cur_block->inst_count
+                                      : fn->block_count;
+            cap = scenario < 3 ? invalid_caps[scenario] : 1;
+            count = scenario == 3 ? 2 : 0;
+            auto* values = fn->values;
+            auto* insts = b.cur_block->insts;
+            auto* blocks = fn->blocks;
+            const auto used = ctx.arena.space_used();
+            auto* current = ctx.arena.current;
+            if (scenario == 4) ctx.arena.current = nullptr;
+            auto result = kind == 0   ? b.grow_values(fn)
+                          : kind == 1 ? b.grow_insts(b.cur_block)
+                                      : b.grow_blocks(fn);
+            CHECK_FALSE(result.has_value());
+            CHECK(result.error() ==
+                  (scenario == 4 ? RirError::OutOfMemory : RirError::CapacityFull));
+            CHECK_EQ(cap, scenario < 3 ? invalid_caps[scenario] : 1u);
+            CHECK_EQ(count, scenario == 3 ? 2u : 0u);
+            CHECK(fn->values == values);
+            CHECK(b.cur_block->insts == insts);
+            CHECK(fn->blocks == blocks);
+            ctx.arena.current = current;
+            CHECK_EQ(ctx.arena.space_used(), used);
+            ctx.destroy();
+        }
+    }
+}
+
+TEST(RirBuilder, RollbackAdmitsPositiveNativeCountsIncludingMax) {
+    using NativeCount = decltype(Function::value_count);
+    const NativeCount counts[] = {0, 1, 2, UINT32_MAX};
+    Function fn{};
+    Block block{};
+    Builder b{};
+    b.cur_func = &fn;
+    b.cur_block = &block;
+    for (auto count : counts) {
+        fn.value_count = count;
+        block.inst_count = count;
+        b.rollback_emit({nullptr, {0}});
+        CHECK_EQ(fn.value_count, count ? count - 1 : 0);
+        CHECK_EQ(block.inst_count, count ? count - 1 : 0);
+        fn.value_count = count;
+        b.rollback_emit({nullptr, kNoValue});
+        CHECK_EQ(fn.value_count, count);
+    }
+}
+
+TEST(RirBuilder, StructOperandsKeepInlineAndSpillOrder) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("struct"), lit("/"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto* type = V(b.make_type(TypeKind::I32));
+    FieldDef fields[8]{};
+    ValueId values[8]{};
+    for (i64 i = 0; i < 8; ++i) {
+        fields[i] = {lit("field"), type};
+        range_int<0, 8> value;
+        REQUIRE(value.try_set(i));
+        values[i] = V(b.emit_const_i32(value.to<decltype(Instruction{}.imm.i32_val)>()));
+    }
+    for (decltype(StructDef::field_count) count = 0; count <= 8; ++count) {
+        auto* sd = V(b.create_struct(lit("shape"), fields, count));
+        auto value = V(b.emit_struct_create(sd, values, count));
+        auto& inst = b.cur_block->insts[fn->values[value.id].def_inst];
+        CHECK_EQ(inst.operand_count, count);
+        CHECK_EQ(sd->field_count, count);
+        for (decltype(count) i = 0; i < count; ++i) CHECK_EQ(inst.operand(i), values[i]);
+    }
+    Instruction failed{};
+    failed.operand_count = 7;
+    auto* current = ctx.arena.current;
+    ctx.arena.current = nullptr;
+    CHECK_FALSE(b.set_operands(&failed, values, 8).has_value());
+    CHECK_EQ(failed.operand_count, 7u);
+    CHECK(failed.extra_operands == nullptr);
+    ctx.arena.current = current;
+    ctx.destroy();
+}
+
+TEST(RirBuilder, ResponseInterningKeepsFullTableDedupAndRefusesCorruptCounts) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    struct Pair {
+        Str key;
+        Str value;
+    };
+    Pair pairs[Module::kMaxHeaderPoolEntries]{};
+    for (auto& pair : pairs) pair = {lit("x"), lit("value")};
+    CHECK_EQ(b.intern_response_headers(pairs, Module::kMaxHeaderPoolEntries), 1u);
+    CHECK_EQ(ctx.mod.header_pool_used, Module::kMaxHeaderPoolEntries);
+    CHECK_EQ(ctx.mod.header_sets[0].count, Module::kMaxHeaderPoolEntries);
+    CHECK_EQ(b.intern_response_headers(pairs, Module::kMaxHeaderPoolEntries), 1u);
+    CHECK_EQ(b.intern_response_headers(pairs, 1), 0u);
+    CHECK_EQ(ctx.mod.header_set_count, 1u);
+    ctx.mod.header_pool_used = UINT32_MAX;
+    CHECK_EQ(b.intern_response_headers(pairs, 1), 0u);
+    ctx.mod.header_pool_used = Module::kMaxHeaderPoolEntries;
+    ctx.mod.header_sets[0] = {Module::kMaxHeaderPoolEntries, 1};
+    CHECK_EQ(b.intern_response_headers(pairs, 1), 0u);
+    ctx.mod.header_set_count = UINT32_MAX;
+    CHECK_EQ(b.intern_response_headers(pairs, 1), 0u);
+    for (auto& body : ctx.mod.response_bodies) body = lit("duplicate");
+    ctx.mod.response_body_count = Module::kMaxResponseBodies;
+    CHECK_EQ(b.intern_response_body(lit("duplicate")), 1u);
+    CHECK_EQ(b.intern_response_body(lit("new")), 0u);
+    ctx.mod.response_body_count = UINT32_MAX;
+    CHECK_EQ(b.intern_response_body(lit("duplicate")), 0u);
+    ctx.destroy();
+}
+
+TEST(RirBuilder, YieldCountExhaustionRefusesBeforeEmit) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("yield"), lit("/"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    fn->yield_count = UINT32_MAX - 1;
+    V(b.emit_yield_http_get(lit("/"), kNoValue));
+    CHECK_EQ(fn->yield_count, UINT32_MAX);
+    const auto values = fn->value_count;
+    const auto insts = b.cur_block->inst_count;
+    const auto used = ctx.arena.space_used();
+    CHECK_FALSE(b.emit_yield_http_get(lit("/"), kNoValue).has_value());
+    CHECK_EQ(fn->value_count, values);
+    CHECK_EQ(b.cur_block->inst_count, insts);
+    CHECK_EQ(ctx.arena.space_used(), used);
+    ctx.destroy();
+}
+
+TEST(RirBuilder, HttpRaceTimerBoundsKeepPackedFieldsDisjoint) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("race"), lit("/"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto* type = V(b.make_type(TypeKind::I64));
+    auto v = V(b.emit_const_i32(1));
+    ValueId values[3] = {v, v, v};
+    fn->yield_count = UINT16_MAX;
+    const i64 invalid[] = {INT64_MIN, -1, 0, 60001, INT64_MAX};
+    const auto before = b.cur_block->inst_count;
+    for (auto ms : invalid)
+        CHECK_FALSE(b.emit_yield_http_race(type, values, 3, 1, ms, UINT16_MAX).has_value());
+    CHECK_EQ(b.cur_block->inst_count, before);
+    auto result = V(b.emit_yield_http_race(type, values, 3, 1, 60000, UINT16_MAX));
+    const auto bits = b.cur_block->insts[fn->values[result.id].def_inst].imm.i64_val;
+    CHECK_EQ(bits, (i64{UINT16_MAX} << 32) + (i64{1} << 24) + 60000);
+    ctx.destroy();
+}

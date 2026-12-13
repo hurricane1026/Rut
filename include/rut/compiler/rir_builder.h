@@ -62,6 +62,10 @@ inline auto err(RirError e) {
 struct Builder {
     static constexpr u8 kDefaultYieldKind = static_cast<u8>(jit::YieldKind::Timer);
 
+    // Native RIR counts keep their compact layout; indices exclude the ID sentinel.
+    using Count = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using Index = range_int<0, UINT32_MAX>;
+
     Module* mod;
 
     // Frontend lexical values are keyed by their owning initializer identity.
@@ -101,20 +105,24 @@ struct Builder {
 
     Result<StructDef*> create_struct(Str name, const FieldDef* fields, u32 count) {
         // Check capacity before allocating to avoid wasting arena space.
-        if (!mod->struct_defs || mod->struct_count >= mod->struct_cap) {
+        Index slot;
+        if (!mod->struct_defs || !slot.try_set(mod->struct_count) || slot >= mod->struct_cap) {
             return err(RirError::CapacityFull);
         }
         auto* arena = mod->arena;
-        u64 size = sizeof(StructDef) + sizeof(FieldDef) * count;
+        const auto field_count = range_int{count};
+        const auto size =
+            range_constant<sizeof(StructDef)>() + field_count.scaled_by<sizeof(FieldDef)>();
         auto* sd = static_cast<StructDef*>(arena->alloc(size));
         if (!sd) return err(RirError::OutOfMemory);
         sd->name = name;
         sd->field_count = count;
-        const i64 field_count = range_int{count}.value();
-        for (i64 i = 0; i < field_count; i++) {
-            sd->fields()[i] = fields[i];
+        for (Count i; i < field_count.value();) {
+            sd->fields()[i.index()] = fields[i.index()];
+            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
         }
-        mod->struct_defs[mod->struct_count++] = sd;
+        mod->struct_defs[slot.index()] = sd;
+        mod->struct_count = (slot + range_constant<1>()).to<decltype(mod->struct_count)>();
         return sd;
     }
 
@@ -185,7 +193,9 @@ struct Builder {
 
     Result<Function*> create_function(Str name, Str route_pattern, u8 http_method) {
         auto* arena = mod->arena;
-        if (mod->func_count >= mod->func_cap) return err(RirError::CapacityFull);
+        Index slot;
+        if (!slot.try_set(mod->func_count) || slot >= mod->func_cap)
+            return err(RirError::CapacityFull);
 
         static constexpr u32 kInitBlocks = 32;
         static constexpr u32 kInitValues = 256;
@@ -193,7 +203,8 @@ struct Builder {
         auto* values = arena->alloc_array<Value>(kInitValues);
         if (!blocks || !values) return err(RirError::OutOfMemory);
 
-        auto* fn = &mod->functions[mod->func_count++];
+        auto* fn = &mod->functions[slot.index()];
+        mod->func_count = (slot + range_constant<1>()).to<decltype(mod->func_count)>();
         fn->name = name;
         fn->route_pattern = route_pattern;
         fn->http_method = http_method;
@@ -284,13 +295,17 @@ struct Builder {
             TRY_VOID(grow_blocks(fn));
         }
 
+        Index slot;
+        if (!slot.try_set(fn->block_count) || slot >= fn->block_cap)
+            return err(RirError::CapacityFull);
         auto* arena = mod->arena;
         static constexpr u32 kInitInsts = 32;
         auto* insts = arena->alloc_array<Instruction>(kInitInsts);
         if (!insts) return err(RirError::OutOfMemory);
 
-        BlockId bid = {fn->block_count};
-        auto* blk = &fn->blocks[fn->block_count++];
+        BlockId bid = {slot.to<decltype(BlockId::id)>()};
+        auto* blk = &fn->blocks[slot.index()];
+        fn->block_count = (slot + range_constant<1>()).to<decltype(fn->block_count)>();
         blk->id = bid;
         blk->label = label;
         blk->insts = insts;
@@ -318,41 +333,56 @@ struct Builder {
     static constexpr u32 kMaxCap = 0x3FFFFFFFu;
 
     VoidResult grow_values(Function* fn) {
-        if (fn->value_cap > kMaxCap) return err(RirError::CapacityFull);
-        u32 new_cap = fn->value_cap * 2;
+        range_int<1, kMaxCap + 1> capacity;
+        range_int<0, kMaxCap + 1> count;
+        if (!capacity.try_set(fn->value_cap) ||
+            !count.try_set_at_most(range_int{fn->value_count}, capacity))
+            return err(RirError::CapacityFull);
+        const auto new_cap = capacity.scaled_by<2>();
         auto* new_vals = mod->arena->alloc_array<Value>(new_cap);
         if (!new_vals) return err(RirError::OutOfMemory);
-        for (u32 i = 0; i < fn->value_count; i++) {
-            new_vals[i] = fn->values[i];
+        for (range_int<0, kMaxCap + 1> i; i < count.value();) {
+            new_vals[i.index()] = fn->values[i.index()];
+            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
         }
         fn->values = new_vals;
-        fn->value_cap = new_cap;
+        fn->value_cap = new_cap.to<decltype(fn->value_cap)>();
         return {};
     }
 
     VoidResult grow_insts(Block* blk) {
-        if (blk->inst_cap > kMaxCap) return err(RirError::CapacityFull);
-        u32 new_cap = blk->inst_cap * 2;
+        range_int<1, kMaxCap + 1> capacity;
+        range_int<0, kMaxCap + 1> count;
+        if (!capacity.try_set(blk->inst_cap) ||
+            !count.try_set_at_most(range_int{blk->inst_count}, capacity))
+            return err(RirError::CapacityFull);
+        const auto new_cap = capacity.scaled_by<2>();
         auto* new_insts = mod->arena->alloc_array<Instruction>(new_cap);
         if (!new_insts) return err(RirError::OutOfMemory);
-        for (u32 i = 0; i < blk->inst_count; i++) {
-            new_insts[i] = blk->insts[i];
+        for (range_int<0, kMaxCap + 1> i; i < count.value();) {
+            new_insts[i.index()] = blk->insts[i.index()];
+            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
         }
         blk->insts = new_insts;
-        blk->inst_cap = new_cap;
+        blk->inst_cap = new_cap.to<decltype(blk->inst_cap)>();
         return {};
     }
 
     VoidResult grow_blocks(Function* fn) {
-        if (fn->block_cap > kMaxCap) return err(RirError::CapacityFull);
-        u32 new_cap = fn->block_cap * 2;
+        range_int<1, kMaxCap + 1> capacity;
+        range_int<0, kMaxCap + 1> count;
+        if (!capacity.try_set(fn->block_cap) ||
+            !count.try_set_at_most(range_int{fn->block_count}, capacity))
+            return err(RirError::CapacityFull);
+        const auto new_cap = capacity.scaled_by<2>();
         auto* new_blocks = mod->arena->alloc_array<Block>(new_cap);
         if (!new_blocks) return err(RirError::OutOfMemory);
-        for (u32 i = 0; i < fn->block_count; i++) {
-            new_blocks[i] = fn->blocks[i];
+        for (range_int<0, kMaxCap + 1> i; i < count.value();) {
+            new_blocks[i.index()] = fn->blocks[i.index()];
+            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
         }
         fn->blocks = new_blocks;
-        fn->block_cap = new_cap;
+        fn->block_cap = new_cap.to<decltype(fn->block_cap)>();
         if (cur_func == fn && cur_block_id.id < fn->block_count) {
             cur_block = &fn->blocks[cur_block_id.id];
         }
@@ -398,9 +428,12 @@ struct Builder {
     Result<EmitResult> emit(Opcode op, const Type* result_type, SourceLoc loc) {
         if (!cur_block || !cur_func) return err(RirError::InvalidState);
 
+        if (cur_block->inst_count > cur_block->inst_cap) return err(RirError::InvalidState);
         // Refuse to emit into a block that already has a terminator.
-        if (cur_block->inst_count > 0) {
-            auto& last = cur_block->insts[cur_block->inst_count - 1];
+        range_int<1, __int128_t{UINT32_MAX} + 1> nonempty;
+        if (nonempty.try_set(cur_block->inst_count)) {
+            const auto last_index = nonempty - range_constant<1>();
+            auto& last = cur_block->insts[last_index.index()];
             if (last.is_terminator()) return err(RirError::InvalidState);
         }
 
@@ -408,19 +441,29 @@ struct Builder {
             TRY_VOID(grow_insts(cur_block));
         }
 
+        Index inst_slot;
+        if (!inst_slot.try_set(cur_block->inst_count) || inst_slot >= cur_block->inst_cap)
+            return err(RirError::CapacityFull);
         ValueId vid = kNoValue;
         if (result_type) {
             if (cur_func->value_count >= cur_func->value_cap) {
                 TRY_VOID(grow_values(cur_func));
             }
-            vid = {cur_func->value_count};
-            auto* v = &cur_func->values[cur_func->value_count++];
+            Index value_slot;
+            if (!value_slot.try_set(cur_func->value_count) || value_slot >= cur_func->value_cap)
+                return err(RirError::CapacityFull);
+            vid = {value_slot.to<decltype(ValueId::id)>()};
+            auto* v = &cur_func->values[value_slot.index()];
+            cur_func->value_count =
+                (value_slot + range_constant<1>()).to<decltype(cur_func->value_count)>();
             v->type = result_type;
             v->def_block = cur_block_id;
             v->def_inst = cur_block->inst_count;
         }
 
-        auto* inst = &cur_block->insts[cur_block->inst_count++];
+        auto* inst = &cur_block->insts[inst_slot.index()];
+        cur_block->inst_count =
+            (inst_slot + range_constant<1>()).to<decltype(cur_block->inst_count)>();
         inst->op = op;
         inst->result = vid;
         inst->loc = loc;
@@ -436,8 +479,13 @@ struct Builder {
     // Roll back a previously committed emit() — used when a post-emit
     // step (e.g., set_operands) fails, to keep the IR consistent.
     void rollback_emit(const EmitResult& r) {
-        if (cur_block && cur_block->inst_count > 0) cur_block->inst_count--;
-        if (r.vid != kNoValue && cur_func && cur_func->value_count > 0) cur_func->value_count--;
+        range_int<1, __int128_t{UINT32_MAX} + 1> count;
+        if (cur_block && count.try_set(cur_block->inst_count))
+            cur_block->inst_count =
+                (count - range_constant<1>()).to<decltype(cur_block->inst_count)>();
+        if (r.vid != kNoValue && cur_func && count.try_set(cur_func->value_count))
+            cur_func->value_count =
+                (count - range_constant<1>()).to<decltype(cur_func->value_count)>();
     }
 
     // ── Helpers for variadic operand storage ────────────────────────
@@ -453,14 +501,18 @@ struct Builder {
             inst->operand_count = count;
             return {};
         }
-        u32 extra = count - kMaxInlineOperands;
+        range_int<kMaxInlineOperands + 1, __int128_t{UINT32_MAX} + 1> out_of_line;
+        if (!out_of_line.try_set(count)) return err(RirError::InvalidState);
+        const auto extra = out_of_line - range_constant<kMaxInlineOperands>();
         auto* extra_ops = mod->arena->alloc_array<ValueId>(extra);
         if (!extra_ops) return err(RirError::OutOfMemory);
         for (u32 i = 0; i < kMaxInlineOperands; i++) {
             inst->operands[i] = ops[i];
         }
-        for (u32 i = 0; i < extra; i++) {
-            extra_ops[i] = ops[kMaxInlineOperands + i];
+        for (Index i; i < extra.value();) {
+            const auto source = range_constant<kMaxInlineOperands>() + i;
+            extra_ops[i.index()] = ops[source.index()];
+            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
         }
         inst->extra_operands = extra_ops;
         inst->operand_count = count;
@@ -1829,21 +1881,9 @@ struct Builder {
         }
         auto* ty = TRY(make_type(TypeKind::Struct, nullptr, sd));
         auto [inst, vid] = TRY(emit(Opcode::StructCreate, ty, loc));
+        // Retain the historical committed emit/count on allocation failure.
         inst->operand_count = count;
-        if (count <= kMaxInlineOperands) {
-            for (u32 i = 0; i < count; i++) inst->operands[i] = values[i];
-        } else {
-            inst->extra_operands = static_cast<ValueId*>(
-                mod->arena->alloc(sizeof(ValueId) * (count - kMaxInlineOperands)));
-            if (!inst->extra_operands) return err(RirError::OutOfMemory);
-            constexpr i64 kInlineOperands = range_constant<kMaxInlineOperands>().value();
-            for (i64 i = 0; i < arg_count; i++) {
-                if (i < kInlineOperands)
-                    inst->operands[i] = values[i];
-                else
-                    inst->extra_operands[i - kInlineOperands] = values[i];
-            }
-        }
+        TRY_VOID(set_operands(inst, values, count));
         inst->imm.struct_ref.name = sd->name;
         inst->imm.struct_ref.type = ty;
         return vid;
@@ -1905,8 +1945,17 @@ struct Builder {
         auto* ty = TRY(make_type(op == Opcode::TimerSchedule ? TypeKind::I64 : TypeKind::Bool));
         auto [inst, value] = TRY(emit(op, ty, loc));
         inst->imm.str_val = name;
-        if (handle != kNoValue) inst->operands[inst->operand_count++] = handle;
-        if (delay != kNoValue) inst->operands[inst->operand_count++] = delay;
+        range_int<0, 2> next;
+        if (handle != kNoValue) {
+            inst->operands[0] = handle;
+            next = range_constant<1>();
+        }
+        range_int<0, 3> count = next;
+        if (delay != kNoValue) {
+            next.at(inst->operands) = delay;
+            count = next + range_constant<1>();
+        }
+        inst->operand_count = count.to<decltype(inst->operand_count)>();
         return value;
     }
 
@@ -1996,25 +2045,29 @@ struct Builder {
     // config population.
     u16 intern_response_body(Str body) {
         if (!mod || !mod->arena) return 0;
-        for (u32 i = 0; i < mod->response_body_count; i++) {
-            range_int<0, Module::kMaxResponseBodies> id;
-            if (mod->response_bodies[i].eq(body) && id.try_set(i))
-                return (id + range_constant<1>()).to<u16>();
+        range_int<0, Module::kMaxResponseBodies + 1> count;
+        if (!count.try_set(mod->response_body_count)) return 0;
+        for (range_int<0, Module::kMaxResponseBodies> i; i < count.value();) {
+            if (i.at(mod->response_bodies).eq(body)) return (i + range_constant<1>()).to<u16>();
+            if (!i.try_set((i + range_constant<1>()).value())) break;
         }
-        if (mod->response_body_count >= Module::kMaxResponseBodies) return 0;
+        range_int<0, Module::kMaxResponseBodies> slot;
+        if (!slot.try_set(count.value())) return 0;
         char* buf = nullptr;
         if (body.len.value() > 0) {
-            u32 size = 0;
-            if (!body.len.to(&size)) return 0;
+            Count size;
+            if (!size.try_set(body.len.value())) return 0;
             buf = mod->arena->alloc_array<char>(size);
             if (!buf) return 0;
-            for (i64 i = 0; i < body.len.value(); i++) buf[i] = body.ptr[i];
+            for (Count i; i < size.value();) {
+                buf[i.index()] = body.ptr[i.index()];
+                if (!i.try_set((i + range_constant<1>()).value())) return 0;
+            }
         }
-        const u32 idx = mod->response_body_count++;
-        mod->response_bodies[idx] = {buf, body.len.value()};
-        range_int<0, Module::kMaxResponseBodies> id;
-        if (!id.try_set(idx)) return 0;
-        return (id + range_constant<1>()).to<u16>();
+        mod->response_body_count =
+            (slot + range_constant<1>()).to<decltype(mod->response_body_count)>();
+        slot.at(mod->response_bodies) = {buf, body.len};
+        return (slot + range_constant<1>()).to<u16>();
     }
 
     // Intern a response header set (array of {key, value} pairs) into
@@ -2029,52 +2082,73 @@ struct Builder {
     u16 intern_response_headers(const Pair* pairs, u32 count) {
         if (!mod || !mod->arena) return 0;
         if (count == 0) return 0;
-        // Dedup: scan existing sets for an exact-sequence match.
-        for (u32 i = 0; i < mod->header_set_count; i++) {
-            const auto& ref = mod->header_sets[i];
-            if (ref.count != count) continue;
-            bool match = true;
-            for (u32 j = 0; j < count; j++) {
-                if (!mod->header_keys[ref.offset + j].eq(pairs[j].key) ||
-                    !mod->header_values[ref.offset + j].eq(pairs[j].value)) {
-                    match = false;
-                    break;
+        using PoolCount = range_int<0, Module::kMaxHeaderPoolEntries + 1>;
+        using PoolIndex = range_int<0, Module::kMaxHeaderPoolEntries>;
+        range_int<0, Module::kMaxHeaderSets + 1> set_count;
+        PoolCount used;
+        if (!set_count.try_set(mod->header_set_count) || !used.try_set(mod->header_pool_used))
+            return 0;
+        // Dedup: scan existing sets for an exact-sequence match, even when full.
+        for (range_int<0, Module::kMaxHeaderSets> i; i < set_count.value();) {
+            const auto& ref = i.at(mod->header_sets);
+            if (ref.count == count) {
+                PoolCount endpoint;
+                const auto offset = range_int{ref.offset};
+                if (!endpoint.try_set_at_most(offset + range_int{ref.count}, used)) return 0;
+                bool match = true;
+                for (PoolIndex j; j < count;) {
+                    PoolIndex source;
+                    if (!source.try_set((offset + j).value())) return 0;
+                    if (!source.at(mod->header_keys).eq(pairs[j.index()].key) ||
+                        !source.at(mod->header_values).eq(pairs[j.index()].value)) {
+                        match = false;
+                        break;
+                    }
+                    if (!j.try_set((j + range_constant<1>()).value())) break;
                 }
+                if (match) return (i + range_constant<1>()).to<u16>();
             }
-            range_int<0, Module::kMaxHeaderSets> id;
-            if (match && id.try_set(i)) return (id + range_constant<1>()).to<u16>();
+            if (!i.try_set((i + range_constant<1>()).value())) break;
         }
-        if (mod->header_set_count >= Module::kMaxHeaderSets) return 0;
-        // Subtraction-safe capacity check for the flat pool.
-        if (count > Module::kMaxHeaderPoolEntries - mod->header_pool_used) return 0;
-        const u16 offset = static_cast<u16>(mod->header_pool_used);
-        for (u32 j = 0; j < count; j++) {
+        range_int<0, Module::kMaxHeaderSets> slot;
+        PoolCount requested;
+        PoolCount endpoint;
+        if (!slot.try_set(set_count.value()) || !requested.try_set(count) ||
+            !endpoint.try_set((used + requested).value()))
+            return 0;
+        const auto offset = used.to<decltype(Module::HeaderSetRef::offset)>();
+        for (PoolIndex j; j < requested.value();) {
             auto copy_into_arena = [&](Str s, Str* out) -> bool {
                 if (s.len.value() == 0) {
                     *out = {nullptr, 0};
                     return true;
                 }
-                u32 size = 0;
-                if (!s.len.to(&size)) return false;
+                Count size;
+                if (!size.try_set(s.len.value())) return false;
                 char* buf = mod->arena->template alloc_array<char>(size);
                 if (!buf) return false;
-                for (i64 k = 0; k < s.len.value(); k++) buf[k] = s.ptr[k];
-                *out = {buf, s.len.value()};
+                for (Count k; k < size.value();) {
+                    buf[k.index()] = s.ptr[k.index()];
+                    if (!k.try_set((k + range_constant<1>()).value())) return false;
+                }
+                *out = {buf, s.len};
                 return true;
             };
             Str k{};
             Str v{};
-            if (!copy_into_arena(pairs[j].key, &k) || !copy_into_arena(pairs[j].value, &v))
+            if (!copy_into_arena(pairs[j.index()].key, &k) ||
+                !copy_into_arena(pairs[j.index()].value, &v))
                 return 0;
-            mod->header_keys[offset + j] = k;
-            mod->header_values[offset + j] = v;
+            PoolIndex destination;
+            if (!destination.try_set((used + j).value())) return 0;
+            destination.at(mod->header_keys) = k;
+            destination.at(mod->header_values) = v;
+            if (!j.try_set((j + range_constant<1>()).value())) break;
         }
-        mod->header_pool_used += count;
-        const u32 idx = mod->header_set_count++;
-        mod->header_sets[idx] = {offset, static_cast<u16>(count)};
-        range_int<0, Module::kMaxHeaderSets> id;
-        if (!id.try_set(idx)) return 0;
-        return (id + range_constant<1>()).to<u16>();
+        mod->header_pool_used = endpoint.to<decltype(mod->header_pool_used)>();
+        mod->header_set_count = (slot + range_constant<1>()).to<decltype(mod->header_set_count)>();
+        slot.at(mod->header_sets) = {offset, requested.to<decltype(Module::HeaderSetRef::count)>()};
+        return (slot + range_constant<1>()).to<u16>();
     }
 
     // Runtime-value form: status code is read from a SSA value (e.g. result
@@ -2169,6 +2243,9 @@ struct Builder {
     Result<ValueId> emit_yield_http_get(Str url, ValueId headers, SourceLoc loc = {}) {
         // Validate headers before emit() to avoid phantom instructions.
         if (headers != kNoValue && !valid_val(headers)) return err(RirError::InvalidState);
+        if (!cur_func) return err(RirError::InvalidState);
+        Index yield_slot;
+        if (!yield_slot.try_set(cur_func->yield_count)) return err(RirError::CapacityFull);
         auto* ty = TRY(make_type(TypeKind::Str));
         auto [inst, vid] = TRY(emit(Opcode::YieldHttpGet, ty, loc));
         inst->imm.str_val = url;
@@ -2176,7 +2253,8 @@ struct Builder {
             inst->operands[0] = headers;
             inst->operand_count = 1;
         }
-        cur_func->yield_count++;
+        cur_func->yield_count =
+            (yield_slot + range_constant<1>()).to<decltype(cur_func->yield_count)>();
         return vid;
     }
 
@@ -2190,6 +2268,8 @@ struct Builder {
                                                        i64 timer_ms,
                                                        u16 next_state,
                                                        SourceLoc loc = {}) {
+        range_int<0, 60001> duration;
+        if (!duration.try_set(timer_ms)) return err(RirError::InvalidState);
         if (!cur_func || !result_type || !operands || (operand_count != 6 && operand_count != 3) ||
             (operand_count == 3 && timer_arm > 1) || next_state == 0 ||
             next_state > cur_func->yield_count ||
@@ -2204,9 +2284,9 @@ struct Builder {
             rollback_emit({inst, vid});
             return core::make_unexpected(set.error());
         }
-        inst->imm.i64_val = range_int{next_state}.scaled_by<(1LL << 32)>().to<i64>() +
-                            range_int{timer_arm}.scaled_by<(1LL << 24)>().to<i64>() +
-                            range_int{timer_ms}.to<i64>();
+        const auto state_bits = range_int{next_state}.scaled_by<(1LL << 32)>();
+        const auto arm_bits = range_int{timer_arm}.scaled_by<(1LL << 24)>();
+        inst->imm.i64_val = (state_bits + arm_bits + duration).to<i64>();
         return vid;
     }
 

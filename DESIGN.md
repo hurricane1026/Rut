@@ -487,6 +487,20 @@ Preserve
 in-range assignment observations, refuse an invalid post-assignment count before
 incrementing, and keep zero-capacity refusal plus native data/count layouts.
 This does not make arbitrary external count mutations or unchecked reads safe.
+RIR builder counters retain their native layout and reserve the all-ones ID
+sentinel. Admit append slots before allocation/publication, carry positive
+rollback counts through typed subtraction, and retain typed operand spill sizes
+and offsets through arena allocation/copying. Capacity doubling admits a nonzero
+capacity within kMaxCap and a count no larger than that capacity before copying;
+block relocation still refreshes the insertion pointer. Invalid growth states
+fail before allocation. Keep the historical committed struct emit/count when a
+later operand allocation fails, and retain partial arena/pool writes without
+publishing header counts on copy failure. Response interning validates physical
+counts/endpoints, deduplicates before full-table refusal, and publishes typed
+one-based IDs and flat-pool endpoints. HTTP yield counts refuse exhaustion before
+emitting; race immediates retain bounded state/arm/duration components until the
+final scalar store. Negative race timers are invalid, matching verifier semantics.
+These checks assume that backing pointers really cover their declared capacities.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in
