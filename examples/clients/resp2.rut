@@ -226,6 +226,17 @@ func resp2StreamStep(_ bytes: Bytes, _ state: Resp2Cursor) -> (Resp2Cursor, Resp
         }
     }
 }
+// AUTH and SELECT return only simple strings or errors. Frame those lines
+// here and leave exact token validation to redisInitializeValidate. Keeping
+// arrays and bulk strings out of this step bounds the inlined session routes.
+func resp2StatusStep(_ bytes: Bytes, _ state: Resp2Cursor) -> (Resp2Cursor, Resp2Cursor, bool) {
+    guard let prefix = bytes[state.offset] else { resp2StreamStop(state, 0, state.search, -1) }
+    guard prefix == 43 || prefix == 45 else { resp2StreamStop(state, -1, state.search, -1) }
+    guard let end = bytes.find(b"\r\n", state.search) else { resp2StreamStop(state, 0, state.search, -1) }
+    let next = end + 2
+    guard !next.overflow else { resp2StreamStop(state, -1, state.search, -1) }
+    resp2StreamAdvance(state, next.value, 0)
+}
 func resp2StreamFinish(_ bytes: Bytes, _ cursor: Resp2Cursor) {
     // A full buffer which still needs input can never complete under this limit.
     let status = resp2Select(cursor.status == 0 && bytes.count == cursor.limit, -1, cursor.status)
