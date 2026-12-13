@@ -587,3 +587,62 @@ TEST(target_transform, wide_capacity_preserves_i64_and_negative_rejects) {
     CHECK_EQ(length, 0);
     for (char byte : output) CHECK_EQ(byte, 'z');
 }
+
+TEST(route_descriptors, full_tables_and_invalid_counts_preserve_existing_entries) {
+    RouteConfig config{};
+    using NativeRequestLength = u32;  // RUT_32BIT: ABI jit::HandlerFn request-length parameter.
+    const auto handler =
+        +[](void*, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) -> u64 { return 0; };
+    char name[] = "a";
+    range_int<0, RouteConfig::kMaxTimers> timer;
+    while (true) {
+        name[0] = (timer + range_constant<'a'>()).to<char>();
+        REQUIRE(config.add_timer(name, 1, 1, handler));
+        if (!timer.try_set((timer + range_constant<1>()).value())) break;
+    }
+    const i64 generation = config.timer_generation;
+    CHECK_FALSE(config.add_timer("extra", 5, 1, handler));
+    CHECK_EQ(config.timer_count, RouteConfig::kMaxTimers);
+    CHECK_EQ(config.timer_generation, generation);
+    CHECK_EQ(config.timers[0].name[0], 'a');
+    CHECK_EQ(config.timers[RouteConfig::kMaxTimers - 1].name[0], 'p');
+    config.timer_count = UINT32_MAX;
+    CHECK_FALSE(config.add_timer("extra", 5, 1, handler));
+    CHECK_EQ(config.timer_count, UINT32_MAX);
+    CHECK_EQ(config.timer_generation, generation);
+
+    range_int<0, RouteConfig::kMaxCacheInstances> cache;
+    while (true) {
+        name[0] = (cache + range_constant<'a'>()).to<char>();
+        REQUIRE(config.add_cache_instance(name, 1, 1));
+        if (!cache.try_set((cache + range_constant<1>()).value())) break;
+    }
+    CHECK_FALSE(config.add_cache_instance("extra", 5, 2));
+    CHECK_EQ(config.cache_instance_count, RouteConfig::kMaxCacheInstances);
+    config.cache_instance_count = UINT32_MAX;
+    CHECK_FALSE(config.add_cache_instance("extra", 5, 2));
+    CHECK_EQ(config.cache_instance_count, UINT32_MAX);
+    CHECK_EQ(config.cache_instances[0].name[0], 'a');
+    CHECK_EQ(config.cache_instances[RouteConfig::kMaxCacheInstances - 1].capacity, 1u);
+}
+
+TEST(route_descriptors, backend_append_retains_other_weights_and_rejects_invalid_count) {
+    UpstreamTarget target{};
+    range_int<0, UpstreamTarget::kMaxBackends> slot;
+    while (true) {
+        REQUIRE(target.add_addr(0x7f000001, 80));
+        CHECK_EQ(slot.at(target.weights), 1u);
+        slot.at(target.weights) = 7;
+        if (!slot.try_set((slot + range_constant<1>()).value())) break;
+    }
+    CHECK_FALSE(target.add_addr(0, 81));
+    CHECK_EQ(target.addr_count, UpstreamTarget::kMaxBackends);
+    target.addr_count = UINT32_MAX;
+    CHECK_FALSE(target.add_addr(0, 81));
+    CHECK_EQ(target.addr_count, UINT32_MAX);
+    for (const auto& address : target.addrs) {
+        CHECK_EQ(address.sin_addr.s_addr, htonl(0x7f000001));
+        CHECK_EQ(address.sin_port, htons(80));
+    }
+    for (u16 weight : target.weights) CHECK_EQ(weight, 7u);
+}

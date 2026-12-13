@@ -1,0 +1,122 @@
+Range-carrying route descriptor append slots (2026-12-13)
+======================================================
+
+Migrate five bounded member increments: RouteConfig timer/cache descriptor
+counts, RS256/ES256 configuration counts and UpstreamTarget address count.
+Admit the native count into the physical array's append-slot range, index via
+.at(), and publish typed slot+1 through the existing compact field type.
+Carry the associated duplicate/name-copy loop indices and limits as ranges,
+including checked terminal advancement. Keep all native record fields/layouts,
+byte-pool capacities, descriptor APIs and ownership behavior. DESIGN.md records
+the contract. No detector change, dependency, proof annotation or migration
+baseline expansion.
+
+Preserve admission and publication semantics
+-------------------------------------------
+Timer/cache tables refuse full or corrupt counts before touching their arrays.
+Retain timer name/function/manual-one-shot validation, duplicate refusal and
+first-timer generation allocation. The atomic generation allocator is unchanged;
+its concurrency/exhaustion contract is not migrated or newly proved here.
+Cache names still allow empty/null input only at length zero, refuse duplicates,
+retain the 31-byte name ceiling and reject invalid configured capacities.
+
+Authentication configuration tables first validate the count/byte-pool state,
+then deduplicate existing values. Full tables/pools still accept existing values
+without publishing another entry; new values require an append slot and byte
+capacity. Keep nonempty text bounds, native Str views, existing pool offsets,
+byte copy and count/used publication order. These APIs retain their existing
+valid-view and memcpy non-overlap preconditions. Upstream appends reset only the
+new endpoint's weight to one, keep earlier weights/endpoints and write the same
+network-order IPv4/port. Publish the new count after constructing the endpoint;
+there is no callback or concurrent observer inside this shard-owned operation.
+
+Verification
+------------
+Clang 22 Debug rut/test_target_transform/test_route_art/test_route_select/
+test_timer_model built with JIT/eBPF disabled and pinned static OpenSSL.
+Final complete related native executions passed:
+  target transforms/descriptors: 24 tests /   131,715 checks
+  route ART/configuration:      47 tests /     1,517 checks
+  route selection:              11 tests /        26 checks
+  timer/lifecycle models:       26 tests / 7,854,941 checks
+Total: 108 tests / 7,988,199 checks, zero failures. Two new cases cover full and
+corrupt timer/cache/address counts, unchanged timer generation/earlier entries,
+and endpoint weight preservation. Existing configuration tests cover full
+RS256/ES256 pools, duplicate acceptance at capacity and failed byte reservations.
+Runtime no-C++ dependency CTest, lexical, changed-region clang-format 20.1.8
+and git diff checks passed. Existing build warnings are retained in logs.
+The initial new tests used bare u32 declarations and failed lexical policy;
+final tests use range_int loops, constant extrema and a named HandlerFn request-
+length ABI alias. The alias documents test ABI width, not arithmetic safety.
+Final rebuild, related tests and full gate include that corrected test source.
+
+Full production integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+All 103,308 independent guard cases passed: 55,158 unsafe diagnosed / 48,150 safe
+accepted. Changed arithmetic and indices need no baseline expansion/exemption.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+  3,520 timer append cases
+  3,520 cache append cases
+  2,308 authentication-configuration append cases
+    176 upstream append cases
+The probe extracts complete exact before/after method bodies and the unchanged
+atomic generation allocator into separate namespaces. Each Config derives from
+the real RouteConfig; each Upstream derives from the real UpstreamTarget and
+overrides only the tested append method. Actual production storage, arrays,
+Str/range types and static limits are used, not reduced record mocks. Before/
+after derived record sizes agree. Compare every timer/cache logical field and
+all inline name bytes. Compare all authentication pool bytes and view lengths/
+owner-relative offsets rather than raw pointers between different owners.
+Compare every address byte/weight and native counts. Record padding outside
+these defined byte arrays is not compared.
+
+Independent expectations verify acceptance, count, duplicate/capacity behavior,
+generation preservation on refusal, byte-use publication and network byte order.
+Counts include zero, capacity neighbors, 255 and u32 MAX. Timer/cache inputs
+cover null/external/self-referential names, empty/full/oversized name lengths,
+signed extrema, null handler and manual/one-shot combinations. Auth cases cover
+both algorithms, full/oversized pools, maximum/oversized text, duplicate and
+nonduplicate views, and preserved pool/count state. Accepted overlapping memcpy
+input/output is excluded, retaining the original API precondition. Endpoint
+cases combine capacity states with IPv4 and port extrema.
+
+Only extracted methods/inline core helpers and the harness receive sanitizers;
+the linked runtime archive is not a whole-runtime sanitizer build. Full network/
+frontend/integration/LLVM/cloud workflows, native macOS/kqueue and enabled
+kernel eBPF were not repeated. No concurrency, whole-CI timing or zero-overhead
+claim is made. Timer model/native tests complement lifecycle coverage.
+
+Inventory
+---------
+3,917 -> 3,912 native arithmetic locations = 15 existing proof annotations +
+3,897 unannotated candidates. Source/column-normalized comparison removes five
+member ++ sites and adds none, only in route_table.h/.cc. Unchanged-file rows
+match exactly. The seven associated duplicate/name-copy loop increments were
+already accepted by the detector; range migration does not reduce inventory.
+
+Current steps: 1,113 ++ / 102 -- = 1,215. Other totals unchanged: binary +/- 2,063;
++=/-= 288; multiplication 136; division 12; remainder 24; left shifts 144;
+right shifts 13; unary negation two. These are unresolved proof candidates,
+not confirmed vulnerabilities. A green migration gate does not prove every
+legacy arithmetic operation safe or establish universal use of range_int.
+
+Mapped member steps: 354 -> 349 (290 ++ / 59 --). Historical routing/auth/policy
+purpose group: 36 -> 31. Health-threshold and resource/cache/ready-heap member
+purpose groups remain zero; captured steps remain sixteen. Timer/cache config
+descriptors were classified as routing/policy, separate from resource-pool
+runtime counters. Historical AST metadata is mapped through diff hunks to
+current diagnostic locations, not freshly extracted from all ASTs. The 499-row
+CSV remains a historical snapshot. Other route-table policy/body/route counts
+and atomic generation arithmetic are outside this batch.
+
+Reproduce
+---------
+Extract evidence with a matching checkout and native runtime archive:
+  RUT_ROUTE_DESCRIPTOR_REPO=/path/to/checkout \
+    RUT_ROUTE_DESCRIPTOR_BUILD=/path/to/native-build bash run-probe.sh
+prepare-probes.py extracts archived prior/current methods. run-tests.sh records
+final test commands. Build the five named targets with cmake. The gate driver
+has absolute local plugin/database paths requiring substitution elsewhere.
+Manifest hashes cover sources, evidence, report and archive. Prior commit:
+690930181ead9bd9597124c22542ddd9712ed4ce.

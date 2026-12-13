@@ -434,6 +434,12 @@ Request-buffer requirement scans carry checked list lengths and terminal loop
 positions; malformed lengths conservatively require the request buffer before
 any out-of-bounds access. GCRA wide precomputation is a separate numerical
 contract from these bounded list operations.
+Timer, cache, authentication-configuration and upstream endpoint appends admit
+native counts as fixed-capacity range_int slots, use typed array access and
+publish the typed next count. Keep descriptor fields and byte pools unchanged.
+Carry duplicate/name-copy loop bounds as ranges; a full authentication table
+still accepts a duplicate before refusing a new entry. Preserve timer generation
+allocation, validation order and failure ownership at the original boundaries.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

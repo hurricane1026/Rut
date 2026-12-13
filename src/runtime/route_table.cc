@@ -54,24 +54,33 @@ bool allocate_timer_generation(i64& generation) {
                                           NativeTimerShard shard,
                                           bool one_shot) {
     range_int<1, sizeof(TimerEntry::name)> bounded_name;
-    if (timer_count >= kMaxTimers || !name || !bounded_name.try_set(name_len) || fn == nullptr ||
+    range_int<0, kMaxTimers> slot;
+    if (!slot.try_set(timer_count) || !name || !bounded_name.try_set(name_len) || fn == nullptr ||
         (interval_ms == 0 && one_shot))
         return false;
     const Str requested{name, bounded_name};
-    for (u32 i = 0; i < timer_count; ++i)
-        if (Str{timers[i].name, timers[i].name_len}.eq(requested)) return false;
+    range_int<0, kMaxTimers> i;
+    while (i < slot.value()) {
+        const auto& existing = i.at(timers);
+        if (Str{existing.name, existing.name_len}.eq(requested)) return false;
+        if (!i.try_set_at_most(i + range_constant<1>(), slot)) return false;
+    }
     if (timer_count == 0) {
         if (!allocate_timer_generation(timer_generation)) return false;
     }
-    TimerEntry& t = timers[timer_count];
-    for (i64 i = 0; i < bounded_name.value(); i++) t.name[i] = name[i];
+    TimerEntry& t = slot.at(timers);
+    range_int<0, sizeof(TimerEntry::name)> c;
+    while (c < bounded_name.value()) {
+        c.at(t.name) = name[c.index()];
+        if (!c.try_set_at_most(c + range_constant<1>(), bounded_name)) return false;
+    }
     t.name[bounded_name.index()] = '\0';
     t.name_len = bounded_name.to<decltype(t.name_len)>();
     t.fn = fn;
     t.interval_ms = interval_ms;
     t.one_shot = one_shot;
     t.shard = shard;
-    timer_count++;
+    timer_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -87,28 +96,37 @@ bool RouteConfig::refresh_timer_generation() {
     // These limits are the physical name storage and configured cache policy.
     range_int<0, sizeof(CacheInstanceEntry::name)> length;
     range_int<1, __int128_t{kMaxCacheCapacity} + 1> slots;
-    if (cache_instance_count >= kMaxCacheInstances || !length.try_set(name_len) ||
+    range_int<0, kMaxCacheInstances> slot;
+    if (!slot.try_set(cache_instance_count) || !length.try_set(name_len) ||
         !slots.try_set(capacity) || (!name && length.value() != 0))
         return false;
-    for (u32 i = 0; i < cache_instance_count; i++) {
-        const CacheInstanceEntry& e = cache_instances[i];
+    range_int<0, kMaxCacheInstances> i;
+    while (i < slot.value()) {
+        const CacheInstanceEntry& e = i.at(cache_instances);
         if (range_int{e.name_len}.value() == length.value()) {
             bool same = true;
-            for (i64 c = 0; c < length.value(); c++) {
-                if (e.name[c] != name[c]) {
+            range_int<0, sizeof(CacheInstanceEntry::name)> c;
+            while (c < length.value()) {
+                if (c.at(e.name) != name[c.index()]) {
                     same = false;
                     break;
                 }
+                if (!c.try_set_at_most(c + range_constant<1>(), length)) return false;
             }
             if (same) return false;
         }
+        if (!i.try_set_at_most(i + range_constant<1>(), slot)) return false;
     }
-    CacheInstanceEntry& e = cache_instances[cache_instance_count];
-    for (i64 i = 0; i < length.value(); i++) e.name[i] = name[i];
+    CacheInstanceEntry& e = slot.at(cache_instances);
+    range_int<0, sizeof(CacheInstanceEntry::name)> c;
+    while (c < length.value()) {
+        c.at(e.name) = name[c.index()];
+        if (!c.try_set_at_most(c + range_constant<1>(), length)) return false;
+    }
     e.name[length.index()] = '\0';
     e.name_len = length.to<NativeMetadataSize>();
     e.capacity = slots.to<NativeMetadataSize>();
-    cache_instance_count++;
+    cache_instance_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -124,14 +142,20 @@ bool RouteConfig::is_routable_path(const char* path) {
 }
 
 bool RouteConfig::add_rs256_configuration(Str value) {
-    if (rs256_configuration_count > Rs256Policies::kMaxPolicies ||
+    range_int<0, Rs256Policies::kMaxPolicies + 1> count;
+    if (!count.try_set(rs256_configuration_count) ||
         rs256_configuration_bytes_used > sizeof(rs256_configuration_bytes))
         return false;
-    for (u32 i = 0; i < rs256_configuration_count; ++i)
-        if (rs256_configurations[i].eq(value)) return true;
+    range_int<0, Rs256Policies::kMaxPolicies> slot;
+    range_int<0, Rs256Policies::kMaxPolicies + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return false;
+        if (slot.at(rs256_configurations).eq(value)) return true;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return false;
+    }
     range_int<0, sizeof(rs256_configuration_bytes) + 1> used;
     range_int<1, __int128_t{Rs256Policy::kMaxText} + 1> length;
-    if (!value.ptr || rs256_configuration_count == Rs256Policies::kMaxPolicies ||
+    if (!value.ptr || !slot.try_set(count.value()) ||
         !used.try_set(rs256_configuration_bytes_used) || !length.try_set(value.len.value()))
         return false;
     const auto next_used = used + length;
@@ -139,20 +163,27 @@ bool RouteConfig::add_rs256_configuration(Str value) {
         return false;
     char* out = rs256_configuration_bytes + used.index();
     __builtin_memcpy(out, value.ptr, length.to_u64());
-    rs256_configurations[rs256_configuration_count++] = {out, length.value()};
+    slot.at(rs256_configurations) = {out, length.value()};
+    rs256_configuration_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     rs256_configuration_bytes_used = next_used.to<NativeMetadataSize>();
     return true;
 }
 
 bool RouteConfig::add_es256_configuration(Str value) {
-    if (es256_configuration_count > Es256Policies::kMaxPolicies ||
+    range_int<0, Es256Policies::kMaxPolicies + 1> count;
+    if (!count.try_set(es256_configuration_count) ||
         es256_configuration_bytes_used > sizeof(es256_configuration_bytes))
         return false;
-    for (u32 i = 0; i < es256_configuration_count; ++i)
-        if (es256_configurations[i].eq(value)) return true;
+    range_int<0, Es256Policies::kMaxPolicies> slot;
+    range_int<0, Es256Policies::kMaxPolicies + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return false;
+        if (slot.at(es256_configurations).eq(value)) return true;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return false;
+    }
     range_int<0, sizeof(es256_configuration_bytes) + 1> used;
     range_int<1, __int128_t{Es256Policy::kMaxText} + 1> length;
-    if (!value.ptr || es256_configuration_count == Es256Policies::kMaxPolicies ||
+    if (!value.ptr || !slot.try_set(count.value()) ||
         !used.try_set(es256_configuration_bytes_used) || !length.try_set(value.len.value()))
         return false;
     const auto next_used = used + length;
@@ -160,7 +191,8 @@ bool RouteConfig::add_es256_configuration(Str value) {
         return false;
     char* out = es256_configuration_bytes + used.index();
     __builtin_memcpy(out, value.ptr, length.to_u64());
-    es256_configurations[es256_configuration_count++] = {out, length.value()};
+    slot.at(es256_configurations) = {out, length.value()};
+    es256_configuration_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     es256_configuration_bytes_used = next_used.to<NativeMetadataSize>();
     return true;
 }

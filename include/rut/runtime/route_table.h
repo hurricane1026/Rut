@@ -163,13 +163,15 @@ struct UpstreamTarget {
     // Append a backend endpoint from IP (host order) + port (host order).
     // Returns false if the backend list is full.
     [[nodiscard]] bool add_addr(IPv4AddressBits ip, u16 port) {
-        if (addr_count >= kMaxBackends) return false;
-        weights[addr_count] = 1;
-        struct sockaddr_in& a = addrs[addr_count++];
+        range_int<0, kMaxBackends> slot;
+        if (!slot.try_set(addr_count)) return false;
+        slot.at(weights) = 1;
+        struct sockaddr_in& a = slot.at(addrs);
         memset(&a, 0, sizeof(a));
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(ip);
         a.sin_port = htons(port);
+        addr_count = (slot + range_constant<1>()).to<NativeUpstreamSize>();
         return true;
     }
 
