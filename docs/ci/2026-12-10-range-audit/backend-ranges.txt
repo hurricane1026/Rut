@@ -1,0 +1,53 @@
+Backend selection and HTTP health probe ranges
+
+Base 4414d0219724bcf404c461acf16bebeed6fa0d3e
+Scope include/rut/runtime/callbacks_impl.h and tests/test_health_probes.cc
+
+Selection normalizes a saved cursor once against a checked pool size from
+one to eight. A complete pass returns to the starting position. Ready and
+healthy masks preserve strict and fail-open selection and use bounded slot
+lookups. A pool can contribute at most 524,280 units of configured weight.
+Capacity products, active/weight cross products and the credit adjustment
+retain type bounds. Active counter ownership and release are unchanged.
+
+Probe formatting reuses the integer formatter for each address octet and
+the port. The builder checks the actual request length before writing. A
+fallback Host now uses its actual length in place of a 24-byte reservation.
+The compile-time maximum includes the entire physical path and Host arrays.
+
+The unchanged integer gate removed 26 backend selection sites and 16 probe
+sites. The delta covers nine additions, four subtractions, four compound
+additions, eight increments, two multiplications, six remainders, eight
+left shifts and one right shift. No new inventory positions. The header
+retains 249 of its previous 291 positions, including the active backend
+gauge increment. Across the project 3,025 entries remain, seven with proof
+annotations and 3,018 unannotated. Historical member steps remain at 251.
+
+Clang 22 Linux Debug with JIT and eBPF disabled for native tests.
+The policy run checked 103,308 guard fixtures, 144 production commands
+and 321 total commands. Three platform exclusions for kqueue remain.
+The runtime ELF, lexical type and changed-region format checks passed.
+Health probes, HTTP/2 failover and gRPC proxy passed 211 tests with 34,735
+checks. Selected network and integration cases added 33 tests and 4,784,965
+checks, including full weighted cycles at large weights.
+
+The instrumented test translation unit passed the three focused tests and
+291 checks under ASan, UBSan and bounds in each char mode. A separate
+instrumented probe compared 131,072 selection rounds and 16,384 generated
+requests per mode. The old and new headers produced identical bytes for
+backend choices, capacity and failover decisions, eligible masks, cursors,
+weighted credits and complete requests. The binaries link native libraries.
+Run sanitize.py before bench.py to extract the original header.
+
+Local Clang 22 -O3 median thread CPU ns per call over nine alternating runs
+on one pinned CPU, with other compilation jobs in progress.
+
+Case                 Base     Current   Change
+Rotation             8.2027    7.4632    -9.0%
+Weighted            97.1857   55.9170   -42.5%
+Least requests     102.6041   65.3487   -36.3%
+Probe construction  33.0107   46.4632   +40.8%
+
+The extra 13.45 ns per probe includes checked formatting and exact capacity
+preflight. The selection benchmarks use eight endpoints. The results apply
+to these inputs only. No server throughput or cross-platform validation.

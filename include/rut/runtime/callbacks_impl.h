@@ -362,6 +362,37 @@ inline bool backend_initially_ready(const UpstreamTarget& target, u16 uid, u32 i
     return h && h->active_initial_success;
 }
 
+namespace detail {
+using BackendSlot = range_int<0, UpstreamTarget::kMaxBackends>;
+using BackendCount = range_int<1, UpstreamTarget::kMaxBackends + 1>;
+using BackendWeightTotal = range_int<0, UpstreamTarget::kMaxBackends * UINT16_MAX + 1>;
+static_assert(UpstreamTarget::kMaxBackends == 8);
+
+[[nodiscard]] constexpr u8 backend_bit(BackendSlot slot) {
+    constexpr u8 kBits[] = {1, 2, 4, 8, 16, 32, 64, 128};
+    return slot.at(kBits);
+}
+
+// A cursor can outlive a change in pool size. Normalize it once, then wrap
+// at the current count on each step, including skipped and ejected slots.
+struct BackendRotation {
+    BackendCount count;
+    BackendSlot next;
+
+    [[nodiscard]] bool start(i64 size, u16 cursor) {
+        if (!count.try_set(size)) return false;
+        return next.try_set(range_int{cursor}.value() % count.value());
+    }
+
+    [[nodiscard]] BackendSlot take() {
+        const auto slot = next;
+        const auto following = slot + range_constant<1>();
+        next = following < count.value() ? bounded_remainder<8>(following.to_u64()) : BackendSlot{};
+        return slot;
+    }
+};
+}  // namespace detail
+
 // Round-robin over enabled backends, preferring healthy endpoints. If all
 // enabled backends are ejected, fail open to the first enabled endpoint in
 // rotation. Returning backend_count means no endpoint is enabled.
@@ -378,25 +409,28 @@ inline u32 select_backend(u16 upstream_id,
         return backend_count;
     if (backend_count == 1 && !strict && !readiness_target)
         return weights && weights[0] == 0 ? backend_count : 0;
+    auto& cursor = rr_cursor[upstream_id];
+    detail::BackendRotation rotation;
+    if (!rotation.start(backend_count, cursor)) return backend_count;
     u32 fallback = backend_count;
+    u16 fallback_cursor = 0;
     for (u32 step = 0; step < backend_count; step++) {
-        const u32 idx =
-            static_cast<u32>((static_cast<i32>(rr_cursor[upstream_id]) + static_cast<i32>(step)) %
-                             static_cast<i32>(backend_count));
-        if ((weights && weights[idx] == 0) || (excluded & (1u << idx)) ||
+        const auto slot = rotation.take();
+        const auto idx = slot.to<decltype(backend_count)>();
+        if ((weights && weights[slot.index()] == 0) || (excluded & detail::backend_bit(slot)) ||
             (readiness_target && !backend_initially_ready(*readiness_target, upstream_id, idx)))
             continue;
-        if (fallback == backend_count) fallback = idx;
+        if (fallback == backend_count) {
+            fallback = idx;
+            fallback_cursor = rotation.next.to<u16>();
+        }
         if (!backend_ejected(upstream_id, idx, now_us)) {
-            rr_cursor[upstream_id] =
-                static_cast<u16>((static_cast<i32>(idx) + 1) % static_cast<i32>(backend_count));
+            cursor = rotation.next.to<u16>();
             return idx;
         }
     }
     if (strict) return backend_count;
-    if (fallback != backend_count)
-        rr_cursor[upstream_id] =
-            static_cast<u16>((static_cast<i32>(fallback) + 1) % static_cast<i32>(backend_count));
+    if (fallback != backend_count) cursor = fallback_cursor;
     return fallback;
 }
 
@@ -408,27 +442,28 @@ inline u32 select_backend(u16 upstream_id, u32 backend_count, u64 now_us) {
 // Capacity is computed over configured enabled weights, independently of request retries.
 inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u64 now) {
     if (target.minimum_healthy_weight_percent == 0) return true;
-    if (target.minimum_healthy_weight_percent > 100 ||
+    range_int<1, 101> threshold;
+    if (!threshold.try_set(target.minimum_healthy_weight_percent) ||
         target.addr_count > UpstreamTarget::kMaxBackends)
         return false;
-    i64 configured = 0;
-    i64 healthy = 0;
+    detail::BackendWeightTotal configured, healthy;
     for (u32 i = 0; i < target.addr_count; ++i) {
-        configured += range_int{target.weights[i]}.template to<i64>();
-        if (backend_initially_ready(target, uid, i) && !backend_ejected(uid, i, now))
-            healthy += range_int{target.weights[i]}.template to<i64>();
+        const auto weight = range_int{target.weights[i]};
+        if (!configured.try_set((configured + weight).value())) return false;
+        if (backend_initially_ready(target, uid, i) && !backend_ejected(uid, i, now) &&
+            !healthy.try_set((healthy + weight).value()))
+            return false;
     }
-    return configured != 0 &&
-           healthy * 100 >=
-               configured * range_int{target.minimum_healthy_weight_percent}.template to<i64>();
+    return configured != 0 && healthy.scaled_by<100>().value() >= (configured * threshold).value();
 }
 
 // Choose the regular tier while any enabled, ready and healthy regular target
 // exists; otherwise choose the corresponding backup tier.
 inline u8 failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
-    if (target.failover_mask == 0 || target.addr_count == 0 ||
-        target.addr_count > UpstreamTarget::kMaxBackends ||
-        (static_cast<u32>(target.failover_mask) >> target.addr_count) != 0 ||
+    detail::BackendCount count;
+    constexpr u8 kValidMasks[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
+    if (target.failover_mask == 0 || !count.try_set(target.addr_count) ||
+        (target.failover_mask & ~count.at(kValidMasks)) != 0 ||
         !upstream_capacity_available(target, uid, now))
         return 0;
     u8 regular = 0, backup = 0;
@@ -436,10 +471,13 @@ inline u8 failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
         if (target.weights[i] == 0 || !backend_initially_ready(target, uid, i) ||
             backend_ejected(uid, i, now))
             continue;
-        if (target.failover_mask & (1u << i))
-            backup |= static_cast<u8>(1u << i);
+        detail::BackendSlot slot;
+        if (!slot.try_set(i)) return 0;
+        const auto bit = detail::backend_bit(slot);
+        if (target.failover_mask & bit)
+            backup |= bit;
         else
-            regular |= static_cast<u8>(1u << i);
+            regular |= bit;
     }
     return regular != 0 ? regular : backup;
 }
@@ -485,29 +523,36 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     const i64 site_index = range_int{spec.site}.value() - 1;
     auto& cursor = state.cursor[site_index];
     const auto& weights = cfg->upstreams[uid].weights;
-    bool any_healthy = false;
-    for (u32 i = 0; i < count; ++i) {
-        if (weights[i] != 0 && (excluded_backends & (1u << i)) == 0 &&
-            backend_initially_ready(target, uid, i))
-            any_healthy |= !backend_ejected(uid, i, now);
-    }
-    u8 eligible = 0;
-    u32 best = count;
-    for (u32 step = 0; step < count; ++step) {
-        const u32 i = static_cast<u32>((static_cast<i32>(cursor) + static_cast<i32>(step)) %
-                                       static_cast<i32>(count));
-        if (weights[i] == 0 || (excluded_backends & (1u << i)) != 0 ||
+    detail::BackendRotation rotation;
+    if (!rotation.start(count, cursor)) return count;
+    const auto pool_size = rotation.count;
+    u8 ready = 0, healthy = 0;
+    for (i64 step = 0; step < pool_size.value(); ++step) {
+        const auto slot = rotation.take();
+        const auto i = slot.to<decltype(count)>();
+        const auto bit = detail::backend_bit(slot);
+        if (weights[slot.index()] == 0 || (excluded_backends & bit) != 0 ||
             !backend_initially_ready(target, uid, i))
             continue;
-        if ((strict || any_healthy) && backend_ejected(uid, i, now)) continue;
+        ready |= bit;
+        if (!backend_ejected(uid, i, now)) healthy |= bit;
+    }
+    const u8 candidates = strict || healthy != 0 ? healthy : ready;
+    u8 eligible = 0;
+    u32 best = count;
+    for (i64 step = 0; step < pool_size.value(); ++step) {
+        const auto slot = rotation.take();
+        const auto bit = detail::backend_bit(slot);
+        if ((candidates & bit) == 0) continue;
+        const auto i = slot.to<decltype(count)>();
         // Compare exact active/weight ratios without division or narrowing.
         if (spec.policy == LoadBalancePolicy::LeastRequests && best != count) {
-            const i64 lhs = range_int{state.active[uid][i]}.template to<i64>() * weights[best];
-            const i64 rhs = range_int{state.active[uid][best]}.template to<i64>() * weights[i];
-            if (lhs > rhs) continue;
-            if (lhs < rhs) eligible = 0;
+            const auto lhs = range_int{state.active[uid][i]} * range_int{weights[best]};
+            const auto rhs = range_int{state.active[uid][best]} * range_int{weights[i]};
+            if (lhs.value() > rhs.value()) continue;
+            if (lhs.value() < rhs.value()) eligible = 0;
         }
-        eligible |= static_cast<u8>(1u << i);
+        eligible |= bit;
         best = i;
     }
     if (eligible == 0) return count;  // No fallback can reactivate weight zero.
@@ -519,28 +564,24 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         for (u32 i = 0; i < count; ++i) current[i] = 0;
         previous = eligible;
     }
-    i64 total = 0;
+    detail::BackendWeightTotal total;
     best = count;
-    for (u32 step = 0; step < count; ++step) {
-        const u32 i = static_cast<u32>((static_cast<i32>(cursor) + static_cast<i32>(step)) %
-                                       static_cast<i32>(count));
-        if ((eligible & (1u << i)) == 0) continue;
-        // Eight u16 weights total at most 524280; the maintained i32 credits
-        // therefore remain representable after each bounded update.
-        if (!(range_int{current[i]} + range_int{weights[i]}).to(&current[i])) return count;
-        total += range_int{weights[i]}.template to<i64>();
-        if (best == count || current[i] > current[best]) best = i;
+    u16 next_cursor = 0;
+    for (i64 step = 0; step < pool_size.value(); ++step) {
+        const auto slot = rotation.take();
+        if ((eligible & detail::backend_bit(slot)) == 0) continue;
+        const auto i = slot.to<decltype(count)>();
+        const auto weight = range_int{weights[i]};
+        if (!(range_int{current[i]} + weight).to(&current[i]) ||
+            !total.try_set((total + weight).value()))
+            return count;
+        if (best == count || current[i] > current[best]) {
+            best = i;
+            next_cursor = rotation.next.to<u16>();
+        }
     }
-    constexpr i64 kMaxWeight = UINT16_MAX;
-    constexpr i64 kMaxWeightedTotal =
-        (range_constant<UpstreamTarget::kMaxBackends>() * range_constant<kMaxWeight>() +
-         range_constant<1>())
-            .value();
-    range_int<0, kMaxWeightedTotal> bounded_total;
-    if (!bounded_total.try_set(total) ||
-        !(range_int{current[best]} - bounded_total).to(&current[best]))
-        return count;
-    cursor = static_cast<u16>((static_cast<i32>(best) + 1) % static_cast<i32>(count));
+    if (best == count || !(range_int{current[best]} - total).to(&current[best])) return count;
+    cursor = next_cursor;
     return best;
 }
 inline void hold_backend_active(Connection& conn, const RouteConfig* cfg = nullptr) {
@@ -566,32 +607,30 @@ inline void hold_backend_active(Connection& conn, const RouteConfig* cfg = nullp
 // its close ledger with client metrics disabled, while reactors reclaim directly.
 //
 // Format "<ipv4>:<port>" (network-order sockaddr_in) for the probe Host header.
-// out must hold >= 22 bytes ("255.255.255.255:65535"). Returns bytes written.
-inline u32 format_probe_host(char* out, const struct sockaddr_in& addr) {
-    i64 w = 0;
+inline constexpr i64 kProbeHostBytes = sizeof("255.255.255.255:65535") - 1;
+using ProbeHostLength = range_int<0, kProbeHostBytes + 1>;
+
+[[nodiscard]] inline ProbeHostLength format_probe_host(char (&out)[kProbeHostBytes],
+                                                       const struct sockaddr_in& addr) {
+    ProbeHostLength written;
+    auto append = [&](i64 number, char separator) {
+        char scratch[kFormatIntegerBufferSize];
+        const Str digits = format_integer(number, scratch);
+        range_int<1, 6> length;
+        if (!length.try_set(digits.len.value())) return false;
+        const auto start = written;
+        const auto end = start + length;
+        if (!written.try_set(separator ? (end + range_constant<1>()).value() : end.value()))
+            return false;
+        __builtin_memcpy(out + start.index(), digits.ptr, length.index());
+        if (separator) out[end.index()] = separator;
+        return true;
+    };
     const auto* bytes = reinterpret_cast<const u8*>(&addr.sin_addr.s_addr);
-    for (i64 i = 0; i < 4; i++) {
-        if (i > 0) out[w++] = '.';
-        const u8 kOctet = bytes[i];
-        if (kOctet >= 100)
-            out[w++] = last_decimal_digit(range_int{kOctet}.divided_by<100>().to_u64());
-        if (kOctet >= 10)
-            out[w++] = last_decimal_digit(range_int{kOctet}.divided_by<10>().to_u64());
-        out[w++] = last_decimal_digit(range_int{kOctet}.to_u64());
-    }
-    out[w++] = ':';
-    u16 port = ntohs(addr.sin_port);
-    char tmp[5];
-    i64 t = 0;
-    if (port == 0) tmp[t++] = '0';
-    while (port > 0) {
-        tmp[t++] = last_decimal_digit(range_int{port}.to_u64());
-        port = range_int{port}.divided_by<10>().to<u16>();
-    }
-    for (i64 i = 0; i < t; i++) out[w++] = tmp[t - 1 - i];
-    range_int<0, 32> written;
-    if (!written.try_set(w)) return 0;
-    return written.to<decltype(addr.sin_addr.s_addr)>();
+    for (i64 i = 0; i < 4; ++i)
+        if (!append(bytes[i], i == 3 ? ':' : '.')) return {};
+    if (!append(ntohs(addr.sin_port), 0)) return {};
+    return written;
 }
 
 // Build `GET <hc_path> HTTP/1.1\r\nHost: <ip:port>\r\nConnection: close\r\n
@@ -604,57 +643,55 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
     static constexpr char kTail[] = "\r\nConnection: close\r\nUser-Agent: rut-healthcheck\r\n";
     static constexpr char kColon[] = ": ";
     static constexpr char kCrLf[] = "\r\n";
-    char host[24];
-    constexpr i64 kSeparators =
-        range_int<(sizeof(kColon)), __int128_t{(sizeof(kColon))} + 1>{}.template to<i64>() - 1 +
-        range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() - 1;
-    static_assert(
-        range_int<(sizeof(kGet)), __int128_t{(sizeof(kGet))} + 1>{}.template to<i64>() - 1 +
-            range_int<(sizeof(target.hc_path)), __int128_t{(sizeof(target.hc_path))} + 1>{}
-                .template to<i64>() -
-            1 + range_int<(sizeof(kProto)), __int128_t{(sizeof(kProto))} + 1>{}.template to<i64>() -
-            1 +
-            range_int<(sizeof(target.hc_host)), __int128_t{(sizeof(target.hc_host))} + 1>{}
-                .template to<i64>() -
-            1 + range_int<(sizeof(kTail)), __int128_t{(sizeof(kTail))} + 1>{}.template to<i64>() -
-            1 + range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() -
-            1 +
-            range_int{ActiveHealthHeaders::kMaxCount}.template to<i64>() *
-                (range_int{ActiveHealthHeaders::kMaxName}.template to<i64>() +
-                 range_int{ActiveHealthHeaders::kMaxValue}.template to<i64>() + kSeparators) <=
-        range_int{SlicePool::kSliceSize}.template to<i64>());
+    char host[kProbeHostBytes];
+    constexpr auto kSeparators =
+        range_constant<sizeof(kColon) - 1>() + range_constant<sizeof(kCrLf) - 1>();
+    constexpr auto kFixed =
+        range_constant<sizeof(kGet) - 1>() + range_constant<sizeof(kProto) - 1>() +
+        range_constant<sizeof(kTail) - 1>() + range_constant<sizeof(kCrLf) - 1>();
+    constexpr auto kMaxHeader = range_constant<ActiveHealthHeaders::kMaxName>() +
+                                range_constant<ActiveHealthHeaders::kMaxValue>() + kSeparators;
+    constexpr auto kMaxRequest = kFixed + range_constant<sizeof(target.hc_path)>() +
+                                 range_constant<sizeof(target.hc_host)>() +
+                                 kMaxHeader.scaled_by<ActiveHealthHeaders::kMaxCount>();
+    static_assert(kMaxRequest.value() <= range_constant<SlicePool::kSliceSize>().value());
     static_assert(sizeof(host) <= sizeof(target.hc_host));
-    // Buffer::write can truncate; preflight against the actual available capacity.
-    const i64 host_bytes =
-        target.hc_host_len
-            ? range_int{target.hc_host_len}.template to<i64>()
-            : range_int<(sizeof(host)), __int128_t{(sizeof(host))} + 1>{}.template to<i64>();
-    i64 required =
-        range_int<(sizeof(kGet)), __int128_t{(sizeof(kGet))} + 1>{}.template to<i64>() - 1 +
-        range_int{target.hc_path_len ? target.hc_path_len : 1}.template to<i64>() +
-        range_int<(sizeof(kProto)), __int128_t{(sizeof(kProto))} + 1>{}.template to<i64>() - 1 +
-        host_bytes +
-        range_int<(sizeof(kTail)), __int128_t{(sizeof(kTail))} + 1>{}.template to<i64>() - 1 +
-        range_int<(sizeof(kCrLf)), __int128_t{(sizeof(kCrLf))} + 1>{}.template to<i64>() - 1;
-    for (u32 i = 0; i < target.hc_headers.count; ++i)
-        required += range_int{target.hc_headers.entries[i].name_len}.template to<i64>() +
-                    range_int{target.hc_headers.entries[i].value_len}.template to<i64>() +
-                    kSeparators;
-    if (required > range_int{buf.write_avail()}.template to<i64>()) return false;
+
+    // Preflight the exact request before committing any bytes to the slice.
+    range_int<1, sizeof(target.hc_path) + 1> path_bytes;
+    range_int<1, sizeof(target.hc_host) + 1> host_bytes;
+    if (!path_bytes.try_set(target.hc_path_len ? target.hc_path_len : 1) ||
+        target.hc_headers.count > ActiveHealthHeaders::kMaxCount)
+        return false;
+    const char* hostname = target.hc_host;
+    if (target.hc_host_len) {
+        if (!host_bytes.try_set(target.hc_host_len)) return false;
+    } else {
+        if (backend_idx >= target.addr_count || backend_idx >= UpstreamTarget::kMaxBackends ||
+            !host_bytes.try_set(format_probe_host(host, target.addrs[backend_idx]).value()))
+            return false;
+        hostname = host;
+    }
+    const auto header_count = range_int{target.hc_headers.count};
+    range_int<0, kMaxRequest.value() + 1> required = kFixed + path_bytes + host_bytes;
+    for (i64 i = 0; i < header_count.value(); ++i) {
+        const auto& entry = target.hc_headers.entries[i];
+        range_int<0, ActiveHealthHeaders::kMaxName + 1> name;
+        range_int<0, ActiveHealthHeaders::kMaxValue + 1> value;
+        if (!name.try_set(entry.name_len) || !value.try_set(entry.value_len) ||
+            !required.try_set((required + name + value + kSeparators).value()))
+            return false;
+    }
+    if (required > buf.write_avail()) return false;
     buf.append_up_to_capacity(reinterpret_cast<const u8*>(kGet), sizeof(kGet) - 1);
     if (target.hc_path_len > 0)
         buf.append_up_to_capacity(reinterpret_cast<const u8*>(target.hc_path), target.hc_path_len);
     else
         buf.append_up_to_capacity(reinterpret_cast<const u8*>("/"), 1);
     buf.append_up_to_capacity(reinterpret_cast<const u8*>(kProto), sizeof(kProto) - 1);
-    if (target.hc_host_len) {
-        buf.append_up_to_capacity(reinterpret_cast<const u8*>(target.hc_host), target.hc_host_len);
-    } else {
-        const u32 kHostLen = format_probe_host(host, target.addrs[backend_idx]);
-        buf.append_up_to_capacity(reinterpret_cast<const u8*>(host), kHostLen);
-    }
+    buf.append_up_to_capacity(reinterpret_cast<const u8*>(hostname), host_bytes.value());
     buf.append_up_to_capacity(reinterpret_cast<const u8*>(kTail), sizeof(kTail) - 1);
-    for (u32 i = 0; i < target.hc_headers.count; ++i) {
+    for (i64 i = 0; i < header_count.value(); ++i) {
         const auto& entry = target.hc_headers.entries[i];
         buf.append_up_to_capacity(reinterpret_cast<const u8*>(entry.name), entry.name_len);
         buf.append_up_to_capacity(reinterpret_cast<const u8*>(kColon), sizeof(kColon) - 1);

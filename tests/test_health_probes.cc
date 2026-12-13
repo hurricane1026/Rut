@@ -2176,3 +2176,102 @@ TEST(health_probe, classified_policy_shared_validation) {
     t.failures = 1;
     CHECK_FALSE(t.valid());
 }
+
+TEST(backend_ranges, rotation_wraps_after_pool_resize) {
+    detail::BackendRotation rotation;
+    CHECK_FALSE(rotation.start(0, 0));
+    CHECK_FALSE(rotation.start(9, 0));
+    for (i64 size = 1; size <= 8; ++size) {
+        REQUIRE(rotation.start(size, UINT16_MAX));
+        for (i64 step = 0; step < 16; ++step) {
+            const auto slot = rotation.take();
+            CHECK_EQ(slot.value(), (65535 + step) % size);
+            CHECK_EQ(detail::backend_bit(slot), 1u << slot.value());
+        }
+    }
+}
+
+TEST(backend_ranges, maximum_weights_and_failover) {
+    rut::test::RouteConfigFixture fixture;
+    REQUIRE(fixture.config);
+    auto& cfg = *fixture.config;
+    cfg.upstream_count = 1;
+    auto& target = cfg.upstreams[0];
+    target.addr_count = 8;
+    target.minimum_healthy_weight_percent = 100;
+    target.hc_require_initial_success = true;
+    BackendHealth saved[8];
+    for (u8 i = 0; i < 8; ++i) {
+        target.weights[i] = UINT16_MAX;
+        auto& health = *backend_health(0, i);
+        saved[i] = health;
+        health = {};
+        health.active_initial_success = true;
+    }
+    CHECK(upstream_capacity_available(target, 0, 0));
+    ForwardLoadBalance spec{};
+    spec.site = 1;
+    spec.policy = LoadBalancePolicy::RoundRobin;
+    auto& state = cfg.backend_selection[0];
+    state.cursor[0] = UINT16_MAX;
+    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, 0), 7u);
+    CHECK_EQ(state.cursor[0], 0);
+    CHECK_EQ(state.weighted_current[0][7], -458745);
+    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, 1), 1u);
+    spec.policy = LoadBalancePolicy::LeastRequests;
+    for (auto& active : state.active[0]) active = UINT32_MAX;
+    state.active[0][6] = UINT32_MAX - 1;
+    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, 0), 6u);
+    target.failover_mask = 128;
+    CHECK_EQ(failover_eligible(target, 0, 0), 127);
+    backend_health(0, 0)->active_down = true;
+    target.minimum_healthy_weight_percent = 88;
+    CHECK_FALSE(upstream_capacity_available(target, 0, 0));
+    target.minimum_healthy_weight_percent = 87;
+    CHECK(upstream_capacity_available(target, 0, 0));
+    target.minimum_healthy_weight_percent = 0;
+    for (u8 i = 1; i < 7; ++i) backend_health(0, i)->active_down = true;
+    CHECK_EQ(failover_eligible(target, 0, 0), 128);
+    target.addr_count = 7;
+    CHECK_EQ(failover_eligible(target, 0, 0), 0);
+    for (u8 i = 0; i < 8; ++i) *backend_health(0, i) = saved[i];
+}
+
+TEST(backend_ranges, probe_exact_space_and_invalid_lengths) {
+    Connection conn{};
+    UpstreamTarget target{};
+    target.addr_count = 1;
+    auto& addr = target.addrs[0];
+    char host[kProbeHostBytes];
+    CHECK_EQ(format_probe_host(host, addr).value(), 9);
+    CHECK_EQ(__builtin_memcmp(host, "0.0.0.0:0", 9), 0);
+    addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    addr.sin_port = htons(UINT16_MAX);
+    target.hc_headers.count = 1;
+    auto& entry = target.hc_headers.entries[0];
+    __builtin_memcpy(entry.name, "X-A", 3);
+    entry.name_len = 3;
+    entry.value[0] = 'v';
+    entry.value_len = 1;
+    constexpr char expected[] =
+        "GET / HTTP/1.1\r\nHost: 255.255.255.255:65535\r\n"
+        "Connection: close\r\nUser-Agent: rut-healthcheck\r\nX-A: v\r\n\r\n";
+    u8 buf[sizeof(expected)]{};
+    conn.recv_buf.bind(buf, sizeof(buf) - 2);
+    CHECK_FALSE(build_probe_request(conn, target, 0));
+    CHECK_EQ(conn.recv_buf.len(), 0u);
+    CHECK_EQ(buf[0], 0);
+    conn.recv_buf.bind(buf, sizeof(buf) - 1);
+    CHECK_FALSE(build_probe_request(conn, target, 1));
+    target.hc_headers.count = 9;
+    CHECK_FALSE(build_probe_request(conn, target, 0));
+    target.hc_headers.count = 1;
+    entry.value_len = 256;
+    CHECK_FALSE(build_probe_request(conn, target, 0));
+    entry.value_len = 1;
+    CHECK_EQ(conn.recv_buf.len(), 0u);
+    REQUIRE(build_probe_request(conn, target, 0));
+    CHECK_EQ(conn.recv_buf.len(), sizeof(expected) - 1);
+    CHECK_EQ(__builtin_memcmp(buf, expected, sizeof(expected) - 1), 0);
+    CHECK_EQ(buf[sizeof(expected) - 1], 0);
+}

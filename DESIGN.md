@@ -2257,6 +2257,19 @@ is introduced. New RCU configurations begin at zero. Native artifact version
 19 records the new layout and rejects earlier artifacts for recompilation.
 
 
+Backend rotation normalizes a saved cursor against the current nonempty
+pool once per selection. Each full pass visits every slot exactly once.
+The eight possible slots map to individual mask bits. The maximum configured
+or healthy weight is 8 × 65,535, and the capacity threshold compares exact
+integer products. Strict selection requires a healthy candidate. Fail-open
+selection can reuse ready, enabled candidates when none are healthy.
+
+HTTP health probes measure the formatted IPv4 address and port or the
+configured Host value before writing. The request builder checks the path,
+header count and field lengths against their storage and checks the complete
+wire length against the remaining slice. A short slice receives no partial
+request.
+
 Consistent hashing uses weighted rendezvous hashing with deterministic integer
 Q32.32 exponential-race costs, HMAC-SHA256 key digests and SHA256 endpoint scores.
 It reuses the existing eligibility mask, excluding zero-weight, unavailable,

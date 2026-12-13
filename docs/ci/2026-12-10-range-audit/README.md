@@ -1,9 +1,9 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[HPACK and HTTP/2 callback ranges](hpack-ranges.txt) with 88 positions
-closed, leaving 3,067 arithmetic inventory entries (7 proof annotations and
-3,060 unannotated candidates). Counts are unique diagnostic source positions,
+[backend selection and probe ranges](backend-ranges.txt) with 42 positions
+closed, leaving 3,025 arithmetic inventory entries (7 proof annotations and
+3,018 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
 Historical member-step tracking now has 251 remaining positions (196 `++`,
@@ -30,6 +30,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [backend-ranges](backend-ranges.txt) | [tar.gz](backend-ranges.tar.gz) | [JSON](backend-ranges-manifest.json) |
 | [hpack-ranges](hpack-ranges.txt) | [tar.gz](hpack-ranges.tar.gz) | [JSON](hpack-ranges-manifest.json) |
 | [http-parser-ranges](http-parser-ranges.txt) | [tar.gz](http-parser-ranges.tar.gz) | [JSON](http-parser-ranges-manifest.json) |
 | [h2-conn-ranges](h2-conn-ranges.txt) | [tar.gz](h2-conn-ranges.tar.gz) | [JSON](h2-conn-ranges-manifest.json) |
