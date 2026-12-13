@@ -1,0 +1,101 @@
+Range-carrying backend health counters (2026-12-13)
+=================================================
+
+Use one checked range_int advance boundary for five historical health member
+increment positions and two outcome-selected indirect increments. Keep all
+compact native BackendHealth fields and state/ownership APIs. The source and
+DESIGN.md require a typed +1, checked admission into both the stored domain
+and threshold, then conversion back to the native field. The helper only
+accepts counter types narrower than i64, so its wider addition is representable.
+There is no detector change, dependency, new arithmetic proof annotation or
+migration-baseline expansion.
+
+Preserve behavior
+-----------------
+Advance only below the configured threshold. A count already above a newly
+lowered threshold remains unchanged; never clamp it down. At legacy u16
+saturation, failures still update the cooldown with checked u64 addition and
+MAX saturation. Keep classified zero-threshold early returns in their original
+positions. Keep passive-success streak resets, selected failure counters,
+active-success recovery, initial-success latches and passive-down semantics.
+The helper has no ownership, timer, probe-generation or configuration logic.
+
+Two native regression cases cover terminal 255/65535 counts, saturated cooldown
+refresh/MAX, lowered thresholds, active recovery, passive-down persistence and
+classified zero-threshold preservation of other counters/success streaks.
+
+Verification
+------------
+Native Clang 22 Debug rut/test_network/test_route_select/test_timer_model built
+with JIT/eBPF disabled and pinned static OpenSSL. Final executions:
+  selected network: 26 tests / 4,785,130 checks (1,709 skipped)
+  all route select: 11 tests /        26 checks
+  all timer model:  26 tests / 7,854,941 checks
+Total: 63 tests / 12,640,097 checks, zero failures. Network filters: health,
+circuit, failover, weighted_load_balance, consistent_hash (OR semantics).
+Runtime no-C++ dependency CTest, lexical, changed-region clang-format 20.1.8
+and git diff checks passed. Existing network compilation warnings are recorded.
+Full network/frontend/integration/LLVM execution was not repeated.
+
+Full production integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files and the existing three kqueue exclusions.
+All 103,308 independent guard cases passed (55,158 unsafe diagnosed / 48,150
+safe accepted). No added native arithmetic location or baseline expansion.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char and unsigned-char mode:
+  16,908,288 exhaustive numeric-helper cases
+   2,813,952 before/after health-transition comparisons
+The numeric model exhausts every u8 count/threshold pair, every i16 count with
+every u8 threshold, and every u16 count against 65535. Independent widened
+integer expectations verify advance/saturation without relying on old code.
+
+Health probes extract the exact old/new BackendHealth definitions, actual
+thread-local table and complete record/selection functions into separate
+namespaces with unchanged production policy, threshold and route types.
+Compare all fourteen logical fields individually (not padding bytes).
+Legacy fail cases exhaust all 65536 counts, both outcomes and five cooldown
+timestamps including u64 boundaries. Passive and active cases exhaust byte
+counts/thresholds, four outcomes and four initial latch combinations, including
+zero thresholds and lowered policy limits. Classified cases additionally use
+negative/min/max i16 states, three failure outcomes and eight latch states.
+Independent assertions check selected counter values, cooldowns and key latch/
+reset decisions. Inputs include low-level zero/invalid active configurations;
+passive validity checks remain part of the executed original policy function.
+Invalid upstream/backend indices are rejected by both actual table functions.
+
+Only extracted health functions, core inline range helpers and the harness are
+sanitizer-instrumented. This is no whole-runtime sanitizer/concurrency/kernel
+integration run. Native health and timer tests complement lifecycle coverage.
+No native macOS/kqueue, enabled kernel eBPF, LLVM/JIT or cloud workflow run is
+claimed. There is no whole-CI timing or zero-overhead claim.
+
+Inventory
+---------
+3,926 -> 3,919 native arithmetic locations = 15 existing proof annotations +
+3,904 unannotated candidates. Source/column-normalized diff removes exactly
+seven ++ and adds none; every removed row is in callbacks_impl.h. Unchanged
+file rows match exactly. rg confirms no health counter ++/-- remains there.
+
+Current steps: 1,120 ++ / 102 -- = 1,222. Other totals are unchanged: binary
++/- 2,063; +=/-= 288; multiplication 136; division 12; remainder 24; left shifts
+144; right shifts 13; unary negation two. These are unresolved proof candidates,
+not confirmed vulnerabilities. A green migration gate does not prove every
+legacy arithmetic operation safe or mean that every operation uses range_int.
+
+Mapped member steps: 361 -> 356 (297 ++ / 59 --). All five removed members are
+in the historical health-threshold purpose group, now zero. Two additional
+removed sites are indirect ++*counter operations. Resource/cache/ready-heap
+member steps remain zero; captured steps remain sixteen. Historical AST member
+metadata is mapped through diff hunks to the current diagnostic inventory,
+not re-extracted from every AST. The 499-row CSV stays a historical snapshot.
+
+Reproduce
+---------
+Extract the archive with the matching checkout/native build and run:
+  RUT_HEALTH_REPO=/path/to/checkout RUT_HEALTH_BUILD=/path/to/native-build \
+    bash run-probe.sh
+prepare-probes.py uses
+the archived old header and current source. run-tests.sh records native commands.
+The gate driver uses absolute local plugin/database paths; substitute these
+on another machine. Source, evidence, report and archive hashes are in the
+manifest. Prior source commit is b06ac84deff3a2571395a8d582d4fd41e912ab32.

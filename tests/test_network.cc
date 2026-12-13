@@ -93173,3 +93173,70 @@ TEST(iouring_error_boundary, interrupted_flush_retains_work_without_sticky_failu
     CHECK_EQ(backend.pending, 1u);
 }
 #endif
+
+TEST(backend_health, bounded_counters_preserve_saturation_and_lowered_thresholds) {
+    ScopedBackendHealthReset reset;
+    auto* health = backend_health(0, 0);
+    REQUIRE(health != nullptr);
+    health->fails = 65534;
+    record_backend_result(0, 0, false, ~u64{0} - 1);
+    CHECK_EQ(health->fails, 65535);
+    CHECK_EQ(health->eject_until_us, ~u64{0});
+    record_backend_result(0, 0, false, 0);
+    CHECK_EQ(health->fails, 65535);
+    CHECK_EQ(health->eject_until_us, kBackendEjectCooldownUs);
+
+    ActiveHealthThresholds thresholds;
+    thresholds.failures = 255;
+    thresholds.successes = 255;
+    health->active_failures = 254;
+    record_active_probe_result(0, 0, false, 0, thresholds);
+    CHECK_EQ(health->active_failures, 255);
+    CHECK(health->active_down);
+    thresholds.failures = 2;
+    record_active_probe_result(0, 0, false, 0, thresholds);
+    CHECK_EQ(health->active_failures, 255);
+    CHECK_EQ(health->fails, 65535);
+    health->active_successes = 254;
+    health->passive_down = true;
+    record_active_probe_result(0, 0, true, 0, thresholds);
+    CHECK_EQ(health->active_successes, 255);
+    CHECK_FALSE(health->active_down);
+    CHECK_FALSE(health->passive_down);
+    CHECK(health->active_initial_success);
+    thresholds.successes = 2;
+    record_active_probe_result(0, 0, true, 0, thresholds);
+    CHECK_EQ(health->active_successes, 255);
+    CHECK_EQ(health->fails, 0);
+    CHECK_EQ(health->eject_until_us, 0);
+
+    auto policy = test_passive_policy();
+    health->passive_down = true;
+    health->passive_successes = 250;
+    record_passive_health_result(0, 0, policy, PassiveHealthOutcome::Success);
+    CHECK_EQ(health->passive_successes, 250);
+    CHECK(health->passive_down);
+}
+
+TEST(backend_health, classified_zero_threshold_keeps_success_streak_and_other_counters) {
+    ScopedBackendHealthReset reset;
+    auto* health = backend_health(0, 0);
+    REQUIRE(health != nullptr);
+    health->active_successes = 9;
+    health->active_tcp_failures = 254;
+    health->active_timeouts = 7;
+    ActiveHealthThresholds thresholds;
+    thresholds.failures = 0;
+    thresholds.tcp_failures = 1;
+    thresholds.timeouts = 0;
+    thresholds.http_failures = 2;
+    record_active_probe_result(0, 0, ActiveProbeOutcome::Timeout, 0, thresholds);
+    CHECK_EQ(health->active_successes, 9);
+    CHECK_EQ(health->active_tcp_failures, 254);
+    CHECK_EQ(health->active_timeouts, 7);
+    CHECK_FALSE(health->active_down);
+    record_active_probe_result(0, 0, ActiveProbeOutcome::Transport, 0, thresholds);
+    CHECK_EQ(health->active_tcp_failures, 254);
+    CHECK_EQ(health->active_successes, 0);
+    CHECK(health->active_down);
+}

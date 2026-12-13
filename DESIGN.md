@@ -420,6 +420,13 @@ external workspaces may exceed default JSON limits; range admission does not
 impose a new 8 KiB ceiling. Admit node/depth increments before publication or
 recursion, keep pointer/query progression typed, and bound size traversal by
 node count so corrupt cyclic child lists return zero rather than overflow.
+Backend health counters retain their compact native fields. Snapshot count and
+threshold as ranges, advance only below the threshold, and admit the typed `+1`
+back into the stored domain before writing. A count already above a newly
+lowered threshold stays unchanged. Apply the same boundary to selected passive
+and active classification counters without moving disabled-threshold returns,
+reset/latch decisions or cooldown updates. Numerical saturation does not alter
+health-policy generation, probe ownership or success/failure state transitions.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

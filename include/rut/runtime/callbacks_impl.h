@@ -4,6 +4,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/forward_target.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
@@ -61,6 +62,18 @@ inline void release_completed_jit_json(Connection& conn) {
 inline constexpr u16 kBackendFailThreshold = 3;
 inline constexpr u64 kBackendEjectCooldownUs = 5'000'000;  // 5s
 
+// Counters above a newly lowered threshold stay unchanged. Store only a
+// checked next value; the compact per-backend representation stays native.
+template <detail::RangeSource Counter, i64 Begin, __int128_t End>
+    requires(sizeof(Counter) < sizeof(i64))
+inline void advance_health_counter(Counter* counter, range_int<Begin, End> threshold) {
+    auto count = range_int{*counter};
+    if (count >= threshold.value()) return;
+    if (!count.try_set_at_most(count + range_constant<1>(), threshold))
+        RUT_TRAP("backend health counter exceeds its stored domain");
+    *counter = count.template to<Counter>();
+}
+
 struct BackendHealth {
     u16 fails;           // consecutive connect failures
     u64 eject_until_us;  // passively ejected while now < this (0 = healthy)
@@ -107,7 +120,7 @@ inline void record_backend_result(u16 upstream_id, u32 backend_idx, bool success
         h->eject_until_us = 0;
         return;
     }
-    if (h->fails < 0xffff) h->fails++;
+    advance_health_counter(&h->fails, range_constant<0xffff>());
     if (h->fails >= kBackendFailThreshold) {
         u64 eject_until = 0;
         h->eject_until_us =
@@ -124,7 +137,7 @@ inline void record_passive_health_result(u16 uid,
     auto* h = backend_health(uid, backend);
     if (!h || !policy.enabled || !policy.valid()) return;
     if (outcome == PassiveHealthOutcome::Success) {
-        if (h->passive_successes < policy.successes) ++h->passive_successes;
+        advance_health_counter(&h->passive_successes, range_int{policy.successes});
         h->passive_tcp_failures = h->passive_timeouts = h->passive_http_failures = 0;
         return;  // Business traffic cannot re-enable a latched target.
     }
@@ -139,7 +152,7 @@ inline void record_passive_health_result(u16 uid,
         threshold = policy.http_failures;
     }
     if (!threshold) return;
-    if (*counter < threshold) ++*counter;
+    advance_health_counter(counter, range_int{threshold});
     if (*counter >= threshold) {
         // A newly latched passive verdict starts active recovery from scratch.
         // Successes observed before this transition must not satisfy the active
@@ -255,7 +268,7 @@ inline void record_active_probe_result(u16 upstream_id,
     if (outcome == ActiveProbeOutcome::Healthy) {
         h->active_failures = 0;
         h->active_tcp_failures = h->active_timeouts = h->active_http_failures = 0;
-        if (h->active_successes < thresholds.successes) h->active_successes++;
+        advance_health_counter(&h->active_successes, range_int{thresholds.successes});
         if (h->active_successes >= thresholds.successes) {
             h->active_down = false;
             h->active_initial_success = true;
@@ -279,14 +292,14 @@ inline void record_active_probe_result(u16 upstream_id,
         }
         if (!threshold) return;
         h->active_successes = 0;
-        if (*counter < threshold) ++*counter;
+        advance_health_counter(counter, range_int{threshold});
         if (*counter >= threshold) h->active_down = true;
         return;
     }
     h->active_successes = 0;
-    if (h->active_failures < thresholds.failures) h->active_failures++;
+    advance_health_counter(&h->active_failures, range_int{thresholds.failures});
     if (h->active_failures >= thresholds.failures) h->active_down = true;
-    if (h->fails < 0xffff) h->fails++;
+    advance_health_counter(&h->fails, range_constant<0xffff>());
 }
 
 inline void record_active_probe_result(u16 upstream_id,
