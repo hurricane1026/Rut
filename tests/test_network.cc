@@ -70275,6 +70275,76 @@ static void drain_strict_304_timer_cancel(rut::test::TestCase* _tc,
                                           bool cancel_first);
 #endif
 
+TEST(response_header_ranges, full_header_array_and_duplicate_failure_outputs) {
+    ParsedResponse response{};
+    response.reset();
+    response.version = HttpVersion::Http11;
+    response.status_code = 206;
+    response.has_content_length = true;
+    response.content_length_count = 1;
+    response.content_length = 5;
+    response.header_count = kMaxHeaders;
+    for (auto& header : response.headers) {
+        header = {};
+        header.name = lit_str("X-Test");
+        header.value = lit_str("keep");
+    }
+    auto& last = response.headers[kMaxHeaders - 1];
+    last.name = lit_str("Content-Range");
+    last.value = lit_str("bytes 0-4/12");
+    CHECK_EQ(classify_complete_content_length_response(response).response_class,
+             CompleteContentLengthResponseClass::CoherentSingleRange206);
+    response.headers[0] = last;
+    CHECK_EQ(classify_complete_content_length_response(response).response_class,
+             CompleteContentLengthResponseClass::Unsupported);
+    response.headers[0].name = lit_str("X-Test");
+    last.name = lit_str("Content-Type");
+    last.value = lit_str("text/plain");
+    last.raw_value = lit_str(" text/plain");
+    CompleteContentLengthContentTypeView view{};
+    REQUIRE(complete_content_length_content_type_view(response, true, &view));
+    CHECK_EQ(view.count, 1);
+    CHECK(view.value.eq(lit_str("text/plain")));
+    response.headers[0] = last;
+    response.headers[0].value = lit_str("application/json");
+    response.headers[0].raw_value = lit_str(" application/json");
+    CHECK_FALSE(complete_content_length_content_type_view(response, true, &view));
+    CHECK_EQ(view.count, 2);
+    CHECK(view.value.eq(lit_str("application/json")));
+    response.header_count = kMaxHeaders + 1;
+    CHECK_FALSE(complete_content_length_content_type_view(response, true, &view));
+    CHECK_EQ(view.count, 0);
+    CHECK_EQ(view.value.ptr, nullptr);
+    CHECK_EQ(classify_complete_content_length_response(response).response_class,
+             CompleteContentLengthResponseClass::Unsupported);
+    response.header_count = ~decltype(ParsedResponse::header_count){0};
+    CHECK_FALSE(complete_content_length_content_type_view(response, true, &view));
+    CHECK_EQ(classify_complete_content_length_response(response).response_class,
+             CompleteContentLengthResponseClass::Unsupported);
+}
+
+TEST(response_header_ranges, unsigned_parser_preserves_outputs_at_overflow_and_terminal_digit) {
+    i64 position = 0;
+    u64 value = 17;
+    REQUIRE(complete_content_length_parse_u64(lit_str("18446744073709551615"), &position, &value));
+    CHECK_EQ(position, 20);
+    CHECK_EQ(value, UINT64_MAX);
+    position = 0;
+    value = 17;
+    CHECK_FALSE(
+        complete_content_length_parse_u64(lit_str("18446744073709551616"), &position, &value));
+    CHECK_EQ(position, 0);
+    CHECK_EQ(value, 17);
+    position = INT64_MAX;
+    CHECK_FALSE(complete_content_length_parse_u64(lit_str("1"), &position, &value));
+    CHECK_EQ(position, INT64_MAX);
+    CHECK_EQ(value, 17);
+    position = 1;
+    REQUIRE(complete_content_length_parse_u64(lit_str("x9-"), &position, &value));
+    CHECK_EQ(position, 2);
+    CHECK_EQ(value, 9);
+}
+
 TEST(response_buffering_runtime, content_range_cursor_rejects_negative_without_publication) {
     i64 position = -1;
     u64 value = 42;

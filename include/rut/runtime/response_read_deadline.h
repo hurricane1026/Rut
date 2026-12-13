@@ -148,20 +148,23 @@ struct CompleteContentLengthResponseClassification {
         *position >= value.len.value())
         return false;
     u64 parsed = 0;
-    i64 cursor = *position;
-    const i64 first_digit = cursor;
+    StrLength cursor;
+    if (!cursor.try_set(*position)) return false;
+    const auto first_digit = cursor;
     while (cursor < value.len.value()) {
-        const u8 byte = byte_value(value.ptr[cursor]);
+        range_int<0, INT64_MAX> digit_position;
+        if (!digit_position.try_set(cursor.value())) return false;
+        const u8 byte = byte_value(value.ptr[digit_position.index()]);
         if (byte < '0' || byte > '9') break;
         const u64 digit =
             (range_int{byte} - range_int<'0', '0' + 1>{}).max(range_int<0, 1>{}).to_u64();
         u64 scaled = 0;
         if (mul_overflow(parsed, u64{10}, &scaled) || add_overflow(scaled, digit, &parsed))
             return false;
-        ++cursor;
+        cursor = digit_position + range_constant<1>();
     }
-    if (cursor == first_digit) return false;
-    *position = cursor;
+    if (cursor == first_digit.value()) return false;
+    *position = cursor.value();
     *out = parsed;
     return true;
 }
@@ -180,9 +183,12 @@ classify_complete_content_length_response(const ParsedResponse& response) {
     if (response.status_code != 206) return classification;
 
     Str content_range{};
-    u32 content_range_count = 0;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const Header& header = response.headers[i];
+    range_int<0, kMaxHeaders + 1> header_count;
+    if (!header_count.try_set(response.header_count)) return classification;
+    range_int<0, kMaxHeaders + 1> content_range_count;
+    range_int<0, kMaxHeaders> index;
+    while (index < header_count.value()) {
+        const Header& header = index.at(response.headers);
         if (http_header_name_eq_ci(
                 header.name.ptr, header.name.len.value(), "transfer-encoding", 17))
             return classification;
@@ -190,10 +196,13 @@ classify_complete_content_length_response(const ParsedResponse& response) {
             header.value.len.value() >= 10 &&
             http_header_name_eq_ci(header.value.ptr, 10, "multipart/", 10))
             return classification;
-        if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "content-range", 13))
-            continue;
-        if (++content_range_count > 1) return classification;
-        content_range = header.value;
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "content-range", 13)) {
+            if (!content_range_count.try_set((content_range_count + range_constant<1>()).value()) ||
+                content_range_count > 1)
+                return classification;
+            content_range = header.value;
+        }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
     if (content_range_count != 1 || content_range.ptr == nullptr ||
         content_range.len.value() < 10 ||
@@ -201,14 +210,17 @@ classify_complete_content_length_response(const ParsedResponse& response) {
         return classification;
 
     i64 position = 6;
+    range_int<0, INT64_MAX> separator;
     if (!complete_content_length_parse_u64(content_range, &position, &classification.first) ||
-        position >= content_range.len.value() || content_range.ptr[position] != '-')
+        !separator.try_set(position) || separator >= content_range.len.value() ||
+        content_range.ptr[separator.index()] != '-')
         return {};
-    ++position;
+    position = (separator + range_constant<1>()).value();
     if (!complete_content_length_parse_u64(content_range, &position, &classification.last) ||
-        position >= content_range.len.value() || content_range.ptr[position] != '/')
+        !separator.try_set(position) || separator >= content_range.len.value() ||
+        content_range.ptr[separator.index()] != '/')
         return {};
-    ++position;
+    position = (separator + range_constant<1>()).value();
     if (!complete_content_length_parse_u64(content_range, &position, &classification.total) ||
         position != content_range.len.value() || classification.first > classification.last ||
         classification.last >= classification.total)
@@ -240,21 +252,27 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     if (out == nullptr) return false;
     *out = {};
     static constexpr char kName[] = "Content-Type";
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const Header& header = response.headers[i];
-        if (!http_header_name_eq_ci(
-                header.name.ptr, header.name.len.value(), kName, sizeof(kName) - 1u))
-            continue;
-        if (++out->count > 1 || !response_policy_safe_content_type(header.value)) return false;
-        if (require_canonical &&
-            (header.name.len.value() != sizeof(kName) - 1u ||
-             __builtin_memcmp(header.name.ptr, kName, sizeof(kName) - 1u) != 0 ||
-             header.raw_value.len.value() != header.value.len.value() + 1L ||
-             header.raw_value.ptr[0] != ' ' ||
-             __builtin_memcmp(
-                 header.raw_value.ptr + 1, header.value.ptr, header.value.len.value()) != 0))
-            return false;
-        out->value = header.value;
+    range_int<0, kMaxHeaders + 1> header_count;
+    if (!header_count.try_set(response.header_count)) return false;
+    range_int<0, 3> count;
+    range_int<0, kMaxHeaders> index;
+    while (index < header_count.value()) {
+        const Header& header = index.at(response.headers);
+        if (http_header_name_eq_ci(
+                header.name.ptr, header.name.len.value(), kName, sizeof(kName) - 1u)) {
+            if (!count.try_set((count + range_constant<1>()).value())) return false;
+            out->count = count.to<decltype(CompleteContentLengthContentTypeView::count)>();
+            if (count > 1 || !response_policy_safe_content_type(header.value)) return false;
+            if (require_canonical &&
+                (header.name.len != range_constant<sizeof(kName) - 1>().value() ||
+                 __builtin_memcmp(header.name.ptr, kName, sizeof(kName) - 1u) != 0 ||
+                 header.raw_value.len - header.value.len != 1 || header.raw_value.ptr[0] != ' ' ||
+                 __builtin_memcmp(
+                     header.raw_value.ptr + 1, header.value.ptr, header.value.len.to_u64()) != 0))
+                return false;
+            out->value = header.value;
+        }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
     return true;
 }
@@ -287,12 +305,15 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     static constexpr Str kContentTypeName{"Content-Type", 12};
     if (response_policy_hides_header(policy, kContentTypeName) && content_type.count != 0)
         return false;
-    u32 server_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < parsed.header_count; ++i) {
-        const Header& header = parsed.headers[i];
+    range_int<0, kMaxHeaders + 1> header_count;
+    if (!header_count.try_set(parsed.header_count)) return false;
+    range_int<0, kMaxHeaders + 1> server_count;
+    range_int<0, kMaxHeaders + 1> connection_count;
+    range_int<0, kMaxHeaders> index;
+    while (index < header_count.value()) {
+        const Header& header = index.at(parsed.headers);
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
-            ++server_count;
+            if (!server_count.try_set((server_count + range_constant<1>()).value())) return false;
             if (header.value.len.value() != policy.server.len.value() ||
                 (policy.server.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
@@ -300,7 +321,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
-            ++connection_count;
+            if (!connection_count.try_set((connection_count + range_constant<1>()).value()))
+                return false;
             static constexpr char kKeepAlive[] = "keep-alive";
             static constexpr char kClose[] = "close";
             const char* expected =
@@ -312,6 +334,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
     if (server_count != 1 || connection_count != 1) return false;
     if (out_classification != nullptr) *out_classification = classification;
@@ -841,25 +864,29 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         parsed.chunked || parsed.headers_truncated ||
         parser.header_end != c.response_header_buf.len())
         return false;
-    u32 server_count = 0;
-    u32 date_count = 0;
-    u32 content_type_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < parsed.header_count; ++i) {
-        const Header& header = parsed.headers[i];
+    range_int<0, kMaxHeaders + 1> header_count;
+    if (!header_count.try_set(parsed.header_count)) return false;
+    range_int<0, kMaxHeaders + 1> server_count;
+    range_int<0, kMaxHeaders + 1> date_count;
+    range_int<0, kMaxHeaders + 1> content_type_count;
+    range_int<0, kMaxHeaders + 1> connection_count;
+    range_int<0, kMaxHeaders> index;
+    while (index < header_count.value()) {
+        const Header& header = index.at(parsed.headers);
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
-            ++server_count;
+            if (!server_count.try_set((server_count + range_constant<1>()).value())) return false;
             if (header.value.len.value() != timeout.server.len.value() ||
                 (timeout.server.len.value() != 0 &&
                  __builtin_memcmp(
                      header.value.ptr, timeout.server.ptr, timeout.server.len.value()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
-            ++date_count;
+            if (!date_count.try_set((date_count + range_constant<1>()).value())) return false;
             if (!response_read_deadline_http_date_is_normalized(header.value)) return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "content-type", 12)) {
-            ++content_type_count;
+            if (!content_type_count.try_set((content_type_count + range_constant<1>()).value()))
+                return false;
             if (header.value.len.value() != timeout.content_type.len.value() ||
                 (timeout.content_type.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr,
@@ -868,13 +895,15 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
-            ++connection_count;
+            if (!connection_count.try_set((connection_count + range_constant<1>()).value()))
+                return false;
             const char* expected = c.keep_alive && c.req_client_keep_alive ? "keep-alive" : "close";
             const u32 expected_len = c.keep_alive && c.req_client_keep_alive ? 10u : 5u;
             if (header.value.len.value() != expected_len ||
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
     if (parsed.header_count != 5 || server_count != 1 || date_count != 1 ||
         content_type_count != 1 || connection_count != 1)

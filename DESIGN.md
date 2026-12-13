@@ -728,6 +728,18 @@ input span. Full nonnegative i64 capacity arguments remain valid; input and
 capacity rejection still happen before output writes. Exact input/output alias
 remains supported, and other overlapping views remain outside the contract.
 
+Response-header classification carries the parser's 64-slot physical array
+bound into local `range_int` counts and indices. Reject an impossible stored
+header count before indexing. Content-Range, Server, Date, Content-Type and
+Connection occurrence counts cannot wrap. The compact Content-Type view keeps
+its native count layout and preserves failure outputs: a rejected duplicate
+publishes count two while retaining the first accepted value. Canonical raw
+value checking uses a typed length difference instead of adding one to a full
+signed extent. Content-Range digit and separator cursors carry the full
+nonnegative signed length domain; only an in-span cursor below INT64_MAX may
+advance. Parsing keeps full-u64 numbers and leaves both scalar outputs unchanged
+on failure. Header-only timeout validation retains its exact field requirements.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of
