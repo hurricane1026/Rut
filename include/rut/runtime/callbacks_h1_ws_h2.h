@@ -6,6 +6,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/ws_handshake.h"
 
 namespace rut {
 template <typename Loop>
@@ -19,13 +20,13 @@ void h1ws_h2_drive(Loop*, Connection&);
                                           bool accepted,
                                           u8* output,
                                           i64 capacity) {
-    if (capacity < 0 || count < 0) return 0;
-    i64 used = 0;
+    StrLength limit;
+    if (!limit.try_set(capacity) || count < 0) return 0;
+    auto remaining = limit;
     auto put = [&] [[nodiscard]] (Str value) {
-        const i64 kLength = value.len.value();
-        if (kLength > capacity - used) return false;
-        if (kLength) __builtin_memcpy(output + used, value.ptr, value.len.to_u64());
-        used += kLength;
+        const auto used = (limit - remaining).max(range_constant<0>());
+        if (!remaining.try_set((remaining - value.len).value())) return false;
+        if (!value.empty()) __builtin_memcpy(output + used.index(), value.ptr, value.len.to_u64());
         return true;
     };
     Str status{};
@@ -59,7 +60,7 @@ void h1ws_h2_drive(Loop*, Connection&);
             continue;
         if (!put(h.name) || !put(lit_str(": ")) || !put(h.value) || !put(lit_str("\r\n"))) return 0;
     }
-    return put(lit_str("\r\n")) ? used : 0;
+    return put(lit_str("\r\n")) ? (limit - remaining).value() : 0;
 }
 
 template <typename Loop>
@@ -306,26 +307,7 @@ inline bool h1ws_h2_hop_header(const ParsedRequest& req, Str name) {
         const auto& header = req.headers[i];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10))
             continue;
-        i64 start = 0;
-        while (start < header.value.len.value()) {
-            i64 end = start;
-            while (end < header.value.len.value() && header.value.ptr[end] != ',') ++end;
-            Str token = header.value.slice(start, end);
-            while (token.len.value() && (token.ptr[0] == ' ' || token.ptr[0] == '\t')) {
-                ++token.ptr;
-                if (!token.try_set_len(token.len.value() - 1)) return false;
-            }
-            while (token.len.value()) {
-                const char last =
-                    token.ptr[(token.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()];
-                if (last != ' ' && last != '\t') break;
-                if (!token.try_set_len(token.len.value() - 1)) return false;
-            }
-            if (http_header_name_eq_ci(name.ptr, name.len.value(), token.ptr, token.len.value()))
-                return true;
-            if (end == header.value.len.value()) break;
-            start = end + 1;
-        }
+        if (ws_connection_list_contains(header.value, name)) return true;
     }
     return false;
 }
@@ -397,7 +379,9 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                 host = request.headers[i].value;
         hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
         char names[Http2Conn::kHeaderScratchCap];
-        u32 used = 0, n = 5;
+        using NameBytes = range_int<0, Http2Conn::kHeaderScratchCap + 1>;
+        NameBytes used;
+        range_int<5, Http2Conn::kMaxHeadersPerReq + 1> n;
         hs[0] = {lit_str(":method"), lit_str("CONNECT")};
         hs[1] = {lit_str(":protocol"), lit_str("websocket")};
         hs[2] = {lit_str(":scheme"),
@@ -407,26 +391,28 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         for (u32 i = 0; i < request.header_count; ++i) {
             const auto& h = request.headers[i];
             if (h1ws_h2_hop_header(request, h.name)) continue;
-            range_int<0, __int128_t{sizeof(names)} + 1> name_len;
-            u32 name_end;
-            if (n == Http2Conn::kMaxHeadersPerReq || !name_len.try_set(h.name.len.value()) ||
-                !(range_int{used} + name_len).to(&name_end) || name_end > sizeof(names)) {
+            const auto slot = n;
+            const auto start = used;
+            NameBytes name_len;
+            if (!n.try_set((slot + range_constant<1>()).value()) ||
+                !name_len.try_set(h.name.len.value()) ||
+                !used.try_set((start + name_len).value())) {
                 reject(400);
                 return true;
             }
-            for (i64 j = 0; j < h.name.len.value(); ++j) {
+            char* const name = names + start.index();
+            for (i64 j = 0; j < name_len.value(); ++j) {
                 char ch = h.name.ptr[j];
                 range_int<'A', 'Z' + 1> upper;
                 if (upper.try_set(range_int{ch}.value()))
                     ch = (upper + range_constant<'a' - 'A'>()).to<char>();
-                names[range_int{used}.template to<i64>() + j] = ch;
+                name[j] = ch;
             }
-            hs[n++] = {{names + range_int{used}.template to<i64>(), name_len.value()}, h.value};
-            used = name_end;
+            hs[slot.index()] = {{name, name_len.value()}, h.value};
         }
         ParsedRequest translated{};
         Str protocol{};
-        if (!host.len.value() || !h2_headers_to_request(hs, n, &translated, &protocol) ||
+        if (!host.len.value() || !h2_headers_to_request(hs, n.value(), &translated, &protocol) ||
             !c.h2.empty()) {
             reject(400);
             return true;
@@ -458,7 +444,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         c.set_slots(&h1ws_h2_received<Loop>, nullptr, nullptr, nullptr);
         c.on_close = &grpc_connection_closed<Loop>;
         c.state = ConnState::ReadingBody;
-        const bool kStarted = grpc_start(loop, c, 1, cfg, uid, hs, n, translated, false);
+        const bool kStarted = grpc_start(loop, c, 1, cfg, uid, hs, n.value(), translated, false);
         stream->websocket_route_ref = 0;
         stream->manual_window = false;
         h2->grpc.busy = false;

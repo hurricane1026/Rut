@@ -56,14 +56,11 @@ namespace rut {
     } else {  // len7 == 127
         if (len < 10) return ParseStatus::Incomplete;
         // §5.2: the most significant bit of a 64-bit length MUST be 0.
-        u64 wire_length = 0;
-        for (i64 i = 0; i < 8; ++i) {
-            range_int<0, 8> byte_index;
-            if (!byte_index.try_set(i)) RUT_TRAP("WebSocket length index exceeds eight bytes");
-            const auto kPosition = range_constant<2>() + byte_index;
-            // RUT_INTEGER_RANGE: each iteration appends one of exactly eight wire bytes.
-            wire_length = (wire_length << 8) | buf[kPosition.index()];
-        }
+        u64 wire_length;
+        __builtin_memcpy(&wire_length, buf + 2, sizeof(wire_length));
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        wire_length = __builtin_bswap64(wire_length);
+#endif
         range_int<0> length;
         if (!length.try_set(wire_length)) return ParseStatus::Error;
         payload_len = length.to<i64>();

@@ -781,6 +781,18 @@ lengths. Only an index strictly below the end may advance. A single presence
 flag per mandatory singleton field rejects duplicates. The HTTP/2 request
 and HTTP/1 translation paths check the physical header count before scanning.
 
+The HTTP/2 WebSocket bridge uses the same list cursor for case-sensitive
+subprotocols and case-insensitive Connection field names. Translation reserves
+five pseudo-header slots and checks each additional slot and name against
+the physical arrays. Response serialization debits the remaining capacity
+before copying. Output views and consumption share the offset and remaining
+length validated against the session's ordinary or bulk slice.
+
+WebSocket extended lengths require the complete eight-byte network word.
+Copying to a local u64 allows unaligned input. After byte-order conversion,
+the nonnegative i64 range rejects the reserved high bit and the minimum
+length check rejects noncanonical encodings.
+
 Subprotocol restriction keeps read and write positions within one 16 KiB
 slice. The CR search leaves room for LF. A lone CR advances the search by
 one byte. Before copying, each output line must fit the consumed input prefix.

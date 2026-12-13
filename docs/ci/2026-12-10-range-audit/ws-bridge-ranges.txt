@@ -1,0 +1,42 @@
+WebSocket HTTP/2 bridge and frame ranges
+
+Base 0131b0e660dfe747f18dfbf37022e5a3fbfb12ca
+Scope src/runtime/ws_h2.cc, src/runtime/ws_frame.cc, src/runtime/ws_handshake.cc,
+include/rut/runtime/ws_handshake.h, include/rut/runtime/callbacks_h1_ws_h2.h
+and tests/test_http2_conn.cc
+
+The HTTP/2 bridge admits physical header slots and scratch space before
+writes. The handshake cursor trims optional whitespace while preserving
+case-sensitive protocol and case-insensitive field matching. Responses
+debit remaining capacity before copying. Output consumption and views use
+the same slice-bounded offset and remaining count. The frame parser loads
+an unaligned network word and validates the full value against the i64
+domain before enforcing canonical encoding.
+
+The native inventory fell from 3,276 to 3,263 positions. The delta contains
+five increments, four subtractions, two additions, one compound addition and
+one previously annotated shift. Three of the increments were member steps.
+There are 11 annotations and 3,252 unannotated candidates left. Historical
+member tracking retains 259 positions (203 increments and 56 decrements).
+No new arithmetic sites or gate exceptions. The integer policy scanned 144
+production and 321 total commands and passed 103,308 guard cases. Three
+documented kqueue platform exclusions remain.
+
+Linux Debug, Clang 22, JIT and eBPF disabled for native tests.
+The HTTP/2 connection, WebSocket frame and upgrade admission suites passed
+209 tests and 23,722 checks. All eight WebSocket CTest targets passed,
+including the two WebSocket suites above. Runtime ELF dependencies, lexical
+type checks and changed-region formatting passed.
+
+For each of signed and unsigned char, ASan, UBSan and bounds instrumentation
+covered ws_h2, ws_handshake, ws_frame, the HTTP/2 test translation unit and
+a standalone length probe. All 19 HTTP/2 WebSocket tests passed 404 checks.
+The probe compared 1,277,952 cases with a byte-by-byte reference across
+alignment, mask direction, length prefixes, truncation and byte values.
+Native libraries remained uninstrumented. No big-endian execution, full
+server sanitizer run or throughput measurement.
+
+Syntax-only header checks passed for ws_handshake.h and callbacks_grpc.h.
+The latter emits an undefined-inline warning for record_backend_result.
+callbacks_h1_ws_h2.h is a fragment included by callbacks_grpc.h. Compiling
+it directly lacks the parent declarations in both the base and this revision.

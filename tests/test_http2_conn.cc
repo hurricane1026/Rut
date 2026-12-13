@@ -475,6 +475,28 @@ TEST(http2_websocket, eof_rejects_incomplete_headers_payloads_and_fragmented_mes
     }
 }
 
+TEST(http2_websocket, normalization_checks_capacity_before_reading_and_appending) {
+    WsH2Fixture f;
+    f.route.ws_subprotocol = lit_str("chat");
+    f.x->ws = ws_h2_create(f.pool, f.route, *f.down);
+    REQUIRE(f.x->ws != nullptr);
+    ParsedRequest req{}, normalized{};
+    for (auto& h : req.headers) h = {lit_str("x"), lit_str("value"), {}};
+    req.headers[0] = {lit_str("sec-websocket-protocol"), lit_str("other, \tchat \t,"), {}};
+    req.header_count = kMaxHeaders - 1;
+    REQUIRE(ws_h2_prepare_request(*f.x->ws, req, &normalized));
+    CHECK_EQ(normalized.header_count, kMaxHeaders);
+    CHECK(normalized.headers[kMaxHeaders - 1].value.eq(lit_str("chat")));
+    req.header_count = kMaxHeaders;
+    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws, req, &normalized));
+    CHECK_EQ(normalized.header_count, kMaxHeaders);
+    req.header_count = kMaxHeaders + 1;
+    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws, req, &normalized));
+    req.header_count = 1;
+    req.headers[0].value = lit_str("Chat");
+    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws, req, &normalized));
+}
+
 TEST(http2_websocket, required_subprotocol_rejects_before_accepting_and_at_upstream_selection) {
     WsH2Fixture f;
     f.route.ws_subprotocol = lit_str("required");
@@ -497,6 +519,9 @@ TEST(http2_websocket, h1_response_translation_owns_accept_and_excludes_hop_field
     u8 output[512];
     const i64 size = h1ws_h2_response(*connection, headers, 4, true, output, sizeof(output));
     REQUIRE(size != 0);
+    CHECK_EQ(h1ws_h2_response(*connection, headers, 4, true, output, size - 1), 0);
+    CHECK_EQ(h1ws_h2_response(*connection, headers, 4, true, output, size), size);
+    CHECK_EQ(h1ws_h2_response(*connection, headers, 4, true, output, INT64_MAX), size);
     u32 parse_length;
     REQUIRE(range_int{size}.to(&parse_length));
     expected[0] = 'x';
@@ -527,7 +552,7 @@ TEST(http2_websocket, h1_response_translation_owns_accept_and_excludes_hop_field
 TEST(http2_websocket, h1_request_translation_strips_connection_nominated_fields) {
     ParsedRequest request{};
     request.headers[request.header_count++] = {
-        lit_str("Connection"), lit_str("Upgrade, X-Hop , keep-alive"), {}};
+        lit_str("Connection"), lit_str("Upgrade, , \tx-hOp \t, keep-alive,"), {}};
     for (const Str name : {lit_str("connection"),
                            lit_str("Upgrade"),
                            lit_str("X-Hop"),

@@ -273,6 +273,26 @@ bool request_upgrade_value_is_valid(Str value, bool* offers_websocket) {
 
 }  // namespace
 
+bool ws_protocol_list_contains(Str value, Str protocol) {
+    if (protocol.empty()) return false;
+    CommaItems items{value};
+    do {
+        if (items.item().eq(protocol)) return true;
+    } while (items.advance());
+    return false;
+}
+
+bool ws_connection_list_contains(Str value, Str name) {
+    if (name.empty()) return false;
+    CommaItems items{value};
+    do {
+        const auto token = items.item();
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), token.ptr, token.len.value()))
+            return true;
+    } while (items.advance());
+    return false;
+}
+
 [[nodiscard]] WsHandshakeRequestResult ws_prepare_h2_handshake(const ParsedRequest& request,
                                                                u8* storage,
                                                                i64 capacity,

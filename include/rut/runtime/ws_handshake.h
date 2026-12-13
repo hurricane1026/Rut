@@ -11,6 +11,10 @@ enum class WsHandshakeRequestResult : u8 { Ready, BadRequest, VersionRequired, I
 
 inline constexpr u32 kWsHandshakeAcceptLength = 28;
 
+// Match a single item after trimming HTTP optional whitespace.
+[[nodiscard]] bool ws_protocol_list_contains(Str value, Str protocol);
+[[nodiscard]] bool ws_connection_list_contains(Str value, Str name);
+
 // RFC 6455 subprotocol identifiers are nonempty, case-sensitive HTTP tokens.
 inline bool ws_valid_subprotocol(Str value) {
     if (value.ptr == nullptr || value.len.value() == 0) return false;

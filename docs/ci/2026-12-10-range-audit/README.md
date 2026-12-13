@@ -1,12 +1,12 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[WebSocket termination ranges](ws-terminate-ranges.txt) with 19 positions
-closed, leaving 3,276 arithmetic inventory entries (12 proof annotations and
-3,264 unannotated candidates). Counts are unique diagnostic source positions,
+[WebSocket bridge and frame ranges](ws-bridge-ranges.txt) with 13 positions
+closed, leaving 3,263 arithmetic inventory entries (11 proof annotations and
+3,252 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
-Historical member-step tracking now has 262 remaining positions (206 `++`,
+Historical member-step tracking now has 259 remaining positions (203 `++`,
 56 `--`); the historical verification/model purpose group is zero. Other
 runtime and compiler arithmetic remains open. The native arithmetic inventories
 for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
@@ -16,8 +16,9 @@ also empty, as are `uri_normalize.h`, `response_read_deadline.h` and `http_token
 
 The WebSocket reports cover handshake validation, subprotocol selection,
 extension formatting, in-place header rewrites and partial frame handling.
-The native inventories for `ws_handshake.cc`, `ws_extensions.cc` and
-`ws_terminate.cc` are empty.
+The native inventories for `ws_handshake.cc`, `ws_extensions.cc`,
+`ws_terminate.cc`, `ws_frame.cc`, `ws_h2.cc` and `callbacks_h1_ws_h2.h` are
+empty. This batch removed 12 unannotated sites and one annotated shift.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -27,6 +28,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [ws-bridge-ranges](ws-bridge-ranges.txt) | [tar.gz](ws-bridge-ranges.tar.gz) | [JSON](ws-bridge-ranges-manifest.json) |
 | [ws-terminate-ranges](ws-terminate-ranges.txt) | [tar.gz](ws-terminate-ranges.tar.gz) | [JSON](ws-terminate-ranges-manifest.json) |
 | [ws-extension-ranges](ws-extension-ranges.txt) | [tar.gz](ws-extension-ranges.tar.gz) | [JSON](ws-extension-ranges-manifest.json) |
 | [ws-restrict-ranges](ws-restrict-ranges.txt) | [tar.gz](ws-restrict-ranges.tar.gz) | [JSON](ws-restrict-ranges-manifest.json) |
