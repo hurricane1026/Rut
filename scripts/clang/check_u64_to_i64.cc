@@ -732,6 +732,18 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                     return narrower;
             }
         } else if (expr->getType()->isIntegerType()) {
+            // A range getter retains the interval enforced by its specialization,
+            // including when its value is the count or input of a native shift.
+            if (const auto* call = dyn_cast<CXXMemberCallExpr>(expr)) {
+                const auto* method = call->getMethodDecl();
+                Range source;
+                if (method && method->getIdentifier() && call->getNumArgs() == 0 &&
+                    (method->getName() == "value" || method->getName() == "index" ||
+                     method->getName() == "to" || method->getName() == "to_u64") &&
+                    range_record_bounds(method->getParent(), &source) &&
+                    fits(source, type_range(expr->getType())) && fits(source, limits))
+                    return source;
+            }
             if (const auto* op = dyn_cast<BinaryOperator>(expr);
                 op && (arithmetic(op->getOpcode()) || op->getOpcode() == BO_And) &&
                 op->getLHS()->getType()->isIntegerType() &&

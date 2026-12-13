@@ -1170,3 +1170,72 @@ __int128 wide_guard_does_not_bound_result(__int128 a, __int128 b) {
     if (a < kWideMin + b) return 0;  // expected-warning {{integer arithmetic needs a range proof}}
     return a - b;                    // expected-warning {{integer arithmetic needs a range proof}}
 }
+
+u64 bounded_unsigned_shift(range_int<0, 64> count) {
+    return u64{1} << count.value();
+}
+u64 bounded_unsigned_right_shift(u64 bits, range_int<0, 64> count) {
+    return bits >> count.index();
+}
+u64 bounded_converted_shift(range_int<0, 64> count) {
+    return u64{1} << count.to<i64>();
+}
+u64 bounded_unsigned_getter_shift(range_int<0, 64> count) {
+    return u64{1} << count.to_u64();
+}
+u64 negative_range_shift(range_int<-1, 64> count) {
+    return u64{1} << count.value();  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 range_shift_includes_width(range_int<0, 65> count) {
+    return u64{1} << count.value();  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 range_right_shift_includes_width(u64 bits, range_int<0, 65> count) {
+    return bits >> count.value();  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 bounded_signed_shift(range_int<0, 63> count) {
+    return i64{1} << count.value();
+}
+i64 signed_shift_result_overflows(range_int<0, 64> count) {
+    return i64{1} << count.value();  // expected-warning {{integer arithmetic needs a range proof}}
+}
+static_assert(sizeof(unsigned) * __CHAR_BIT__ == 32);
+unsigned bounded_32bit_shift(range_int<0, 32> count) {
+    return unsigned{1} << count.value();
+}
+unsigned shift_uses_actual_lhs_width(range_int<0, 33> count) {
+    return unsigned{1}
+           << count.value();  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 shift_range_value_can_overflow(range_int<0, 3> input, range_int<0, 64> count) {
+    return input.to_u64()
+           << count.value();  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 shift_range_value_fits(range_int<0, 2> input, range_int<0, 64> count) {
+    return input.to_u64() << count.value();
+}
+struct UnboundedRangeLikeGetter {
+    i64 value() const;
+};
+u64 similar_getter_is_not_a_proof(UnboundedRangeLikeGetter count) {
+    return u64{1} << count.value();  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 getter_product_fits(range_int<0, 65536> a, range_int<0, 65536> b) {
+    return a.value() * b.value();
+}
+i64 getter_product_overflows(range_int<0> a) {
+    return a.value() * 2;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 getter_divisor_cannot_be_zero(i64 value, range_int<1, 10> divisor) {
+    return value / divisor.value();
+}
+i64 getter_divisor_may_be_zero(i64 value, range_int<0, 10> divisor) {
+    return value / divisor.value();  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 getter_division_min_by_negative_one(range_int<INT64_MIN, 0> value, range_int<-1, 0> divisor) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    return value.value() / divisor.value();
+}
+i64 getter_remainder_min_by_negative_one(range_int<INT64_MIN, 0> value, range_int<-1, 0> divisor) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    return value.value() % divisor.value();
+}

@@ -42,7 +42,7 @@ static constexpr u64 u64_lit(const char* s) {
     for (i64 i = 0; i < 8; i++) {
         range_int<0, 8> position;
         if (!position.try_set(i)) RUT_TRAP("HTTP token index exceeds eight bytes");
-        // RUT_INTEGER_RANGE: position in [0,7] bounds the shift to [0,56].
+        // position in [0,7] bounds the shift to [0,56].
         v |= range_int{byte_value(s[position.index()])}.to_u64() << position.scaled_by<8>().value();
     }
     return v;

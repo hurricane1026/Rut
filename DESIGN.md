@@ -501,6 +501,28 @@ one-based IDs and flat-pool endpoints. HTTP yield counts refuse exhaustion befor
 emitting; race immediates retain bounded state/arm/duration components until the
 final scalar store. Negative race timers are invalid, matching verifier semantics.
 These checks assume that backing pointers really cover their declared capacities.
+The finite concurrency explorer carries range_int witnesses for admitted actor,
+state, edge, action and invariant limits, table growth, flattened locations,
+state interning and SCC/trace stacks. Preserve compact graph/result records,
+ordered successors, hash collision resolution and one-based table IDs. Stack
+pushes admit the next slot against the actual state capacity; positive pops
+retain typed predecessors, and loop ranges include their terminal state. Loop
+progression checks its range and treats an impossible internal step as a trap.
+Trace truncation and construction failures never turn a failed check into proof.
+The work counter is bounded by 2^20 states times (2^20 actions + 1024 invariants):
+each state visits each invariant and at most each action once. Carry that bound
+through the next count, retain the failed-check increment, and keep the full u64
+budget domain without narrowing it. Hash multiplication intentionally wraps in
+u64; bounded counters and table-index advancement do not use that wrap semantics.
+The arithmetic gate retains the specialization's interval through range_int's
+zero-argument value/index/to/to_u64 getters when it fits both the getter result
+and computation type. Use that interval for native shifts, products and division
+or remainder checks; still reject negative/out-of-width shifts, overflowing
+products, zero divisors and signed MIN / -1. Similar names on other types do not
+supply a range proof.
+Remove the former HPACK/HTTP-token/WebSocket shift annotation markers once
+these getter bounds prove their shifts automatically; retain their explanatory
+comments. No new annotation or baseline exemption is introduced.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

@@ -104,7 +104,7 @@ struct HuffTrie {
             range_int<0, 32> bit_position;
             if (!bit_position.try_set(remaining.value()))
                 RUT_TRAP("HPACK Huffman code exceeds its bit width");
-            // RUT_INTEGER_RANGE: bit_position proves the shift is within the 32-bit code.
+            // bit_position proves the shift is within the 32-bit code.
             const auto kBit = bounded_remainder<2>(kCode >> bit_position.value());
             if (t.child[node][kBit.index()] < 0) {
                 range_int<1, kMaxNodes> node_count;

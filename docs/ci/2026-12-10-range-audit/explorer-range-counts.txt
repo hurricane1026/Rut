@@ -1,0 +1,166 @@
+Finite verifier range counts and native getter bounds (2026-12-13)
+===============================================================
+
+Replace the finite concurrency explorer's unproved bounded native arithmetic
+with range_int witnesses for actor/state/edge/action/invariant limits, flattened
+locations, hash table capacity/buckets, state interning, trace appends, reverse
+paths and SCC sequence/stack/depth/component counts. Preserve the public Model,
+Limits, Result and compact Node/Edge/Frame records. The private explorer gains
+five i64-sized admitted limit witnesses; no public record is widened. Internal
+trace helpers accept the full u32 ID/sentinel domain as GraphId ranges and
+convert only at their graph-field boundaries. No alias/ABI waiver is added.
+
+Loop ranges include the terminal endpoint, so for advancement runs on continue
+paths and cannot wrap a native counter. A shared private advance checks admission
+and traps only on an impossible internal progression invariant violation. Stack
+pushes admit slots against actual limits.states; positive pops derive typed -1
+indices before reading. Capacity doubling is typed and capped at 2^21 cells;
+init ensures a power-of-two table at least twice the state capacity. Retain
+successor input order, insertion-before-edge publication and lookup-before-full
+refusal, including duplicate states when the unique-state limit is reached.
+The new low-21-bit bounded hash remainder is equivalent to the old low-u32 cast
+under the unchanged table mask; actual collision clusters wrap at the last bucket.
+
+Work count has an algorithmic bound: at most 2^20 explored states, each visiting
+at most 2^20 actions and 1024 invariants. Thus it is at most
+1,100,585,369,600 = 2^40 + 2^30, below 2^41. This counts invariant/action checks,
+not every SCC/trace instruction. Carry that bound into next-count admission and
+retain the old postincrement observation: the failed budget check increments
+the published work count too. The u64 action_checks input remains unrestricted,
+including zero, 2^63 and UINT64_MAX; no narrowing or new supported-domain cap.
+
+Preserve BFS/SCC verdicts, witness states, action/invariant IDs, all published
+counts, trace ordering, lasso start and truncation. Trace construction or capacity
+failure cannot produce a successful proof. Bounded helper failure paths refuse
+before invalid stack/count operations; ownership and real MmapArena allocation
+behavior remain. The original hash multiplication and *= intentionally wrap
+modulo 2^64 and remain unchanged. They are the only two arithmetic inventory
+rows left in concurrency_verifier.cc; they are unsuitable for signed range_int.
+
+The integer arithmetic visitor now retains the exact template interval through
+zero-argument range_int value/index/to/to_u64 getters. Require the actual
+rut::range_int specialization and verify that bounds fit both getter result and
+computation types. Use the same existing product/shift/division/remainder rules;
+this is a primitive type contract, not a per-function exemption. Similar method
+names on other classes supply no bounds. Negative/out-of-width shift counts,
+shifted values whose result does not fit, zero divisors and signed MIN / -1
+continue to diagnose. Existing analysis-depth limits are unchanged.
+
+That inference proves 41 additional observed source positions outside the
+explorer: bitmap/protocol shifts, widened products, fixed-unit scales, checked
+byte subtraction and a positive divisor. Only the reported operator is proved;
+other arithmetic in the same statement or pointer/backing/lifetime contracts
+can remain open. The arithmetic implementations are unchanged. Three of those
+positions previously depended on RUT_INTEGER_RANGE markers (HPACK code shift,
+HTTP token-byte packing and WebSocket length-byte extraction). Remove those
+obsolete markers while preserving their explanatory comments. No new annotation,
+function-specific rule, baseline expansion, library, keyword or DSL feature.
+DESIGN.md records both the counter and getter contracts.
+
+Verification
+------------
+Final Clang 22.1.8 Debug rebuilt rut/frontend/RIR/concurrency tests with JIT/eBPF
+disabled and pinned static OpenSSL. Complete final runs:
+  concurrency verifier:     27 tests /  4,181 checks
+  full RIR:                112 tests /  2,925 checks
+  full frontend:         1,774 tests / 30,585 checks
+Total: 1,913 tests / 37,691 checks, zero failures. Six new native cases cover
+failed-work-check publication and full-u64 budgets; 1024 edges deduplicating at
+a two-state limit; maximum actor/location sums and their last bucket; fairness
+bit 63 with executable lasso; exact 128-entry trace/truncation boundaries; and
+oversized limits/model counts refusing before traversal. Existing tests cover
+reachable failures, wait-mask permutations, stale/cancel/resource obligations,
+SCC fairness, ordering and truncation. Runtime no-C++ dependency CTest, lexical
+checks, changed-region clang-format 20.1.8 and diff checks passed.
+
+The initial equivalent native-ID helper signatures passed full frontend before
+the final full-domain GraphId parameter migration. Rebuild and repeat full
+frontend on the final source; only that final run is included in totals above.
+Earlier full frontend output is retained separately, not double-counted.
+
+Final production gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+All 103,308 guard cases passed: 55,158 unsafe endpoints diagnosed / 48,150 safe
+accepted. Twenty new getter arithmetic fixture functions cover nine accepted
+and eleven diagnosed cases, including actual 32/64-bit shift width, negative
+counts, result overflow, fake getters, product overflow, zero and MIN/-1.
+Existing Str-bound, numeric-storage, functional-cast and mixed-sign driver
+regressions also passed with the rebuilt plugin. The final full gate ran after
+the obsolete annotation markers were removed. No conversion/index/address or
+mixed-sign exemption was introduced.
+
+Initial policy/lexical runs caught native-width helper declarations, missing
+getter knowledge and explicit-width fixture spellings; fix them using full-domain
+GraphId ranges, generic getter inference and native unsigned fixtures with a
+32-bit static assertion. Retain failed intermediate logs separately from the
+final passing results. The first fixture verification also exposed two warning
+comments moved by formatting; place expected-warning directives above the actual
+operators and verify the final fixture. These were harness/declaration issues,
+not accepted final checks.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+  16,528 exhaustive/limit paired model cases
+   4,096 deterministic randomized paired models
+     513 chain/maximum-location paired model cases
+     592 collision/interning paired cases
+      12 helper/invalid-limit boundary scenarios
+Extract the actual old/new .cc implementations into separate namespaces; only
+namespace/include placement changes. They use the same unchanged finite-protocol model
+types, range primitives and MmapArena. Compare every scalar result, witness,
+live trace entry, lasso start and truncation flag, and replay each returned trace
+independently against enabled model actions. Assert compact graph record sizes
+(and Node alignment). Unused trace backing bytes/padding are not byte-compared.
+
+Exhaustive cases enumerate all 4096 subsets of twelve two-actor/three-location
+edges and four fairness masks, plus a 144-case state/edge/work limit matrix.
+Random models vary actors, locations, transitions, bits, guards/assertions,
+invariants, fairness and budgets. Chains of length 1..256 cover both termination
+and cycles; a separate eight-actor UINT16_MAX-location case exercises the final
+flattened bucket. Collision cases force the last table bucket through zero for
+every state capacity 1..32, comparing table entries, duplicate lookup and full
+refusal. Six boundary scenarios compare invalid limits in both versions; six
+new helper scenarios exercise a real 2^20-entry scalar backing's final slot,
+full push/zero pop refusal and the maximum typed work-count endpoint. They do
+not fabricate or claim to exhaust a 2^20-state graph.
+
+TLC reference cross-check was not run: Java is unavailable and the CI jars are
+absent. Native reference-case/verdict/trace tests above passed, but this is not
+an independent TLC verdict for the final implementation. Full network/integration,
+LLVM/cloud, whole-runtime sanitizers and real C++ concurrency/TSAN suites were
+not run. These are finite protocol models, not a C++ thread-scheduler proof.
+
+Inventory
+---------
+Native arithmetic diagnostic source positions: 3,841 -> 3,758 (83 removed,
+zero added). Of those removals, 42 are the explicit explorer migration and 41
+come from generic getter inference over unchanged arithmetic. Three removed
+positions were annotated and now prove automatically. Annotation entries:
+15 -> 12; unannotated candidates: 3,826 -> 3,746 (80 removed).
+Unannotated removals by operator:
+  ++ 17; -- 5; += 1; * 21; *= 1; + 4; - 12; << 18; / 1.
+All removed operators including the prior annotations:
+  ++ 17; -- 5; += 1; * 21; *= 1; + 4; - 12; << 19; >> 2; / 1.
+Remaining unannotated categories:
+  binary +/- 2,025; +=/-= 275; ++ 1,065 / -- 94 (steps 1,159)
+  multiplication including *= 111; division 11; remainder 24
+  left shift 126; right shift 13; unary negation 2.
+Historical member steps: 321 -> 316 (260++ / 56--). Verification/model purpose
+category: 27 -> 22; other purpose categories unchanged. Resource-pool and health
+member-purpose categories remain zero. Map historical AST metadata through diff
+hunks to final diagnostics; this is not a new whole-AST extraction. Counts are
+unique source positions/observed instantiations, not confirmed vulnerabilities.
+The overall range_int goal remains active with thousands of candidates left.
+
+Evidence/reproduction
+---------------------
+Base commit: f64338bba64688e539308732580eb2e976e9e6c9.
+Fixed arithmetic-proof migration snapshot: ed90c2c7bc66fb0f50660e684bb81e6a14a593e5.
+Use the existing CI clang++-22/llvm-config-22 shared-plugin build; plugin build
+and compiler version logs are included. run-policy.sh, run-tests.sh,
+prepare-probes.py, run-probe.sh, differential.cc, format.py and summarize.py
+retain commands and assertions. Workspace compiler database and native dependency
+paths are environment-specific. The archive includes final inventories, deltas,
+per-position getter proofs, old/new extracted explorer sources, test/probe/driver
+logs and separately identified intermediate failures. The manifest verifies
+report/archive bytes and SHA-256, every archived file, plugin hash and final
+source hashes. Previous reports remain historical snapshots.
