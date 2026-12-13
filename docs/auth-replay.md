@@ -191,6 +191,35 @@ acknowledgements. Each client receive has a 2000 ms deadline, with the same
 128-byte, four-node and four-receive bounds. The reference deployment uses
 `appendfsync always` on both nodes.
 
+### Key rotation across gateways
+
+Both examples below require replica confirmation even when the previous slot
+is empty. Keep one signing identity per namespace. All gateway generations
+must agree on the writer, database, namespace and message identity.
+
+| Example | Current slot | Optional previous slot | Claim identity |
+| --- | --- | --- | --- |
+| [Fixed POST signed request](../examples/signed-request-replicated-rotation-replay-auth.rut) | `SIGNED_REQUEST_CURRENT_KEY_ID`, `SIGNED_REQUEST_CURRENT_KEY` | `SIGNED_REQUEST_PREVIOUS_KEY_ID`, `SIGNED_REQUEST_PREVIOUS_KEY` | Signed target, Date and Digest under the existing `:signed-post` suffix |
+| [Standard Webhooks](../examples/webhook-replicated-rotation-replay-auth.rut) | `STANDARD_WEBHOOK_RAW_KEY` | `STANDARD_WEBHOOK_PREVIOUS_RAW_KEY` | Signed event ID |
+
+Set unused previous variables to empty strings. For the single-key signed
+request example's existing signer, use `billing-key` as the current ID.
+To rotate, load a generation with the successor in the current slot and
+the original key in the previous slot. Switch the sender after all serving
+gateways accept the successor. Then retire the previous slot on every
+gateway. The settings are captured at program load.
+
+A signature change leaves the claim key unchanged. The two-gateway tests
+race requests signed with different keys over HTTP/1.1 and HTTP/2. One gets
+204 and the other 409. After controlled promotion, the retired key gets 401
+and the successor still sees 409 for the original message. The original TTL
+continues running throughout rotation.
+
+Run `ctest --test-dir build -R 'replicated_rotation_' --output-on-failure`
+for the wire and pinned Redis fixtures on both Linux backends.
+
+### Recovery
+
 The pinned Redis 7.2.11 fixture stops the replica and verifies 503 on writes
 that only reach local AOF. It then stops the old primary, restarts the
 acknowledging replica with its original AOF and promotes it explicitly. The

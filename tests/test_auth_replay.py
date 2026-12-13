@@ -21,6 +21,8 @@ import traceback
 from test_redis_commands import assert_ack_boundary
 
 KEY = 'standard-webhook-fixture-0123456789'
+NEXT_KEY = 'rotation-next-fixture-9876543210'
+NEXT_ID = 'billing-key-next'
 SIGNED = False
 SIGNED_TIME = int(time.time())
 
@@ -287,6 +289,14 @@ def gateway(args, source, store, directory):
         assert KEY not in log.read_text() and 'service-password' not in log.read_text()
 
 
+def configure_rotation(args, overlap):
+    args.current_key = NEXT_KEY
+    args.previous_key = KEY if overlap else ''
+    if SIGNED:
+        args.current_key_id = NEXT_ID
+        args.previous_key_id = 'billing-key' if overlap else ''
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--server',required=True)
@@ -297,10 +307,13 @@ def main():
     parser.add_argument("--signed",action="store_true")
     parser.add_argument('--durable',action='store_true')
     parser.add_argument('--replicated', action='store_true')
+    parser.add_argument('--rotation', action='store_true')
     parser.add_argument('--opt',type=int,choices=(0,2),default=2)
     args=parser.parse_args()
     global SIGNED
     SIGNED=args.signed
+    if args.rotation:
+        configure_rotation(args, True)
     args.durable = args.durable or args.replicated
     store=Store(Path(args.testdata),args.tls,args.durable,args.replicated)
     try:
@@ -314,6 +327,10 @@ def main():
                     assert len(store.commands)==before
                 assert exchange(port,'h2-message',h2=True)==204
                 assert exchange(port,'h2-message',h2=True)==409
+                if args.rotation:
+                    assert exchange(port, 'h2-message', key=NEXT_KEY, key_id=NEXT_ID) == 409
+                    assert exchange(port, 'new-slot', key=NEXT_KEY, key_id=NEXT_ID) == 204
+                    assert exchange(port, 'new-slot') == 409
                 before=len(store.commands)
                 assert exchange(port,'h2-duplicate',duplicate=True,h2=True)==401
                 assert len(store.commands)==before
@@ -375,10 +392,18 @@ def main():
                     store.release_barrier.set()
                     with store.lock: store.mode='normal'
                     assert exchange(port,'cancelled-at-barrier')==409
-            # Same authoritative store survives gateway restart.
+            # Same authoritative store survives restart and retirement of the old slot.
+            if args.rotation:
+                configure_rotation(args, False)
             with gateway(args,Path(args.source).resolve(),store,Path(tmp)) as port:
-                assert exchange(port,'one')==409
-                assert exchange(port,'new-after-restart')==204
+                options = {}
+                if args.rotation:
+                    before = len(store.commands)
+                    assert exchange(port, 'retired') == 401
+                    assert len(store.commands) == before
+                    options = dict(key=NEXT_KEY, key_id=NEXT_ID)
+                assert exchange(port, 'one', **options) == 409
+                assert exchange(port, 'new-after-restart', **options) == 204
         print('PASS: replay identity, concurrency, restart, service and cleanup failures')
     finally:store.close()
     return 0

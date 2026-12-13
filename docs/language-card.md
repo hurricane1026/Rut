@@ -4920,6 +4920,9 @@ operations and leaves uncertain claims in place. See the
 uses `WAITAOF 1 1 1500` and requires one local AOF confirmation plus at least
 one replica confirmation. It uses the same 1/0/-1 statuses and waits for the
 same acknowledged cleanup. The endpoint is the configured writable primary.
+The [signed-request](../examples/signed-request-replicated-rotation-replay-auth.rut)
+and [Standard Webhooks](../examples/webhook-replicated-rotation-replay-auth.rut)
+examples share one claim identity across current and previous keys.
 See [primary and replica AOF replay claims](auth-replay.md#confirmed-primary-and-replica-aof-profile).
 
 

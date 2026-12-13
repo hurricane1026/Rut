@@ -12078,7 +12078,12 @@ fencing. See [the recovery boundary](docs/auth-replay.md#confirmed-local-aof-pro
 confirmation before acknowledged cleanup. A controlled test stops the old
 primary, recovers the single acknowledging replica from AOF and promotes it
 explicitly, preserving the original replay claim TTL. Configuration chooses the
-new authority, and the deployment owns promotion and fencing. See
+new authority, and the deployment owns promotion and fencing. During a
+signer rotation, old and new gateway generations derive the same claim from
+the signed event ID or fixed POST target, Date and Digest. Neither the key
+ID nor the matched slot participates. The overlap and retirement tests use
+two gateways against one writer and verify claim retention after promotion.
+See
 [the replicated profile](docs/auth-replay.md#confirmed-primary-and-replica-aof-profile).
 
 The durable Standard Webhooks rotation example composes the static two-key verifier
