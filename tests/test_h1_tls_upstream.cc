@@ -491,6 +491,29 @@ TEST(h1_tls_upstream, void_quiesce_backend_pause_contract) {
     owner.h1_tls_upstream = nullptr;
 }
 
+struct MinimalH1TlsLoop {};
+
+TEST(h1_tls_upstream, minimal_loop_without_handle_methods_fails_closed) {
+    MinimalH1TlsLoop loop{};
+    Connection owner{};
+    owner.upstream_fd = 9;
+    H1TlsUpstream state{};
+    state.owner_handle = ConnHandle{0, 1};
+    state.transport_handle = ConnHandle{1, 1};
+    owner.h1_tls_upstream = &state;
+
+    CHECK_FALSE(h1_tls_conn_handle_of(&loop, owner).valid());
+    CHECK_FALSE(h1_tls_conn_handle_of<MinimalH1TlsLoop>(nullptr, owner).valid());
+    CHECK(h1_tls_resolve_conn(&loop, state.transport_handle) == nullptr);
+    CHECK(h1_tls_resolve_conn<MinimalH1TlsLoop>(nullptr, state.transport_handle) == nullptr);
+
+    h1_tls_detach(&loop, owner);
+    CHECK(owner.h1_tls_upstream == nullptr);
+    CHECK_EQ(owner.upstream_fd, -1);
+    CHECK_FALSE(state.owner_handle.valid());
+    h1_tls_close_if_live(&loop, state.transport_handle);
+}
+
 TEST(h1_tls_upstream, close_preserves_tls_response_before_send_failure) {
     Mapped<EpollEventLoop> mapped;
     REQUIRE(mapped.value != nullptr);

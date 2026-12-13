@@ -81,7 +81,7 @@ void h1_tls_detach(Loop* loop, Connection& owner) {
     owner.h1_tls_upstream = nullptr;
     owner.upstream_fd = -1;
     state->owner_handle = ConnHandle::invalid();
-    auto* transport = loop->resolve_conn(transport_handle);
+    auto* transport = h1_tls_resolve_conn(loop, transport_handle);
     if (!transport) return;
     h1_tls_transfer_probe_guard(owner, *transport);
     if constexpr (requires { loop->close_conn(*transport); }) loop->close_conn(*transport);
@@ -93,7 +93,7 @@ void h1_tls_closed(void* lp, Connection& transport) {
     auto* state = transport.h1_tls_transport;
     if (!state) return;
     const ConnHandle owner_handle = state->owner_handle;
-    Connection* owner = loop->resolve_conn(owner_handle);
+    Connection* owner = h1_tls_resolve_conn(loop, owner_handle);
     if (owner) h1_tls_transfer_probe_guard(*owner, transport);
     SSL* ssl = transport.tls_engine.ssl ? transport.tls_engine.ssl : transport.tls;
     const bool clean = state->ready && ssl && (SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN);
@@ -183,8 +183,8 @@ bool h1_tls_recv(Loop* loop, Connection& owner) {
         // Re-validate both non-wrapping connection handles before touching
         // `state` or `transport`: the owner callback may have closed/detached
         // this sidecar and returned `state` to SlicePool.
-        Connection* live_transport = loop->resolve_conn(transport_handle);
-        Connection* live_owner = loop->resolve_conn(owner_handle);
+        Connection* live_transport = h1_tls_resolve_conn(loop, transport_handle);
+        Connection* live_owner = h1_tls_resolve_conn(loop, owner_handle);
         if (!live_transport || !live_owner || live_transport->h1_tls_transport != state ||
             live_owner->h1_tls_upstream != state)
             return true;
@@ -247,7 +247,7 @@ void h1_tls_read(void* lp, Connection& transport, IoEvent ev) {
     if (ev.result == 0) state->eof = true;
     if (owner && state->receiving) {
         if (!h1_tls_recv(loop, *owner)) {
-            Connection* live_transport = loop->resolve_conn(transport_handle);
+            Connection* live_transport = h1_tls_resolve_conn(loop, transport_handle);
             if (live_transport && live_transport->h1_tls_transport)
                 loop->close_conn(*live_transport);
         }
@@ -371,8 +371,8 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
         loop->free_conn(*transport);
         return false;
     }
-    const ConnHandle owner_handle = loop->conn_handle_of(owner);
-    const ConnHandle transport_handle = loop->conn_handle_of(*transport);
+    const ConnHandle owner_handle = h1_tls_conn_handle_of(loop, owner);
+    const ConnHandle transport_handle = h1_tls_conn_handle_of(loop, *transport);
     if (!owner_handle.valid() || !transport_handle.valid()) {
         state_lease.release(loop->pool);
         loop->free_conn(*transport);
