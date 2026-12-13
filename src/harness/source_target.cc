@@ -1,5 +1,6 @@
 #include "rut/harness/source_target.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 
 #include <sys/stat.h>
@@ -7,16 +8,6 @@
 namespace rut::harness {
 namespace {
 
-void copy_detail(char* dst, u32 cap, const char* src) {
-    if (cap == 0) return;
-    const i64 capacity = range_int{cap}.value();
-    i64 i = 0;
-    while (src[i] != '\0' && i + 1 < capacity) {
-        dst[i] = src[i];
-        i++;
-    }
-    dst[i] = '\0';
-}
 
 bool publish(
     const HarnessSpec& spec, ObservationKind kind, Phase phase, u64 value0 = 0, Str label = {}) {
@@ -41,7 +32,7 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
     if (target.path == nullptr || target.path[0] == '\0') {
         result.outcome = Outcome::Invalid;
         result.cleanup = CleanupOutcome::Clean;
-        copy_detail(result.detail, sizeof(result.detail), "source target path is empty");
+        copy_harness_detail(result.detail, "source target path is empty");
         return result;
     }
 
@@ -49,7 +40,7 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
     if (::stat(target.path, &st) != 0 || st.st_size < 0) {
         result.outcome = Outcome::Failed;
         result.cleanup = CleanupOutcome::Clean;
-        copy_detail(result.detail, sizeof(result.detail), "source target is unreadable");
+        copy_harness_detail(result.detail, "source target is unreadable");
         return result;
     }
     if (static_cast<u64>(st.st_size) > harness.limits.max_source_bytes) {
@@ -57,7 +48,7 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
         result.cleanup = CleanupOutcome::Clean;
         result.has_reached_limit = true;
         result.reached_limit = LimitKind::SourceBytes;
-        copy_detail(result.detail, sizeof(result.detail), "source-bytes limit reached");
+        copy_harness_detail(result.detail, "source-bytes limit reached");
         (void)publish(harness,
                       ObservationKind::LimitReached,
                       Phase::Prepare,
@@ -72,7 +63,7 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
         if (load_error.source_limit_exceeded) {
             result.has_reached_limit = true;
             result.reached_limit = LimitKind::SourceBytes;
-            copy_detail(result.detail, sizeof(result.detail), "source-bytes limit reached");
+            copy_harness_detail(result.detail, "source-bytes limit reached");
             (void)publish(harness,
                           ObservationKind::LimitReached,
                           Phase::Prepare,
@@ -84,7 +75,7 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
         }
         char detail[LoadError::kMaxDetail + 128]{};
         (void)format_load_error(load_error, detail, sizeof(detail));
-        copy_detail(result.detail, sizeof(result.detail), detail);
+        copy_harness_detail(result.detail, detail);
         (void)publish(harness,
                       ObservationKind::CompileFailed,
                       Phase::Prepare,
@@ -95,8 +86,8 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
     }
 
     prepared = true;
-    generation++;
-    if (generation == 0) generation++;
+    generation = wrapping_add(generation, u64{1});
+    if (generation == 0) generation = 1;
     result.outcome = Outcome::Passed;
     result.phase = Phase::Start;
     return result;

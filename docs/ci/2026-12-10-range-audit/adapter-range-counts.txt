@@ -1,0 +1,155 @@
+Range-carrying harness adapter arithmetic (2026-12-13)
+====================================================
+
+Close the 30 remaining arithmetic inventory positions in handler_execution.cc,
+scenario_driver.cc and source_target.cc. Twenty-eight positions move to typed
+bounds, checked publication or checked scalar boundaries; two generation steps
+become explicitly named intentional wrapping. No gate rule, annotation or
+baseline expansion is introduced. All src/harness/*.cc arithmetic inventories
+are now empty; harness headers and whole-project arithmetic remain open.
+Public frame/result/clock record layouts and method signatures stay unchanged.
+
+Shared copying and compact counters
+-----------------------------------
+Consolidate four private detail-copy loops into copy_harness_detail in core.h.
+Its destination-array type supplies the real capacity, a typed last position and
+a range_int cursor through prefix copying and termination. Actual callers all
+pass fixed nonempty detail arrays; retain truncation, embedded terminators and
+untouched tail bytes. No new dependency or heap allocation is needed.
+
+add_harness_count handles compact native counters through a range_int sum and
+checked conversion to the actual field type. Reject a null output or a result
+outside that native type without publishing it. The helper is constrained to
+sub-i64 native fields; full-width clocks/budgets retain separate contracts.
+Sequence capture still precedes increment; counters are charged before observer
+publication/rejection as before. Keep per-step counts, fault subsets, diagnostic
+priority and all early-return paths. Reaching an impossible compact counter cap
+remains a failed run rather than a wrapped successful result.
+
+Handler bytes, signed recv ABI and time
+--------------------------------------
+A nonzero recv byte count must fit its signed i32 result and equal it numerically.
+The old static_cast could treat UINT32_MAX bytes and result -1 as a match; the
+new guard rejects that metadata before byte accounting or handler resumption.
+Zero-data error completions retain their existing negative-result semantics.
+
+Carry input bytes in range_int through every intermediate. The initial request
+length is u32; at most UINT32_MAX resumes can pass the native resume guard, each
+with at most INT32_MAX recv bytes. Therefore the total maximum is
+ UINT32_MAX + UINT32_MAX*INT32_MAX = 2^63 - 2^31.
+The witness includes this endpoint. Adding one more admitted recv length still
+fits the intermediate i64 result before narrowing to the total witness. Compare
+the new sum against the caller's full u64 input budget before publishing the
+native u64 total. This avoids subtracting a budget that an observer may have
+changed below prior usage. Retain input-byte publication before checking the
+backend-completion limit, and all subsequent partial-count/error ordering.
+
+Timer payloads retain their u32 bounds through scaled_by<1000>(). Use checked
+addition into a local next time, validate current/next time against the existing
+signed-handler deadline, then publish the earliest completion time. Preserve the
+existing signed JIT-clock clamp, full u64 duration arguments and overflow failure
+at requested-deadline construction. No smaller artificial duration cap is added.
+Clock binding/restoration and handler context advancement remain unchanged.
+
+Scenario offsets and generation role
+------------------------------------
+request_header_end carries a full u32 request length of at least four, the final
+four-byte window and typed +1/+2/+3/+4 offsets. Preserve all short/null/no-match
+and first-match returns, including the full representable u32 end offset. The
+available request-body calculation uses a typed signed difference, then admits
+nonnegative bytes; oversized consumed-header metadata refuses instead of
+wrapping. Retain the typed value through content-length comparison.
+
+The reason-body fallback uses the existing status_reason table and checked
+strlen-result admission before the native byte-length boundary. No new status
+or reason table is introduced. A single outer state reset publishes constant one;
+merging inner/outer reset counts uses checked native publication. Event limit,
+oracle rejection and invariant-observation sequencing remain intact.
+
+SourceTarget generation is an equality token, not a bounded arithmetic count.
+Keep its whole u64 domain and intended rollover using existing wrapping_add,
+then skip zero. Values UINT64_MAX-1 -> UINT64_MAX -> 1 are preserved exactly.
+Two inventory removals are this explicit semantic classification; they are not
+claimed to be non-wrapping range_int calculations. Failure/success load ordering
+and source/JIT ownership remain unchanged.
+
+Validation
+----------
+Native Clang 22 Debug/JIT-disabled build: rut, test_harness and
+ test_concurrency_verifier. 40 tests / 4,945 checks pass:
+  harness 11 / 636; concurrency verifier 29 / 4,309.
+Two new unit cases cover capacity-one/two/truncated/empty diagnostic copying,
+untouched tails, native counter endpoints, full-width addition failure,
+negative-result refusal and null-output refusal. The no-C++-runtime ELF check,
+lexical types, changed-region clang-format 20.1.8 and git diff --check pass.
+
+Each default-char/-funsigned-char ASan+UBSan+bounds probe (recovery disabled,
+leak checking enabled) passes:
+  6,035 complete handler-driver pairs;
+  8,515 complete header-end scanner pairs;
+  48 actual terminal/route publisher pairs;
+  all 65,536 u16 reason-code cases;
+  10,004 generation-token pairs;
+  10,009 request-span cases and five focused boundary/hardening scenarios;
+  192,788 checks.
+
+Compile exact old/new HandlerExecution frame/spec/result definitions and complete
+method/driver bodies in distinct namespaces. Execute native function-pointer
+handlers using the real HandlerResult ABI, actual environment/core methods and
+the exact unchanged runtime clock setter plus its TLS state extracted from
+runtime_helpers.cc. No driver/clock-setter substitute or successful-result stub
+is used. Check prior-clock restoration, every result/detail field and every
+observation, sequence, timestamp, value and label. Cover normal/stalled/invalid/
+budget/oracle-rejected runs, timer/any/recv/upstream kinds, fault flags, signed
+clock endpoints, full-u64 budgets and high seeded native event counters.
+
+The driver cases include a successful >4-GiB input total using signed-i32 recv
+metadata and independent full-width budgets. Payload contents are not read by
+the test handlers: these are metadata/ABI endpoint tests, not physical multi-GiB
+payload transfers or billions of resumes. Derivation and gate/type constraints
+prove the large loop/total endpoints; tests do not iterate billions of steps.
+
+Reproduce two old successes explicitly: UINT32_MAX length matching result -1,
+and input usage accepted after an observer lowers its budget below already
+charged bytes. Require new Invalid/Failed outcomes respectively, with no byte/
+resume publication beyond the refusal point. Old wrapped/invalid admissions are
+not equivalence contracts. Counter endpoint cases require failure atomicity.
+
+Scenario probes compile the exact actual private scanner/publisher functions,
+exact old/new request-span and reason-length blocks, and the real status_reason
+table. Compare all reason inputs, valid full-u32 span values and checked refusal
+of negative spans. Generation probes wrap the exact old/new token-update block,
+including full-u64 boundaries and random values. These scalar/block probes do
+not execute the whole connection scenario or source/JIT loading path. Whole
+translation units compile in the full policy gate. JIT-linked harness, network,
+TLC and whole-runtime sanitizer/TSAN integration are not claimed.
+
+Full policy passes 144 production / 321 total commands and 103,308 guard fixtures
+(55,158 unsafe diagnosed / 48,150 safe accepted). Observe 353 Linux files and
+the same three documented kqueue exclusions. No changed arithmetic/cast/index/
+mixed-sign/32-bit/status-result failures. Source stays unchanged during the final
+full scan. No numerical end-to-end CI speed claim is made.
+
+Inventory and evidence
+----------------------
+Native positions 3,600 -> 3,570 (30 removed, zero added):
+  handler_execution.cc 11; scenario_driver.cc 15; source_target.cc four.
+Removed operators: eight additions, 16 ++, three subtractions and three +=.
+Annotations stay 12; unannotated candidates 3,588 -> 3,558.
+Remaining groups: binary +/- 1,956; +=/-= 256; ++ 989 / -- 89 (1,078 steps);
+ multiplication including *= 107; division 11; remainder 24;
+ left shift 111; right shift 13; unary negation two.
+Historical member steps: 293 -> 282 (226++ / 56--). Metrics/execution-budget
+purpose group 72 -> 63; generation/token group 20 -> 18. Other purpose groups
+unchanged; historical verification/model/resource/health groups remain zero,
+and captured-scalar tracking remains 16. Map historical positions through diffs
+to final diagnostics without claiming a new whole-AST classification. Counts
+are source positions, not vulnerabilities or template instantiations.
+
+Base: 344763f0eb462fcdfceb47ad52743b0c1bd22c3b. Keep fixed arithmetic-proof snapshot
+ed90c2c7bc66fb0f50660e684bb81e6a14a593e5 and the unchanged getter-aware plugin.
+Archive exact commands, old sources, actual extracted methods/blocks/clock state,
+logs, final inventories/deltas and native test bodies. The manifest records
+byte lengths and SHA-256 hashes of the archive/report, every archived file,
+source/test/document inputs, unchanged plugin and pinned header inputs. The
+README indexes all prior reports. The whole-project goal remains active.

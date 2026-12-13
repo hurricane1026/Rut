@@ -1823,6 +1823,57 @@ TEST(harness_environment, completion_order_keeps_full_native_domain_and_explicit
     REQUIRE(environment.prepare_run());
 }
 
+TEST(harness_core, array_detail_copy_preserves_terminators_and_unused_tail) {
+    char one[1] = {'!'};
+    harness::copy_harness_detail(one, "abc");
+    CHECK_EQ(one[0], '\0');
+    char two[2] = {'!', '!'};
+    harness::copy_harness_detail(two, "abc");
+    CHECK_EQ(two[0], 'a');
+    CHECK_EQ(two[1], '\0');
+    char detail[256];
+    std::memset(detail, '!', sizeof(detail));
+    harness::copy_harness_detail(detail, "short");
+    CHECK(std::strcmp(detail, "short") == 0);
+    CHECK_EQ(detail[6], '!');
+    char long_text[300];
+    std::memset(long_text, 'x', sizeof(long_text));
+    long_text[299] = '\0';
+    harness::copy_harness_detail(detail, long_text);
+    CHECK_EQ(std::strlen(detail), 255u);
+    CHECK_EQ(detail[254], 'x');
+    CHECK_EQ(detail[255], '\0');
+    harness::copy_harness_detail(detail, "");
+    CHECK_EQ(detail[0], '\0');
+    CHECK_EQ(detail[1], 'x');
+}
+
+TEST(harness_core, counter_publication_checks_native_endpoints_atomically) {
+    const decltype(harness::HarnessResult::semantic_events) starts[] = {
+        0, 1, UINT32_MAX - 1, UINT32_MAX};
+    for (auto initial : starts) {
+        auto count = initial;
+        const bool accepted = harness::add_harness_count(&count, range_constant<1>());
+        CHECK_EQ(accepted, initial != UINT32_MAX);
+        if (accepted) {
+            const __uint128_t wide = initial;
+            CHECK_EQ(count, wide + 1);
+        } else {
+            CHECK_EQ(count, initial);
+        }
+    }
+    decltype(harness::HarnessResult::state_resets) count = UINT32_MAX;
+    REQUIRE(harness::add_harness_count(&count, range_constant<0>()));
+    CHECK_EQ(count, UINT32_MAX);
+    CHECK_FALSE(harness::add_harness_count(&count, range_int{UINT32_MAX}));
+    CHECK_EQ(count, UINT32_MAX);
+    count = 0;
+    CHECK_FALSE(harness::add_harness_count(&count, range_constant<-1>()));
+    CHECK_EQ(count, 0u);
+    decltype(count)* absent = nullptr;
+    CHECK_FALSE(harness::add_harness_count(absent, range_constant<1>()));
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

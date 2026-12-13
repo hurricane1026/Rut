@@ -1,14 +1,14 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[environment counters and timers](environment-range-counts.txt): 15 positions
-closed, leaving 3,600 arithmetic inventory entries (12 proof annotations and
-3,588 unannotated candidates). Counts are unique diagnostic source positions,
+[adapter counters and offsets](adapter-range-counts.txt): 30 positions
+closed, leaving 3,570 arithmetic inventory entries (12 proof annotations and
+3,558 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
-Historical member-step tracking now has 293 remaining positions (237 `++`,
+Historical member-step tracking now has 282 remaining positions (226 `++`,
 56 `--`); the historical verification/model purpose group is zero. Other
-harness metrics, handler counters and arithmetic still need review.
+header, runtime and compiler arithmetic remains open.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -18,6 +18,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [adapter-range-counts](adapter-range-counts.txt) | [tar.gz](adapter-range-counts.tar.gz) | [JSON](adapter-range-counts-manifest.json) |
 | [automaton-range-walks](automaton-range-walks.txt) | [tar.gz](automaton-range-walks.tar.gz) | [JSON](automaton-range-walks-manifest.json) |
 | [binary-guard-inference](binary-guard-inference.txt) | [tar.gz](binary-guard-inference.tar.gz) | [JSON](binary-guard-inference-manifest.json) |
 | [bounded-format-counters](bounded-format-counters.txt) | [tar.gz](bounded-format-counters.tar.gz) | [JSON](bounded-format-counters-manifest.json) |

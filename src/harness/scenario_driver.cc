@@ -9,15 +9,6 @@
 namespace rut::harness {
 namespace {
 
-void copy_detail(HarnessResult& result, const char* detail) {
-    constexpr i64 kDetailCap = range_int<0>::constant<sizeof(result.detail)>().value();
-    i64 i = 0;
-    while (detail[i] != '\0' && i + 1 < kDetailCap) {
-        result.detail[i] = detail[i];
-        i++;
-    }
-    result.detail[i] = '\0';
-}
 
 bool declared(CapabilitySet declared_set, Capability capability) {
     return declared_set.has(capability);
@@ -43,12 +34,18 @@ bool expectation_matches(const ScenarioExpectation& expected, const jit::Handler
 
 u32 request_header_end(const u8* data, u32 len) {
     if (data == nullptr) return 0;
-    const i64 total_len = range_int{len}.value();
-    for (i64 i = 0; i + 3 < total_len; i++) {
-        if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n') {
-            decltype(len) end = 0;
-            if (range_int{i + 4}.to(&end)) return end;
-            return len;
+    range_int<4, __int128_t{UINT32_MAX} + 1> total;
+    if (!total.try_set(len)) return len;
+    const auto last = total - range_constant<4>();
+    bool more_bytes = true;
+    for (range_int<0, UINT32_MAX - 3> i; more_bytes && i <= last.value();
+         more_bytes = i.try_set((i + range_constant<1>()).value())) {
+        const auto one = i + range_constant<1>();
+        const auto two = i + range_constant<2>();
+        const auto three = i + range_constant<3>();
+        if (data[i.index()] == '\r' && data[one.index()] == '\n' && data[two.index()] == '\r' &&
+            data[three.index()] == '\n') {
+            return (i + range_constant<4>()).to<decltype(len)>();
         }
     }
     return len;
@@ -58,11 +55,13 @@ bool publish_terminal(const HarnessSpec& spec,
                       HarnessResult& result,
                       const jit::HandlerResult& terminal,
                       u64 timestamp_us) {
-    if (result.semantic_events >= spec.limits.max_semantic_events) {
+    const auto sequence = range_int{result.semantic_events};
+    if (sequence >= spec.limits.max_semantic_events ||
+        !add_harness_count(&result.semantic_events, range_constant<1>())) {
         result.outcome = Outcome::Failed;
         result.has_reached_limit = true;
         result.reached_limit = LimitKind::SemanticEvents;
-        copy_detail(result, "semantic-events limit reached");
+        copy_harness_detail(result.detail, "semantic-events limit reached");
         return false;
     }
 
@@ -71,15 +70,14 @@ bool publish_terminal(const HarnessSpec& spec,
                      ? ObservationKind::ResponseProduced
                      : ObservationKind::UpstreamSelected;
     event.phase = Phase::Observe;
-    event.sequence = result.semantic_events;
+    event.sequence = sequence.value();
     event.timestamp_us = timestamp_us;
     event.value0 = terminal.action == jit::HandlerAction::ReturnStatus ? terminal.status_code
                                                                        : terminal.upstream_id;
-    result.semantic_events++;
     if (spec.observations.publish(event)) return true;
 
     result.outcome = Outcome::Mismatched;
-    copy_detail(result, "observation rejected by oracle");
+    copy_harness_detail(result.detail, "observation rejected by oracle");
     return false;
 }
 
@@ -88,27 +86,28 @@ bool publish_route_selected(const HarnessSpec& spec,
                             u32 route_index,
                             const RouteEntry& route,
                             u64 timestamp_us) {
-    if (result.semantic_events >= spec.limits.max_semantic_events) {
+    const auto sequence = range_int{result.semantic_events};
+    if (sequence >= spec.limits.max_semantic_events ||
+        !add_harness_count(&result.semantic_events, range_constant<1>())) {
         result.outcome = Outcome::Failed;
         result.has_reached_limit = true;
         result.reached_limit = LimitKind::SemanticEvents;
-        copy_detail(result, "semantic-events limit reached");
+        copy_harness_detail(result.detail, "semantic-events limit reached");
         return false;
     }
 
     Observation event{};
     event.kind = ObservationKind::RouteSelected;
     event.phase = Phase::Start;
-    event.sequence = result.semantic_events;
+    event.sequence = sequence.value();
     event.timestamp_us = timestamp_us;
     event.value0 = route_index;
     event.label = {route.path, route.path_len};
-    result.semantic_events++;
     if (spec.observations.publish(event)) return true;
 
     result.outcome = Outcome::Mismatched;
     result.phase = Phase::Observe;
-    copy_detail(result, "observation rejected by oracle");
+    copy_harness_detail(result.detail, "observation rejected by oracle");
     return false;
 }
 
@@ -148,9 +147,9 @@ bool account_terminal_output(const HarnessSpec& spec,
             body_len = body.len;
         } else if (terminal.upstream_id != 0 || !has_header_set) {
             body_data = status_reason(terminal.status_code);
-            i64 reason_len = 0;
-            while (body_data[reason_len] != '\0') reason_len++;
-            if (!range_int{reason_len}.to(&body_len)) body_len = 0;
+            range_int<0> reason_len;
+            if (!reason_len.try_set(__builtin_strlen(body_data)) || !reason_len.to(&body_len))
+                body_len = 0;
             fallback_body = true;
         }
         format_response_with_body_and_headers(connection,
@@ -177,7 +176,7 @@ bool account_terminal_output(const HarnessSpec& spec,
     result.outcome = Outcome::Failed;
     result.has_reached_limit = true;
     result.reached_limit = LimitKind::OutputBytes;
-    copy_detail(result, "output-bytes limit reached");
+    copy_harness_detail(result.detail, "output-bytes limit reached");
     return false;
 }
 
@@ -193,53 +192,55 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     if (harness.layer != ExecutionLayer::Connection) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "typed scenario requires connection layer");
+        copy_harness_detail(out.harness.detail, "typed scenario requires connection layer");
         return out;
     }
     if (!declared(harness.required_capabilities, Capability::SyntheticIo) ||
         !declared(harness.required_capabilities, Capability::VirtualTime)) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario must declare synthetic-io and virtual-time");
+        copy_harness_detail(out.harness.detail,
+                            "scenario must declare synthetic-io and virtual-time");
         return out;
     }
     if (scenario.environment != nullptr && scenario.environment->has_upstream_steps() &&
         !declared(harness.required_capabilities, Capability::ScriptedUpstream)) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scripted upstream capability was not declared");
+        copy_harness_detail(out.harness.detail, "scripted upstream capability was not declared");
         return out;
     }
     if (scenario.environment != nullptr && scenario.environment->has_faults() &&
         !declared(harness.required_capabilities, Capability::ScriptedFaults)) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scripted faults capability was not declared");
+        copy_harness_detail(out.harness.detail, "scripted faults capability was not declared");
         return out;
     }
     if (scenario.target == nullptr || !scenario.target->prepared) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario source target is not prepared");
+        copy_harness_detail(out.harness.detail, "scenario source target is not prepared");
         return out;
     }
     if (scenario.state_isolation != StateIsolation::Run && scenario.state == nullptr) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "shared state isolation requires an explicit ScenarioState");
+        copy_harness_detail(out.harness.detail,
+                            "shared state isolation requires an explicit ScenarioState");
         return out;
     }
     if (scenario.shard_id >= kMaxShards) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario shard id is out of range");
+        copy_harness_detail(out.harness.detail, "scenario shard id is out of range");
         return out;
     }
     if (scenario.path.ptr == nullptr || scenario.path.len.value() == 0 ||
         scenario.path.len.value() >= Connection::kMaxReqPathLen) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario path is invalid or too long");
+        copy_harness_detail(out.harness.detail, "scenario path is invalid or too long");
         return out;
     }
     if (scenario.request_len > harness.limits.max_input_bytes ||
@@ -250,9 +251,10 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
             out.harness.has_reached_limit = true;
             out.harness.reached_limit = LimitKind::InputBytes;
         }
-        copy_detail(out.harness,
-                    out.harness.outcome == Outcome::Failed ? "input-bytes limit reached"
-                                                           : "scenario request data is null");
+        copy_harness_detail(out.harness.detail,
+                            out.harness.outcome == Outcome::Failed
+                                ? "input-bytes limit reached"
+                                : "scenario request data is null");
         return out;
     }
     out.harness.input_bytes = scenario.request_len;
@@ -270,7 +272,8 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
             ParseStatus::Complete) {
             out.harness.outcome = Outcome::Invalid;
             out.harness.cleanup = CleanupOutcome::Clean;
-            copy_detail(out.harness, "scenario request is not a complete HTTP request");
+            copy_harness_detail(out.harness.detail,
+                                "scenario request is not a complete HTTP request");
             return out;
         }
         parsed_header_end = parser.header_end;
@@ -279,7 +282,8 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
             scenario.method != static_cast<u8>(parsed_request.method) + kRouteMethodGet) {
             out.harness.outcome = Outcome::Invalid;
             out.harness.cleanup = CleanupOutcome::Clean;
-            copy_detail(out.harness, "scenario routing fields do not match request line");
+            copy_harness_detail(out.harness.detail,
+                                "scenario routing fields do not match request line");
             return out;
         }
         routing_path = parsed_request.path;
@@ -290,7 +294,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     if (!connection.json_pool_ready) {
         out.harness.outcome = Outcome::Failed;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario JSON arena pool initialization failed");
+        copy_harness_detail(out.harness.detail, "scenario JSON arena pool initialization failed");
         return out;
     }
     connection.reset(scenario.peer_addr, scenario.peer_port, scenario.shard_id);
@@ -321,7 +325,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     if (route == nullptr) {
         out.harness.outcome = Outcome::Failed;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario route did not match");
+        copy_harness_detail(out.harness.detail, "scenario route did not match");
         connection.destroy();
         return out;
     }
@@ -329,7 +333,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     if (!range_int{route_diff}.to(&out.route_index)) {
         out.harness.outcome = Outcome::Failed;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario route index out of range");
+        copy_harness_detail(out.harness.detail, "scenario route index out of range");
         connection.destroy();
         return out;
     }
@@ -343,15 +347,23 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         if (parsed_request.chunked) {
             out.harness.outcome = Outcome::Unsupported;
             out.harness.cleanup = CleanupOutcome::Clean;
-            copy_detail(out.harness, "chunked JIT request bodies are unsupported");
+            copy_harness_detail(out.harness.detail, "chunked JIT request bodies are unsupported");
             connection.destroy();
             return out;
         }
-        const u64 available_body = scenario.request_len - parsed_header_end;
+        range_int<0, __int128_t{UINT32_MAX} + 1> available_body;
+        if (!available_body.try_set(
+                (range_int{scenario.request_len} - range_int{parsed_header_end}).value())) {
+            out.harness.outcome = Outcome::Invalid;
+            out.harness.cleanup = CleanupOutcome::Clean;
+            copy_harness_detail(out.harness.detail, "scenario header exceeds request length");
+            connection.destroy();
+            return out;
+        }
         if (parsed_request.has_content_length && available_body < parsed_request.content_length) {
             out.harness.outcome = Outcome::Stalled;
             out.harness.cleanup = CleanupOutcome::Clean;
-            copy_detail(out.harness, "scenario request body is incomplete");
+            copy_harness_detail(out.harness.detail, "scenario request body is incomplete");
             connection.destroy();
             return out;
         }
@@ -361,14 +373,14 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     if (!scenario.target->program.config.activate_rs256(scenario.shard_id)) {
         out.harness.outcome = Outcome::Failed;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario RS256 policy activation failed");
+        copy_harness_detail(out.harness.detail, "scenario RS256 policy activation failed");
         connection.destroy();
         return out;
     }
     if (!scenario.target->program.config.activate_es256(scenario.shard_id)) {
         out.harness.outcome = Outcome::Failed;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario ES256 policy activation failed");
+        copy_harness_detail(out.harness.detail, "scenario ES256 policy activation failed");
         connection.destroy();
         return out;
     }
@@ -377,7 +389,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     if (!state->ensure_cache_state()) {
         out.harness.outcome = Outcome::Failed;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "scenario cache state allocation failed");
+        copy_harness_detail(out.harness.detail, "scenario cache state allocation failed");
         connection.destroy();
         return out;
     }
@@ -385,7 +397,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
                        scenario.state_group,
                        scenario.target,
                        scenario.target->generation))
-        out.harness.state_resets++;
+        out.harness.state_resets = range_constant<1>().to<decltype(HarnessResult::state_resets)>();
     CacheLocalState* previous_cache_state = rut_helper_cache_select_local_state(state->cache_state);
     const u32 previous_cache_shard = rut_helper_cache_select_local_shard(scenario.shard_id);
     struct CacheStateRestore {
@@ -410,7 +422,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         if (rate_limiter == nullptr) {
             out.harness.outcome = Outcome::Invalid;
             out.harness.cleanup = CleanupOutcome::Clean;
-            copy_detail(out.harness, "scenario shard id is out of range");
+            copy_harness_detail(out.harness.detail, "scenario shard id is out of range");
             connection.destroy();
             return out;
         }
@@ -462,7 +474,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     } else if (route->fn == nullptr) {
         out.harness.outcome = Outcome::Failed;
         out.harness.cleanup = CleanupOutcome::Clean;
-        copy_detail(out.harness, "matched JIT route has no handler");
+        copy_harness_detail(out.harness.detail, "matched JIT route has no handler");
     } else {
         DeterministicEnvironment empty_environment{};
         DeterministicEnvironment* runtime_environment = &empty_environment;
@@ -470,7 +482,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
             if (!scenario.environment->prepare_run()) {
                 out.harness.outcome = Outcome::Invalid;
                 out.harness.cleanup = CleanupOutcome::Clean;
-                copy_detail(out.harness, "scripted environment is invalid");
+                copy_harness_detail(out.harness.detail, "scripted environment is invalid");
                 connection.destroy();
                 return out;
             }
@@ -495,7 +507,13 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
             drive_handler_deterministically(driver, handler_harness);
         const u32 state_resets = out.harness.state_resets;
         out.harness = driven.harness;
-        out.harness.state_resets += state_resets;
+        if (!add_harness_count(&out.harness.state_resets, range_int{state_resets})) {
+            out.harness.outcome = Outcome::Invalid;
+            copy_harness_detail(out.harness.detail, "scenario state-reset count exhausted");
+            connection.destroy();
+            out.harness.cleanup = CleanupOutcome::Clean;
+            return out;
+        }
         out.terminal = driven.terminal;
         out.has_terminal = driven.has_terminal;
     }
@@ -510,21 +528,22 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         !expectation_matches(scenario.expected, out.terminal)) {
         out.harness.outcome = Outcome::Mismatched;
         out.harness.phase = Phase::Observe;
-        copy_detail(out.harness, "scenario terminal result did not match expectation");
+        copy_harness_detail(out.harness.detail,
+                            "scenario terminal result did not match expectation");
     }
 
     out.connection_invariant_violations = connection.invariant_violations();
     if (out.connection_invariant_violations != 0) {
         out.harness.outcome = Outcome::Failed;
         out.harness.phase = Phase::Quiesce;
-        copy_detail(out.harness, "connection cleanup invariant violated");
+        copy_harness_detail(out.harness.detail, "connection cleanup invariant violated");
         Observation event{};
         event.kind = ObservationKind::InvariantViolation;
         event.phase = Phase::Quiesce;
         event.sequence = out.harness.semantic_events;
         event.value0 = out.connection_invariant_violations;
-        if (out.harness.semantic_events < harness.limits.max_semantic_events) {
-            out.harness.semantic_events++;
+        if (range_int{out.harness.semantic_events} < harness.limits.max_semantic_events &&
+            add_harness_count(&out.harness.semantic_events, range_constant<1>())) {
             (void)harness.observations.publish(event);
         }
     }

@@ -7,41 +7,32 @@
 namespace rut::harness {
 namespace {
 
-void copy_detail(char* dst, u32 cap, const char* src) {
-    if (cap == 0) return;
-    const i64 capacity = range_int{cap}.value();
-    i64 i = 0;
-    while (src[i] != '\0' && i + 1 < capacity) {
-        dst[i] = src[i];
-        i++;
-    }
-    dst[i] = '\0';
-}
 
 struct EventPublisher {
     const HarnessSpec& spec;
     HarnessResult& result;
 
     bool emit(ObservationKind kind, u64 value0 = 0, u64 value1 = 0, Str label = {}) {
-        if (result.semantic_events >= spec.limits.max_semantic_events) {
+        const auto sequence = range_int{result.semantic_events};
+        if (sequence >= spec.limits.max_semantic_events ||
+            !add_harness_count(&result.semantic_events, range_constant<1>())) {
             result.outcome = Outcome::Failed;
             result.has_reached_limit = true;
             result.reached_limit = LimitKind::SemanticEvents;
-            copy_detail(result.detail, sizeof(result.detail), "semantic-events limit reached");
+            copy_harness_detail(result.detail, "semantic-events limit reached");
             return false;
         }
         Observation event{};
         event.kind = kind;
         event.phase = Phase::Drive;
-        event.sequence = result.semantic_events;
+        event.sequence = sequence.value();
         event.timestamp_us = result.virtual_time_us;
         event.value0 = value0;
         event.value1 = value1;
         event.label = label;
-        result.semantic_events++;
         if (!spec.observations.publish(event)) {
             result.outcome = Outcome::Mismatched;
-            copy_detail(result.detail, sizeof(result.detail), "observation rejected by oracle");
+            copy_harness_detail(result.detail, "observation rejected by oracle");
             return false;
         }
         return true;
@@ -100,33 +91,33 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
 
     if (harness.layer != ExecutionLayer::Handler) {
         out.harness.outcome = Outcome::Invalid;
-        copy_detail(out.harness.detail,
-                    sizeof(out.harness.detail),
-                    "handler driver requires handler layer");
+        copy_harness_detail(out.harness.detail, "handler driver requires handler layer");
         return out;
     }
     if (driver.execution.handler == nullptr) {
         out.harness.outcome = Outcome::Invalid;
-        copy_detail(out.harness.detail, sizeof(out.harness.detail), "handler is null");
+        copy_harness_detail(out.harness.detail, "handler is null");
         return out;
     }
     if (driver.execution.request_len > harness.limits.max_input_bytes) {
         out.harness.outcome = Outcome::Failed;
         out.harness.has_reached_limit = true;
         out.harness.reached_limit = LimitKind::InputBytes;
-        copy_detail(out.harness.detail, sizeof(out.harness.detail), "input-bytes limit reached");
+        copy_harness_detail(out.harness.detail, "input-bytes limit reached");
         return out;
     }
-    out.harness.input_bytes = driver.execution.request_len;
+    // Initial u32 request plus at most UINT32_MAX resumes, each carrying an
+    // exact nonnegative i32 recv result: the total remains below INT64_MAX.
+    constexpr __int128_t kInputByteEnd = __int128_t{UINT32_MAX} * (__int128_t{INT32_MAX} + 1) + 1;
+    range_int<0, kInputByteEnd> input_bytes = range_int{driver.execution.request_len};
+    out.harness.input_bytes = input_bytes.to_u64();
     HandlerExecution execution = driver.execution;
     DeterministicEnvironment environment{};
     if (driver.environment != nullptr) {
         environment.reset(driver.environment->completions, driver.environment->completion_count);
         if (!environment.schedule_valid) {
             out.harness.outcome = Outcome::Invalid;
-            copy_detail(out.harness.detail,
-                        sizeof(out.harness.detail),
-                        "deterministic completion schedule is invalid");
+            copy_harness_detail(out.harness.detail, "deterministic completion schedule is invalid");
             return out;
         }
     }
@@ -134,18 +125,15 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
     range_int<0> initial_time;
     if (!initial_time.try_set(driver.initial_virtual_time_us)) {
         out.harness.outcome = Outcome::Invalid;
-        copy_detail(out.harness.detail,
-                    sizeof(out.harness.detail),
-                    "initial virtual time exceeds the signed handler clock");
+        copy_harness_detail(out.harness.detail,
+                            "initial virtual time exceeds the signed handler clock");
         return out;
     }
     environment.now_us = initial_time.to_u64();
     u64 requested_deadline;
     if (add_overflow(environment.now_us, harness.limits.max_virtual_time_us, &requested_deadline)) {
         out.harness.outcome = Outcome::Invalid;
-        copy_detail(out.harness.detail,
-                    sizeof(out.harness.detail),
-                    "virtual deadline overflows the handler clock");
+        copy_harness_detail(out.harness.detail, "virtual deadline overflows the handler clock");
         return out;
     }
     const u64 virtual_deadline_us =
@@ -155,6 +143,12 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
         const u64* previous;
         ~VirtualClockRestore() { (void)rut_helper_time_set_virtual_clock(previous); }
     } virtual_clock_restore{previous_virtual_clock};
+    const auto counter_exhausted = [&](LimitKind limit, const char* message) {
+        out.harness.outcome = Outcome::Failed;
+        out.harness.has_reached_limit = true;
+        out.harness.reached_limit = limit;
+        copy_harness_detail(out.harness.detail, message);
+    };
     EventPublisher publisher{harness, out.harness};
     if (!publisher.emit(ObservationKind::HandlerEntered)) return out;
     jit::HandlerResult result = execution.invoke();
@@ -169,8 +163,7 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
             out.harness.outcome = Outcome::Failed;
             out.harness.has_reached_limit = true;
             out.harness.reached_limit = LimitKind::HandlerResumes;
-            copy_detail(
-                out.harness.detail, sizeof(out.harness.detail), "handler-resumes limit reached");
+            copy_harness_detail(out.harness.detail, "handler-resumes limit reached");
             (void)publisher.emit(ObservationKind::LimitReached,
                                  out.harness.handler_resumes,
                                  harness.limits.max_handler_resumes,
@@ -183,11 +176,13 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
         CompletionStatus completion = CompletionStatus::Ready;
         if (result.yield_kind == jit::YieldKind::Timer ||
             (result.yield_kind == jit::YieldKind::Any && result.yield_payload_u32() != 0)) {
-            const u64 delay_us = u64{result.yield_payload_u32()} * 1000u;
-            if (delay_us > virtual_deadline_us - environment.now_us)
+            const auto delay_us = range_int{result.yield_payload_u32()}.scaled_by<1000>();
+            u64 next_time = environment.now_us;
+            if (environment.now_us > virtual_deadline_us ||
+                !try_add_to(&next_time, delay_us.to_u64()) || next_time > virtual_deadline_us)
                 completion = CompletionStatus::TimeLimit;
             else
-                earliest_timer_at_us += delay_us;
+                earliest_timer_at_us = next_time;
         }
         if (completion == CompletionStatus::Ready) {
             const u32 yielded_target = result.yield_kind == jit::YieldKind::Any ||
@@ -213,35 +208,30 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
         if (completion == CompletionStatus::Empty || completion == CompletionStatus::KindMismatch ||
             completion == CompletionStatus::TargetMismatch) {
             out.harness.outcome = Outcome::Stalled;
-            copy_detail(out.harness.detail,
-                        sizeof(out.harness.detail),
-                        completion == CompletionStatus::Empty
-                            ? "handler yielded without a matching completion"
-                        : completion == CompletionStatus::TargetMismatch
-                            ? "next completion targets a different resource"
-                            : "next completion does not satisfy yielded operation");
+            copy_harness_detail(out.harness.detail,
+                                completion == CompletionStatus::Empty
+                                    ? "handler yielded without a matching completion"
+                                : completion == CompletionStatus::TargetMismatch
+                                    ? "next completion targets a different resource"
+                                    : "next completion does not satisfy yielded operation");
             return out;
         }
         if (completion == CompletionStatus::InvalidSchedule) {
             out.harness.outcome = Outcome::Invalid;
-            copy_detail(out.harness.detail,
-                        sizeof(out.harness.detail),
-                        "deterministic completion schedule is invalid");
+            copy_harness_detail(out.harness.detail, "deterministic completion schedule is invalid");
             return out;
         }
         if (completion == CompletionStatus::TooEarly) {
             out.harness.outcome = Outcome::Invalid;
-            copy_detail(out.harness.detail,
-                        sizeof(out.harness.detail),
-                        "completion is scheduled before the operation can finish");
+            copy_harness_detail(out.harness.detail,
+                                "completion is scheduled before the operation can finish");
             return out;
         }
         if (completion == CompletionStatus::TimeLimit) {
             out.harness.outcome = Outcome::Failed;
             out.harness.has_reached_limit = true;
             out.harness.reached_limit = LimitKind::VirtualDuration;
-            copy_detail(
-                out.harness.detail, sizeof(out.harness.detail), "virtual-duration limit reached");
+            copy_harness_detail(out.harness.detail, "virtual-duration limit reached");
             return out;
         }
 
@@ -250,43 +240,49 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
         if (event.data_len != 0 && event.kind != jit::YieldKind::Recv &&
             event.kind != jit::YieldKind::UpstreamRecv) {
             out.harness.outcome = Outcome::Invalid;
-            copy_detail(out.harness.detail,
-                        sizeof(out.harness.detail),
-                        "scripted data requires a recv completion");
+            copy_harness_detail(out.harness.detail, "scripted data requires a recv completion");
             return out;
         }
-        if (event.data_len != 0 && event.result != static_cast<i32>(event.data_len)) {
+        range_int<0, __int128_t{INT32_MAX} + 1> received_bytes;
+        if (!received_bytes.try_set(event.data_len) ||
+            (received_bytes != 0 && received_bytes != event.result)) {
             out.harness.outcome = Outcome::Invalid;
-            copy_detail(out.harness.detail,
-                        sizeof(out.harness.detail),
-                        "recv result does not match scripted data length");
+            copy_harness_detail(out.harness.detail,
+                                "recv result does not match scripted data length");
             return out;
         }
-        if (event.data_len > harness.limits.max_input_bytes - out.harness.input_bytes) {
+        range_int<0, kInputByteEnd> next_input;
+        if (!next_input.try_set((input_bytes + received_bytes).value()) ||
+            next_input > harness.limits.max_input_bytes) {
             out.harness.outcome = Outcome::Failed;
             out.harness.has_reached_limit = true;
             out.harness.reached_limit = LimitKind::InputBytes;
-            copy_detail(
-                out.harness.detail, sizeof(out.harness.detail), "input-bytes limit reached");
+            copy_harness_detail(out.harness.detail, "input-bytes limit reached");
             return out;
         }
-        out.harness.input_bytes += event.data_len;
-        if (out.harness.backend_completions >= harness.limits.max_backend_completions) {
+        input_bytes = next_input;
+        out.harness.input_bytes = input_bytes.to_u64();
+        if (range_int{out.harness.backend_completions} >= harness.limits.max_backend_completions ||
+            !add_harness_count(&out.harness.backend_completions, range_constant<1>())) {
             out.harness.outcome = Outcome::Failed;
             out.harness.has_reached_limit = true;
             out.harness.reached_limit = LimitKind::BackendCompletions;
-            copy_detail(out.harness.detail,
-                        sizeof(out.harness.detail),
-                        "backend-completions limit reached");
+            copy_harness_detail(out.harness.detail, "backend-completions limit reached");
             return out;
         }
-        out.harness.backend_completions++;
         if (event.logical_fault_point) {
-            out.harness.fault_points_reached++;
+            if (!add_harness_count(&out.harness.fault_points_reached, range_constant<1>())) {
+                counter_exhausted(LimitKind::BackendCompletions, "fault-point counter exhausted");
+                return out;
+            }
             if (!publisher.emit(ObservationKind::FaultReached, u64(event.kind), event.target_id))
                 return out;
         }
-        if (event.injected_fault) out.harness.faults_injected++;
+        if (event.injected_fault &&
+            !add_harness_count(&out.harness.faults_injected, range_constant<1>())) {
+            counter_exhausted(LimitKind::BackendCompletions, "injected-fault counter exhausted");
+            return out;
+        }
         if (event.injected_fault && !publisher.emit(ObservationKind::FaultInjected,
                                                     u64(event.kind),
                                                     u64(range_int{event.result}.to<i64>())))
@@ -295,7 +291,10 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
                             u64(event.kind),
                             u64(range_int{event.result}.to<i64>())))
             return out;
-        out.harness.handler_resumes++;
+        if (!add_harness_count(&out.harness.handler_resumes, range_constant<1>())) {
+            counter_exhausted(LimitKind::HandlerResumes, "handler-resume counter exhausted");
+            return out;
+        }
         result = execution.resume(result, event.kind, event.result);
         if (!publisher.emit(
                 ObservationKind::HandlerResumed, u64(event.kind), out.harness.handler_resumes))

@@ -176,6 +176,28 @@ struct HarnessResult {
     char detail[256]{};
 };
 
+// Copy the diagnostic prefix that fits, keeping its terminator within the array.
+template <size_t Capacity>
+void copy_harness_detail(char (&destination)[Capacity], const char* source) {
+    static_assert(Capacity > 0 && Capacity <= INT64_MAX);
+    const auto last = range_constant<Capacity>() - range_constant<1>();
+    range_int<0, Capacity> position;
+    while (source[position.index()] != '\0' && position < last.value()) {
+        position.at(destination) = source[position.index()];
+        if (!position.try_set((position + range_constant<1>()).value())) break;
+    }
+    position.at(destination) = '\0';
+}
+
+// Compact harness counts publish only representable results. Full-width clocks
+// and byte budgets use their separate typed or checked arithmetic boundaries.
+template <detail::RangeSetSource Native, i64 Begin, __int128_t End>
+    requires(sizeof(Native) < sizeof(i64))
+[[nodiscard]] bool add_harness_count(Native* count, range_int<Begin, End> amount) {
+    if (!count) return false;
+    return (range_int{*count} + amount).to(count);
+}
+
 // Checks only the common harness contract. Target-, driver-, and
 // environment-specific validation stays in their adapters.
 HarnessResult validate_spec(const HarnessSpec& spec);

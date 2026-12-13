@@ -565,6 +565,18 @@ recv publication and allow a zero-length one-past data view. Retry-After roundin
 uses bounded quotient/remainder witnesses across the full u64 duration domain.
 The pure environment implementations live in rut_harness_core so capacity,
 clock and fault tests run with JIT disabled and do not require LLVM linkage.
+Harness adapters share an array-bound diagnostic copier and a checked compact
+counter publisher. Preserve sequence-before-increment observations, rejected
+observer counts, and input-byte publication before the backend-completion limit.
+The handler input witness admits UINT32_MAX initial request bytes plus at most
+UINT32_MAX resumes, each carrying a nonnegative i32 byte result. Its maximum is
+UINT32_MAX*(INT32_MAX+1), below INT64_MAX; adding one more recv length still fits
+the intermediate i64 computation before admission. Reject nonzero recv lengths
+that do not fit their signed result ABI, and compare the typed sum with the full
+u64 input budget rather than subtracting an unstable budget from prior usage.
+Timer advancement uses bounded payload scaling and checked deadline publication.
+SourceTarget generation is an equality token with intentional u64 rollover:
+use named wrapping arithmetic and skip zero. It is distinct from bounded counts.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in
