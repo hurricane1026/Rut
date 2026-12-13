@@ -8,6 +8,7 @@
 #include "rut/runtime/pool_handle.h"
 #include "rut/runtime/route_params.h"
 #include "rut/runtime/route_table.h"
+#include "rut/runtime/slice_lease.h"
 
 // HTTP/2 connection engine (RFC 7540): drives the client preface, the SETTINGS
 // handshake, the frame loop, per-stream HEADERS/CONTINUATION assembly (HPACK
@@ -259,9 +260,9 @@ struct Http2Conn {
     // borrow a pool slice until their final DATA frame or cancellation.
     u8 jit_outbound_body[8192];
     u8 jit_queued_body[8192];
-    u8* jit_outbound_slice;
+    SliceSlot jit_outbound_slice;
     SlicePool* jit_outbound_pool;
-    u8* jit_queued_slice;
+    SliceSlot jit_queued_slice;
     SlicePool* jit_queued_pool;
     bool response_flush_pending;
 

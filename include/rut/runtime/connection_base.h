@@ -17,6 +17,7 @@
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_host.h"
 #include "rut/runtime/arena.h"
+#include "rut/runtime/buf_span.h"
 #include "rut/runtime/buffered_send_vector.h"
 #include "rut/runtime/chunked_parser.h"
 #include "rut/runtime/direct_body_recv_phase.h"
@@ -560,30 +561,21 @@ struct ConnectionBase {
     SliceBuffer response_header_buf;
 
     void reanchor_request_overrides(const u8* old_base, u32 old_len, const u8* new_base) {
-        auto reanchor = [&](Str& value) {
-            if (value.ptr == nullptr) return;
-            const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr < old_base ||
-                ptr + (value.len.value()) > old_base + range_int{old_len}.template to<i64>())
-                return;
-            value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
-        };
-        reanchor(req_path_override);
-        for (u32 i = 0; i < req_header_override_count; i++) {
-            reanchor(req_header_overrides[i].name);
-            reanchor(req_header_overrides[i].value);
+        const i64 len = range_int{old_len}.value();
+        if (!reanchor_str_within(old_base, len, new_base, len, &req_path_override))
+            req_header_override_overflow = true;
+        for (i64 i = 0; i < range_int{req_header_override_count}.value(); i++) {
+            if (!reanchor_str_within(old_base, len, new_base, len, &req_header_overrides[i].name) ||
+                !reanchor_str_within(old_base, len, new_base, len, &req_header_overrides[i].value))
+                req_header_override_overflow = true;
         }
     }
 
     void reanchor_response_mutations(const u8* old_base, u32 old_len, const u8* new_base) {
-        for (u32 i = 0; i < resp_header_mutation_count; i++) {
-            auto& value = resp_header_mutations[i].value;
-            if (value.ptr == nullptr) continue;
-            const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (ptr < old_base ||
-                ptr + (value.len.value()) > old_base + range_int{old_len}.template to<i64>())
-                continue;
-            value.ptr = reinterpret_cast<const char*>(new_base + (ptr - old_base));
+        const i64 len = range_int{old_len}.value();
+        for (i64 i = 0; i < range_int{resp_header_mutation_count}.value(); i++) {
+            if (!reanchor_str_within(old_base, len, new_base, len, &resp_header_mutations[i].value))
+                resp_header_mutation_overflow = true;
         }
     }
 
