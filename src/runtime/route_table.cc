@@ -1073,35 +1073,42 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
 
 u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
     if (!response_policy_spec_valid(policy)) return 0;
-    for (u32 i = 0; i < response_policy_count; i++) {
-        if (response_policy_spec_equal(response_policies[i], policy)) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
+    range_int<0, kMaxResponsePolicies + 1> count;
+    if (!count.try_set(response_policy_count)) return 0;
+    range_int<0, kMaxResponsePolicies> slot;
+    range_int<0, kMaxResponsePolicies + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        if (response_policy_spec_equal(slot.at(response_policies), policy))
+            return (slot + range_constant<1>()).to<u16>();
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (response_policy_count >= kMaxResponsePolicies) return 0;
-    i64 total = 0;
-    const i64 available = range_int{kResponsePolicyBytesPoolBytes}.to<i64>() -
-                          range_int{response_policy_bytes_used}.to<i64>();
-    const auto admit = [&](Str field) {
-        if (field.len.value() > available - total) return false;
-        total += field.len.value();
-        return true;
+    using Plan = PolicyBytePlan<kResponsePolicyBytesPoolBytes, kMaxResponsePolicyHideHeaders + 1>;
+    Plan bytes;
+    Plan::Offset used;
+    range_int<0, kMaxResponsePolicyHideHeaders + 1> hidden;
+    if (!slot.try_set(count.value()) || !used.try_set(response_policy_bytes_used) ||
+        !hidden.try_set(policy.hide_header_count))
+        return 0;
+    Str fields[kMaxResponsePolicyHideHeaders + 1]{};
+    fields[0] = policy.server;
+    range_int<0, kMaxResponsePolicyHideHeaders + 1> h;
+    while (h < hidden.value()) {
+        range_int<0, kMaxResponsePolicyHideHeaders> index;
+        if (!index.try_set(h.value())) return 0;
+        (index + range_constant<1>()).at(fields) = index.at(policy.hide_headers);
+        if (!h.try_set_at_most(h + range_constant<1>(), hidden)) return 0;
+    }
+    if (!bytes.prepare(used, fields)) return 0;
+    auto copy = [&](Str src, Str& dst, range_int<0, kMaxResponsePolicyHideHeaders + 1> field) {
+        const auto length = field.at(bytes.lengths);
+        char* out = response_policy_bytes + field.at(bytes.offsets).index();
+        for (Plan::Offset c; c < length.value();
+             c = c.min(length - range_constant<1>()) + range_constant<1>())
+            out[c.index()] = src.ptr[c.index()];
+        dst = {out, length.value()};
     };
-    if (!admit(policy.server)) return 0;
-    for (u32 i = 0; i < policy.hide_header_count; i++)
-        if (!admit(policy.hide_headers[i])) return 0;
-    range_int<0, __int128_t{kResponsePolicyBytesPoolBytes} + 1> end;
-    if (!end.try_set(range_int{response_policy_bytes_used}.to<i64>() + total)) return 0;
-    i64 cursor = range_int{response_policy_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = response_policy_bytes + cursor;
-        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
-    };
-    auto& dst = response_policies[response_policy_count];
+    auto& dst = slot.at(response_policies);
     dst.version = policy.version;
     dst.framing = policy.framing;
     dst.connection = policy.connection;
@@ -1111,13 +1118,20 @@ u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
     dst.header_names = policy.header_names;
     dst.connection_header = policy.connection_header;
     dst.status_reason = policy.status_reason;
-    copy(policy.server, dst.server);
+    copy(policy.server, dst.server, range_constant<0>());
     dst.hide_header_count = policy.hide_header_count;
-    for (u32 i = 0; i < policy.hide_header_count; i++)
-        copy(policy.hide_headers[i], dst.hide_headers[i]);
-    response_policy_bytes_used = end.to<u32>();
-    response_policy_count++;
-    return static_cast<u16>(response_policy_count);
+    h = range_constant<0>();
+    while (h < hidden.value()) {
+        range_int<0, kMaxResponsePolicyHideHeaders> index;
+        if (!index.try_set(h.value())) return 0;
+        copy(
+            index.at(policy.hide_headers), index.at(dst.hide_headers), index + range_constant<1>());
+        if (!h.try_set_at_most(h + range_constant<1>(), hidden)) return 0;
+    }
+    response_policy_bytes_used = bytes.end.to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    response_policy_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_failure_policy(const ForwardFailurePolicySpec& policy) {
@@ -1210,25 +1224,30 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
              failure_policies[range_int{failure_policy_id}.template to<i64>() - 1],
              failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1])))
         return 0;
-    if (policy_bundle_count > kMaxForwardPolicyBundles) return 0;
-    for (i64 i = 0; i < policy_bundle_count; i++) {
-        if (policy_bundles[i].response_policy_id == response_policy_id &&
-            policy_bundles[i].failure_policy_id == failure_policy_id &&
-            policy_bundles[i].timeout_failure_policy_id == timeout_failure_policy_id &&
-            policy_bundles[i].response_read_timeout_seconds == response_read_timeout_seconds &&
-            policy_bundles[i].response_buffering == response_buffering) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
+    range_int<0, kMaxForwardPolicyBundles + 1> count;
+    if (!count.try_set(policy_bundle_count)) return 0;
+    range_int<0, kMaxForwardPolicyBundles> slot;
+    range_int<0, kMaxForwardPolicyBundles + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        const auto& prior = slot.at(policy_bundles);
+        if (prior.response_policy_id == response_policy_id &&
+            prior.failure_policy_id == failure_policy_id &&
+            prior.timeout_failure_policy_id == timeout_failure_policy_id &&
+            prior.response_read_timeout_seconds == response_read_timeout_seconds &&
+            prior.response_buffering == response_buffering)
+            return (slot + range_constant<1>()).to<u16>();
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (policy_bundle_count >= kMaxForwardPolicyBundles) return 0;
-    policy_bundles[policy_bundle_count] = {response_policy_id,
-                                           failure_policy_id,
-                                           timeout_failure_policy_id,
-                                           response_read_timeout_seconds,
-                                           response_buffering};
-    return static_cast<u16>(++policy_bundle_count);
+    if (!slot.try_set(count.value())) return 0;
+    slot.at(policy_bundles) = {response_policy_id,
+                               failure_policy_id,
+                               timeout_failure_policy_id,
+                               response_read_timeout_seconds,
+                               response_buffering};
+    const auto id = slot + range_constant<1>();
+    policy_bundle_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 bool RouteConfig::forward_policy_tables_valid() const {

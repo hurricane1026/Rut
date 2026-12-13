@@ -1,0 +1,125 @@
+Range-carrying dynamic response policies and bundles (2026-12-13)
+==============================================================
+
+Response-policy registration now reuses PolicyBytePlan for its server string
+and up to eight hidden header names. Admit the native table count before
+lookup, retain typed duplicate/active-field indices, preflight all byte offsets
+and publish typed one-based IDs/counts and final usage. Zero-initialize inactive
+planning entries and copy only active fields, retaining untouched inactive
+slots in the destination record. Preserve server-copy, hide-count publication,
+then header-copy order and forward byte-copy overlap behavior.
+
+Bundle registration retains its entire role/timeout/buffering validation prefix
+unchanged (checked after whitespace normalization), then uses range_int for
+count admission, duplicate indices, append storage and one-based publication.
+Full valid tables still return an existing ID before refusing a new slot.
+DESIGN.md records both contracts. No helper API change, dependency, allocation,
+record/ABI layout change, detector change, proof annotation or baseline expansion.
+
+Admission details
+-----------------
+Response counts above 16 are now rejected before the duplicate scan. The old
+loop could overrun the array, or return an early duplicate with a corrupt count;
+this batch deliberately refuses that malformed state in all cases. Old corrupt
+count scans are not executed by the differential harness. Source-policy shape
+validation remains first. For valid counts, preserve duplicate lookup before
+byte-usage admission: an existing match can still return its ID even if the
+separately stored pool usage is malformed. New entries require valid usage,
+space for every active field and an append slot. This is not a replacement for
+whole-table validation or for valid input-view/lifetime preconditions.
+
+Inactive source header fields are never admitted/copied into the planning array;
+unused plan fields have zero length and do not consume space. All active fields
+are planned before any destination/pool mutation, including the last header at
+the exact pool endpoint. Scalar metadata and all unused destination fields keep
+their previous behavior. Bundles keep existing valid-ID, HEAD-mode, read-timeout,
+upstream-header-order and response-buffering restrictions before count lookup.
+
+Verification
+------------
+Clang 22 Debug rut/test_target_transform/test_route_art/test_route_select/
+test_network built with JIT/eBPF disabled and pinned static OpenSSL. Final runs:
+  all target transforms/descriptors: 29 tests / 131,801 checks
+  all route ART/configuration:      47 tests /   1,517 checks
+  all route selection:              11 tests /      26 checks
+  selected policy network tests:    87 tests /  10,398 checks (1,648 skipped)
+Total: 174 tests / 143,742 checks, zero failures. Network filters are OR:
+response_policy, failure_policy, redirect, strict_. Two new cases cover zero/
+partial/eight active hidden fields, last-field refusal with unchanged tail bytes,
+exact pool exhaustion, untouched unused slots, corrupt response counts and
+bundle final slot/full duplicate/corrupt-count boundaries. All native test
+executions used the final production/test source; no initial failing test run.
+Runtime no-C++ dependency CTest, lexical, changed-region clang-format 20.1.8 and
+git diff checks passed. Existing compilation warnings are retained in logs.
+
+Full integer gate passed 144 production / 321 total compile commands, observing
+353 Linux production files with the existing three kqueue exclusions. All
+103,308 independent guard cases passed: 55,158 unsafe diagnosed / 48,150 safe
+accepted. Changed arithmetic/index/address boundaries need no exemptions.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+  14,406 response-policy before/after cases
+       6 new corrupt-response-count refusals
+  20,736 policy-bundle before/after cases
+Complete exact old/new methods and unchanged byte-plan helper execute in
+separate namespaces, with classes derived from the actual RouteConfig and
+shared production validators. Record sizes/alignments agree. Compare each
+response scalar field, every pool byte, server/header lengths and owner-relative
+view offsets, including inactive destination slots. Compare each bundle scalar
+field/count, acceptance and returned ID. No uninitialized padding is compared.
+
+Independent response expectations cover server/header lengths 1/64/65, active
+counts 0..9, valid table counts 0/1/15/16, pool usage/capacity neighbors/u32 MAX,
+new/duplicate policies and synthesized/upstream profiles. Verify preflight
+refusals, returned IDs/count/usage and all expected byte writes. Six extra
+cross-field/forward-overlap cases use an independent sequential byte model.
+For malformed table counts 17/255/u32 MAX, run only the hardened method and
+compare against the untouched seeded state, including an otherwise duplicate
+input. Do not claim equivalence to old out-of-bounds/early-duplicate behavior.
+
+Bundle cases combine zero/valid/invalid policy IDs, timeout IDs, seconds 0/1/63/
+64, all buffering modes plus a forged mode, matching/mismatched HEAD policies,
+upstream response ordering and zero/full/corrupt counts. Compare complete old/
+new validation outcomes. Independently verify unchanged or appended tuple/count
+facts and the ordinary no-policy timeout-only subset. Complex role validators
+are shared unchanged production code, not independently reimplemented by the
+probe; review.py confirms the complete validation prefix is unchanged.
+
+Only extracted methods/helper/inline core code and the harness receive
+sanitizers; the linked runtime archive is not a whole-runtime sanitizer build.
+Full frontend/integration/network/LLVM/cloud workflows, native macOS/kqueue,
+enabled kernel eBPF and concurrency suites were not repeated. No timing,
+zero-overhead or whole-CI performance claim is made.
+
+Inventory
+---------
+3,891 -> 3,885 native arithmetic locations = 15 existing proof annotations +
+3,870 unannotated candidates. Source/column-normalized comparison removes six
+positions and adds none: two member ++, one binary +, one binary -, two +=.
+Every removal is in route_table.cc; unchanged-file rows match exactly.
+Related previously-proved native loop advances also become typed.
+
+Current steps: 1,105 ++ / 102 -- = 1,207. Other totals: binary +/- 2,053; +=/-=
+279; multiplication 136; division 12; remainder 24; left shifts 144; right shifts
+13; unary negation two. These are unresolved proof candidates, not confirmed
+vulnerabilities. A green migration gate does not prove all legacy arithmetic
+safe or establish universal range_int use.
+
+Mapped member steps: 343 -> 341 (282 ++ / 59 --). Historical routing/auth/policy
+purpose group: 25 -> 23. Health-threshold and resource/cache/ready-heap member
+purpose groups remain zero; captured steps remain sixteen. Historical AST
+metadata is mapped through diff hunks to current diagnostics, not freshly
+extracted from every AST. The 499-row CSV remains historical. Complete-table
+installers and other route/selector counts remain separately tracked.
+
+Reproduce
+---------
+Extract evidence with matching checkout/native runtime archive:
+  RUT_RESPONSE_POLICY_REPO=/path/to/checkout \
+    RUT_RESPONSE_POLICY_BUILD=/path/to/native-build bash run-probe.sh
+prepare-probes.py extracts prior/current methods/helper. run-tests.sh records
+final native commands; build the five named targets with cmake. review.py checks
+the unchanged validation prefix and typed publication. The gate driver has
+absolute local plugin/database paths requiring substitution elsewhere. Manifest
+hashes cover sources, evidence, report and archive. Prior commit:
+c5828467392da34f9de9c5f6a5873714da92dac5.

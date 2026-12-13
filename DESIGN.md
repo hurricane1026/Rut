@@ -454,6 +454,12 @@ field offsets and lengths typed through copying and one-based ID publication.
 Preserve strict-local memcpy preconditions, forward-copy ordering for the other
 two families, ownership checks, validation order and full-table deduplication.
 All native policy layouts and pool capacities remain unchanged.
+Dynamic response-policy hide-header lists use the same typed byte plan, with
+zero-length inactive planning slots and copies restricted to active fields.
+Preserve unused destination slots and server/count/header copy order. Admit the
+native policy count before scanning; keep valid duplicate lookup ahead of pool
+admission. Policy bundles retain all role/timeout/buffering checks and carry
+bounded duplicate/append indices through one-based count/ID publication.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

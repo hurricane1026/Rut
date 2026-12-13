@@ -758,3 +758,62 @@ TEST(policy_byte_plans, every_family_preflights_last_field_and_keeps_full_pool_d
     CHECK_EQ(config.redirect_policy_bytes_used, RouteConfig::kRedirectPolicyBytesPoolBytes);
     CHECK_EQ(config.add_redirect_policy(redirect), 1u);
 }
+
+TEST(response_policy_counts, active_fields_preflight_and_unused_slots_stay_unchanged) {
+    RouteConfig config{};
+    ForwardResponsePolicySpec policy{};
+    policy.version = ResponsePolicyVersion::Http11;
+    policy.framing = ResponsePolicyFraming::ContentLength;
+    policy.connection = ResponsePolicyConnection::Request;
+    policy.date = ResponsePolicyDate::Current;
+    policy.server = lit_str("S");
+    const char names[] = "abcdefgh";
+    range_int<0, kMaxResponsePolicyHideHeaders> index;
+    while (true) {
+        index.at(policy.hide_headers) = {names + index.index(), 1};
+        if (!index.try_set((index + range_constant<1>()).value())) break;
+    }
+    const u8 counts[] = {0, 2, 8};
+    for (u8 hidden : counts) {
+        policy.hide_header_count = hidden;
+        const auto bytes = range_int{hidden} + range_constant<1>();
+        config.response_policy_count = 0;
+        config.response_policies[0].hide_headers[7] = lit_str("untouched");
+        config.response_policy_bytes_used = RouteConfig::kResponsePolicyBytesPoolBytes - hidden;
+        __builtin_memset(
+            config.response_policy_bytes + RouteConfig::kResponsePolicyBytesPoolBytes - 9, 'z', 9);
+        CHECK_EQ(config.add_response_policy(policy), 0u);
+        CHECK_EQ(config.response_policy_count, 0u);
+        CHECK((Str{config.response_policy_bytes + RouteConfig::kResponsePolicyBytesPoolBytes - 9, 9}
+                   .eq(lit_str("zzzzzzzzz"))));
+        config.response_policy_bytes_used =
+            (range_constant<RouteConfig::kResponsePolicyBytesPoolBytes>() - bytes)
+                .to<decltype(config.response_policy_bytes_used)>();
+        REQUIRE_EQ(config.add_response_policy(policy), 1u);
+        CHECK_EQ(config.response_policy_bytes_used, RouteConfig::kResponsePolicyBytesPoolBytes);
+        CHECK_EQ(config.add_response_policy(policy), 1u);
+        if (hidden != 8)
+            CHECK(config.response_policies[0].hide_headers[7].eq(lit_str("untouched")));
+        config.response_policy_count = UINT32_MAX;
+        CHECK_EQ(config.add_response_policy(policy), 0u);
+        CHECK_EQ(config.response_policy_count, UINT32_MAX);
+    }
+}
+
+TEST(response_policy_counts, bundle_terminal_slot_deduplicates_and_refuses_corrupt_count) {
+    RouteConfig config{};
+    range_int<0, RouteConfig::kMaxForwardPolicyBundles> slot;
+    while (true) {
+        const auto next = slot + range_constant<1>();
+        REQUIRE_EQ(
+            config.add_policy_bundle(0, 0, 0, next.to<u8>(), ForwardResponseBufferingMode::None),
+            next.to<u16>());
+        if (!slot.try_set(next.value())) break;
+    }
+    CHECK_EQ(config.policy_bundle_count, RouteConfig::kMaxForwardPolicyBundles);
+    CHECK_EQ(config.add_policy_bundle(0, 0, 0, 1, ForwardResponseBufferingMode::None), 1u);
+    CHECK_EQ(config.add_policy_bundle(0, 0, 0, 17, ForwardResponseBufferingMode::None), 0u);
+    config.policy_bundle_count = UINT32_MAX;
+    CHECK_EQ(config.add_policy_bundle(0, 0, 0, 1, ForwardResponseBufferingMode::None), 0u);
+    CHECK_EQ(config.policy_bundle_count, UINT32_MAX);
+}
