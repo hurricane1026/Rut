@@ -1,9 +1,9 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[rate-key ranges](rate-key-ranges.txt): 46 positions
-closed, leaving 3,402 arithmetic inventory entries (12 proof annotations and
-3,390 unannotated candidates). Counts are unique diagnostic source positions,
+[URI normalization ranges](uri-range-counts.txt): 19 positions
+closed, leaving 3,383 arithmetic inventory entries (12 proof annotations and
+3,371 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
 Historical member-step tracking now has 264 remaining positions (208 `++`,
@@ -12,12 +12,11 @@ runtime and compiler arithmetic remains open. The native arithmetic inventories
 for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
 `src/runtime/access_log.cc` are empty.
 The runtime key extractor and common rate-limit specification inventories are
-also empty.
+also empty, as is `uri_normalize.h`.
 
-The rate-key report records separate release timings for IP-only, four-component
-short input and a long target: approximately unchanged, 16% slower and 12%
-faster for those workloads. No uniform throughput improvement is claimed.
-Previous access-log costs remain recorded in its report.
+The URI report records local release timings ranging from approximately
+unchanged for a long query to 4–40% faster for the other four workloads.
+Previous rate-key and access-log costs remain recorded in their reports.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -71,6 +70,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 | [signed-magnitude-range](signed-magnitude-range.txt) | [tar.gz](signed-magnitude-range.tar.gz) | [JSON](signed-magnitude-range-manifest.json) |
 | [unary-negation](unary-negation.txt) | [tar.gz](unary-negation.tar.gz) | [JSON](unary-negation-manifest.json) |
 | [unproved-arithmetic](unproved-arithmetic.txt) | [tar.gz](unproved-arithmetic.tar.gz) | [JSON](unproved-arithmetic-manifest.json) |
+| [uri-range-counts](uri-range-counts.txt) | [tar.gz](uri-range-counts.tar.gz) | [JSON](uri-range-counts-manifest.json) |
 
 ## Classification and prior PR details
 

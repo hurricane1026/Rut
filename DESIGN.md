@@ -714,6 +714,20 @@ then admits the final full-u64 result. This replaces duplicate
 it preserves disabled rules, full signed configuration inputs, full unsigned
 emit/tolerance values and atomic refusal before rule publication.
 
+URI normalization admits its existing 8192-byte input bound into local range
+types. Plain path runs are located with bounded `memchr` and copied with
+`memmove`; percent decoding carries two hexadecimal nibbles through typed base-16
+arithmetic. Decoded output is admitted against the consumed input endpoint
+before writing, so exact in-place decoding cannot overwrite unread bytes.
+Segment compaction likewise admits separators before the source segment and
+the copied endpoint against the consumed decoded prefix. Parent traversal uses
+guarded typed predecessors, preserving the root. The final trailing slash and
+opaque query suffix are admitted against the decoded/input extents before
+publication. Admitted counts and the final output length stay within the caller's
+input span. Full nonnegative i64 capacity arguments remain valid; input and
+capacity rejection still happen before output writes. Exact input/output alias
+remains supported, and other overlapping views remain outside the contract.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of

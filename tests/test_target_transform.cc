@@ -543,6 +543,58 @@ TEST(forward_target, normalized_path_and_query_vectors_are_idempotent_and_inplac
     }
 }
 
+TEST(forward_target, every_percent_byte_has_exact_normalized_spelling_and_alias_behavior) {
+    static constexpr char kLower[] = "0123456789abcdef";
+    static constexpr char kUpper[] = "0123456789ABCDEF";
+    static constexpr char kUnreserved[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    range_int<0, 256> byte;
+    do {
+        const auto high = byte.divided_by<16>();
+        const auto low = bounded_remainder<16>(byte.to_u64());
+        const char input[]{'/', '%', high.at(kLower), low.at(kLower)};
+        char expected[]{'/', '%', high.at(kUpper), low.at(kUpper)};
+        range_int<1, 5> expected_length = range_constant<4>();
+        for (char unreserved : kUnreserved) {
+            if (unreserved != '\0' && byte == byte_value(unreserved)) {
+                expected[1] = unreserved;
+                expected_length = range_constant<2>();
+                break;
+            }
+        }
+        if (byte == byte_value('.')) expected_length = range_constant<1>();
+        char output[sizeof(input)]{};
+        i64 length = 0;
+        REQUIRE(normalize_forward_target({input, sizeof(input)}, output, sizeof(output), &length));
+        CHECK((Str{output, length}.eq(Str{expected, expected_length})));
+        char in_place[sizeof(input)];
+        __builtin_memcpy(in_place, input, sizeof(input));
+        REQUIRE(normalize_forward_target(
+            {in_place, sizeof(in_place)}, in_place, sizeof(in_place), &length));
+        CHECK((Str{in_place, length}.eq(Str{expected, expected_length})));
+    } while (byte.try_set((byte + range_constant<1>()).value()));
+}
+
+TEST(forward_target, full_capacity_compaction_preserves_opaque_query_inplace) {
+    constexpr char kPrefix[] = "/a/%2e%2e/b?keep=%2f&encoded=%41&pad=";
+    char input[kMaxForwardTargetBytes];
+    __builtin_memset(input, 'q', sizeof(input));
+    __builtin_memcpy(input, kPrefix, sizeof(kPrefix) - 1);
+    range_int<1, kMaxForwardTargetBytes + 1> query_begin;
+    REQUIRE(query_begin.try_set(__builtin_strchr(kPrefix, '?') - kPrefix));
+    const auto query_length = range_constant<kMaxForwardTargetBytes>() - query_begin;
+    const auto expected_length = range_constant<2>() + query_length;
+    char output[kMaxForwardTargetBytes];
+    i64 length = 0;
+    REQUIRE(normalize_forward_target({input, sizeof(input)}, output, sizeof(output), &length));
+    CHECK_EQ(length, expected_length.value());
+    CHECK((Str{output, 2}.eq(Str{"/b", 2})));
+    CHECK((Str{output + 2, query_length}.eq(Str{input + query_begin.index(), query_length})));
+    REQUIRE(normalize_forward_target({input, sizeof(input)}, input, sizeof(input), &length));
+    CHECK_EQ(length, expected_length.value());
+    CHECK((Str{input, length}.eq(Str{output, length})));
+}
+
 TEST(forward_target, normalization_rejects_invalid_input_and_insufficient_capacity_atomically) {
     char output[16] = "unchanged";
     i64 length = 99;

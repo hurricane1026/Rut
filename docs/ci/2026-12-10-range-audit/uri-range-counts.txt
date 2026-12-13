@@ -1,0 +1,95 @@
+URI normalization range propagation
+Base:f8854a2924bc28f02684e70c6f57df8b9371467e
+Whole-project goal:ACTIVE; this checkpoint closes19 positions, not the audit.
+
+Inventory and scope
+- include/rut/common/uri_normalize.h:19 positions closed,0 added.
+  Operators:8++,2--,2+=,3 binary+,4 binary-.
+- Native inventory3402->3383:12 annotations +3371 unannotated candidates.
+  Remaining unannotated:binary +/-1911;+=/-=214;++/--986(899++/87--);
+  multiply103;divide9;remainder24;left shifts109;right shifts13;unary negation2.
+- URI header inventory is empty. No gate, annotation, exemption, arithmetic
+  baseline, wire layout, signature or dependency changes. Historical member
+  steps remain264(208++/56--); captured scalar tracking retains16.
+- DESIGN.md records the input/output, aliasing and arithmetic invariants.
+
+Implementation and bounds
+1. Retain shared forward_target_valid validation and its original8192-byte
+   input ceiling. Admit local positive lengths and[0,8192] terminal positions
+   in range_int. Keep full nonnegative i64 capacity arguments; no u32 cap.
+2. Bounded memchr finds the query separator and plain path runs. Memmove copies
+   a run after admitting its decoded endpoint against consumed input. Percent
+   starts fit their physical three-byte span, high/low nibbles remain[0,16),
+   and typed base16 multiplication/addition yields[0,256). Decode only the same
+   ASCII unreserved bytes; preserve uppercase escaping for all other values.
+   Decoded writes cannot overtake unread input, including exact in-place use.
+   No allocation, temporary full-path copy or new library is introduced.
+3. Segment traversal carries the decoded extent. Parent traversal derives a
+   nonnegative predecessor only under write>1, retaining the root. Before adding
+   a separator, admit its endpoint against the source segment's beginning;
+   before memmove, admit the complete copied endpoint against consumed read.
+   This preserves unread decoded bytes and handles exact source/output alias.
+4. Admit a trailing slash against the decoded extent. The final opaque query
+   suffix is copied from the unchanged original query position only after its
+   complete endpoint fits the original input length. Publish the typed result.
+   Plain/triplet/span/rollback/final arithmetic fits before every range admission;
+   no sum, decrement or offset relies on a wrapped value.
+5. Retain root/dot/parent/repeated-slash behavior, reserved escapes, raw non-ASCII
+   bytes, query spelling and idempotence. Input/capacity errors still reset length
+   to0 and reject before output writes. Internal range refusal returns false
+   before the corresponding write; partial earlier work is not published as
+   a successful length. Other overlapping views remain outside the contract.
+
+Verification
+- Clang22.1.8 Debug/JIT/eBPF-off native build:rut,test_target_transform;
+  38 tests/133691 checks,0 failures. Existing normalization, routing/policy and
+  descriptor tests pass. Two new retained regressions cover all256 percent
+  byte spellings in separate and exact in-place buffers, plus8192-byte input
+  compaction with a large opaque query and lower-case query escapes retained.
+  The test's initial direct range_int/char comparison did not compile; corrected
+  to explicit byte_value conversion. Final build/test checks use the compiled
+  current binary. Initial failed-build/gate logs are retained separately.
+- Full integer gate:144 production/321 total compile commands;103308 fixtures
+  (55158 unsafe diagnosed/48150 safe accepted),353 Linux sources seen and
+  unchanged3 kqueue exclusions. All changed arithmetic,conversion,casts,
+  nodiscard,index,address,mixed-sign and type/parameter checks pass. Lexical
+  integer types, changed-region clang-format20.1.8,diff and no-C++ runtime ELF
+  dependency check pass. Standalone targeted header arithmetic scan has no URI
+  candidates; its raw range_int operator warnings are existing proof annotations.
+- Each default/unsigned-char ASan/UBSan/bounds configuration:
+  235960 exact old/current pairs,including117974 in-place comparisons;
+  140626 accepted pairs,each with successful current in-place idempotence;
+  12 explicit metadata endpoints;1411010 assertions. Compare bool,result length
+  and entire guarded output buffers, including bytes after the returned prefix.
+  Source and destination tails after the declared input size, and destination
+  prefix/suffix guards, are poisoned during calls. Re-normalization also poisons
+  capacity after its shorter normalized extent. No parser/normalizer result stub.
+- Execute the exact previous header with namespace rewriting only, sharing the
+  unchanged real validator/range/checked-arithmetic libraries. Cover every
+  prefix of vectors,all65536 raw two-byte payloads,all256 escaped bytes,
+  20736 four-segment combinations,30000 random byte targets,full-capacity plain,
+  slash,percent,parent and query cases,negative/small/exact/wide capacity,null
+  output/null length and too-large input metadata. Domain maxima above8192 are
+  refusal metadata,not physical multi-GiB buffers. Full-buffer equality verifies
+  that the bulk-copy rewrite retains actual prefix/tail effects and alias safety.
+
+Local performance evidence
+O3 without sanitizers,one pinned allowed CPU,externally visible noinline wrappers,
+alternating old/new order over8 repeats,discard repeat0 and use7-sample medians.
+The complete API includes validation and observable output lengths. Native
+benchmark inputs are separate input/output buffers; aliasing is tested above.
+- Short plain:66.353->54.524 ns/call(-17.83%).
+- Short escaped/dot/query:122.753->117.971 ns/call(-3.90%).
+- 8192-byte plain path:22292.038->13391.023 ns/call(-39.93%).
+- 8192-byte many-segment path:42566.563->31662.684 ns/call(-25.62%).
+- 8192-byte mostly-query target:8755.366->8759.566 ns/call(+0.05%,noise-level).
+Raw logs include clock/load variation,especially early short-path samples.
+These scoped measurements support using bounded run copies instead of per-byte
+emission; they are not whole-server throughput or universal latency guarantees.
+Previous access-log/rate-key costs retain their own reports.
+
+Limits
+Caller-owned spans/capacity and lifetimes must describe real storage. Only exact
+input/output alias and disjoint buffers are supported. No full-runtime sanitizer,
+production io_uring/epoll request integration,JIT,TLC or TSAN is claimed. All
+remaining3371 unannotated source positions remain part of the active audit.
