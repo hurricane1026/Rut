@@ -4745,6 +4745,12 @@ if(RUT_ENABLE_JIT)
                         COMMAND ${browser_login_command})
                     set_tests_properties(${browser_login_prefix}_wire_${browser_exchange_backend} PROPERTIES
                         LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+                    if(browser_profile STREQUAL "local")
+                        add_test(NAME test_browser_login_rotation_${browser_exchange_backend}
+                            COMMAND ${browser_login_command} --live --rotation)
+                        set_tests_properties(test_browser_login_rotation_${browser_exchange_backend} PROPERTIES
+                            LABELS "integration;auth;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+                    endif()
                     add_test(NAME ${browser_login_prefix}_live_${browser_exchange_backend}
                         COMMAND ${browser_login_command} --live)
                     set_tests_properties(${browser_login_prefix}_live_${browser_exchange_backend} PROPERTIES

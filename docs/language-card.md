@@ -4660,6 +4660,7 @@ advances a [permanent account cutoff](browser-session-login.md#provision-the-acc
 in the same Redis script that checks the family. In `commitSession`, use
 `redisLocalAofExecute` for writer confirmation or `redisReplicatedAofExecute`
 to require a replica as well. See the
+[signing key rollout](browser-session-login.md#rotate-signing-keys) and
 [persistence and recovery rules](browser-session-login.md#persistence-and-recovery).
 
 ## Online HS256 JWT session permits

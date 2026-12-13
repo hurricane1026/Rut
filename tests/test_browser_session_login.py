@@ -34,9 +34,10 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest().encode()
 
 
-def claims(token, audience):
+def claims(token, audience, key=None):
     header, payload, tag = token.encode().split(b'.')
-    key = KEY if audience == 'access' else ISSUE_KEY
+    if key is None:
+        key = KEY if audience == 'access' else ISSUE_KEY
     assert hmac.compare_digest(decode(tag), hmac.digest(key.encode(), header + b'.' + payload, 'sha256'))
     assert json.loads(decode(header)) == {'alg': 'HS256', 'typ': 'JWT'}
     data = json.loads(decode(payload))
@@ -52,7 +53,8 @@ def cookie(jar):
 
 
 @contextmanager
-def browser(args, store, *, namespace=NAMESPACE, access_key=KEY, refresh_key=ISSUE_KEY):
+def browser(args, store, *, namespace=NAMESPACE, access_key=KEY, refresh_key=ISSUE_KEY,
+            previous_access=None, previous_refresh=None):
     cert = Path(args.testdata).resolve() / 'localhost_cert.pem'
     context = ssl.create_default_context(cafile=str(cert))
     h2 = ssl.create_default_context(cafile=str(cert))
@@ -69,6 +71,13 @@ def browser(args, store, *, namespace=NAMESPACE, access_key=KEY, refresh_key=ISS
             shutil.copytree(args.source.parent / module, root / module)
         source = root / args.source.name
         program = args.source.read_text()
+        for purpose, name, value in (('Access', 'JWT_PREVIOUS_SECRET', previous_access),
+                                     ('Refresh', 'REFRESH_PREVIOUS_SECRET', previous_refresh)):
+            if value is not None:
+                marker = f'func previous{purpose}Key() -> str {{ "" }}'
+                assert program.count(marker) == 1
+                program = program.replace(marker, marker.replace('""', f'env("{name}")'))
+                env[name] = value
         if args.replicated:
             local = 'redisLocalAofExecute(connection, request)'
             assert program.count(local) == 1
@@ -136,6 +145,49 @@ def race(request, path, jar):
         winners = [issued for call in calls if (issued := call.result()) is not None]
     assert len(winners) == 1, (path, len(winners))
     return winners[0]
+
+
+def signing_rotation(args, store):
+    provision(store)
+    configure(store)
+    access, refresh = KEY + '-next', ISSUE_KEY + '-next'
+    keys = dict(access_key=access, refresh_key=refresh)
+    with browser(args, store) as old, browser(args, store, **keys) as retired, browser(
+            args, store, **keys, previous_access=KEY, previous_refresh=ISSUE_KEY) as overlap:
+        ticket = old('/login', headers=PASSWORD)
+        retired('/session', ticket, expected=401)
+        pair = old('/session', ticket)
+        family = claims(ticket[ENROLL], 'enroll')['jti']
+        key = NAMESPACE.encode() + b':' + digest(family)
+        expiry = store.command(b'EXPIRETIME', key)
+        retired('/private', pair, expected=401)
+        retired('/refresh', pair, expected=401)
+        overlap('/private', pair, expected=200, http2=True)
+        time.sleep(1.1)
+        updated = overlap('/refresh', pair)
+        assert store.command(b'EXPIRETIME', key) == expiry
+        claims(updated[ACCESS], 'access', access)
+        claims(updated[REFRESH], 'refresh', refresh)
+        retired('/private', updated, expected=200)
+        overlap('/private', pair, expected=401)
+        overlap('/refresh', pair, expected=401)
+        retired('/private', updated, expected=401)
+        enrolled = overlap('/session', old('/login', headers=PASSWORD))
+        retired('/private', enrolled, expected=200)
+        fresh = overlap('/login', headers=PASSWORD)
+        claims(fresh[ENROLL], 'enroll', refresh)
+        retired('/session', fresh)
+        single = old('/session', old('/login', headers=PASSWORD))
+        overlap('/logout', single)
+        old('/private', single, expected=401)
+        another = old('/session', old('/login', headers=PASSWORD))
+        overlap('/logout-all', another)
+        retired('/private', enrolled, expected=401)
+
+    with browser(args, store, previous_access=ISSUE_KEY) as invalid:
+        invalid('/login', headers=PASSWORD, expected=503)
+        invalid('/private', pair, expected=503)
+        invalid('/refresh', pair, expected=503)
 
 
 def live(args, store):
@@ -490,6 +542,7 @@ def main():
     parser.add_argument('--backend', choices=('epoll', 'io_uring'), required=True)
     parser.add_argument('--live', action='store_true')
     parser.add_argument('--replicated', action='store_true')
+    parser.add_argument('--rotation', action='store_true')
     args = parser.parse_args()
     args.tls = True
     if not args.live:
@@ -518,7 +571,10 @@ def main():
         return 0
     store = DurableStore(args)
     try:
-        live(args, store)
+        if args.rotation:
+            signing_rotation(args, store)
+        else:
+            live(args, store)
     finally:
         store.close()
     return 0

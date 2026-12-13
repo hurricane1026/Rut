@@ -917,6 +917,8 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
 - [x] [Fixed-account browser sessions](docs/browser-session-login.md) with
   one-time enrollment, paired access and refresh rotation, reuse revocation,
   absolute family expiry and local-AOF logout on both Linux backends.
+- [x] [Browser signing key rollover](docs/browser-session-login.md#rotate-signing-keys)
+  with separate access and refresh verification slots and stable family deadlines.
 - [x] [Fixed-account sign-out across devices](docs/browser-session-login.md#sign-out-all-devices)
   with an atomic account cutoff for families and outstanding enrollment tickets.
 - [ ] Durable user/credential lifecycle, registration, password change/reset,

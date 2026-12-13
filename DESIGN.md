@@ -9967,6 +9967,8 @@ password worker and Redis client in separate routes. A 60-second signed
 ticket selects a fresh login family. Atomic SET NX EXAT enrolls the pair once.
 The family stores the exact access and refresh digests under one Redis key.
 Rotation replaces both in one script and keeps the original expiration.
+Each purpose can accept a second verification key during a rolling deployment.
+Only the current keys sign, and Redis keeps a single pair across generations.
 Authenticated refresh reuse and family logout revoke both.
 
 `POST /logout-all` checks the current refresh digest before advancing the
