@@ -817,3 +817,82 @@ TEST(response_policy_counts, bundle_terminal_slot_deduplicates_and_refuses_corru
     CHECK_EQ(config.add_policy_bundle(0, 0, 0, 1, ForwardResponseBufferingMode::None), 0u);
     CHECK_EQ(config.policy_bundle_count, UINT32_MAX);
 }
+
+TEST(selector_table_counts, redirect_install_is_atomic_and_fills_terminal_pool) {
+    RouteConfig config{};
+    RedirectPolicySpec rows[kMaxRedirectPolicies]{};
+    char paths[kMaxRedirectPolicies][2]{};
+    char body[1024];
+    for (char& c : body) c = 'x';
+    range_int<0, kMaxRedirectPolicies> index;
+    while (true) {
+        auto& row = index.at(rows);
+        row.scheme = RedirectPolicyScheme::Http;
+        row.authority = RedirectPolicyAuthority::RequestHost;
+        row.port = RedirectPolicyPort::ActualListener;
+        row.path = RedirectPolicyPath::Static;
+        row.query = RedirectPolicyQuery::PreserveRaw;
+        row.date = RedirectPolicyDate::Current;
+        row.connection = RedirectPolicyConnection::Close;
+        row.header_order = RedirectPolicyHeaderOrder::LocationThenConnection;
+        row.status_code = 302;
+        row.reason = lit_str("R");
+        row.server = lit_str("S");
+        row.content_type = lit_str("text/plain");
+        auto& path = index.at(paths);
+        path[0] = '/';
+        path[1] = (index + range_constant<'a'>()).to<char>();
+        row.target_path = {path, 2};
+        row.body = {body, sizeof(body)};
+        if (!index.try_set((index + range_constant<1>()).value())) break;
+    }
+    char expected[RouteConfig::kRedirectPolicyBytesPoolBytes];
+    __builtin_memset(expected, 'z', sizeof(expected));
+    __builtin_memcpy(config.redirect_policy_bytes, expected, sizeof(expected));
+    CHECK_FALSE(config.add_redirect_policy_table(rows, kMaxRedirectPolicies));
+    CHECK_EQ(config.redirect_policy_count, 0u);
+    CHECK_EQ(config.redirect_policy_bytes_used, 0u);
+    CHECK_EQ(__builtin_memcmp(config.redirect_policy_bytes, expected, sizeof(expected)), 0);
+    for (auto& row : rows) row.body = {body, 1010};
+    REQUIRE(config.add_redirect_policy_table(rows, kMaxRedirectPolicies));
+    CHECK_EQ(config.redirect_policy_count, kMaxRedirectPolicies);
+    CHECK_EQ(config.redirect_policy_bytes_used, RouteConfig::kRedirectPolicyBytesPoolBytes);
+    paths[kMaxRedirectPolicies - 1][1] = 'z';
+    CHECK(config.redirect_policies[kMaxRedirectPolicies - 1].target_path.eq(lit_str("/p")));
+    CHECK_FALSE(config.add_redirect_policy_table(nullptr, 0));
+    CHECK_EQ(config.redirect_policy_count, kMaxRedirectPolicies);
+}
+
+TEST(selector_table_counts, exact_append_copies_full_path_and_retains_remapping_checks) {
+    RouteConfig config{};
+    StrictLocalResponsePolicySpec policy{};
+    policy.version = StrictLocalResponseVersion::Http11;
+    policy.status_code = 400;
+    policy.date = StrictLocalResponseDate::Current;
+    policy.connection = StrictLocalResponseConnection::Request;
+    policy.head_mode = StrictLocalResponseHeadMode::Reject;
+    policy.reason = lit_str("R");
+    policy.server = lit_str("S");
+    policy.content_type = lit_str("text/plain");
+    policy.body = lit_str("b");
+    REQUIRE_EQ(config.add_strict_local_response_policy(policy), 1u);
+    ExactStrictLocalResponseBinding source{};
+    source.path[0] = '/';
+    source.path[1] = 'a';
+    source.path_len = 2;
+    source.method = kRouteMethodGet;
+    source.policy_id = 77;
+    __builtin_memset(config.exact_strict_local_response_bindings[0].path, 'z', sizeof(source.path));
+    REQUIRE(config.append_exact_strict_local_response_binding(source, 1));
+    CHECK_EQ(config.exact_strict_local_response_binding_count, 1u);
+    CHECK_EQ(config.exact_strict_local_response_bindings[0].policy_id, 1u);
+    CHECK(exact_strict_local_response_binding_shape_valid(
+        config.exact_strict_local_response_bindings[0]));
+    CHECK_FALSE(config.append_exact_strict_local_response_binding(source, 1));
+    source.method = kRouteMethodHead;
+    CHECK_FALSE(config.append_exact_strict_local_response_binding(source, 1));
+    source.method = kRouteMethodGet;
+    config.exact_strict_local_response_binding_count = UINT32_MAX;
+    CHECK_FALSE(config.append_exact_strict_local_response_binding(source, 1));
+    CHECK_EQ(config.exact_strict_local_response_binding_count, UINT32_MAX);
+}

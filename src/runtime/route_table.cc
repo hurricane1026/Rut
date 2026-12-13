@@ -315,7 +315,8 @@ bool RouteConfig::set_pre_route_policy_id(u8 method_key, u16 policy_id) {
 
 bool RouteConfig::append_exact_strict_local_response_binding(
     const ExactStrictLocalResponseBinding& source, u16 owned_policy_id) {
-    if (exact_strict_local_response_binding_count >= kMaxExactStrictLocalResponseBindings ||
+    range_int<0, kMaxExactStrictLocalResponseBindings> entry;
+    if (!entry.try_set(exact_strict_local_response_binding_count) ||
         !exact_strict_local_response_binding_shape_valid(source) || owned_policy_id == 0 ||
         !strict_local_response_policy_id_is_owned(owned_policy_id))
         return false;
@@ -325,23 +326,28 @@ bool RouteConfig::append_exact_strict_local_response_binding(
          strict_local_response_policies[range_int{owned_policy_id}.template to<i64>() - 1]
                  .head_mode != StrictLocalResponseHeadMode::SuppressBody))
         return false;
-    for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
-        const auto& prior = exact_strict_local_response_bindings[i];
+    range_int<0, kMaxExactStrictLocalResponseBindings> i;
+    while (i < entry.value()) {
+        const auto& prior = i.at(exact_strict_local_response_bindings);
         if (prior.method == source.method && prior.path_view == source.path_view &&
             prior.path_len == source.path_len &&
             __builtin_memcmp(prior.path, source.path, source.path_len) == 0)
             return false;
+        if (!i.try_set_at_most(i + range_constant<1>(), entry)) return false;
     }
-    auto& destination =
-        exact_strict_local_response_bindings[exact_strict_local_response_binding_count];
-    constexpr i64 kPathBytes = sizeof(destination.path);
-    for (i64 i = 0; i < kPathBytes; i++) destination.path[i] = source.path[i];
+    auto& destination = entry.at(exact_strict_local_response_bindings);
+    range_int<0, sizeof(destination.path)> byte;
+    while (true) {
+        byte.at(destination.path) = byte.at(source.path);
+        if (!byte.try_set((byte + range_constant<1>()).value())) break;
+    }
     destination.path_len = source.path_len;
     destination.method = source.method;
     destination.path_view = source.path_view;
     destination.policy_id = owned_policy_id;
     destination.reserved1 = source.reserved1;
-    ++exact_strict_local_response_binding_count;
+    exact_strict_local_response_binding_count =
+        (entry + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -1381,27 +1387,31 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
     if (redirect_policy_count != 0 || redirect_policy_bytes_used != 0 ||
         !redirect_policy_table_valid(specs, count))
         return false;
-    i64 total = 0;
-    for (u32 i = 0; i < count; i++) {
-        const Str fields[] = {specs[i].reason,
-                              specs[i].server,
-                              specs[i].content_type,
-                              specs[i].static_authority,
-                              specs[i].target_path,
-                              specs[i].body};
-        for (const Str field : fields) {
-            if (range_int{field.len.value()}.template to<i64>() >
-                range_int{kRedirectPolicyBytesPoolBytes}.template to<i64>() - total)
-                return false;
-            total += field.len.value();
-        }
+    range_int<0, kMaxRedirectPolicies + 1> length;
+    if (!length.try_set(count)) return false;
+    using Plan = PolicyBytePlan<kRedirectPolicyBytesPoolBytes, 6>;
+    Plan plans[kMaxRedirectPolicies];
+    Plan::Offset end;
+    range_int<0, kMaxRedirectPolicies + 1> i;
+    while (i < length.value()) {
+        range_int<0, kMaxRedirectPolicies> index;
+        if (!index.try_set(i.value())) return false;
+        const auto& src = specs[index.index()];
+        const Str fields[] = {src.reason,
+                              src.server,
+                              src.content_type,
+                              src.static_authority,
+                              src.target_path,
+                              src.body};
+        auto& plan = index.at(plans);
+        if (!plan.prepare(end, fields)) return false;
+        end = plan.end;
+        if (!i.try_set_at_most(i + range_constant<1>(), length)) return false;
     }
-    range_int<0, __int128_t{kRedirectPolicyBytesPoolBytes} + 1> end;
-    if (!end.try_set(total)) return false;
-    i64 used = 0;
-    for (u32 i = 0; i < count; i++) {
-        const auto& src = specs[i];
-        auto& dst = redirect_policies[i];
+    range_int<0, kMaxRedirectPolicies> index;
+    while (index < length.value()) {
+        const auto& src = specs[index.index()];
+        auto& dst = index.at(redirect_policies);
         dst.scheme = src.scheme;
         dst.authority = src.authority;
         dst.port = src.port;
@@ -1417,21 +1427,17 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
                               src.static_authority,
                               src.target_path,
                               src.body};
-        Str* destinations[] = {&dst.reason,
-                               &dst.server,
-                               &dst.content_type,
-                               &dst.static_authority,
-                               &dst.target_path,
-                               &dst.body};
-        for (u32 field = 0; field < 6; field++) {
-            char* out = redirect_policy_bytes + used;
-            for (i64 j = 0; j < fields[field].len.value(); j++) out[j] = fields[field].ptr[j];
-            *destinations[field] = {out, fields[field].len.value()};
-            used += fields[field].len.value();
-        }
+        Str* const destinations[] = {&dst.reason,
+                                     &dst.server,
+                                     &dst.content_type,
+                                     &dst.static_authority,
+                                     &dst.target_path,
+                                     &dst.body};
+        index.at(plans).copy<false>(redirect_policy_bytes, fields, destinations);
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
-    redirect_policy_bytes_used = end.to<u32>();
-    redirect_policy_count = count;
+    redirect_policy_bytes_used = end.to<NativeMetadataSize>();
+    redirect_policy_count = length.to<NativeMetadataSize>();
     return true;
 }
 

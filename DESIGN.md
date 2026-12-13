@@ -460,6 +460,12 @@ Preserve unused destination slots and server/count/header copy order. Admit the
 native policy count before scanning; keep valid duplicate lookup ahead of pool
 admission. Policy bundles retain all role/timeout/buffering checks and carry
 bounded duplicate/append indices through one-based count/ID publication.
+Complete redirect-table installation preflights one typed byte plan per entry
+before copying any policy, retaining cumulative endpoints and terminal scan
+positions. Preserve whole-table validation, uniqueness and forward-copy order.
+Exact strict-response bindings admit the append count before access, retain typed
+duplicate indices and copy the full fixed path array with a bounded counter.
+Keep duplicate-key refusal, policy ownership/remapping and HEAD rules unchanged.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in
