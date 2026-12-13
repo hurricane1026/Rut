@@ -535,6 +535,15 @@ limit. Body-range counters use checked for advancement so continue cannot skip
 a step. Failure traces keep bounded copy/count/cycle positions and clamp to the
 32-entry issue trace without widening records. Preserve reset-before-validation
 and existing arena ownership on early versus later failure.
+Automaton verification carries bounded node/edge counts, positive stack lengths
+and typed predecessors through DFS and phi-dominance walks. Scratch stacks use
+existing BlockId records and checked FixedVec pushes; public records retain their
+width. Admit node counts and successor degrees before array access, including
+explicit resume slots and bounded-loop exit annotations. The builder generates
+at most two runtime transitions of each kind per node; externally supplied
+runtime metadata retains its full byte count, so runtime checking allows up to
+4096*(1+2*255) transitions. Preserve partial failure counters and the negative
+depth domain of the recursive phi type helper while proving its next depth.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

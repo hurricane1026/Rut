@@ -4489,3 +4489,111 @@ TEST(RirVerifier, HandlerFailureTraceKeepsCycleAndTruncationBoundaries) {
         }
     }
 }
+
+TEST(RirVerifier, AutomatonWalkRetainsFullCapacityAndRejectsForgedBounds) {
+    VerifyHandlerAutomaton automaton{};
+    automaton.node_count = VerifyHandlerAutomaton::kMaxNodes;
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes> i;;) {
+        auto& node = i.at(automaton.nodes);
+        if (i < VerifyHandlerAutomaton::kMaxNodes - 1) {
+            node.kind = VerifyHandlerNodeKind::Jump;
+            node.target_count = 1;
+            node.targets[0] = (i + range_constant<1>()).to<decltype(BlockId::id)>();
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    REQUIRE(verify_handler_automaton(automaton).ok);
+    auto& last = automaton.nodes[VerifyHandlerAutomaton::kMaxNodes - 1];
+    last.kind = VerifyHandlerNodeKind::Jump;
+    last.target_count = 1;
+    last.targets[0] = 0;
+    automaton.nodes[0].is_bounded_loop_header = true;
+    automaton.nodes[0].bounded_loop_latch = VerifyHandlerAutomaton::kMaxNodes - 1;
+    automaton.nodes[0].bounded_loop_exit = -1;
+    auto result = verify_handler_automaton(automaton);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyHandlerCheckIssueCode::NonYieldingCycle);
+    automaton.nodes[0].target_count = 3;
+    result = verify_handler_automaton(automaton);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyHandlerCheckIssueCode::InvalidTarget);
+    CHECK_EQ(result.issue.target_index, 3u);
+    automaton.node_count = UINT32_MAX;
+    CHECK_FALSE(verify_handler_automaton(automaton).ok);
+    CHECK_FALSE(verify_handler_runtime_states(automaton).ok);
+}
+
+TEST(RirVerifier, RuntimeWalkAcceptsFullByteTransitionCountsAndPreservesFailureCounts) {
+    VerifyHandlerAutomaton automaton{};
+    automaton.node_count = VerifyHandlerAutomaton::kMaxNodes;
+    for (auto& node : automaton.nodes) {
+        node.kind = VerifyHandlerNodeKind::Yield;
+        node.wait_arm_mask = kWaitEventArmTimer;
+        node.runtime = VerifyRuntimeProtocolModel::check_yield(u8(jit::YieldKind::Timer), 1);
+        node.runtime.submit_transition_count = UINT8_MAX;
+        node.runtime.completion_transition_count = UINT8_MAX;
+        node.runtime.fail_closed_transition_count = UINT8_MAX;
+    }
+    auto result = verify_handler_runtime_states(automaton);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.runtime_state_count, 8192u);
+    CHECK_EQ(result.runtime_transition_count, 2093056u);
+    automaton.nodes[0].runtime.ok = false;
+    result = verify_handler_runtime_states(automaton);
+    CHECK_FALSE(result.ok);
+    CHECK_EQ(result.runtime_state_count, 2u);
+    CHECK_EQ(result.runtime_transition_count, 1u);
+}
+
+TEST(RirVerifier, AutomatonBuilderRetainsMaximumCountsAndChecksResumeStorage) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Function fn{};
+    fn.block_count = VerifyHandlerAutomaton::kMaxNodes;
+    fn.blocks = ctx.arena.alloc_array<Block>(VerifyHandlerAutomaton::kMaxNodes);
+    REQUIRE(fn.blocks != nullptr);
+    Instruction term{};
+    term.op = Opcode::Br;
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes> i;;) {
+        fn.blocks[i.index()] = Block{};
+        fn.blocks[i.index()].insts = &term;
+        fn.blocks[i.index()].inst_count = 1;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    VerifyHandlerAutomaton automaton{};
+    REQUIRE(build_verify_handler_automaton(&fn, automaton));
+    CHECK_EQ(automaton.node_count, 4096u);
+    CHECK_EQ(automaton.edge_count, 8192u);
+    term.op = Opcode::YieldTimer;
+    term.imm.i64_val = (i64{u8(jit::YieldKind::Any)} << 48) | 25;
+    REQUIRE(build_verify_handler_automaton(&fn, automaton));
+    CHECK_EQ(automaton.yield_count, 4096u);
+    CHECK_EQ(automaton.runtime_submit_count, 8192u);
+    CHECK_EQ(automaton.runtime_completion_count, 8192u);
+    CHECK_EQ(automaton.runtime_fail_closed_count, 8192u);
+    fn.block_count = 1;
+    fn.has_explicit_resume_blocks = true;
+    fn.yield_count = Function::kMaxResumeBlocks;
+    term.imm.i64_val =
+        (i64{u8(jit::YieldKind::Timer)} << 48) | (i64{Function::kMaxResumeBlocks} << 32) | 1;
+    CHECK_FALSE(build_verify_handler_automaton(&fn, automaton));
+    term.imm.i64_val = (i64{u8(jit::YieldKind::Timer)} << 48) | 1;
+    REQUIRE(build_verify_handler_automaton(&fn, automaton));
+    CHECK_EQ(automaton.nodes[0].targets[0], fn.resume_blocks[0]);
+    ctx.destroy();
+}
+
+TEST(RirVerifier, PhiDepthPreservesNegativeDomainAndRejectsExhaustedDepth) {
+    Type scalar{TypeKind::I64, nullptr, nullptr};
+    Type optional{TypeKind::Optional, &scalar, nullptr};
+    CHECK(verify_phi_types_equal(&scalar, &scalar, INT64_MIN));
+    CHECK(verify_phi_types_equal(&optional, &optional, INT64_MIN));
+    CHECK(verify_phi_types_equal(&scalar, &scalar, 64));
+    CHECK_FALSE(verify_phi_types_equal(&optional, &optional, 64));
+    CHECK_FALSE(verify_phi_types_equal(&scalar, &scalar, 65));
+    Function fn{};
+    fn.block_count = UINT32_MAX;
+    CHECK(verify_phi_dominates(fn, {0}, {1}));
+    CHECK(verify_phi_dominates(fn, {1}, {1}));
+    CHECK_FALSE(verify_phi_dominates(fn, {1}, {2}));
+}

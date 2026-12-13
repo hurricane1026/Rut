@@ -1,0 +1,112 @@
+Range-carrying automaton and phi walks (2026-12-13)
+================================================
+
+Migrate the 29 remaining arithmetic inventory positions in verifier.h to typed
+bounds and checked counters/stacks. Preserve public Function/Block/automaton/
+result layouts, byte metadata domains, defined fast paths and observable error
+counters. No gate rule, dependency, annotation or baseline expansion. DESIGN.md
+records the bounds. The whole-project arithmetic audit remains active.
+
+Implementation
+--------------
+Node walks admit 1..4096 nodes and use body-range NodeIndex values. Positive
+instruction counts retain typed predecessors through the final instruction
+index, including the full u32 count domain. Checked for advancement preserves
+continue behavior and processes the last physical slot before stopping.
+
+DFS and dominance scratch stacks reuse FixedVec<BlockId,4096>, whose push has
+already been proved, instead of native post-increment/decrement indexing. The
+positive stack length supplies a range_int top and the shortened native length.
+Preserve successor ordering, seen/color timing and bounded-loop reset behavior;
+a rejected push/pop remains a failed check. Public records keep their widths.
+
+Builder node/yield/terminal counts cap at 4096, edges and each generated runtime
+transition count cap at 8192. A factory yield generates at most two transitions
+of each kind. Explicit resume indices are admitted against the actual eight-slot
+array before use. State zero is retained. Unsupported yields preserve the prior
+partially published node count; output is reset before validation as before.
+
+Runtime checking preserves the full public byte transition-count domain,
+including matching submit/completion/failure counts of 255. A node contributes
+at most two runtime states and 1+2*255 transitions: total state bound 8192,
+transition bound 2,093,056. State +2 and transition +1 still occur before runtime
+validation, preserving failure-observable partial counts. Callback/arm matching
+and all existing runtime checks remain intact.
+
+Before any physical graph access, reject oversized node counts and degrees
+above two. Preserve DeadEnd precedence for branch/jump/yield nodes of degree
+zero. Preserve defined Terminal/unknown-kind shapes of degree zero through two.
+A negative bounded-loop exit is refused before indexing the color array. These
+new refusals replace undefined array accesses, rather than weakening checks.
+
+Phi dominance keeps its original trivial definition==edge and definition==entry
+fast paths, even with oversized declared counts; only the actual walk requires
+1..4096 blocks and nonnull backing. Phi predecessor scanning retains the full
+u32 block-count domain, with a typed count capped at two. The recursive phi type
+helper keeps negative depths through INT64_MIN and carries the admitted depth
+through typed +1; depth 65 remains rejected. Its old native +1 was already proved
+by the gate; this extra refactor makes the intermediate proof explicit.
+
+Validation
+----------
+Native Debug Clang 22 build: rut, test_rir, test_concurrency_verifier and
+ test_frontend. 1,922 tests / 37,990 checks passed:
+  RIR 119 / 3,096; concurrency 29 / 4,309; frontend 1,774 / 30,585.
+Four new RIR regressions exercise full 4096-node stack traversal, negative loop
+exit/forged count/degree refusal, full-byte runtime counts and failure partial
+counts, maximum builder edge/runtime totals, resume-slot bounds, phi depth
+endpoints and oversized-domain dominance fast paths. Existing bounded-loop and
+phi tests remain in the full suite.
+
+Standalone differential probes compile actual before/after function bodies,
+with recursive/internal calls explicitly bound to their own version. Both
+default-char and -funsigned-char builds run ASan, UBSan and bounds with
+recovery disabled and leak checking. Per configuration:
+  20,003 graph pairs; 3,087 automaton builder pairs;
+  279,020 dominance comparisons; 603 recursive type-depth comparisons;
+  75 bounded-loop and 75 phi comparisons.
+Compare all result/error fields, partial runtime totals, every automaton backing
+entry/runtime field, output latch/exit sentinels and success/refusal. Graphs
+include Terminal/Branch/Jump/Yield and unknown enum values with safe degrees,
+invalid logical targets, cycles, metadata failures, byte-count 255, maximum-depth
+chains and full 4096-node builders. Construct real loop SSA arrays with zero,
+unit, bound, Phi, CmpLt and Add, with short/maximal false-edge walks and accepted/
+refused bounds/targets. Old undefined physical accesses are excluded from paired
+runs and tested against only the new version. The probe uses no substituted
+verifier implementation. Production and test source is unchanged during the
+final full scan.
+
+Full integer policy: 144 production commands / 321 total commands; 103,308 guard
+fixtures (55,158 bad diagnosed / 48,150 safe accepted). Linux coverage: 353 files
+seen, three documented kqueue exclusions. No new arithmetic/cast/index/mixed-sign/
+32-bit-field failures. Lexical type gate, changed-region clang-format 20.1.8,
+git diff --check and native no-C++-runtime ELF dependency test passed. No TLC,
+LLVM/JIT, full network/runtime integration or whole-program sanitizer/TSAN claim.
+The first full scan rejected four static_casts in the new tests; constant enum
+value conversions replaced them, and the full policy and RIR tests were rerun.
+The earlier rejection log remains archived. This batch makes no additional CI
+timing claim.
+
+Inventory delta
+---------------
+Native positions: 3,715 -> 3,686; all 29 removals in verifier.h, zero additions.
+Removed: 11 ++, three --, ten += and five subtractions.
+Annotation rows remain 12; unannotated candidates: 3,703 -> 3,674.
+Remaining operators: binary +/- 2,005; +=/-= 265; ++ 1,043 / -- 91;
+ multiplication including *= 109; division 11; remainder 24;
+ left shifts 111; right shifts 13; unary negation two.
+Historical member steps: 307 -> 304 (248++ / 56--); model purpose group 13 -> 10.
+Other purpose groups unchanged; resource-pool and health member categories stay
+zero. Historical captured-scalar steps remain 16. Historical member positions
+are mapped through diffs to the current inventory, not freshly reclassified ASTs.
+Counts denote unique diagnostic source positions, not proven vulnerabilities.
+
+Evidence
+--------
+Base: 010a855436dde2a505071a97af9cc310a4e53835. Fixed arithmetic-proof migration
+snapshot: ed90c2c7bc66fb0f50660e684bb81e6a14a593e5. Reuse the getter-aware plugin.
+The archive retains exact commands, old/new extracted bodies, native and probe
+logs, full inventories and delta assertions. Its manifest records byte lengths
+and SHA-256 hashes of every archived file, final source files, report, archive
+and plugin. Workspace-specific paths refer to the same pinned build/database
+used in preceding reports. Previous reports are historical snapshots.
