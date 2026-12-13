@@ -636,6 +636,15 @@ The compiler interval-arithmetic entry point rejects inverted known bounds
 (`lo > hi`) before computing results, preserving the ordering needed by its
 remainder bounds and signed-MIN checks.
 
+Harness capability and connection-invariant bit construction admits the enum's
+underlying byte into `range_int<0,64>` before shifting a u64 bit. Positions 0–63
+retain their mask even when unnamed; spec validation still rejects unknown
+capabilities. Positions 64–255 produce an all-ones invalid marker without a
+shift. Capability queries return false for these out-of-width values, and the
+capability enum reserves at least one unknown bit so the marker cannot pass
+spec validation. An invalid connection invariant likewise produces a nonzero
+violation mask rather than appearing clean. No record layout changes.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of

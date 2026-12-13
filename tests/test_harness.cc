@@ -26,6 +26,43 @@
 
 using namespace rut;
 
+TEST(harness_core, capability_bit_admits_only_valid_shift_counts) {
+    constexpr auto top = harness::CapabilitySet::one(harness::Capability{63});
+    static_assert(top.bits == 0x8000000000000000ULL);
+    static_assert(harness::CapabilitySet::one(harness::Capability{64}).bits == ~u64{0});
+    static_assert(!top.has(harness::Capability{255}));
+
+    range_int<0, 256> ordinal;
+    do {
+        const auto capability = harness::Capability{ordinal.to<u8>()};
+        const auto one = harness::CapabilitySet::one(capability);
+        harness::CapabilitySet added{};
+        added.add(capability);
+        CHECK_EQ(added.bits, one.bits);
+        harness::HarnessSpec spec{};
+        spec.required_capabilities = one;
+        spec.environment_capabilities = one;
+        if (ordinal < 64) {
+            range_int<0, 64> bit;
+            CHECK(bit.try_set(ordinal.value()));
+            CHECK_EQ(one.bits, u64{1} << bit.to_u64());
+            CHECK(one.has(capability));
+            CHECK_EQ(harness::CapabilitySet{}.has(capability), false);
+            CHECK_EQ(harness::validate_spec(spec).outcome,
+                     ordinal < u8(harness::Capability::Count) ? harness::Outcome::Passed
+                                                              : harness::Outcome::Invalid);
+        } else {
+            CHECK_EQ(one.bits, ~u64{0});
+            CHECK_EQ(one.has(capability), false);
+            CHECK_EQ(harness::validate_spec(spec).outcome, harness::Outcome::Invalid);
+        }
+        spec.required_capabilities = {};
+        CHECK_EQ(harness::validate_spec(spec).outcome,
+                 ordinal < u8(harness::Capability::Count) ? harness::Outcome::Passed
+                                                          : harness::Outcome::Invalid);
+    } while (ordinal.try_set((ordinal + range_constant<1>()).value()));
+}
+
 TEST(harness_core, validates_capabilities_and_limits) {
     harness::HarnessSpec spec{};
     spec.layer = harness::ExecutionLayer::Handler;

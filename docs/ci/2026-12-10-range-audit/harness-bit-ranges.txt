@@ -1,0 +1,54 @@
+Harness enum bit ranges
+Base: 6e5ee4ec8aed771b5ba34afc5a534be90c4ac3c3
+Whole-project audit: ACTIVE; this is a two-position migration checkpoint.
+
+Scope and contract
+- CapabilitySet::one and invariant_bit previously shifted 1u64 by an arbitrary
+  u8 enum ordinal. Ordinals 64..255 could therefore execute undefined shifts.
+- Admit the underlying byte into range_int<0,64> before shifting. Keep defined
+  positions 0..63, including unnamed positions: spec validation continues to
+  reject unknown capability bits rather than silently deleting them.
+- Out-of-width capability construction/addition returns an all-ones invalid
+  marker. has returns false for out-of-width queries. A static_assert reserves
+  an unknown bit so validate_spec always rejects this marker even when both
+  required and environment sets contain it. The invalid invariant mask is
+  all-ones/nonzero so it cannot be mistaken for no violations.
+- No new exemption, annotation, baseline, compiler feature or dependency.
+  The existing range-getter inference proves both shifts. Object layouts and
+  native record widths remain unchanged. DESIGN.md records the boundary.
+
+Inventory
+- 3570 -> 3568 native arithmetic positions: 12 annotations + 3556 unannotated.
+- Exactly two left shifts removed, zero new candidates; left shifts 111 ->109.
+- Other unannotated counts unchanged: binary +/- 1956, +=/-= 256,
+  ++/--1078 (989/89), multiplication107, division11, remainder24,
+  right shifts13, unary negation2.
+- Historical member steps unchanged:282 (226++/56--); captured scalar16.
+- src/harness/*.cc remains empty. replay_driver.h and traffic_replay.h counters,
+  byte budgets and synthetic descriptor progression remain for the next batch.
+
+Validation
+- Full integer gate:144 production/321 total commands;103308 guard fixtures
+  (55158 unsafe diagnosed/48150 safe accepted);353 Linux source files seen and
+  unchanged three kqueue exclusions. Changed arithmetic, casts, mixed signs,
+  source type, index and parameter checks pass. Plugin unchanged.
+- Native Debug/JIT-off build:rut,test_harness,test_traffic_replay;56 tests,
+  2990 checks (harness12/2044; traffic replay44/946), no failed checks.
+- Default and unsigned-char ASan/UBSan/bounds:each executes all256 ordinals,
+  compares both exact previous helper bodies on their64 defined ordinals,
+  exercises16384 one-bit membership pairs and validates real spec outcomes;
+  38848 checks per configuration. Old namespace/header/core-source snapshots
+  are taken verbatim from the base commit with namespace/include rewrites only.
+  Each separate old-invalid process reproduces UBSan's shift-exponent64 error.
+  Both current helpers accept/reject all byte ordinals without sanitizer errors.
+- The initial full gate caught test static_cast conversions and a missing
+  nodiscard attribute on the changed has declaration. Both were corrected;
+  native tests and probes were rerun before the final full gate.
+- Lexical 32-bit type check, changed-region clang-format20.1.8, git diff --check
+  and ordinary rut no-C++/ELF dependency check pass.
+
+Limits
+The helper probe does not instantiate ConnectionExecution or execute a JIT
+handler/network backend. Native replay tests use the existing SmallLoop paths;
+this is not a whole-runtime sanitizer, io_uring/epoll integration, TSAN, TLC or
+JIT claim. A passing migration gate does not prove legacy inventory candidates.

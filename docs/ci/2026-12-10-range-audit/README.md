@@ -1,9 +1,9 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[adapter counters and offsets](adapter-range-counts.txt): 30 positions
-closed, leaving 3,570 arithmetic inventory entries (12 proof annotations and
-3,558 unannotated candidates). Counts are unique diagnostic source positions,
+[harness enum bit ranges](harness-bit-ranges.txt): two shift positions
+closed, leaving 3,568 arithmetic inventory entries (12 proof annotations and
+3,556 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
 Historical member-step tracking now has 282 remaining positions (226 `++`,
@@ -34,6 +34,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 | [function-range-walks](function-range-walks.txt) | [tar.gz](function-range-walks.tar.gz) | [JSON](function-range-walks-manifest.json) |
 | [guard-range-rollback](guard-range-rollback.txt) | [tar.gz](guard-range-rollback.tar.gz) | [JSON](guard-range-rollback-manifest.json) |
 | [guarded-negation](guarded-negation.txt) | [tar.gz](guarded-negation.tar.gz) | [JSON](guarded-negation-manifest.json) |
+| [harness-bit-ranges](harness-bit-ranges.txt) | [tar.gz](harness-bit-ranges.tar.gz) | [JSON](harness-bit-ranges-manifest.json) |
 | [health-range-counters](health-range-counters.txt) | [tar.gz](health-range-counters.tar.gz) | [JSON](health-range-counters-manifest.json) |
 | [json-range-cursors](json-range-cursors.txt) | [tar.gz](json-range-cursors.tar.gz) | [JSON](json-range-cursors-manifest.json) |
 | [lambda-range-counters](lambda-range-counters.txt) | [tar.gz](lambda-range-counters.tar.gz) | [JSON](lambda-range-counters-manifest.json) |

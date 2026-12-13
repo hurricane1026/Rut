@@ -63,10 +63,17 @@ struct CapabilitySet {
     u64 bits = 0;
 
     static constexpr CapabilitySet one(Capability capability) {
-        return CapabilitySet{u64{1} << static_cast<u8>(capability)};
+        // Keep at least one unknown bit so the invalid marker fails validate_spec.
+        static_assert(u8(Capability::Count) < 64);
+        range_int<0, 64> bit;
+        if (!bit.try_set(u8(capability))) return CapabilitySet{~u64{0}};
+        return CapabilitySet{u64{1} << bit.to_u64()};
     }
 
-    constexpr bool has(Capability capability) const { return (bits & one(capability).bits) != 0; }
+    [[nodiscard]] constexpr bool has(Capability capability) const {
+        if (u8(capability) >= 64) return false;
+        return (bits & one(capability).bits) != 0;
+    }
 
     constexpr bool contains(CapabilitySet required) const {
         return (bits & required.bits) == required.bits;

@@ -1,5 +1,6 @@
 // Tests for traffic replay: ReplayReader, replay_one, replay_file.
 #include "fault_injection.h"
+#include "rut/harness/connection_execution.h"
 #include "rut/harness/replay_driver.h"
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/traffic_replay.h"
@@ -18,6 +19,25 @@ using rut::test_fault::ScopedFakeSocket;
 using rut::test_fault::ScopedIoFault;
 using rut::test_fault::ScopedSyscallFault;
 using rut::test_fault::SyscallFaultConfig;
+
+TEST(traffic_replay, invariant_bit_admits_only_valid_shift_counts) {
+    static_assert(harness::invariant_bit(harness::ConnectionInvariant{63}) ==
+                  0x8000000000000000ULL);
+    static_assert(harness::invariant_bit(harness::ConnectionInvariant{64}) == ~u64{0});
+    range_int<0, 256> ordinal;
+    do {
+        const auto invariant = harness::ConnectionInvariant{ordinal.to<u8>()};
+        const auto mask = harness::invariant_bit(invariant);
+        if (ordinal < 64) {
+            range_int<0, 64> bit;
+            CHECK(bit.try_set(ordinal.value()));
+            CHECK_EQ(mask, u64{1} << bit.to_u64());
+        } else {
+            CHECK_EQ(mask, ~u64{0});
+        }
+        CHECK(mask != 0);
+    } while (ordinal.try_set((ordinal + range_constant<1>()).value()));
+}
 
 // --- Helper: create a capture file with N entries ---
 
