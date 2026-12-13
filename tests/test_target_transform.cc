@@ -962,3 +962,72 @@ TEST(route_registration_ranges, path_terminal_and_parameter_limit_keep_dispatch_
     CHECK_FALSE(art.add_static("/:a", 'G', 200));
     CHECK_EQ(art.route_count, 0u);
 }
+
+TEST(route_table_final_counters, cache_gauge_preflights_transition_without_partial_ttl_write) {
+    RouteConfig config{};
+    REQUIRE(config.add_static("/", 'G', 200));
+    REQUIRE(config.set_route_http_cache(0, 1));
+    CHECK_EQ(config.http_cache_route_count, 1u);
+    REQUIRE(config.set_route_http_cache(0, 2));
+    CHECK_EQ(config.http_cache_route_count, 1u);
+    REQUIRE(config.set_route_http_cache(0, 0));
+    CHECK_EQ(config.http_cache_route_count, 0u);
+    REQUIRE(config.set_route_http_cache(0, 0));
+    config.routes[0].http_cache_ttl = 1;
+    CHECK_FALSE(config.set_route_http_cache(0, 0));
+    CHECK_EQ(config.routes[0].http_cache_ttl, 1u);
+    CHECK_EQ(config.http_cache_route_count, 0u);
+    config.http_cache_route_count = UINT32_MAX;
+    CHECK_FALSE(config.set_route_http_cache(0, 2));
+    CHECK_EQ(config.routes[0].http_cache_ttl, 1u);
+    CHECK_EQ(config.http_cache_route_count, UINT32_MAX);
+    config.http_cache_route_count = 1;
+    config.routes[0].http_cache_ttl = 0;
+    CHECK_FALSE(config.set_route_http_cache(0, 2));
+    CHECK_EQ(config.routes[0].http_cache_ttl, 0u);
+    config.route_count = UINT32_MAX;
+    CHECK_FALSE(config.set_route_http_cache(0, 0));
+    CHECK_EQ(config.http_cache_route_count, 1u);
+}
+
+TEST(route_table_final_counters, host_scopes_reuse_full_table_and_refuse_corrupt_count) {
+    using NativeRequestLength = u32;  // RUT_32BIT: ABI jit::HandlerFn request-length parameter.
+    const auto handler =
+        +[](void*, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) -> u64 { return 0; };
+    RouteConfig config{};
+    char host[] = "a.example";
+    range_int<0, RouteConfig::kMaxHostScopes> i;
+    while (true) {
+        host[0] = (i + range_constant<'a'>()).to<char>();
+        REQUIRE(config.add_jit_handler(
+            "/", 'G', handler, false, ForwardPreflightMode::None, 0, {host, 9}));
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK_EQ(config.host_scope_count, RouteConfig::kMaxHostScopes);
+    REQUIRE(config.add_jit_handler(
+        "/existing", 'G', handler, false, ForwardPreflightMode::None, 0, {host, 9}));
+    CHECK_EQ(config.host_scope_count, RouteConfig::kMaxHostScopes);
+    host[0] = 'q';
+    CHECK_FALSE(config.add_jit_handler(
+        "/new", 'G', handler, false, ForwardPreflightMode::None, 0, {host, 9}));
+    CHECK_EQ(config.route_count, RouteConfig::kMaxHostScopes + 1);
+    config.host_scope_count = UINT32_MAX;
+    CHECK_FALSE(config.add_jit_handler(
+        "/new", 'G', handler, false, ForwardPreflightMode::None, 0, {host, 9}));
+    CHECK_EQ(config.host_scope_count, UINT32_MAX);
+    CHECK_EQ(config.route_count, RouteConfig::kMaxHostScopes + 1);
+}
+
+TEST(route_table_final_counters, failed_host_route_keeps_created_scope_without_route_publication) {
+    RouteConfig config{};
+    REQUIRE(config.use_segment_trie());
+    RouteEntry route{};
+    route.path[0] = '/';
+    route.path_len = 1;
+    __builtin_memcpy(route.host, "a.example", 9);
+    route.host_len = 9;
+    route.method = kRouteMethodInvalid;
+    CHECK_FALSE(config.populate_dispatch_state(route));
+    CHECK_EQ(config.host_scope_count, 1u);
+    CHECK_EQ(config.route_count, 0u);
+}

@@ -472,6 +472,13 @@ counts only after dispatch insertion succeeds. Preserve prior metadata writes
 and dispatch failure ownership. Path-shape/parameter scans use the physical
 128-byte route-path bound; retain segment-start behavior and admit each next
 parameter count against the 16-parameter limit before storing it.
+Route-table residual counters keep typed witnesses at each mutation: recompute
+atomic generation bounds on every relaxed CAS retry, bound duplicate-rule ranks
+by the preceding-rule count, and admit host-scope search/append indices before
+array access. Preserve scope publication before its route insert, including
+failed inserts. Cache TTL changes preflight the route index and next active
+count within route_count, then publish both fields; reject inconsistent zero,
+underflow/overflow and malformed capacity states without partial mutation.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

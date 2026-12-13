@@ -94,8 +94,9 @@ bool allocate_timer_generation(i64& generation) {
     static std::atomic<i64> last_generation{0};
     i64 previous = last_generation.load(std::memory_order_relaxed);
     do {
-        if (previous >= INT64_MAX) return false;
-        generation = previous + 1;
+        range_int<0, INT64_MAX> current;
+        if (!current.try_set(previous)) return false;
+        generation = (current + range_constant<1>()).to<i64>();
     } while (
         !last_generation.compare_exchange_weak(previous, generation, std::memory_order_relaxed));
     return true;
@@ -464,27 +465,34 @@ bool RouteConfig::copy_unmatched_policy_table_from_owned_for_internal_propagatio
 
 bool RouteConfig::populate_dispatch_state(const RouteEntry& r) {
     const Str path_view{r.path, range_int{r.path_len}.value()};
-    const u16 idx = static_cast<u16>(route_count);
+    range_int<0, kMaxRoutes> route;
+    if (!route.try_set(route_count)) return false;
+    const auto idx = route.to<u16>();
     if (r.host_len != 0) {
         if (r.host_len > 253 || r.host[r.host_len] != '\0' ||
             !route_host_pattern_valid({r.host, r.host_len}))
             return false;
-        u32 scope = 0;
-        for (; scope < host_scope_count; scope++)
-            if (route_host_equal({host_scopes[scope].name, host_scopes[scope].length},
-                                 {r.host, r.host_len}))
-                break;
-        if (scope == host_scope_count) {
-            if (scope == kMaxHostScopes) return false;
-            auto& created = host_scopes[scope];
+        range_int<0, kMaxHostScopes + 1> count;
+        if (!count.try_set(host_scope_count)) return false;
+        range_int<0, kMaxHostScopes + 1> scope;
+        range_int<0, kMaxHostScopes> slot;
+        while (scope < count.value()) {
+            if (!slot.try_set(scope.value())) return false;
+            const auto& prior = slot.at(host_scopes);
+            if (route_host_equal({prior.name, prior.length}, {r.host, r.host_len})) break;
+            if (!scope.try_set_at_most(scope + range_constant<1>(), count)) return false;
+        }
+        if (scope == count.value()) {
+            if (!slot.try_set(scope.value())) return false;
+            auto& created = slot.at(host_scopes);
             if (dispatch_kind_ == DispatchKind::ArtJit ? !created.art.init(1)
                                                        : !created.segments.init(1))
                 return false;
             __builtin_memcpy(created.name, r.host, r.host_len);
             created.length = r.host_len;
-            host_scope_count++;
+            host_scope_count = (slot + range_constant<1>()).to<decltype(host_scope_count)>();
         }
-        auto& state = host_scopes[scope];
+        auto& state = slot.at(host_scopes);
         return dispatch_kind_ == DispatchKind::ArtJit
                    ? state.art[0].insert(path_view, r.method, idx)
                    : state.segments[0].insert(path_view, r.method, idx);
@@ -691,21 +699,32 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
 }
 
 bool RouteConfig::refresh_route_rate_limit_ids(u32 idx) {
-    if (idx >= route_count) return false;
-    RouteEntry& route = routes[idx];
+    range_int<0, kMaxRoutes + 1> count;
+    range_int<0, kMaxRoutes> index;
+    if (!count.try_set(route_count) || !index.try_set(idx) || index >= count.value()) return false;
+    RouteEntry& route = index.at(routes);
     if (!rate_limit_route_shape_valid(route)) return false;
-    for (i64 i = 0; i < kMaxRateLimitRules; i++) route.rate_limit_ids[i] = 0;
+    range_int<0, kMaxRateLimitRules + 1> length;
+    if (!length.try_set(route.rate_limit.count)) return false;
+    for (auto& id : route.rate_limit_ids) id = 0;
     const u64 route_id = rate_limit_route_id(route);
-    for (i64 i = 0; i < route.rate_limit.count; i++) {
-        i64 duplicate_rank = 0;
-        for (i64 previous = 0; previous < i; previous++)
-            if (rate_limit_rule_identity_equal(route.rate_limit.rules[previous],
-                                               route.rate_limit.rules[i]))
-                duplicate_rank++;
-        range_int<0, __int128_t{kMaxRateLimitRules} + 1> bounded_rank;
-        if (!bounded_rank.try_set(duplicate_rank)) return false;
-        route.rate_limit_ids[i] = rate_limit_rule_id(
-            route_id, route.rate_limit.rules[i], bounded_rank.to<RateLimitHashWord>());
+    range_int<0, kMaxRateLimitRules + 1> i;
+    while (i < length.value()) {
+        range_int<0, kMaxRateLimitRules> rule;
+        if (!rule.try_set(i.value())) return false;
+        range_int<0, kMaxRateLimitRules + 1> rank, previous;
+        while (previous < i.value()) {
+            range_int<0, kMaxRateLimitRules> prior;
+            if (!prior.try_set(previous.value())) return false;
+            if (rate_limit_rule_identity_equal(prior.at(route.rate_limit.rules),
+                                               rule.at(route.rate_limit.rules)) &&
+                !rank.try_set_at_most(rank + range_constant<1>(), i))
+                return false;
+            if (!previous.try_set_at_most(previous + range_constant<1>(), i)) return false;
+        }
+        rule.at(route.rate_limit_ids) = rate_limit_rule_id(
+            route_id, rule.at(route.rate_limit.rules), rank.to<RateLimitHashWord>());
+        if (!i.try_set_at_most(i + range_constant<1>(), length)) return false;
     }
     return true;
 }
@@ -717,12 +736,23 @@ bool RouteConfig::refresh_all_rate_limit_ids() {
 }
 
 bool RouteConfig::set_route_http_cache(u32 idx, u32 ttl) {
-    if (idx >= route_count || ttl > HttpCache::kMaxTtl ||
-        (ttl != 0 && routes[idx].method != kRouteMethodGet))
+    range_int<0, kMaxRoutes + 1> length, count;
+    range_int<0, kMaxRoutes> index;
+    range_int<0, HttpCache::kMaxTtl + 1> requested_ttl;
+    if (!length.try_set(route_count) || !index.try_set(idx) || index >= length.value() ||
+        !requested_ttl.try_set(ttl) || (ttl != 0 && index.at(routes).method != kRouteMethodGet) ||
+        !count.try_set(http_cache_route_count) || count > length.value())
         return false;
-    if (routes[idx].http_cache_ttl) --http_cache_route_count;
-    routes[idx].http_cache_ttl = ttl;
-    if (ttl) ++http_cache_route_count;
+    auto& route = index.at(routes);
+    if (route.http_cache_ttl != 0) {
+        range_int<1, kMaxRoutes + 1> positive;
+        if (!positive.try_set(count.value())) return false;
+        if (ttl == 0) count = positive - range_constant<1>();
+    } else if (ttl != 0 && !count.try_set_at_most(count + range_constant<1>(), length)) {
+        return false;
+    }
+    route.http_cache_ttl = requested_ttl.to<decltype(route.http_cache_ttl)>();
+    http_cache_route_count = count.to<decltype(http_cache_route_count)>();
     return true;
 }
 

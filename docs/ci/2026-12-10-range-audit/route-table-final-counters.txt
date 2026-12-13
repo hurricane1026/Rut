@@ -1,0 +1,141 @@
+Range-carrying residual route-table counters (2026-12-13)
+=======================================================
+
+Migrate the final five arithmetic inventory positions in route_table.cc:
+atomic timer-generation addition, host-scope increment, duplicate-rule rank
+increment and cache-route gauge increment/decrement. Retain compact native
+fields, native IDs/hash ABI and existing ownership. No dependency, layout,
+heap-allocation, detector exemption, proof annotation or baseline expansion.
+DESIGN.md records each counter's range and publication contract.
+
+Atomic generation admits the loaded previous value into [0,INT64_MAX) on every
+relaxed CAS attempt and derives the next i64 through typed +1. Keep the atomic
+storage, compare_exchange_weak expression, retry behavior and memory order.
+Saturation refuses without computing MAX+1. Negative injected counter states
+also refuse; production storage starts at zero and only advances, so they are
+not normal reachable states. A failed racing allocation can retain its last
+attempted output exactly as before; no new transactional-output claim.
+
+Host registration admits route_count before converting the route ID, bounds
+host-scope count/search/append indices and keeps existing host validation and
+case-insensitive reuse. Preserve allocation/copy/count publication before the
+actual host route insertion, including retention of a newly created scope when
+that insert fails. Reject corrupt scope counts before scanning. Empty-host
+registration still bypasses scope storage as before. The old narrowing cast is
+replaced by the admitted route index's typed conversion.
+
+Duplicate-rule ranking keeps route/rule/preceding-rule indices and ranks typed,
+with rank increments admitted against the number of preceding rules. Preserve
+shape checks, clearing unused IDs, rule identity and hash results. Cache TTL
+updates admit route length/index, TTL and gauge bounds before mutation; compute
+the next gauge only when enabledness changes. Refuse zero-count disable and
+full-count enable inconsistencies without partially changing TTL. Same-enabled
+updates keep the gauge. Valid final behavior is preserved; malformed states
+formerly permitting wraparound/out-of-bounds access now refuse. This is numeric
+and selected-route consistency checking, not a full recount of all route TTLs.
+
+Verification
+------------
+Clang 22 Debug rut plus seven related test binaries built with JIT/eBPF disabled
+and pinned static OpenSSL. Final complete related executions:
+  target transforms/descriptors: 36 tests /   132,659 checks
+  route ART/configuration:       47 tests /     1,517 checks
+  route selection:               11 tests /        26 checks
+  selected route/policy network:195 tests /    13,484 checks (1,540 skipped)
+  segment route trie:            39 tests /     4,651 checks
+  timer/lifecycle models:        26 tests / 7,854,941 checks
+  rate-limit tests:              29 tests /       286 checks
+Total: 383 tests / 8,007,564 checks, zero failures. Network OR filters: route,
+response_policy, failure_policy, redirect, strict_. Three new cases cover
+cache preflight/unchanged TTL on refusal, full host-table reuse/refusal, corrupt
+counts and retention of a scope after actual dispatch rejection. Runtime
+no-C++ dependency CTest, lexical, changed-region clang-format 20.1.8 and diff
+checks passed. Existing warnings are retained.
+
+The first failed-insert fixture assumed '/:' was invalid; existing trie behavior
+accepts that spelling. Only the test changed to an invalid method key passed
+to the public population entry point, which deterministically rejects at actual
+insertion. Production source was unchanged by that fixture correction. An
+initial policy run exposed the relocated u32 TTL vs signed-limit comparison;
+the final source admits TTL into its actual bounded range instead. Final native
+rebuild/tests, both sanitizer modes and full gate include that correction.
+Initial fixture/gate logs are separately archived, not counted as final passes.
+
+Full integer gate passed 144 production / 321 total compile commands, observing
+353 Linux production files with the existing three kqueue exclusions. All
+103,308 independent guard cases passed: 55,158 unsafe diagnosed / 48,150 safe
+accepted. Zero newly changed mixed-sign comparisons; no new arithmetic,
+conversion, indexing or address-policy exemptions.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+  264,192 feasible cache-state before/after cases
+      400 cache boundary/admission cases
+      341 complete bounded duplicate-rank patterns
+       64 host before/after cases plus four new invalid-state refusals
+       11 atomic scenarios
+Methods execute exact extracted old/new bodies with real RouteConfig records,
+production hash/identity helpers and actual mmap-backed ART/trie host indexes.
+The private dispatch discriminator read uses its same-field public getter in
+the probe. Compare gauge/TTL mutations, all rule IDs, host names/count/owning
+backend state and return values against old code and independent expectations.
+
+Cache cases enumerate lengths 1..128, first/last route index, each numerically
+feasible gauge with selected route enabled/disabled, GET/POST and TTL 0/1/86400/
+86401. Additional malformed length/index/count states verify new acceptance or
+refusal plus final count/TTL facts; refusals preserve prior state. Old unsigned
+wraparound or out-of-bounds cases are not executed as differential inputs.
+Rank cases exhaust all four-label rule sequences of lengths 0..4. Independently
+count equal predecessors before hashing through the unchanged production hash
+function; unused IDs remain zero. No independent hash-algorithm proof is claimed.
+
+Host cases combine both actual backends, 0/1/15/16 scopes, case-insensitive
+existing/new hosts, valid/invalid method and route indices 0/127. Independently
+check reuse, full-table refusal and scope retention after failed insertion.
+New-only cases refuse invalid scope/route counts without touching scope storage.
+Allocation-failure injection and every forged host/path shape are not claimed;
+review confirms original allocation checks precede count publication.
+
+Atomic scenarios include five paired scalar seeds from zero through INT64_MAX,
+two new-only negative-state refusals, and four real pthread runs: eight callers
+x 64 attempts for each old/new allocator, starting at zero or MAX-4. Check unique
+accepted IDs, exact accepted cardinality (512 or four), saturation and final
+atomic value. Only test visibility of the same static-duration atomic is changed
+by hoisting it to the probe namespace for seeding. No mocked CAS is used. This
+is not ThreadSanitizer or exhaustive scheduling/spurious-failure exploration.
+
+Probe links existing native static archives/pinned TLS dependencies. Only
+extracted/inline code and harness receive sanitizers; shared runtime archives
+are not a whole-runtime sanitizer build. Full frontend/integration/network/LLVM/
+cloud, native macOS/kqueue, enabled kernel eBPF and complete concurrency suites
+were not repeated. No timing, zero-overhead or whole-CI performance claim.
+
+Inventory
+---------
+3,875 -> 3,870 native arithmetic locations = 15 existing proof annotations +
+3,855 unannotated candidates. Source/column-normalized comparison removes five
+positions and adds none: three ++, one --, one binary +. All removals are in
+route_table.cc, whose arithmetic inventory is now empty. This does not prove
+all conversions, pointer extents, headers or whole-project math safe.
+
+Current steps: 1,095 ++ / 101 -- = 1,196. Other totals: binary +/- 2,051; +=/-=
+277; multiplication 136; division 12; remainder 24; left shifts 144; right shifts
+13; unary negation two. These are unresolved proof candidates, not confirmed
+vulnerabilities. A green migration gate is not a universal legacy safety proof.
+
+Mapped member steps: 337 -> 334 (276 ++ / 58 --). Historical routing/auth/policy
+purpose group: 19 -> 16. Health-threshold and resource/cache/ready-heap member
+purpose groups remain zero; captured steps remain sixteen. Historical AST
+metadata is mapped through diff hunks, not freshly re-extracted; the 499-row CSV
+stays historical. Many other suitable bounded arithmetic sites remain open.
+
+Reproduce
+---------
+Extract evidence with matching checkout/native archives:
+  RUT_ROUTE_FINAL_REPO=/path/to/checkout RUT_ROUTE_FINAL_BUILD=/path/to/native-build \
+    bash run-probe.sh
+prepare-probes.py records getter/storage-visibility adaptation. run-tests.sh
+records native commands; build the eight named targets with cmake. review.py
+checks unchanged CAS and counter publication boundaries. Gate driver paths
+are local absolute paths requiring substitution elsewhere. Manifest hashes cover
+source, evidence, report and archive. Prior commit:
+14c01007499e89e7c9df4b07f588ab6c2a5972fc.
