@@ -14,18 +14,19 @@ namespace rut {
 // Strong typed, non-wrapping generational handle for fixed-capacity pools.
 //
 // `gen == 0` is reserved as the null sentinel. Each slot's generation counter
-// advances monotonically up to UINT32_MAX and then permanently quarantines the
-// slot rather than wrapping back to a previously issued generation, so a stale
-// handle can never alias a reused slot (no logical UAF / ABA).
+// advances monotonically up to INT64_MAX (or the configured max_gen ceiling) and
+// then permanently quarantines the slot rather than wrapping back to a
+// previously issued generation, so a stale handle can never alias a reused slot
+// (no logical UAF / ABA).
 //
 // Arithmetic (+, -, pointer math) is intentionally absent: handles are opaque
 // identity tokens supporting only equality and validity checks.
 template <typename Tag>
 struct PoolHandle {
-    u32 index;
-    u32 gen;
+    i64 index;
+    i64 gen;
 
-    [[nodiscard]] constexpr bool valid() const { return gen != 0; }
+    [[nodiscard]] constexpr bool valid() const { return index >= 0 && gen > 0; }
     [[nodiscard]] constexpr explicit operator bool() const { return valid(); }
 
     [[nodiscard]] friend constexpr bool operator==(PoolHandle a, PoolHandle b) {
@@ -37,22 +38,26 @@ struct PoolHandle {
     [[nodiscard]] static constexpr PoolHandle invalid() { return PoolHandle{0, 0}; }
 };
 
-static_assert(sizeof(PoolHandle<void>) == 8);
+static_assert(sizeof(PoolHandle<void>) == 16);
 static_assert(__is_trivially_constructible(PoolHandle<void>));
 static_assert(__is_trivially_destructible(PoolHandle<void>));
 
 // Advance a slot's generation counter without wrapping. Returns false once the
-// counter has already issued UINT32_MAX so the caller can quarantine the slot.
-[[nodiscard]] constexpr bool advance_pool_generation(u32& counter, u32* out_gen) {
-    if (counter == UINT32_MAX || out_gen == nullptr) return false;
-    const u32 next = (range_int(counter) + range_int<1, 2>{}).min(range_int(UINT32_MAX)).to<u32>();
-    counter = next;
+// counter has already issued max_gen so the caller can quarantine the slot.
+[[nodiscard]] constexpr bool advance_pool_generation(i64* counter,
+                                                     i64* out_gen,
+                                                     i64 max_gen = INT64_MAX) {
+    if (counter == nullptr || out_gen == nullptr || max_gen < 1) return false;
+    range_int<0, INT64_MAX> current;
+    if (!current.try_set(*counter) || current.value() >= max_gen) return false;
+    const i64 next = (current + range_int<1, 2>{}).value();
+    *counter = next;
     *out_gen = next;
     return true;
 }
 
-[[nodiscard]] constexpr bool pool_generation_exhausted(u32 counter) {
-    return counter == UINT32_MAX;
+[[nodiscard]] constexpr bool pool_generation_exhausted(i64 counter, i64 max_gen = INT64_MAX) {
+    return max_gen < 1 || counter < 0 || counter >= max_gen;
 }
 
 namespace pool_handle_contract {
@@ -65,27 +70,40 @@ static_assert(!has_handle_arithmetic<PoolHandle<void>>,
               "PoolHandle must remain an opaque token without pointer/integer arithmetic");
 
 [[nodiscard]] consteval bool generation_contract() {
-    u32 counter = 0;
-    u32 issued = 0;
-    if (!advance_pool_generation(counter, &issued) || counter != 1u || issued != 1u) return false;
+    i64 counter = 0;
+    i64 issued = 0;
+    if (!advance_pool_generation(&counter, &issued) || counter != 1 || issued != 1) return false;
     if (pool_generation_exhausted(counter)) return false;
 
-    counter = UINT32_MAX - 1u;
-    if (!advance_pool_generation(counter, &issued) || counter != UINT32_MAX || issued != UINT32_MAX)
+    counter = (range_constant<INT64_MAX>() - range_constant<1>()).value();
+    if (!advance_pool_generation(&counter, &issued) || counter != INT64_MAX || issued != INT64_MAX)
         return false;
     if (!pool_generation_exhausted(counter)) return false;
 
     // Must refuse advancement once exhausted and never wrap to 0 or 1.
-    u32 untouched = 73u;
-    if (advance_pool_generation(counter, &untouched) || counter != UINT32_MAX || untouched != 73u)
+    i64 untouched = 73;
+    if (advance_pool_generation(&counter, &untouched) || counter != INT64_MAX || untouched != 73)
         return false;
 
-    // Check every bit-carry boundary.
-    for (u32 bit = 0; bit < 31; ++bit) {
-        const u32 pivot = (u32{1} << bit) - 1u;
-        u32 c = pivot;
-        u32 out = 0;
-        if (!advance_pool_generation(c, &out) || c != pivot + 1u || out != pivot + 1u) return false;
+    // Parameterized ceiling also stops cleanly without wrapping.
+    i64 bounded = 1;
+    if (!advance_pool_generation(&bounded, &issued, 2) || bounded != 2 || issued != 2) return false;
+    if (!pool_generation_exhausted(bounded, 2)) return false;
+    if (advance_pool_generation(&bounded, &untouched, 2) || bounded != 2 || untouched != 73)
+        return false;
+
+    // Check every bit-carry boundary across the positive 63-bit signed domain.
+    constexpr i64 kOne = 1;
+    constexpr i64 kTwo = 2;
+    i64 power = kOne;
+    for (i64 bit = 0; bit < 63; ++bit) {
+        i64 pivot = 0;
+        if (sub_overflow(power, kOne, &pivot)) return false;
+        i64 c = pivot;
+        i64 out = 0;
+        if (!advance_pool_generation(&c, &out) || c != power || out != power) return false;
+        if (bit == 62) break;
+        if (mul_overflow(power, kTwo, &power)) return false;
     }
     return true;
 }
@@ -115,7 +133,7 @@ class RUT_CONSUMABLE(unknown) SlabLease {
 
     RUT_CALLABLE_WHEN(unconsumed)
     RUT_SET_TYPESTATE(consumed)
-    Raw detach_raw() {
+    [[nodiscard]] Raw detach_raw() {
         const Raw raw{slot_handle, obj_ptr};
         slot_handle = PoolHandle<T>::invalid();
         obj_ptr = nullptr;
@@ -129,9 +147,9 @@ class RUT_CONSUMABLE(unknown) SlabLease {
 public:
     RUT_RETURN_TYPESTATE(consumed) SlabLease() = default;
     SlabLease(const SlabLease&) = delete;
-    SlabLease& operator=(const SlabLease&) = delete;
+    [[nodiscard]] SlabLease& operator=(const SlabLease&) = delete;
     SlabLease(SlabLease&&) = delete;
-    SlabLease& operator=(SlabLease&&) = delete;
+    [[nodiscard]] SlabLease& operator=(SlabLease&&) = delete;
 
     RUT_CALLABLE_WHEN(consumed)
     ~SlabLease() {
@@ -147,7 +165,9 @@ public:
     }
 
     RUT_TEST_TYPESTATE(unconsumed)
-    explicit operator bool() const { return obj_ptr != nullptr && slot_handle.valid(); }
+    [[nodiscard]] explicit operator bool() const {
+        return obj_ptr != nullptr && slot_handle.valid();
+    }
 
     RUT_CALLABLE_WHEN(unconsumed)
     [[nodiscard]] T* get() const { return obj_ptr; }
@@ -173,6 +193,13 @@ public:
     [[nodiscard]] PoolHandle<T> release_handle() {
         const Raw raw = detach_raw();
         return raw.handle;
+    }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    [[nodiscard]] T* release_ownership() {
+        const Raw raw = detach_raw();
+        return raw.ptr;
     }
 };
 
@@ -221,19 +248,25 @@ using H2Handle = PoolHandle<Http2Conn>;
 // ConnectionBase's cache-line layout and guarantees that ConnectionBase::reset()
 // can never clear or forge a slot's generation counter.
 struct ConnGenerationTable {
-    MappedArray<u32> generations;
-    MappedArray<u8> in_use;
-    u32 capacity = 0;
+    using SlotIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
-    [[nodiscard]] core::Expected<void, Error> init(u32 cap) {
+    MappedArray<i64> generations;
+    MappedArray<u8> in_use;
+    i64 capacity = 0;
+
+    [[nodiscard]] core::Expected<void, Error> init(i64 cap) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> bounded_cap;
+        if (!bounded_cap.try_set(cap))
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         if (capacity != 0) {
             return capacity == cap
                        ? core::Expected<void, Error>{}
                        : core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         }
-        auto g = generations.init_lazy(cap);
+        const auto mapped_count = bounded_cap.to<decltype(generations.size())>();
+        auto g = generations.init_lazy(mapped_count);
         if (!g) return core::make_unexpected(g.error());
-        auto u = in_use.init_lazy(cap);
+        auto u = in_use.init_lazy(mapped_count);
         if (!u) {
             generations.destroy();
             return core::make_unexpected(u.error());
@@ -248,12 +281,13 @@ struct ConnGenerationTable {
         generations.destroy();
     }
 
-    [[nodiscard]] bool acquire(u32 id, ConnHandle* out = nullptr) {
-        if (id >= capacity || !generations.initialized() || !in_use.initialized()) return false;
-        u32 gen = 0;
-        if (!advance_pool_generation(generations[id], &gen)) return false;
-        in_use[id] = 1;
-        if (out != nullptr) *out = ConnHandle{id, gen};
+    [[nodiscard]] bool acquire(i64 id, ConnHandle* out = nullptr) {
+        SlotIndex slot;
+        if (!try_slot(id, &slot) || !in_use.initialized()) return false;
+        i64 gen = 0;
+        if (!advance_pool_generation(&generations.data()[slot.index()], &gen)) return false;
+        in_use.data()[slot.index()] = 1;
+        if (out != nullptr) *out = ConnHandle{slot.index(), gen};
         return true;
     }
 
@@ -261,28 +295,39 @@ struct ConnGenerationTable {
     // even while an async backend waits for in-flight ops to drain.
     // Returns true if the slot's generation counter is exhausted and must be
     // permanently quarantined rather than pushed back onto free_stack.
-    [[nodiscard]] bool release(u32 id) {
-        if (id >= capacity || !generations.initialized() || !in_use.initialized()) return false;
-        in_use[id] = 0;
-        return pool_generation_exhausted(generations[id]);
+    [[nodiscard]] bool release(i64 id) {
+        SlotIndex slot;
+        if (!try_slot(id, &slot) || !in_use.initialized()) return false;
+        in_use.data()[slot.index()] = 0;
+        return pool_generation_exhausted(generations.data()[slot.index()]);
     }
 
-    [[nodiscard]] bool exhausted(u32 id) const {
-        if (id >= capacity || !generations.initialized()) return false;
-        return pool_generation_exhausted(generations[id]);
+    [[nodiscard]] bool exhausted(i64 id) const {
+        SlotIndex slot;
+        if (!try_slot(id, &slot)) return false;
+        return pool_generation_exhausted(generations.data()[slot.index()]);
     }
 
-    [[nodiscard]] ConnHandle handle_of(u32 id) const {
-        if (id >= capacity || !generations.initialized() || !in_use.initialized() ||
-            in_use[id] == 0 || generations[id] == 0)
-            return ConnHandle::invalid();
-        return ConnHandle{id, generations[id]};
+    [[nodiscard]] ConnHandle handle_of(i64 id) const {
+        SlotIndex slot;
+        if (!try_slot(id, &slot) || !in_use.initialized()) return ConnHandle::invalid();
+        const i64 gen = generations.data()[slot.index()];
+        if (in_use.data()[slot.index()] == 0 || gen <= 0) return ConnHandle::invalid();
+        return ConnHandle{slot.index(), gen};
     }
 
     [[nodiscard]] bool is_live(ConnHandle handle) const {
-        return handle.valid() && handle.index < capacity && generations.initialized() &&
-               in_use.initialized() && in_use[handle.index] != 0 &&
-               generations[handle.index] == handle.gen;
+        if (!handle.valid() || !in_use.initialized()) return false;
+        SlotIndex slot;
+        if (!try_slot(handle.index, &slot)) return false;
+        return in_use.data()[slot.index()] != 0 && generations.data()[slot.index()] == handle.gen;
+    }
+
+private:
+    [[nodiscard]] bool try_slot(i64 id, SlotIndex* out_slot) const {
+        if (out_slot == nullptr || id < 0 || id >= capacity || !generations.initialized())
+            return false;
+        return out_slot->try_set(id);
     }
 };
 

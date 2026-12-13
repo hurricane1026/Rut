@@ -318,7 +318,7 @@ public:
     }
 
     ScopedH2Dispatch(const ScopedH2Dispatch&) = delete;
-    ScopedH2Dispatch& operator=(const ScopedH2Dispatch&) = delete;
+    [[nodiscard]] ScopedH2Dispatch& operator=(const ScopedH2Dispatch&) = delete;
 
     ~ScopedH2Dispatch() {
         Http2Conn* target = nullptr;

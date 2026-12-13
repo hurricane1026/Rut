@@ -338,40 +338,44 @@ public:
         while (jit_ready_head_) cancel_ready_jit_handler(*jit_ready_head_);
     }
 
-    [[nodiscard]] ConnHandle conn_handle_of(const Connection& c) const {
-        if constexpr (requires { static_cast<const Derived&>(*this).conn_generations; }) {
-            return static_cast<const Derived&>(*this).conn_generations.handle_of(c.id);
+    [[nodiscard]] ConnHandle conn_handle_of([[maybe_unused]] const Connection& c) {
+        if constexpr (requires { self().conn_generations; }) {
+            return self().conn_generations.handle_of(c.id);
         } else {
             return ConnHandle::invalid();
         }
     }
 
-    [[nodiscard]] Connection* resolve_conn(ConnHandle handle) {
+    [[nodiscard]] Connection* resolve_conn([[maybe_unused]] ConnHandle handle) {
         if constexpr (requires {
                           self().conn_generations;
                           self().conns[0];
                       }) {
-            return self().conn_generations.is_live(handle) ? &self().conns[handle.index] : nullptr;
+            if (!self().conn_generations.is_live(handle)) return nullptr;
+            range_int<0, __int128_t{UINT32_MAX} + 1> slot;
+            if (!slot.try_set(handle.index)) return nullptr;
+            if constexpr (requires { self().conns.data(); }) {
+                return &self().conns.data()[slot.index()];
+            } else {
+                return &self().conns[slot.index()];
+            }
         } else {
-            (void)handle;
             return nullptr;
         }
     }
 
-    [[nodiscard]] H2Handle h2_handle_of(const Connection& c) const {
-        if constexpr (requires { static_cast<const Derived&>(*this).h2_pool; }) {
-            return static_cast<const Derived&>(*this).h2_pool.handle_of(c.h2);
+    [[nodiscard]] H2Handle h2_handle_of([[maybe_unused]] const Connection& c) {
+        if constexpr (requires { self().h2_pool; }) {
+            return self().h2_pool.handle_of(c.h2);
         } else {
-            (void)c;
             return H2Handle::invalid();
         }
     }
 
-    [[nodiscard]] Http2Conn* resolve_h2(H2Handle handle) {
+    [[nodiscard]] Http2Conn* resolve_h2([[maybe_unused]] H2Handle handle) {
         if constexpr (requires { self().h2_pool; }) {
             return self().h2_pool.resolve(handle);
         } else {
-            (void)handle;
             return nullptr;
         }
     }

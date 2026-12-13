@@ -4,7 +4,7 @@
 
 namespace rut {
 struct RouteConfig {
-    u32 version;
+    i64 version;
 };
 }  // namespace rut
 
@@ -22,7 +22,7 @@ struct SimulatedInFlightSend {
     bool in_flight = false;
 
     void submit(SlicePool& pool, RUT_CONSUME_PARAM SliceLease&& lease) {
-        pending_buf.store(pool, static_cast<SliceLease&&>(lease));
+        pending_buf.store(pool, lease.transfer());
         in_flight = true;
     }
 
@@ -64,7 +64,7 @@ TEST(linear_lease, slice_lease_branch_release_and_move) {
 
         SliceLease moved = lease.transfer();
         CHECK_EQ(moved.data()[0], 0x5a);
-        consume_slice_sink(pool, static_cast<SliceLease&&>(moved));
+        consume_slice_sink(pool, moved.transfer());
     }
     CHECK_EQ(pool.in_use(), 0u);
 
@@ -106,7 +106,7 @@ TEST(linear_lease, slice_slot_in_flight_ownership_prevents_premature_free) {
         return;
     }
     initial.data()[0] = 0x42;
-    conn.send_slot.store_into_empty(static_cast<SliceLease&&>(initial));
+    conn.send_slot.store_into_empty(initial.transfer());
     CHECK(!conn.send_slot.empty());
     CHECK_EQ(pool.in_use(), 1u);
 
@@ -117,7 +117,7 @@ TEST(linear_lease, slice_slot_in_flight_ownership_prevents_premature_free) {
         return;
     }
     CHECK(conn.send_slot.empty());
-    kernel_slot.submit(pool, static_cast<SliceLease&&>(to_send));
+    kernel_slot.submit(pool, to_send.transfer());
     CHECK_EQ(pool.in_use(), 1u);
 
     // Connection closes while SQE is still in flight: releasing conn.send_slot is
@@ -150,7 +150,7 @@ TEST(linear_lease, slice_slot_store_replaces_prior_buffer_without_leak) {
         REQUIRE(false);
         return;
     }
-    slot.store(pool, static_cast<SliceLease&&>(first));
+    slot.store(pool, first.transfer());
     CHECK_EQ(pool.in_use(), 1u);
 
     SliceLease second = pool.alloc_lease();
@@ -159,7 +159,7 @@ TEST(linear_lease, slice_slot_store_replaces_prior_buffer_without_leak) {
         return;
     }
     CHECK_EQ(pool.in_use(), 2u);
-    slot.store(pool, static_cast<SliceLease&&>(second));
+    slot.store(pool, second.transfer());
     CHECK_EQ(pool.in_use(), 1u);
 
     slot.release(pool);
@@ -195,11 +195,11 @@ TEST(linear_lease, epoch_lease_and_pinned_config_slot_lifecycle) {
             return;
         }
         CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 1u);
-        CHECK_EQ(pin.config().version, 1u);
+        CHECK_EQ(pin.config().version, 1);
 
         EpochLease moved = pin.transfer();
-        CHECK_EQ(moved.config().version, 1u);
-        consume_epoch_sink(static_cast<EpochLease&&>(moved));
+        CHECK_EQ(moved.config().version, 1);
+        consume_epoch_sink(moved.transfer());
     }
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 2u);
 
@@ -213,7 +213,7 @@ TEST(linear_lease, epoch_lease_and_pinned_config_slot_lifecycle) {
         return;
     }
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 3u);
-    conn.config_slot.store(static_cast<EpochLease&&>(p1));
+    conn.config_slot.store(p1.transfer());
     CHECK(conn.config_slot.pinned());
     CHECK_EQ(conn.config_slot.config_ptr(), &cfg1);
 
@@ -224,7 +224,7 @@ TEST(linear_lease, epoch_lease_and_pinned_config_slot_lifecycle) {
         return;
     }
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 4u);
-    conn.config_slot.store(static_cast<EpochLease&&>(p2));
+    conn.config_slot.store(p2.transfer());
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 5u);
     CHECK_EQ(conn.config_slot.config_ptr(), &cfg2);
 
@@ -235,7 +235,7 @@ TEST(linear_lease, epoch_lease_and_pinned_config_slot_lifecycle) {
         REQUIRE(false);
         return;
     }
-    CHECK_EQ(taken.config().version, 2u);
+    CHECK_EQ(taken.config().version, 2);
     taken.release();
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 6u);
 

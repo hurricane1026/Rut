@@ -10,8 +10,8 @@ using namespace rut;
 namespace {
 
 struct DummyObj {
-    u32 tag;
-    u32 value;
+    i64 tag;
+    i64 value;
 };
 
 static_assert(__is_trivially_constructible(DummyObj));
@@ -58,7 +58,7 @@ TEST(pool_handle, slab_pool_rejects_stale_handles_and_prevents_aba_free) {
     const PoolHandle<DummyObj> h2 = pool.alloc_handle();
     REQUIRE(h2.valid());
     CHECK_EQ(h2.index, h1.index);
-    CHECK_EQ(h2.gen, h1.gen + 1u);
+    CHECK_EQ(h2.gen, h1.gen + 1);
     CHECK_NE(h2, h1);
 
     DummyObj* p2 = pool.resolve(h2);
@@ -76,12 +76,12 @@ TEST(pool_handle, slab_pool_rejects_stale_handles_and_prevents_aba_free) {
     CHECK_EQ(pool.in_use(), 1u);
     CHECK(pool.is_live(h2));
     CHECK_EQ(pool.resolve(h2), p2);
-    CHECK_EQ(p2->value, 222u);
+    CHECK_EQ(p2->value, 222);
 
     bool visited_live = false;
     CHECK(pool.with(h2, [&](DummyObj& obj) {
         visited_live = true;
-        CHECK_EQ(obj.tag, 2u);
+        CHECK_EQ(obj.tag, 2);
     }));
     CHECK(visited_live);
 
@@ -96,20 +96,20 @@ TEST(pool_handle, slab_pool_quarantines_slot_when_generation_exhausted) {
 
     const PoolHandle<DummyObj> first = pool.alloc_handle();
     REQUIRE(first.valid());
-    // Fast-forward generation so the next allocation issues UINT32_MAX.
-    pool.generations[first.index] = UINT32_MAX - 1u;
+    // Fast-forward generation so the next allocation issues INT64_MAX.
+    pool.generations.data()[first.index] = INT64_MAX - 1;
     pool.free(first.index);
 
     const PoolHandle<DummyObj> last_valid = pool.alloc_handle();
     REQUIRE(last_valid.valid());
     CHECK_EQ(last_valid.index, first.index);
-    CHECK_EQ(last_valid.gen, UINT32_MAX);
-    CHECK_EQ(pool.quarantined(), 0u);
+    CHECK_EQ(last_valid.gen, INT64_MAX);
+    CHECK_EQ(pool.quarantined(), 0);
     CHECK_EQ(pool.in_use(), 1u);
 
-    // Freeing a UINT32_MAX slot permanently quarantines it instead of wrapping.
+    // Freeing an INT64_MAX slot permanently quarantines it instead of wrapping.
     pool.free(last_valid);
-    CHECK_EQ(pool.quarantined(), 1u);
+    CHECK_EQ(pool.quarantined(), 1);
     CHECK_EQ(pool.in_use(), 0u);
     CHECK_EQ(pool.available(), 1u);
     CHECK(!pool.is_live(last_valid));
@@ -121,7 +121,7 @@ TEST(pool_handle, slab_pool_quarantines_slot_when_generation_exhausted) {
 
     pool.free(other);
     CHECK_EQ(pool.in_use(), 0u);
-    CHECK_EQ(pool.quarantined(), 1u);
+    CHECK_EQ(pool.quarantined(), 1);
     pool.destroy();
 }
 
@@ -140,11 +140,11 @@ TEST(pool_handle, slab_lease_and_slab_slot_lifecycle) {
     }
     lease1->tag = 10;
     auto moved1 = lease1.transfer();
-    slot.store(pool, static_cast<SlabLease<DummyObj, Pool>&&>(moved1));
+    slot.store(pool, moved1.transfer());
     CHECK(!slot.empty());
     CHECK_EQ(pool.in_use(), 1u);
     REQUIRE(slot.resolve(pool) != nullptr);
-    CHECK_EQ(slot.resolve(pool)->tag, 10u);
+    CHECK_EQ(slot.resolve(pool)->tag, 10);
 
     // Storing a second lease replaces and frees the first without leaking.
     auto lease2 = pool.alloc_lease();
@@ -154,10 +154,10 @@ TEST(pool_handle, slab_lease_and_slab_slot_lifecycle) {
     }
     lease2->tag = 20;
     CHECK_EQ(pool.in_use(), 2u);
-    slot.store(pool, static_cast<SlabLease<DummyObj, Pool>&&>(lease2));
+    slot.store(pool, lease2.transfer());
     CHECK_EQ(pool.in_use(), 1u);
     REQUIRE(slot.resolve(pool) != nullptr);
-    CHECK_EQ(slot.resolve(pool)->tag, 20u);
+    CHECK_EQ(slot.resolve(pool)->tag, 20);
 
     slot.release(pool);
     CHECK(slot.empty());
@@ -175,8 +175,8 @@ TEST(pool_handle, conn_generation_table_invalidates_immediately_and_quarantines)
     ConnHandle h1 = ConnHandle::invalid();
     REQUIRE(table.acquire(2, &h1));
     CHECK(h1.valid());
-    CHECK_EQ(h1.index, 2u);
-    CHECK_EQ(h1.gen, 1u);
+    CHECK_EQ(h1.index, 2);
+    CHECK_EQ(h1.gen, 1);
     CHECK(table.is_live(h1));
     CHECK_EQ(table.handle_of(2), h1);
 
@@ -186,16 +186,16 @@ TEST(pool_handle, conn_generation_table_invalidates_immediately_and_quarantines)
 
     ConnHandle h2 = ConnHandle::invalid();
     REQUIRE(table.acquire(2, &h2));
-    CHECK_EQ(h2.gen, 2u);
+    CHECK_EQ(h2.gen, 2);
     CHECK(!table.is_live(h1));
     CHECK(table.is_live(h2));
 
     // Exhaust generation counter.
-    table.generations[2] = UINT32_MAX - 1u;
+    table.generations.data()[2] = INT64_MAX - 1;
     CHECK(!table.release(2));
     ConnHandle h_last = ConnHandle::invalid();
     REQUIRE(table.acquire(2, &h_last));
-    CHECK_EQ(h_last.gen, UINT32_MAX);
+    CHECK_EQ(h_last.gen, INT64_MAX);
     CHECK(table.release(2));
     CHECK(table.exhausted(2));
     CHECK(!table.acquire(2, &h_last));
@@ -231,10 +231,10 @@ TEST(pool_handle, timer_wheel_advance_reentrancy_close_and_refresh_peers) {
     wheel.add(c2, 0);
     wheel.add(c3, 5);
 
-    u32 visited_mask = 0;
-    u32 visit_count = 0;
+    u64 visited_mask = 0;
+    i64 visit_count = 0;
     wheel.advance([&](Connection* c) {
-        visited_mask |= (u32{1} << c->id);
+        visited_mask |= (u64{1} << c->id);
         ++visit_count;
         if (c == c2) {
             // Reentrant close of peer c0 sitting in the same bucket, and
@@ -249,23 +249,23 @@ TEST(pool_handle, timer_wheel_advance_reentrancy_close_and_refresh_peers) {
     // - c0 was closed/removed reentrantly -> MUST NOT fire.
     // - c1 was refreshed to +5 -> MUST NOT fire now, and MUST NOT redirect into c3.
     // - c2 was re-added at offset 0 -> enters the wheel bucket, not the local splice.
-    CHECK_EQ(visit_count, 1u);
-    CHECK_EQ(visited_mask, u32{1} << 2);
+    CHECK_EQ(visit_count, 1);
+    CHECK_EQ(visited_mask, u64{1} << 2);
     CHECK(c0->timer_node.empty());
     CHECK(!c1->timer_node.empty());
     CHECK(!c2->timer_node.empty());
     CHECK(!c3->timer_node.empty());
 
     // Advance 4 intermediate ticks (buckets 1..4 are empty), then tick bucket 5.
-    for (u32 step = 0; step < 4; ++step) {
-        u32 empty_count = 0;
+    for (i64 step = 0; step < 4; ++step) {
+        i64 empty_count = 0;
         wheel.advance([&](Connection*) { ++empty_count; });
-        CHECK_EQ(empty_count, 0u);
+        CHECK_EQ(empty_count, 0);
     }
 
-    u32 bucket5_mask = 0;
-    wheel.advance([&](Connection* c) { bucket5_mask |= (u32{1} << c->id); });
-    CHECK_EQ(bucket5_mask, (u32{1} << 1) | (u32{1} << 3));
+    u64 bucket5_mask = 0;
+    wheel.advance([&](Connection* c) { bucket5_mask |= (u64{1} << c->id); });
+    CHECK_EQ(bucket5_mask, (u64{1} << 1) | (u64{1} << 3));
 
     conns.destroy();
 }
@@ -286,6 +286,7 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
     REQUIRE(c1->h2 != nullptr);
     c1->h2->init();
     int stack_ctx = 123;
+    void* const expected_ctx = &stack_ctx;
     {
         ScopedH2Dispatch<MockH2Loop, Connection> guard(&loop,
                                                        *c1,
@@ -294,7 +295,7 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
                                                        &dummy_on_headers,
                                                        &dummy_on_data,
                                                        &dummy_on_reset);
-        CHECK_EQ(c1->h2->cb_ctx, static_cast<void*>(&stack_ctx));
+        CHECK_EQ(c1->h2->cb_ctx, expected_ctx);
         CHECK_EQ(c1->h2->on_headers, &dummy_on_headers);
     }
     CHECK_EQ(c1->h2->cb_ctx, nullptr);
@@ -307,6 +308,7 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
     // immediately reused by c2 with a new cb_ctx. The outer guard's destructor
     // sees a stale H2Handle and MUST NOT clobber c2's callbacks.
     int c2_live_ctx = 999;
+    void* const expected_c2_ctx = &c2_live_ctx;
     {
         ScopedH2Dispatch<MockH2Loop, Connection> guard(&loop,
                                                        *c1,
@@ -323,7 +325,7 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
         c2->h2->cb_ctx = &c2_live_ctx;
         c2->h2->on_headers = &dummy_on_headers;
     }
-    CHECK_EQ(c2->h2->cb_ctx, static_cast<void*>(&c2_live_ctx));
+    CHECK_EQ(c2->h2->cb_ctx, expected_c2_ctx);
     CHECK_EQ(c2->h2->on_headers, &dummy_on_headers);
 
     loop.h2_pool.free(loop.h2_pool.handle_of(c2->h2));

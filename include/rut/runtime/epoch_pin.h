@@ -46,7 +46,7 @@ class RUT_CONSUMABLE(unknown) EpochLease {
 
     RUT_CALLABLE_WHEN(unconsumed)
     RUT_SET_TYPESTATE(consumed)
-    Raw detach_raw() {
+    [[nodiscard]] Raw detach_raw() {
         const Raw raw{epoch_slot, route_config};
         epoch_slot = nullptr;
         route_config = nullptr;
@@ -58,9 +58,9 @@ class RUT_CONSUMABLE(unknown) EpochLease {
 public:
     RUT_RETURN_TYPESTATE(consumed) EpochLease() = default;
     EpochLease(const EpochLease&) = delete;
-    EpochLease& operator=(const EpochLease&) = delete;
+    [[nodiscard]] EpochLease& operator=(const EpochLease&) = delete;
     EpochLease(EpochLease&&) = delete;
-    EpochLease& operator=(EpochLease&&) = delete;
+    [[nodiscard]] EpochLease& operator=(EpochLease&&) = delete;
 
     // Move ownership into a new local EpochLease, consuming `*this`.
     RUT_CALLABLE_WHEN(unconsumed)
@@ -84,7 +84,7 @@ public:
     }
 
     RUT_TEST_TYPESTATE(unconsumed)
-    explicit operator bool() const { return route_config != nullptr; }
+    [[nodiscard]] explicit operator bool() const { return route_config != nullptr; }
 
     RUT_CALLABLE_WHEN(unconsumed)
     [[nodiscard]] const RouteConfig& config() const { return *route_config; }

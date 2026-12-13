@@ -25,7 +25,7 @@ file(WRITE "${src_file}" [=[
 
 namespace rut {
 struct RouteConfig {
-    u32 version;
+    i64 version;
 };
 }  // namespace rut
 
@@ -38,7 +38,7 @@ void valid_paths(SlicePool& pool, SliceSlot& slot, ShardEpoch& epoch, const Rout
         (void)lease.data();
         lease.release(pool);
     } else {
-        slot.store(pool, static_cast<SliceLease&&>(lease));
+        slot.store(pool, lease.transfer());
     }
 
     EpochLease pin = EpochLease::pin(&epoch, cfg);
@@ -48,7 +48,7 @@ void valid_paths(SlicePool& pool, SliceSlot& slot, ShardEpoch& epoch, const Rout
         pin.release();
     } else {
         PinnedConfigSlot pslot{};
-        pslot.store(static_cast<EpochLease&&>(pin));
+        pslot.store(pin.transfer());
         pslot.release();
     }
 }
@@ -78,7 +78,7 @@ void bad_case(SlicePool& pool) {
 void bad_case(SlicePool& pool, SliceSlot& slot) {
     SliceLease lease = pool.alloc_lease();
     if (!lease) return;
-    slot.store(pool, static_cast<SliceLease&&>(lease));
+    slot.store(pool, lease.transfer());
     (void)lease.data();
 }
 #elif defined(BAD_SLICE_USE_AFTER_TRANSFER)
@@ -118,7 +118,7 @@ void bad_case(ShardEpoch& epoch, const RouteConfig* cfg) {
 }
 #elif defined(BAD_SLAB_LEASE_UAF_BRANCH)
 struct SampleObj {
-    u32 x;
+    i64 x;
 };
 void bad_case(SlabPool<SampleObj, 4>& pool, bool c) {
     auto lease = pool.alloc_lease();
@@ -129,7 +129,7 @@ void bad_case(SlabPool<SampleObj, 4>& pool, bool c) {
 }
 #elif defined(BAD_SLAB_LEASE_LEAK_BRANCH)
 struct SampleObj {
-    u32 x;
+    i64 x;
 };
 void bad_case(SlabPool<SampleObj, 4>& pool, bool c) {
     auto lease = pool.alloc_lease();

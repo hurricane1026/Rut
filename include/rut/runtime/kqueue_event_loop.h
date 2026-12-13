@@ -569,7 +569,7 @@ public:
             rs.release(pool);
             return nullptr;
         }
-        u32 id = 0;
+        decltype(Connection::id) id = 0;
         bool acquired = false;
         while (free_top != 0) {
             id = free_stack[--free_top];
@@ -603,8 +603,7 @@ public:
         if (c.h2) return true;  // already attached
         auto lease = h2_pool.alloc_lease();
         if (!lease) return false;
-        c.h2 = lease.get();
-        (void)lease.release_handle();
+        c.h2 = lease.release_ownership();
         return true;
     }
 

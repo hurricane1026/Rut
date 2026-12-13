@@ -285,19 +285,25 @@ struct SlicePool {
     // Allocate one 16KB slice as a compile-time linear SliceLease.
     [[nodiscard]] SliceLease alloc_lease() {
         u8* ptr = alloc();
-        return SliceLease{ptr, ptr != nullptr ? kSliceSize : u32{0}};
+        constexpr i64 kCap = kSliceSize;
+        constexpr i64 kZero = 0;
+        return SliceLease{ptr, ptr != nullptr ? kCap : kZero};
     }
 
     // Borrow one 256KB bulk relay buffer as a compile-time linear SliceLease.
     [[nodiscard]] SliceLease alloc_bulk_lease() {
         u8* ptr = alloc_bulk();
-        return SliceLease{ptr, ptr != nullptr ? kBulkSliceSize : u32{0}};
+        constexpr i64 kCap = kBulkSliceSize;
+        constexpr i64 kZero = 0;
+        return SliceLease{ptr, ptr != nullptr ? kCap : kZero};
     }
 
     // Borrow one 256KB bulk overwrite buffer as a compile-time linear SliceLease.
     [[nodiscard]] SliceLease alloc_bulk_overwrite_lease() {
         u8* ptr = alloc_bulk_for_overwrite();
-        return SliceLease{ptr, ptr != nullptr ? kBulkSliceSize : u32{0}};
+        constexpr i64 kCap = kBulkSliceSize;
+        constexpr i64 kZero = 0;
+        return SliceLease{ptr, ptr != nullptr ? kCap : kZero};
     }
 
     // Allocate one 16KB slice. Grows committed region if empty.

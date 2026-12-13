@@ -21,21 +21,26 @@ struct SliceSlot;
 class RUT_CONSUMABLE(unknown) SliceLease {
     struct Raw {
         u8* data_ptr;
-        u32 byte_cap;
+        i64 byte_cap;
     };
     struct LiveTag {};
 
     u8* data_ptr = nullptr;
-    u32 byte_cap = 0;
+    i64 byte_cap = 0;
 
-    SliceLease(u8* ptr, u32 cap) : data_ptr(ptr), byte_cap(cap) {}
+    SliceLease(u8* ptr, i64 cap) : data_ptr(ptr), byte_cap(ptr != nullptr && cap >= 0 ? cap : 0) {
+        if (ptr != nullptr && cap < 0) RUT_TRAP("SliceLease created with negative capacity");
+    }
 
     RUT_RETURN_TYPESTATE(unconsumed)
-    SliceLease(LiveTag, u8* ptr, u32 cap) : data_ptr(ptr), byte_cap(cap) {}
+    SliceLease(LiveTag, u8* ptr, i64 cap)
+        : data_ptr(ptr), byte_cap(ptr != nullptr && cap >= 0 ? cap : 0) {
+        if (ptr != nullptr && cap < 0) RUT_TRAP("SliceLease created with negative capacity");
+    }
 
     RUT_CALLABLE_WHEN(unconsumed)
     RUT_SET_TYPESTATE(consumed)
-    Raw detach_raw() {
+    [[nodiscard]] Raw detach_raw() {
         const Raw raw{data_ptr, byte_cap};
         data_ptr = nullptr;
         byte_cap = 0;
@@ -48,12 +53,12 @@ class RUT_CONSUMABLE(unknown) SliceLease {
 public:
     RUT_RETURN_TYPESTATE(consumed) SliceLease() = default;
     SliceLease(const SliceLease&) = delete;
-    SliceLease& operator=(const SliceLease&) = delete;
+    [[nodiscard]] SliceLease& operator=(const SliceLease&) = delete;
     // Delete the move constructor so ownership transfer always goes through
     // `transfer()` or a `RUT_CONSUME_PARAM SliceLease&&` sink; Clang's
     // -Wconsumed updates source typestate on call expressions, not move ctors.
     SliceLease(SliceLease&&) = delete;
-    SliceLease& operator=(SliceLease&&) = delete;
+    [[nodiscard]] SliceLease& operator=(SliceLease&&) = delete;
 
     // Move ownership into a new local SliceLease, consuming `*this`.
     RUT_CALLABLE_WHEN(unconsumed)
@@ -73,13 +78,13 @@ public:
     }
 
     RUT_TEST_TYPESTATE(unconsumed)
-    explicit operator bool() const { return data_ptr != nullptr; }
+    [[nodiscard]] explicit operator bool() const { return data_ptr != nullptr; }
 
     RUT_CALLABLE_WHEN(unconsumed)
     [[nodiscard]] u8* data() const { return data_ptr; }
 
     RUT_CALLABLE_WHEN(unconsumed)
-    [[nodiscard]] u32 capacity() const { return byte_cap; }
+    [[nodiscard]] i64 capacity() const { return byte_cap; }
 
     template <typename T>
     RUT_CALLABLE_WHEN(unconsumed)
@@ -122,8 +127,10 @@ public:
 
     // Wrap a raw pointer owned by a TCB/legacy boundary back into a linear
     // lease so the caller can drive it under -Werror=consumed.
-    [[nodiscard]] static SliceLease adopt_raw(u8* ptr, u32 cap) {
-        return SliceLease{ptr, ptr != nullptr ? cap : u32{0}};
+    [[nodiscard]] static SliceLease adopt_raw(u8* ptr, i64 cap) {
+        if (ptr == nullptr) return SliceLease{nullptr, 0};
+        if (cap < 0) RUT_TRAP("SliceLease::adopt_raw with negative capacity");
+        return SliceLease{ptr, cap};
     }
 };
 
@@ -135,16 +142,16 @@ public:
 // the stack via `take()` whenever manipulating or transferring the buffer.
 struct SliceSlot {
     u8* data_ptr;
-    u32 byte_cap;
+    i64 byte_cap;
 
     [[nodiscard]] bool empty() const { return data_ptr == nullptr; }
-    [[nodiscard]] u32 capacity() const { return byte_cap; }
+    [[nodiscard]] i64 capacity() const { return byte_cap; }
     [[nodiscard]] u8* data() const RUT_LIFETIMEBOUND { return data_ptr; }
 
     // Move ownership out of the slot into a stack linear SliceLease.
     [[nodiscard]] SliceLease take() {
         u8* const ptr = data_ptr;
-        const u32 cap = byte_cap;
+        const i64 cap = byte_cap;
         data_ptr = nullptr;
         byte_cap = 0;
         return SliceLease{ptr, cap};

@@ -727,8 +727,7 @@ public:
         if (c.h2) return true;  // already attached
         auto lease = h2_pool.alloc_lease();
         if (!lease) return false;
-        c.h2 = lease.get();
-        (void)lease.release_handle();
+        c.h2 = lease.release_ownership();
         return true;
     }
 

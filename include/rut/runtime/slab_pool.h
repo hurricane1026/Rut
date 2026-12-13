@@ -6,6 +6,7 @@
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/pool_handle.h"
 
 #include <sys/mman.h>
@@ -31,14 +32,13 @@ struct SlabPool {
 
     T* objects = nullptr;
     u32* free_stack = nullptr;
-    u8* in_use_map = nullptr;    // 1 byte per slot: 0=free, 1=allocated
-    u32* generations = nullptr;  // non-wrapping per-slot generation counter
+    u8* in_use_map = nullptr;  // 1 byte per slot: 0=free, 1=allocated
+    MappedArray<i64> generations;
     u32 free_top = 0;
-    u32 quarantined_count = 0;
+    i64 quarantined_count = 0;
     u64 objects_size = 0;
     u64 stack_size = 0;
     u64 map_size = 0;
-    u64 gen_size = 0;
 
     core::Expected<void, Error> init() {
         free_top = Cap;
@@ -81,11 +81,8 @@ struct SlabPool {
         }
         in_use_map = static_cast<u8*>(map_mem);  // mmap zeroes = all free
 
-        gen_size = kSlots.to_u64() * sizeof(u32);
-        void* gen_mem =
-            mmap(nullptr, gen_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (gen_mem == MAP_FAILED) {
-            auto err = Error::from_errno(Error::Source::SlabPool);
+        auto gen_rc = generations.init_lazy(Cap);
+        if (!gen_rc) {
             munmap(in_use_map, map_size);
             in_use_map = nullptr;
             munmap(free_stack, stack_size);
@@ -93,66 +90,80 @@ struct SlabPool {
             munmap(objects, objects_size);
             objects = nullptr;
             free_top = 0;
-            return core::make_unexpected(err);
+            return core::make_unexpected(gen_rc.error());
         }
-        generations = static_cast<u32*>(gen_mem);  // mmap zeroes = never allocated
 
         for (u32 i = 0; i < Cap; i++) free_stack[i] = i;
         return {};
     }
 
     T* alloc() {
-        u32 idx = 0;
-        return alloc_with_id(idx);
+        const PoolHandle<T> handle = alloc_handle();
+        SlotIndex slot;
+        if (!handle.valid() || !try_slot(handle.index, &slot) || objects == nullptr) return nullptr;
+        return &objects[slot.index()];
     }
 
     T* alloc_with_id(u32& out_idx) {
-        PoolHandle<T> handle = alloc_handle();
-        if (!handle.valid()) {
+        const PoolHandle<T> handle = alloc_handle();
+        SlotIndex slot;
+        if (!handle.valid() || !try_slot(handle.index, &slot) || objects == nullptr) {
             out_idx = 0;
             return nullptr;
         }
-        out_idx = handle.index;
-        return &objects[handle.index];
+        out_idx = slot.to<decltype(free_top)>();
+        return &objects[slot.index()];
     }
 
     [[nodiscard]] PoolHandle<T> alloc_handle() {
         while (free_top != 0) {
-            const u32 idx = free_stack[--free_top];
-            u32 gen = 0;
-            if (!generations || !advance_pool_generation(generations[idx], &gen)) {
-                // Exhausted slot is permanently quarantined: never re-push.
-                ++quarantined_count;
+            SlotIndex slot;
+            if (!try_slot(free_stack[--free_top], &slot) || !generations.initialized()) {
+                quarantine_slot();
                 continue;
             }
-            if (in_use_map) in_use_map[idx] = 1;
-            return PoolHandle<T>{idx, gen};
+            i64 gen = 0;
+            if (!advance_pool_generation(&generations.data()[slot.index()], &gen)) {
+                // Exhausted slot is permanently quarantined: never re-push.
+                quarantine_slot();
+                continue;
+            }
+            if (in_use_map) in_use_map[slot.index()] = 1;
+            return PoolHandle<T>{slot.index(), gen};
         }
         return PoolHandle<T>::invalid();
     }
 
     [[nodiscard]] SlabLease<T, SlabPool> alloc_lease() {
         const PoolHandle<T> handle = alloc_handle();
-        if (!handle.valid()) return SlabLease<T, SlabPool>{PoolHandle<T>::invalid(), nullptr};
-        return SlabLease<T, SlabPool>{handle, &objects[handle.index]};
+        SlotIndex slot;
+        if (!handle.valid() || !try_slot(handle.index, &slot) || objects == nullptr)
+            return SlabLease<T, SlabPool>{PoolHandle<T>::invalid(), nullptr};
+        return SlabLease<T, SlabPool>{handle, &objects[slot.index()]};
     }
 
     [[nodiscard]] bool is_live(PoolHandle<T> handle) const {
-        return handle.valid() && handle.index < Cap && objects != nullptr &&
-               in_use_map != nullptr && generations != nullptr && in_use_map[handle.index] != 0 &&
-               generations[handle.index] == handle.gen;
+        SlotIndex slot;
+        if (!handle.valid() || !try_slot(handle.index, &slot) || objects == nullptr ||
+            in_use_map == nullptr || !generations.initialized())
+            return false;
+        return in_use_map[slot.index()] != 0 && generations.data()[slot.index()] == handle.gen;
     }
 
     [[nodiscard]] T* resolve(PoolHandle<T> handle) {
-        return is_live(handle) ? &objects[handle.index] : nullptr;
+        SlotIndex slot;
+        if (!is_live(handle) || !try_slot(handle.index, &slot)) return nullptr;
+        return &objects[slot.index()];
     }
 
     [[nodiscard]] const T* resolve(PoolHandle<T> handle) const {
-        return is_live(handle) ? &objects[handle.index] : nullptr;
+        SlotIndex slot;
+        if (!is_live(handle) || !try_slot(handle.index, &slot)) return nullptr;
+        return &objects[slot.index()];
     }
 
     template <typename Fn>
-    bool with(PoolHandle<T> handle, Fn&& fn) {
+    [[nodiscard]] bool with(PoolHandle<T> handle, Fn&& fn) {
         T* obj = resolve(handle);
         if (obj == nullptr) return false;
         fn(*obj);
@@ -160,29 +171,40 @@ struct SlabPool {
     }
 
     [[nodiscard]] PoolHandle<T> handle_of(const T* obj) const {
-        const u32 idx = index_of(obj);
-        if (idx == kInvalidIndex || in_use_map == nullptr || generations == nullptr ||
-            in_use_map[idx] == 0)
+        const auto raw_idx = index_of(obj);
+        if (raw_idx == kInvalidIndex || in_use_map == nullptr || !generations.initialized())
             return PoolHandle<T>::invalid();
-        return PoolHandle<T>{idx, generations[idx]};
+        SlotIndex slot;
+        if (!try_slot(raw_idx, &slot) || in_use_map[slot.index()] == 0)
+            return PoolHandle<T>::invalid();
+        const i64 gen = generations.data()[slot.index()];
+        if (gen <= 0) return PoolHandle<T>::invalid();
+        return PoolHandle<T>{slot.index(), gen};
+    }
+
+    void free_slot(i64 idx) {
+        SlotIndex slot;
+        if (!try_slot(idx, &slot) || free_top >= Cap || !free_stack) return;
+        if (in_use_map && !in_use_map[slot.index()]) return;  // double-free
+        if (in_use_map) in_use_map[slot.index()] = 0;
+        // Quarantine slots that have issued their final representable generation
+        // so no future allocation can ever reuse a previously issued handle.
+        if (generations.initialized() &&
+            pool_generation_exhausted(generations.data()[slot.index()])) {
+            quarantine_slot();
+            return;
+        }
+        free_stack[free_top++] = slot.to<decltype(free_top)>();
     }
 
     void free(PoolHandle<T> handle) {
         if (!is_live(handle)) return;
-        free(handle.index);
+        free_slot(handle.index);
     }
 
     void free(u32 idx) {
-        if (idx >= Cap || free_top >= Cap || !free_stack) return;
-        if (in_use_map && !in_use_map[idx]) return;  // double-free
-        if (in_use_map) in_use_map[idx] = 0;
-        // Quarantine slots that have issued their final representable generation
-        // so no future allocation can ever reuse a previously issued handle.
-        if (generations && pool_generation_exhausted(generations[idx])) {
-            ++quarantined_count;
-            return;
-        }
-        free_stack[free_top++] = idx;
+        // Legacy u32 entry point delegates to the range-checked i64 slot helper.
+        free_slot(idx);
     }
 
     void free(T* obj) { free(index_of(obj)); }
@@ -205,20 +227,20 @@ struct SlabPool {
 
     u32 capacity() const { return Cap; }
     u32 available() const { return free_top; }
-    u32 quarantined() const { return quarantined_count; }
+    [[nodiscard]] i64 quarantined() const { return quarantined_count; }
     [[nodiscard]] u32 in_use() const {
         constexpr auto capacity = range_int<Cap, __int128_t{Cap} + 1>{};
+        range_int<0, __int128_t{UINT32_MAX} + 1> quarantined_range;
+        if (!quarantined_range.try_set(quarantined_count))
+            RUT_TRAP("SlabPool quarantined count invalid");
         u32 used;
-        if (!(capacity - range_int{free_top} - range_int{quarantined_count}).to(&used))
+        if (!(capacity - range_int{free_top} - quarantined_range).to(&used))
             RUT_TRAP("SlabPool free+quarantined count exceeds capacity");
         return used;
     }
 
     void destroy() {
-        if (generations) {
-            munmap(generations, gen_size);
-            generations = nullptr;
-        }
+        generations.destroy();
         if (in_use_map) {
             munmap(in_use_map, map_size);
             in_use_map = nullptr;
@@ -233,6 +255,23 @@ struct SlabPool {
         }
         free_top = 0;
         quarantined_count = 0;
+    }
+
+private:
+    using SlotIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+    [[nodiscard]] bool try_slot(i64 idx, SlotIndex* out_slot) const {
+        constexpr i64 kCap = Cap;
+        if (out_slot == nullptr || idx < 0 || idx >= kCap) return false;
+        return out_slot->try_set(idx);
+    }
+
+    void quarantine_slot() {
+        constexpr i64 kCap = Cap;
+        SlotIndex q;
+        if (!q.try_set(quarantined_count) || q.value() >= kCap)
+            RUT_TRAP("SlabPool quarantined count invalid");
+        quarantined_count = (q + range_int<1, 2>{}).value();
     }
 };
 
