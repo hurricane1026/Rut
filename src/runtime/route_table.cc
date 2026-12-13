@@ -957,30 +957,31 @@ bool RouteConfig::add_jit_handler(const char* path,
 [[nodiscard]] u16 RouteConfig::add_response_body(const char* data, i64 len) {
     using PoolBytes = range_int<0, __int128_t{kResponseBodyPoolBytes} + 1>;
     PoolBytes used, length, end;
-    if (response_body_count >= kMaxResponseBodies || !used.try_set(body_pool_used) ||
+    range_int<0, kMaxResponseBodies> idx;
+    if (!idx.try_set(response_body_count) || !used.try_set(body_pool_used) ||
         !length.try_set(len) || (len != 0 && data == nullptr) ||
         !end.try_set((used + length).value()))
         return 0;
     char* dst = body_pool + used.index();
-    for (i64 i = 0; i < length.value(); i++) dst[i] = data[i];
+    for (PoolBytes i; i < length.value();
+         i = i.min(length - range_constant<1>()) + range_constant<1>())
+        dst[i.index()] = data[i.index()];
     body_pool_used = end.to<NativeMetadataSize>();
-    range_int<0, kMaxResponseBodies> idx;
-    if (!idx.try_set(response_body_count)) return 0;
-    response_body_count++;
     idx.at(response_bodies) = {dst, length.to<NativeMetadataSize>()};
-    return (idx + range_constant<1>()).to<u16>();  // 1-based; 0 reserved
+    const auto id = idx + range_constant<1>();
+    response_body_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();  // 1-based; 0 reserved
 }
 
 [[nodiscard]] u16 RouteConfig::add_response_body_view(const char* data, i64 len) {
     range_int<0, (1LL << 20) + 1> length;
-    if (response_body_count >= kMaxResponseBodies || !length.try_set(len) ||
-        (len != 0 && data == nullptr))
-        return 0;
     range_int<0, kMaxResponseBodies> idx;
-    if (!idx.try_set(response_body_count)) return 0;
-    response_body_count++;
+    if (!idx.try_set(response_body_count) || !length.try_set(len) || (len != 0 && data == nullptr))
+        return 0;
     idx.at(response_bodies) = {data, length.to<NativeMetadataSize>()};
-    return (idx + range_constant<1>()).to<u16>();
+    const auto id = idx + range_constant<1>();
+    response_body_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_response_header_set(const char* const* keys,
@@ -1254,40 +1255,41 @@ bool RouteConfig::forward_policy_tables_valid() const {
 
 u16 RouteConfig::add_target_transform(const ForwardTargetTransformSpec& spec) {
     if (!forward_target_transform_spec_valid(spec)) return 0;
-    if (target_transform_count > kMaxForwardTargetTransforms ||
-        target_transform_bytes_used > kForwardTargetTransformBytes)
+    using PoolBytes = range_int<0, __int128_t{kForwardTargetTransformBytes} + 1>;
+    using PrefixBytes = range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1>;
+    range_int<0, kMaxForwardTargetTransforms + 1> count;
+    PoolBytes used;
+    if (!count.try_set(target_transform_count) || !used.try_set(target_transform_bytes_used))
         return 0;
-    for (u32 i = 0; i < target_transform_count; i++) {
-        if (forward_target_transform_spec_equal(target_transforms[i], spec)) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
+    range_int<0, kMaxForwardTargetTransforms> slot;
+    range_int<0, kMaxForwardTargetTransforms + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        if (forward_target_transform_spec_equal(slot.at(target_transforms), spec))
+            return (slot + range_constant<1>()).to<u16>();
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (target_transform_count >= kMaxForwardTargetTransforms) return 0;
-    const i64 available = range_int{kForwardTargetTransformBytes}.to<i64>() -
-                          range_int{target_transform_bytes_used}.to<i64>();
-    if (spec.strip_prefix.len.value() > available) return 0;
-    const i64 remaining = available - spec.strip_prefix.len.value();
-    if (spec.replace_prefix.len.value() > remaining) return 0;
-    range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> end;
-    if (!end.try_set(range_int{target_transform_bytes_used}.to<i64>() +
-                     spec.strip_prefix.len.value() + spec.replace_prefix.len.value()))
+    PrefixBytes strip, replacement;
+    PoolBytes middle, end;
+    if (!slot.try_set(count.value()) || !strip.try_set(spec.strip_prefix.len.value()) ||
+        !replacement.try_set(spec.replace_prefix.len.value()) ||
+        !middle.try_set((used + strip).value()) || !end.try_set((middle + replacement).value()))
         return 0;
-    i64 cursor = range_int{target_transform_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = target_transform_bytes + cursor;
-        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
+    auto copy = [&](Str src, PrefixBytes length, PoolBytes cursor, Str& dst) {
+        char* out = target_transform_bytes + cursor.index();
+        for (PrefixBytes c; c < length.value();
+             c = c.min(length - range_constant<1>()) + range_constant<1>())
+            out[c.index()] = src.ptr[c.index()];
+        dst = {out, length.value()};
     };
-    auto& dst = target_transforms[target_transform_count];
-    copy(spec.strip_prefix, dst.strip_prefix);
-    copy(spec.replace_prefix, dst.replace_prefix);
+    auto& dst = slot.at(target_transforms);
+    copy(spec.strip_prefix, strip, used, dst.strip_prefix);
+    copy(spec.replace_prefix, replacement, middle, dst.replace_prefix);
     dst.mode = spec.mode;
-    target_transform_bytes_used = end.to<u32>();
-    target_transform_count++;
-    return static_cast<u16>(target_transform_count);
+    target_transform_bytes_used = end.to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    target_transform_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_redirect_policy(const RedirectPolicySpec& policy) {

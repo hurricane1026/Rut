@@ -440,6 +440,13 @@ publish the typed next count. Keep descriptor fields and byte pools unchanged.
 Carry duplicate/name-copy loop bounds as ranges; a full authentication table
 still accepts a duplicate before refusing a new entry. Preserve timer generation
 allocation, validation order and failure ownership at the original boundaries.
+Response-body and target-transform tables retain typed append slots through
+one-based ID/count publication. Owned byte copies keep range_int source indices
+and destination offsets, including terminal pool positions and empty inputs.
+Preflight both transform-string endpoints before writing either string; keep
+forward-copy ordering and borrowed response-body pointer/lifetime semantics.
+Full transform tables still deduplicate before refusing a new slot. Byte-pool
+and compact descriptor layouts stay unchanged.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

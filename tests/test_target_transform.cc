@@ -646,3 +646,45 @@ TEST(route_descriptors, backend_append_retains_other_weights_and_rejects_invalid
     }
     for (u16 weight : target.weights) CHECK_EQ(weight, 7u);
 }
+
+TEST(route_byte_pools, body_terminal_slot_empty_endpoint_and_forward_overlap) {
+    RouteConfig config{};
+    config.body_pool[0] = 'a';
+    config.body_pool[1] = 'b';
+    config.body_pool[2] = 'c';
+    config.body_pool[3] = 'd';
+    config.body_pool_used = 1;
+    REQUIRE_EQ(config.add_response_body(config.body_pool, 3), 1u);
+    CHECK_EQ(config.body_pool_used, 4u);
+    CHECK((Str{config.body_pool, 4}.eq(lit_str("aaaa"))));
+    config.body_pool_used = RouteConfig::kResponseBodyPoolBytes;
+    config.response_body_count = RouteConfig::kMaxResponseBodies - 1;
+    REQUIRE_EQ(config.add_response_body(nullptr, 0), RouteConfig::kMaxResponseBodies);
+    CHECK_EQ(config.response_bodies[RouteConfig::kMaxResponseBodies - 1].data,
+             config.body_pool + RouteConfig::kResponseBodyPoolBytes);
+    CHECK_EQ(config.add_response_body(nullptr, 0), 0u);
+    CHECK_EQ(config.add_response_body_view(nullptr, 0), 0u);
+    CHECK_EQ(config.body_pool_used, RouteConfig::kResponseBodyPoolBytes);
+    config.response_body_count = UINT32_MAX;
+    CHECK_EQ(config.add_response_body(nullptr, 0), 0u);
+    CHECK_EQ(config.add_response_body_view(nullptr, 0), 0u);
+    CHECK_EQ(config.response_body_count, UINT32_MAX);
+}
+
+TEST(route_byte_pools, transform_endpoints_preflight_both_strings) {
+    RouteConfig config{};
+    config.target_transform_bytes_used = kForwardTargetTransformBytes - 1;
+    config.target_transform_bytes[kForwardTargetTransformBytes - 1] = 'z';
+    const auto spec = transform(lit_str("/"), lit_str("/"));
+    CHECK_EQ(config.add_target_transform(spec), 0u);
+    CHECK_EQ(config.target_transform_count, 0u);
+    CHECK_EQ(config.target_transform_bytes_used, kForwardTargetTransformBytes - 1);
+    CHECK_EQ(config.target_transform_bytes[kForwardTargetTransformBytes - 1], 'z');
+    config.target_transform_bytes_used = kForwardTargetTransformBytes - 2;
+    REQUIRE_EQ(config.add_target_transform(spec), 1u);
+    CHECK_EQ(config.target_transform_bytes_used, kForwardTargetTransformBytes);
+    CHECK_EQ(config.add_target_transform(spec), 1u);
+    CHECK_EQ(config.target_transform_count, 1u);
+    CHECK_EQ(config.add_target_transform(transform(lit_str("/a/"), lit_str("/b/"))), 0u);
+    CHECK_EQ(config.target_transform_count, 1u);
+}
