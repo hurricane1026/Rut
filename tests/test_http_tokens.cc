@@ -178,3 +178,21 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
     CHECK(!http_origin_list_allows(lit_str("*"), invalid_ipv6_nul_str, false));
     CHECK(http_origin_list_allows(lit_str("https://[::1]"), lit_str("https://[::1]"), true));
 }
+
+TEST(http_tokens, full_origin_and_padded_list_extents_preserve_terminal_positions) {
+    char origin[2049];
+    __builtin_memset(origin, 'a', sizeof(origin));
+    __builtin_memcpy(origin, "http://", 7);
+    const Str exact{origin, 2048};
+    REQUIRE(http_origin_list_allows(exact, exact, true));
+    CHECK(!http_origin_list_allows({origin, sizeof(origin)}, exact, true));
+    CHECK(!http_origin_list_allows(lit_str("*"), {origin, sizeof(origin)}, false));
+    char padded[kMaxHttpTokenListBytes];
+    __builtin_memset(padded, ' ', sizeof(padded));
+    __builtin_memcpy(padded + 1024, origin, 2048);
+    CHECK(http_origin_list_allows({padded, sizeof(padded)}, exact, true));
+    padded[kMaxHttpTokenListBytes - 1] = ',';
+    CHECK(!http_origin_list_allows({padded, sizeof(padded)}, exact, true));
+    __builtin_memset(padded, '\t', sizeof(padded));
+    CHECK(http_token_list_allows({padded, sizeof(padded)}, {}, false));
+}

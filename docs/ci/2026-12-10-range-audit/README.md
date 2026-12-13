@@ -1,22 +1,22 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[response-frame ranges](response-frame-ranges.txt): 9 positions
-closed, leaving 3,363 arithmetic inventory entries (12 proof annotations and
-3,351 unannotated candidates). Counts are unique diagnostic source positions,
+[HTTP token/origin ranges](http-token-ranges.txt): 17 positions
+closed, leaving 3,346 arithmetic inventory entries (12 proof annotations and
+3,334 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
-Historical member-step tracking now has 263 remaining positions (207 `++`,
+Historical member-step tracking now has 262 remaining positions (206 `++`,
 56 `--`); the historical verification/model purpose group is zero. Other
 runtime and compiler arithmetic remains open. The native arithmetic inventories
 for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
 `src/runtime/access_log.cc` are empty.
 The runtime key extractor and common rate-limit specification inventories are
-also empty, as are `uri_normalize.h` and `response_read_deadline.h`.
+also empty, as are `uri_normalize.h`, `response_read_deadline.h` and `http_tokens.cc`.
 
-The response-frame report records approximately 0.8 ns lower local release time
-for each of its two combined-frame helper workloads. Previous response-header,
-URI, rate-key and access-log measurements remain recorded in their reports.
+The HTTP token/origin report records local release workloads with 6–93% lower
+cost for four matching/scanning cases and approximately 2.5 ns higher cost for
+the IPv6 origin case. Previous measurements remain in their own reports.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -26,6 +26,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [http-token-ranges](http-token-ranges.txt) | [tar.gz](http-token-ranges.tar.gz) | [JSON](http-token-ranges-manifest.json) |
 | [access-log-ranges](access-log-ranges.txt) | [tar.gz](access-log-ranges.tar.gz) | [JSON](access-log-ranges-manifest.json) |
 | [adapter-range-counts](adapter-range-counts.txt) | [tar.gz](adapter-range-counts.tar.gz) | [JSON](adapter-range-counts-manifest.json) |
 | [automaton-range-walks](automaton-range-walks.txt) | [tar.gz](automaton-range-walks.tar.gz) | [JSON](automaton-range-walks-manifest.json) |

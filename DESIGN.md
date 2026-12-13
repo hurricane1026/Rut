@@ -752,6 +752,18 @@ selected/declared remaining bytes stay typed through the final comparisons.
 This adds no limit to streamed cumulative counts and changes no compact state
 layout, callback, generation or ownership contract.
 
+HTTP token/origin list parsing carries its existing 4096-byte input limit and
+64-token capacity through local range types, including checked progress against
+the admitted input extent. Token views publish only after an in-capacity slot
+is admitted. Both lists are fully validated before membership testing, so a
+successful token comparison can stop the inner search without admitting an
+invalid suffix. Serialized Origin cursors retain the existing 2048-byte limit,
+IPv6 scratch bounds and checked 16-bit port accumulation. Origin lists admit
+at most 32 entries, locate commas with bounded `memchr`, and derive nonnegative
+predecessors while trimming trailing SP/HTAB. Every Origin entry remains
+validated even after a match, preserving wildcard, credential and exact-byte
+matching rules. No caller storage is retained or modified.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of
