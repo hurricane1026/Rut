@@ -1,0 +1,605 @@
+#pragma once
+
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/linear_type.h"
+#include "rut/common/trap.h"
+#include "rut/common/types.h"
+
+namespace rut {
+
+struct FlightLedger;
+
+// Complete snapshot of kernel-owned operations and reuse barriers that must be
+// drained before a closed connection slot's kernel-referenced slices may be
+// returned to SlicePool or its slot recycled into free_stack.
+//
+// Centralizing every ownership bit here eliminates copy-pasted reclaim gates
+// across reclaim_slot(), reclaim_pending(), and free_conn_impl() and ensures
+// none of them can omit pending_ops, deadline_send_close, or fail-closed
+// accounting quarantine checks.
+struct FlightQuiescenceInput {
+    i64 pending_ops = 0;
+    bool batch_reuse_pinned = false;
+    bool upstream_retirement_active = false;
+    bool upstream_retirement_has_owned = false;
+    bool upstream_close_has_owned = false;
+    bool chain_direct_recv_active = false;
+    bool relay_has_owned = false;
+    bool response_read_timer_neutral = true;
+    bool deadline_send_close_has_owned = false;
+    bool flight_accounting_quarantined = false;
+
+    [[nodiscard]] constexpr bool is_quiescent() const {
+        return pending_ops == 0 && !batch_reuse_pinned && !upstream_retirement_active &&
+               !upstream_retirement_has_owned && !upstream_close_has_owned &&
+               !chain_direct_recv_active && !relay_has_owned && response_read_timer_neutral &&
+               !deadline_send_close_has_owned && !flight_accounting_quarantined;
+    }
+};
+
+// Compile-time unforgeable linear proof that a specific connection slot has
+// drained every kernel-owned I/O operation and reuse barrier.
+//
+// Only FlightLedger::try_prove_quiescent() can mint a valid QuiescentProof.
+// With Clang -Wconsumed -Werror=consumed:
+//   1. Callers must test `if (!proof)` before passing it to reclamation.
+//   2. Every control-flow path must consume a valid proof (via transfer into
+//      finalize_quiescent_slot() or explicit dismiss() if the slot is no
+//      longer in pending_free).
+//   3. Reclaiming a slot without a valid proof, forging a proof, or double-
+//      consuming a proof fails at compile time.
+class RUT_CONSUMABLE(unknown) QuiescentProof {
+    struct ProvenTag {};
+
+    i64 slot_index_value = -1;
+    bool proven = false;
+
+    QuiescentProof(i64 slot_index, bool is_proven)
+        : slot_index_value(slot_index), proven(is_proven) {
+        if (is_proven && slot_index < 0)
+            RUT_TRAP("QuiescentProof created with negative slot index");
+    }
+
+    RUT_RETURN_TYPESTATE(unconsumed)
+    QuiescentProof(ProvenTag, i64 slot_index) : slot_index_value(slot_index), proven(true) {
+        if (slot_index < 0) RUT_TRAP("QuiescentProof created with negative slot index");
+    }
+
+    friend struct FlightLedger;
+
+public:
+    RUT_RETURN_TYPESTATE(consumed) QuiescentProof() = default;
+    QuiescentProof(const QuiescentProof&) = delete;
+    [[nodiscard]] QuiescentProof& operator=(const QuiescentProof&) = delete;
+    // Delete the move constructor so Clang -Wconsumed tracks ownership transfer
+    // through transfer() or a RUT_CONSUME_PARAM QuiescentProof&& sink.
+    QuiescentProof(QuiescentProof&&) = delete;
+    [[nodiscard]] QuiescentProof& operator=(QuiescentProof&&) = delete;
+
+    RUT_CALLABLE_WHEN(consumed)
+    ~QuiescentProof() {
+        if (proven) RUT_TRAP("QuiescentProof destroyed while unconsumed");
+    }
+
+    RUT_TEST_TYPESTATE(unconsumed)
+    [[nodiscard]] explicit operator bool() const { return proven; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    [[nodiscard]] i64 slot_index() const { return slot_index_value; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    RUT_RETURN_TYPESTATE(unconsumed)
+    [[nodiscard]] QuiescentProof transfer() {
+        const i64 kIdx = slot_index_value;
+        slot_index_value = -1;
+        proven = false;
+        return QuiescentProof{ProvenTag{}, kIdx};
+    }
+
+    // Consume this proof inside the single reclamation sink and return the
+    // verified slot index for defense-in-depth slot-identity matching.
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    [[nodiscard]] i64 consume() {
+        const i64 kIdx = slot_index_value;
+        slot_index_value = -1;
+        proven = false;
+        return kIdx;
+    }
+
+    // Explicitly retire a valid proof when the caller discovers the slot is
+    // already absent from pending_free (idempotent duplicate-final CQE path).
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    void dismiss() {
+        slot_index_value = -1;
+        proven = false;
+    }
+};
+
+// Pure constexpr flight/close/cancel/reclaim state machine used to prove
+// safety, conservation, idempotence, fail-closed underflow quarantine, and
+// liveness across all reachable kernel-operation interleavings at compile time.
+enum class FlightLane : u8 {
+    Recv = 0,
+    Send = 1,
+    Upstream = 2,
+};
+
+enum class FlightAction : u8 {
+    SubmitRecv,
+    SubmitSend,
+    SubmitUpstream,
+    ArmTimer,
+    PinBatch,
+    UnpinBatch,
+    BeginClose,
+    CancelRecvSqOk,
+    CancelRecvSqFull,
+    CancelSendSqOk,
+    CancelSendSqFull,
+    CancelUpstreamSqOk,
+    CancelUpstreamSqFull,
+    RetryCancelRecv,
+    RetryCancelSend,
+    RetryCancelUpstream,
+    RecvMoreCqe,
+    RecvFinalCqe,
+    SendFinalCqe,
+    UpstreamFinalCqe,
+    CancelRecvCqe,
+    CancelSendCqe,
+    CancelUpstreamCqe,
+    TimerDrainCqe,
+    DuplicateOrStaleCqe,
+};
+
+struct FlightStateModel {
+    static constexpr u8 kRecvBit = 1u;
+    static constexpr u8 kSendBit = 2u;
+    static constexpr u8 kUpstreamBit = 4u;
+    static constexpr u8 kAllLaneBits = 7u;
+    static constexpr i64 kLaneCount = 3;
+
+    i64 pending_ops = 0;
+    u8 target_mask = 0;
+    u8 cancel_mask = 0;
+    u8 cancel_retry_mask = 0;
+    bool timer_owned = false;
+    bool batch_pinned = false;
+    bool closing = false;
+    bool quarantined = false;
+
+    [[nodiscard]] static constexpr u8 lane_bit(FlightLane lane) {
+        if (lane == FlightLane::Recv) return kRecvBit;
+        if (lane == FlightLane::Send) return kSendBit;
+        return kUpstreamBit;
+    }
+
+    [[nodiscard]] static constexpr i64 popcount3(u8 mask) {
+        i64 count = 0;
+        if ((mask & kRecvBit) != 0) count += 1;
+        if ((mask & kSendBit) != 0) count += 1;
+        if ((mask & kUpstreamBit) != 0) count += 1;
+        return count;
+    }
+
+    [[nodiscard]] constexpr i64 expected_pending_ops() const {
+        return popcount3(target_mask) + popcount3(cancel_mask);
+    }
+
+    [[nodiscard]] constexpr FlightQuiescenceInput quiescence_input() const {
+        FlightQuiescenceInput in{};
+        in.pending_ops = pending_ops;
+        in.batch_reuse_pinned = batch_pinned;
+        in.upstream_close_has_owned =
+            ((target_mask | cancel_mask | cancel_retry_mask) & kUpstreamBit) != 0;
+        in.deadline_send_close_has_owned =
+            closing && (((target_mask | cancel_mask | cancel_retry_mask) & kSendBit) != 0);
+        in.response_read_timer_neutral = !timer_owned;
+        in.flight_accounting_quarantined = quarantined;
+        return in;
+    }
+
+    [[nodiscard]] constexpr bool is_quiescent() const { return quiescence_input().is_quiescent(); }
+
+    [[nodiscard]] constexpr bool has_any_kernel_owner() const {
+        return target_mask != 0 || cancel_mask != 0 || cancel_retry_mask != 0 || timer_owned ||
+               batch_pinned || quarantined;
+    }
+
+    constexpr void quarantine_fail_closed() { quarantined = true; }
+
+    constexpr void submit_target(FlightLane lane) {
+        if (closing || quarantined) return;
+        const u8 bit = lane_bit(lane);
+        if ((target_mask & bit) != 0 || (cancel_mask & bit) != 0 || (cancel_retry_mask & bit) != 0)
+            return;
+        target_mask |= bit;
+        pending_ops += 1;
+    }
+
+    constexpr void request_cancel(FlightLane lane, bool sq_available) {
+        if (!closing || quarantined) return;
+        const u8 bit = lane_bit(lane);
+        if ((target_mask & bit) == 0 || (cancel_mask & bit) != 0 || (cancel_retry_mask & bit) != 0)
+            return;
+        if (sq_available) {
+            cancel_mask |= bit;
+            pending_ops += 1;
+        } else {
+            cancel_retry_mask |= bit;
+        }
+    }
+
+    constexpr void retry_cancel(FlightLane lane) {
+        if (quarantined) return;
+        const u8 bit = lane_bit(lane);
+        const u8 keep_mask = kAllLaneBits ^ bit;
+        if ((cancel_retry_mask & bit) == 0) return;
+        cancel_retry_mask &= keep_mask;
+        if ((target_mask & bit) == 0) return;
+        cancel_mask |= bit;
+        pending_ops += 1;
+    }
+
+    constexpr void on_target_cqe(FlightLane lane, bool more) {
+        if (quarantined) return;
+        const u8 bit = lane_bit(lane);
+        const u8 keep_mask = kAllLaneBits ^ bit;
+        if ((target_mask & bit) == 0) return;  // unowned/duplicate CQE: idempotent no-op
+        if (more) return;                      // multishot F_MORE keeps SQE in flight
+        if (pending_ops == 0) {
+            quarantine_fail_closed();
+            return;
+        }
+        target_mask &= keep_mask;
+        pending_ops -= 1;
+        // If a cancel was queued for SQ retry and the target completed first,
+        // no kernel SQE remains to cancel; retire the retry obligation now.
+        if ((cancel_retry_mask & bit) != 0) cancel_retry_mask &= keep_mask;
+    }
+
+    constexpr void on_cancel_cqe(FlightLane lane) {
+        if (quarantined) return;
+        const u8 bit = lane_bit(lane);
+        const u8 keep_mask = kAllLaneBits ^ bit;
+        if ((cancel_mask & bit) == 0) return;  // unowned/duplicate CQE: idempotent no-op
+        if (pending_ops == 0) {
+            quarantine_fail_closed();
+            return;
+        }
+        cancel_mask &= keep_mask;
+        pending_ops -= 1;
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch-enum"
+#pragma GCC diagnostic error "-Wswitch"
+    [[nodiscard]] constexpr FlightStateModel step(FlightAction action) const {
+        FlightStateModel next = *this;
+        switch (action) {
+            case FlightAction::SubmitRecv:
+                next.submit_target(FlightLane::Recv);
+                break;
+            case FlightAction::SubmitSend:
+                next.submit_target(FlightLane::Send);
+                break;
+            case FlightAction::SubmitUpstream:
+                next.submit_target(FlightLane::Upstream);
+                break;
+            case FlightAction::ArmTimer:
+                if (!next.closing && !next.quarantined) next.timer_owned = true;
+                break;
+            case FlightAction::PinBatch:
+                if (!next.quarantined) next.batch_pinned = true;
+                break;
+            case FlightAction::UnpinBatch:
+                next.batch_pinned = false;
+                break;
+            case FlightAction::BeginClose:
+                next.closing = true;
+                break;
+            case FlightAction::CancelRecvSqOk:
+                next.request_cancel(FlightLane::Recv, true);
+                break;
+            case FlightAction::CancelRecvSqFull:
+                next.request_cancel(FlightLane::Recv, false);
+                break;
+            case FlightAction::CancelSendSqOk:
+                next.request_cancel(FlightLane::Send, true);
+                break;
+            case FlightAction::CancelSendSqFull:
+                next.request_cancel(FlightLane::Send, false);
+                break;
+            case FlightAction::CancelUpstreamSqOk:
+                next.request_cancel(FlightLane::Upstream, true);
+                break;
+            case FlightAction::CancelUpstreamSqFull:
+                next.request_cancel(FlightLane::Upstream, false);
+                break;
+            case FlightAction::RetryCancelRecv:
+                next.retry_cancel(FlightLane::Recv);
+                break;
+            case FlightAction::RetryCancelSend:
+                next.retry_cancel(FlightLane::Send);
+                break;
+            case FlightAction::RetryCancelUpstream:
+                next.retry_cancel(FlightLane::Upstream);
+                break;
+            case FlightAction::RecvMoreCqe:
+                next.on_target_cqe(FlightLane::Recv, true);
+                break;
+            case FlightAction::RecvFinalCqe:
+                next.on_target_cqe(FlightLane::Recv, false);
+                break;
+            case FlightAction::SendFinalCqe:
+                next.on_target_cqe(FlightLane::Send, false);
+                break;
+            case FlightAction::UpstreamFinalCqe:
+                next.on_target_cqe(FlightLane::Upstream, false);
+                break;
+            case FlightAction::CancelRecvCqe:
+                next.on_cancel_cqe(FlightLane::Recv);
+                break;
+            case FlightAction::CancelSendCqe:
+                next.on_cancel_cqe(FlightLane::Send);
+                break;
+            case FlightAction::CancelUpstreamCqe:
+                next.on_cancel_cqe(FlightLane::Upstream);
+                break;
+            case FlightAction::TimerDrainCqe:
+                next.timer_owned = false;
+                break;
+            case FlightAction::DuplicateOrStaleCqe:
+                // Stray completion for a non-owned lane must leave state untouched.
+                break;
+        }
+        return next;
+    }
+#pragma GCC diagnostic pop
+
+    [[nodiscard]] constexpr i64 encode_valid_state() const {
+        auto lane_code = [](bool target, bool cancel, bool retry) constexpr -> i64 {
+            if (!target && !cancel && !retry) return 0;
+            if (target && !cancel && !retry) return 1;
+            if (target && cancel && !retry) return 2;
+            if (target && !cancel && retry) return 3;
+            if (!target && cancel && !retry) return 4;
+            return -1;
+        };
+        const i64 l0 = lane_code((target_mask & kRecvBit) != 0,
+                                 (cancel_mask & kRecvBit) != 0,
+                                 (cancel_retry_mask & kRecvBit) != 0);
+        const i64 l1 = lane_code((target_mask & kSendBit) != 0,
+                                 (cancel_mask & kSendBit) != 0,
+                                 (cancel_retry_mask & kSendBit) != 0);
+        const i64 l2 = lane_code((target_mask & kUpstreamBit) != 0,
+                                 (cancel_mask & kUpstreamBit) != 0,
+                                 (cancel_retry_mask & kUpstreamBit) != 0);
+        if (l0 < 0 || l1 < 0 || l2 < 0) return -1;
+        i64 code = ((l0 * 5 + l1) * 5 + l2);
+        code = code * 2 + (timer_owned ? 1 : 0);
+        code = code * 2 + (batch_pinned ? 1 : 0);
+        code = code * 2 + (closing ? 1 : 0);
+        return code;
+    }
+};
+
+struct FlightLedger {
+    // Sole minter of QuiescentProof. Returns a valid (unconsumed) proof if and
+    // only if every kernel-owned operation and reuse barrier is drained and the
+    // slot is not under fail-closed accounting quarantine.
+    [[nodiscard]] static QuiescentProof try_prove_quiescent(i64 slot_index,
+                                                            const FlightQuiescenceInput& input) {
+        if (slot_index < 0 || !input.is_quiescent()) return QuiescentProof{-1, false};
+        return QuiescentProof{slot_index, true};
+    }
+
+    // Checked decrement helper for owned kernel-operation completions.
+    // Returns false and marks fail-closed quarantine if pending_ops is already
+    // 0, guaranteeing a corrupted count can never silently reach 0 and trigger
+    // premature DMA buffer reclamation.
+    template <typename CounterT>
+    [[nodiscard]] static constexpr bool consume_owned_op(CounterT* pending_ops,
+                                                         bool* flight_accounting_quarantined) {
+        if (pending_ops == nullptr || flight_accounting_quarantined == nullptr) return false;
+        if (*pending_ops == 0) {
+            *flight_accounting_quarantined = true;
+            return false;
+        }
+        *pending_ops = wrapping_sub(*pending_ops, CounterT{1});
+        return true;
+    }
+};
+
+// Shared exhaustive state-space verifier parameterized by whether the third
+// lane (Upstream) is enabled:
+//   - Compile-time consteval static_assert verifies the full 2-lane closure
+//     (Recv multishot F_MORE + Send deadline-close + independent timer + batch
+//     pin + close + cancel/SQ-full retry: 200 reachable states, fast enough
+//     for every translation unit under default constexpr step limits).
+//   - Unit tests additionally invoke the full 3-lane verifier (1,000 states).
+template <bool kIncludeUpstreamLane>
+[[nodiscard]] constexpr bool verify_flight_state_model_bfs() {
+    constexpr i64 kMaxStates = kIncludeUpstreamLane ? (5 * 5 * 5 * 2 * 2 * 2) : (5 * 5 * 2 * 2 * 2);
+    constexpr FlightAction kTwoLaneActions[] = {
+        FlightAction::SubmitRecv,
+        FlightAction::SubmitSend,
+        FlightAction::ArmTimer,
+        FlightAction::PinBatch,
+        FlightAction::UnpinBatch,
+        FlightAction::BeginClose,
+        FlightAction::CancelRecvSqOk,
+        FlightAction::CancelRecvSqFull,
+        FlightAction::CancelSendSqOk,
+        FlightAction::CancelSendSqFull,
+        FlightAction::RetryCancelRecv,
+        FlightAction::RetryCancelSend,
+        FlightAction::RecvMoreCqe,
+        FlightAction::RecvFinalCqe,
+        FlightAction::SendFinalCqe,
+        FlightAction::CancelRecvCqe,
+        FlightAction::CancelSendCqe,
+        FlightAction::TimerDrainCqe,
+        FlightAction::DuplicateOrStaleCqe,
+    };
+    constexpr FlightAction kThreeLaneActions[] = {
+        FlightAction::SubmitRecv,
+        FlightAction::SubmitSend,
+        FlightAction::SubmitUpstream,
+        FlightAction::ArmTimer,
+        FlightAction::PinBatch,
+        FlightAction::UnpinBatch,
+        FlightAction::BeginClose,
+        FlightAction::CancelRecvSqOk,
+        FlightAction::CancelRecvSqFull,
+        FlightAction::CancelSendSqOk,
+        FlightAction::CancelSendSqFull,
+        FlightAction::CancelUpstreamSqOk,
+        FlightAction::CancelUpstreamSqFull,
+        FlightAction::RetryCancelRecv,
+        FlightAction::RetryCancelSend,
+        FlightAction::RetryCancelUpstream,
+        FlightAction::RecvMoreCqe,
+        FlightAction::RecvFinalCqe,
+        FlightAction::SendFinalCqe,
+        FlightAction::UpstreamFinalCqe,
+        FlightAction::CancelRecvCqe,
+        FlightAction::CancelSendCqe,
+        FlightAction::CancelUpstreamCqe,
+        FlightAction::TimerDrainCqe,
+        FlightAction::DuplicateOrStaleCqe,
+    };
+
+    auto encode = [](const FlightStateModel& s) constexpr -> i64 {
+        const i64 full = s.encode_valid_state();
+        if (full < 0) return -1;
+        if constexpr (kIncludeUpstreamLane) {
+            return full;
+        } else {
+            // Upstream lane is always 0 when excluded; compress index to [0, 200).
+            const i64 flags = full % 8;
+            const i64 lanes = full / 8;
+            const i64 l0 = lanes / 25;
+            const i64 l1 = (lanes / 5) % 5;
+            const i64 l2 = lanes % 5;
+            if (l2 != 0) return -1;
+            return (l0 * 5 + l1) * 8 + flags;
+        }
+    };
+
+    bool visited[kMaxStates]{};
+    FlightStateModel states[kMaxStates]{};
+    i64 queue[kMaxStates]{};
+    i64 head = 0;
+    i64 tail = 0;
+
+    const FlightStateModel init{};
+    const i64 init_id = encode(init);
+    if (init_id < 0 || init_id >= kMaxStates) return false;
+    visited[init_id] = true;
+    states[init_id] = init;
+    queue[tail++] = init_id;
+
+    while (head < tail) {
+        const i64 cur_id = queue[head++];
+        const FlightStateModel cur = states[cur_id];
+
+        // Theorem 1 (Conservation): pending_ops exactly equals active targets + cancels.
+        if (cur.pending_ops != cur.expected_pending_ops()) return false;
+
+        // Theorem 2 (Safety): no state with any live kernel owner or reuse pin
+        // may ever satisfy is_quiescent().
+        if (cur.has_any_kernel_owner() && cur.is_quiescent()) return false;
+        if (!cur.has_any_kernel_owner() && !cur.is_quiescent()) return false;
+
+        // Theorem 3 (Underflow Fail-Closed): forcing pending_ops == 0 while a
+        // target/cancel is still owned must quarantine and permanently block
+        // quiescence even if all remaining flags are cleared.
+        if (cur.target_mask != 0) {
+            FlightStateModel corrupted = cur;
+            corrupted.pending_ops = 0;
+            if ((cur.target_mask & FlightStateModel::kRecvBit) != 0)
+                corrupted.on_target_cqe(FlightLane::Recv, false);
+            else if ((cur.target_mask & FlightStateModel::kSendBit) != 0)
+                corrupted.on_target_cqe(FlightLane::Send, false);
+            else
+                corrupted.on_target_cqe(FlightLane::Upstream, false);
+            if (!corrupted.quarantined || corrupted.is_quiescent()) return false;
+        }
+        if (cur.cancel_mask != 0) {
+            FlightStateModel corrupted = cur;
+            corrupted.pending_ops = 0;
+            if ((cur.cancel_mask & FlightStateModel::kRecvBit) != 0)
+                corrupted.on_cancel_cqe(FlightLane::Recv);
+            else if ((cur.cancel_mask & FlightStateModel::kSendBit) != 0)
+                corrupted.on_cancel_cqe(FlightLane::Send);
+            else
+                corrupted.on_cancel_cqe(FlightLane::Upstream);
+            if (!corrupted.quarantined || corrupted.is_quiescent()) return false;
+        }
+
+        // Theorem 4 (Multishot F_MORE Safety): intermediate multishot recv CQE
+        // never decrements pending_ops or clears target ownership.
+        const FlightStateModel after_more = cur.step(FlightAction::RecvMoreCqe);
+        if (after_more.pending_ops != cur.pending_ops || after_more.target_mask != cur.target_mask)
+            return false;
+
+        auto explore = [&](FlightAction action) constexpr -> bool {
+            const FlightStateModel next = cur.step(action);
+            if (next.quarantined) return false;
+            const i64 next_id = encode(next);
+            if (next_id < 0 || next_id >= kMaxStates) return false;
+            if (!visited[next_id]) {
+                visited[next_id] = true;
+                states[next_id] = next;
+                queue[tail++] = next_id;
+            }
+            return true;
+        };
+
+        if constexpr (kIncludeUpstreamLane) {
+            for (const FlightAction action : kThreeLaneActions) {
+                if (!explore(action)) return false;
+            }
+        } else {
+            for (const FlightAction action : kTwoLaneActions) {
+                if (!explore(action)) return false;
+            }
+        }
+    }
+
+    // Theorem 5 (Liveness): every reachable state can deterministically drain
+    // to a quiescent closed state (no permanent slot/slice deadlock).
+    for (i64 id = 0; id < kMaxStates; id++) {
+        if (!visited[id]) continue;
+        FlightStateModel s = states[id];
+        s = s.step(FlightAction::BeginClose);
+        s = s.step(FlightAction::RetryCancelRecv);
+        s = s.step(FlightAction::RetryCancelSend);
+        if constexpr (kIncludeUpstreamLane) s = s.step(FlightAction::RetryCancelUpstream);
+        s = s.step(FlightAction::RecvFinalCqe);
+        s = s.step(FlightAction::SendFinalCqe);
+        if constexpr (kIncludeUpstreamLane) s = s.step(FlightAction::UpstreamFinalCqe);
+        s = s.step(FlightAction::CancelRecvCqe);
+        s = s.step(FlightAction::CancelSendCqe);
+        if constexpr (kIncludeUpstreamLane) s = s.step(FlightAction::CancelUpstreamCqe);
+        s = s.step(FlightAction::TimerDrainCqe);
+        s = s.step(FlightAction::UnpinBatch);
+        if (!s.is_quiescent() || !s.closing || s.pending_ops != 0) return false;
+    }
+
+    constexpr i64 kMinExpectedReachable = kIncludeUpstreamLane ? 500 : 100;
+    return tail >= kMinExpectedReachable;
+}
+
+[[nodiscard]] consteval bool verify_flight_state_model_exhaustive() {
+    return verify_flight_state_model_bfs<false>();
+}
+
+static_assert(verify_flight_state_model_exhaustive(),
+              "FlightStateModel exhaustive safety/conservation/liveness proof failed");
+
+}  // namespace rut

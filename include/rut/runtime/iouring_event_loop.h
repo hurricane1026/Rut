@@ -13,6 +13,7 @@
 #include "rut/runtime/drain.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/event_loop.h"
+#include "rut/runtime/flight_ledger.h"
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/idle_trim_window.h"
 #include "rut/runtime/io_backend.h"
@@ -2361,13 +2362,12 @@ public:
         // HeaderSend target. Retire that one count before close; never let the
         // generic branch consume a recv or retirement owner. F_MORE above is
         // non-terminal and remains armed for close-ledger cancellation.
-        if (c.pending_ops == 0) {
+        if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
             c.upstream_episode = kInvalidUpstreamEventEpisode;
             c.upstream_episode_quarantined = true;
             backend.fatal_error.store(EPROTO, std::memory_order_release);
             running_.store(false, std::memory_order_release);
         } else {
-            c.pending_ops--;
             c.send_armed = false;
             backend.send_state[c.id] = {};
         }
@@ -2385,11 +2385,13 @@ public:
                                        : &c.response_read_deadline_send_close_target_owned;
             if (*owned && !ev.more) {
                 *owned = false;
-                if (c.pending_ops == 0) {
+                if (!FlightLedger::consume_owned_op(&c.pending_ops,
+                                                    &c.flight_accounting_quarantined)) {
+                    c.upstream_episode = kInvalidUpstreamEventEpisode;
+                    c.upstream_episode_quarantined = true;
                     backend.fatal_error.store(EPROTO, std::memory_order_release);
                     running_.store(false, std::memory_order_release);
-                } else {
-                    c.pending_ops--;
+                    return true;
                 }
             }
             if (!c.response_read_deadline_send_close_target_owned &&
@@ -2822,7 +2824,7 @@ public:
             // Ownership is counted when the target was armed or after the
             // cancel SQE was queued. A zero aggregate here is corrupt state;
             // fail the shard explicitly without inventing a decrement.
-            if (c.pending_ops == 0) {
+            if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
                 c.upstream_episode = kInvalidUpstreamEventEpisode;
                 c.upstream_episode_quarantined = true;
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2832,7 +2834,6 @@ public:
             *owned &= static_cast<u8>(~retirement_op);
             if (ev.aux == 0 && retirement_op == kUpstreamOpSend)
                 backend.upstream_send_state[c.id] = {};
-            c.pending_ops--;
             if (ev.aux == 0 && (c.upstream_retirement_cancel_retry & retirement_op) != 0) {
                 // The target reached its terminal CQE before an initially-full
                 // SQ could accept the cancel. No kernel recv remains to cancel,
@@ -2901,14 +2902,13 @@ public:
                 if (owned && !ev.more) c.upstream_close_pause_cancel_owned = false;
             }
             if (!owned || ev.more) return true;
-            if (c.pending_ops == 0) {
+            if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
                 c.upstream_episode = kInvalidUpstreamEventEpisode;
                 c.upstream_episode_quarantined = true;
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
                 running_.store(false, std::memory_order_release);
                 return true;
             }
-            c.pending_ops--;
             if (c.fd < 0 && c.pending_ops == 0 && !strict_upstream_retirement_blocks_reclaim(c))
                 reclaim_slot(c.id);
             return true;
@@ -3294,19 +3294,91 @@ public:
         }
     }
 
+    [[nodiscard]] static FlightQuiescenceInput quiescence_input_for(const Connection& c,
+                                                                    bool batch_reuse_pinned) {
+        FlightQuiescenceInput input{};
+        input.pending_ops = range_int{c.pending_ops}.value();
+        input.batch_reuse_pinned = batch_reuse_pinned;
+        input.upstream_retirement_active = c.upstream_retirement_active;
+        input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
+                                              c.upstream_retirement_cancel_owned != 0 ||
+                                              c.upstream_retirement_cancel_retry != 0;
+        input.upstream_close_has_owned = c.upstream_close_target_owned != 0 ||
+                                         c.upstream_close_cancel_owned != 0 ||
+                                         c.upstream_close_pause_cancel_owned;
+        input.chain_direct_recv_active = c.chain_direct_recv_owner.active;
+        input.relay_has_owned =
+            c.relay_owner.active() || c.relay_owner.read_armed || c.relay_owner.write_armed ||
+            c.relay_owner.read_cancel_owned || c.relay_owner.write_cancel_owned ||
+            c.relay_owner.read_cancel_retry || c.relay_owner.write_cancel_retry ||
+            c.relay_owner.close_pending || c.relay_owner.segment_len != 0;
+        input.response_read_timer_neutral = c.response_read_timer_owner_is_neutral();
+        input.deadline_send_close_has_owned = c.response_read_deadline_send_close_target_owned ||
+                                              c.response_read_deadline_send_close_cancel_owned;
+        input.flight_accounting_quarantined = c.flight_accounting_quarantined;
+        return input;
+    }
+
+    // Single reclamation sink for io_uring connection slots: kernel-referenced
+    // slices and free_stack slot reuse are reachable ONLY by presenting a
+    // compile-time unforgeable QuiescentProof minted by FlightLedger.
+    void finalize_quiescent_slot(Connection& c,
+                                 bool gen_exhausted,
+                                 bool reset_slot,
+                                 ConnectionSlotIndex slot,
+                                 RUT_CONSUME_PARAM QuiescentProof&& proof) {
+        const i64 proven_slot = proof.consume();
+        if (proven_slot != range_int{c.id}.value())
+            RUT_TRAP("IoUringEventLoop::finalize_quiescent_slot proof/slot mismatch");
+        if (c.is_health_probe || c.health_probe_guard_inherited) release_health_probe_guard(c);
+        if (c.recv_slice) {
+            pool.free(c.recv_slice);
+            c.recv_slice = nullptr;
+            c.recv_slice_capacity = 0;
+        }
+        if (c.send_slice) {
+            pool.free(c.send_slice);
+            c.send_slice = nullptr;
+        }
+        if (c.upstream_recv_slice) {
+            pool.free(c.upstream_recv_slice);
+            c.upstream_recv_slice = nullptr;
+        }
+        if (c.upstream_relay_slice) {
+            pool.free(c.upstream_relay_slice);
+            c.upstream_relay_slice = nullptr;
+        }
+        if (c.response_header_slice) {
+            pool.free(c.response_header_slice);
+            c.response_header_slice = nullptr;
+        }
+        if (c.ws_c2u_out) {
+            pool.free(c.ws_c2u_out);
+            c.ws_c2u_out = nullptr;
+        }
+        if (c.ws_u2c_out) {
+            pool.free(c.ws_u2c_out);
+            c.ws_u2c_out = nullptr;
+        }
+        close_response_splice_pipe(c);
+        release_deferred_epoch(c);
+        c.response_body_tail.release();
+        free_tls_in_buf(c);
+        free_tls_out_buf(c);
+        if (reset_slot) c.reset();
+        if (!c.upstream_episode_quarantined && !c.flight_accounting_quarantined && !gen_exhausted)
+            free_stack[free_top++] = slot;
+    }
+
     void reclaim_slot(u32 cid) {
-        if (cid >= slots_initialized || response_read_batch_reuse_pinned(cid) ||
-            strict_upstream_retirement_blocks_reclaim(conns[cid]) ||
-            conns[cid].chain_direct_recv_owner.active || conns[cid].relay_owner.active() ||
-            conns[cid].relay_owner.read_armed || conns[cid].relay_owner.write_armed ||
-            conns[cid].relay_owner.read_cancel_owned || conns[cid].relay_owner.write_cancel_owned ||
-            conns[cid].relay_owner.read_cancel_retry || conns[cid].relay_owner.write_cancel_retry ||
-            conns[cid].relay_owner.close_pending || conns[cid].relay_owner.segment_len != 0 ||
-            !conns[cid].response_read_timer_owner_is_neutral())
-            return;
+        if (cid >= slots_initialized) return;
+        QuiescentProof proof = FlightLedger::try_prove_quiescent(
+            range_int{cid}.value(),
+            quiescence_input_for(conns[cid], response_read_batch_reuse_pinned(cid)));
+        if (!proof) return;
         bool was_pending = false;
         ConnectionSlotIndex pending_slot;
-        for (u32 i = 0; i < pending_free_count; i++) {
+        for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
                 pending_slot = pending_free[i];
                 pending_free[i] = pending_free[--pending_free_count];
@@ -3316,100 +3388,25 @@ public:
         }
         // Every deferred slot enters pending_free in free_conn_impl. Refusing
         // an unowned reclaim makes duplicate finals idempotent.
-        if (!was_pending) return;
-        if (conns[cid].is_health_probe || conns[cid].health_probe_guard_inherited)
-            release_health_probe_guard(conns[cid]);
-        if (conns[cid].recv_slice) {
-            pool.free(conns[cid].recv_slice);
-            conns[cid].recv_slice = nullptr;
-            conns[cid].recv_slice_capacity = 0;
+        if (!was_pending) {
+            proof.dismiss();
+            return;
         }
-        if (conns[cid].send_slice) {
-            pool.free(conns[cid].send_slice);
-            conns[cid].send_slice = nullptr;
-        }
-        if (conns[cid].upstream_recv_slice) {
-            pool.free(conns[cid].upstream_recv_slice);
-            conns[cid].upstream_recv_slice = nullptr;
-        }
-        if (conns[cid].upstream_relay_slice) {
-            pool.free(conns[cid].upstream_relay_slice);
-            conns[cid].upstream_relay_slice = nullptr;
-        }
-        if (conns[cid].response_header_slice) {
-            pool.free(conns[cid].response_header_slice);
-            conns[cid].response_header_slice = nullptr;
-        }
-        if (conns[cid].ws_c2u_out) {
-            pool.free(conns[cid].ws_c2u_out);
-            conns[cid].ws_c2u_out = nullptr;
-        }
-        if (conns[cid].ws_u2c_out) {
-            pool.free(conns[cid].ws_u2c_out);
-            conns[cid].ws_u2c_out = nullptr;
-        }
-        close_response_splice_pipe(conns[cid]);
-        release_deferred_epoch(conns[cid]);
-        conns[cid].response_body_tail.release();
-        free_tls_in_buf(conns[cid]);
-        free_tls_out_buf(conns[cid]);
-        if (!conns[cid].upstream_episode_quarantined && !conn_generations.exhausted(cid))
-            free_stack[free_top++] = pending_slot;
+        finalize_quiescent_slot(
+            conns[cid], conn_generations.exhausted(cid), false, pending_slot, proof.transfer());
     }
 
     void reclaim_pending() {
-        u32 remaining = 0;
-        for (u32 i = 0; i < pending_free_count; i++) {
+        decltype(pending_free_count) remaining = 0;
+        for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
             const auto slot = pending_free[i];
             const auto cid = slot.template to<decltype(Connection::id)>();
-            if (!response_read_batch_reuse_pinned(cid) && conns[cid].pending_ops == 0 &&
-                !strict_upstream_retirement_blocks_reclaim(conns[cid]) &&
-                !conns[cid].chain_direct_recv_owner.active && !conns[cid].relay_owner.active() &&
-                !conns[cid].relay_owner.read_armed && !conns[cid].relay_owner.write_armed &&
-                !conns[cid].relay_owner.read_cancel_owned &&
-                !conns[cid].relay_owner.write_cancel_owned &&
-                !conns[cid].relay_owner.read_cancel_retry &&
-                !conns[cid].relay_owner.write_cancel_retry &&
-                !conns[cid].relay_owner.close_pending && conns[cid].relay_owner.segment_len == 0 &&
-                conns[cid].response_read_timer_owner_is_neutral()) {
-                if (conns[cid].is_health_probe || conns[cid].health_probe_guard_inherited)
-                    release_health_probe_guard(conns[cid]);
-                if (conns[cid].recv_slice) {
-                    pool.free(conns[cid].recv_slice);
-                    conns[cid].recv_slice = nullptr;
-                    conns[cid].recv_slice_capacity = 0;
-                }
-                if (conns[cid].send_slice) {
-                    pool.free(conns[cid].send_slice);
-                    conns[cid].send_slice = nullptr;
-                }
-                if (conns[cid].upstream_recv_slice) {
-                    pool.free(conns[cid].upstream_recv_slice);
-                    conns[cid].upstream_recv_slice = nullptr;
-                }
-                if (conns[cid].upstream_relay_slice) {
-                    pool.free(conns[cid].upstream_relay_slice);
-                    conns[cid].upstream_relay_slice = nullptr;
-                }
-                if (conns[cid].response_header_slice) {
-                    pool.free(conns[cid].response_header_slice);
-                    conns[cid].response_header_slice = nullptr;
-                }
-                if (conns[cid].ws_c2u_out) {
-                    pool.free(conns[cid].ws_c2u_out);
-                    conns[cid].ws_c2u_out = nullptr;
-                }
-                if (conns[cid].ws_u2c_out) {
-                    pool.free(conns[cid].ws_u2c_out);
-                    conns[cid].ws_u2c_out = nullptr;
-                }
-                close_response_splice_pipe(conns[cid]);
-                release_deferred_epoch(conns[cid]);
-                conns[cid].response_body_tail.release();
-                free_tls_in_buf(conns[cid]);
-                free_tls_out_buf(conns[cid]);
-                if (!conns[cid].upstream_episode_quarantined && !conn_generations.exhausted(cid))
-                    free_stack[free_top++] = slot;
+            QuiescentProof proof = FlightLedger::try_prove_quiescent(
+                range_int{cid}.value(),
+                quiescence_input_for(conns[cid], response_read_batch_reuse_pinned(cid)));
+            if (proof) {
+                finalize_quiescent_slot(
+                    conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
             } else {
                 pending_free[remaining++] = slot;
             }
@@ -3526,32 +3523,17 @@ public:
             pool.free(c.ws_u2c_msg);
             c.ws_u2c_msg = nullptr;
         }
-        // Reclaim immediately only after ordinary ops and the separately
-        // accounted response-read timer have both drained.
-        if (c.pending_ops == 0 && !c.chain_direct_recv_owner.active &&
-            !response_read_batch_reuse_pinned(cid) &&
-            !strict_upstream_retirement_blocks_reclaim(c) &&
-            c.response_read_timer_owner_is_neutral() && !c.relay_owner.active() &&
-            !c.relay_owner.read_armed && !c.relay_owner.write_armed &&
-            !c.relay_owner.read_cancel_owned && !c.relay_owner.write_cancel_owned &&
-            !c.relay_owner.read_cancel_retry && !c.relay_owner.write_cancel_retry &&
-            !c.relay_owner.close_pending && c.relay_owner.segment_len == 0) {
-            close_response_splice_pipe(c);
-            if (c.ws_c2u_out) pool.free(c.ws_c2u_out);
-            if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
-            if (c.recv_slice) pool.free(c.recv_slice);
-            if (c.send_slice) pool.free(c.send_slice);
-            if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
-            if (c.upstream_relay_slice) pool.free(c.upstream_relay_slice);
-            if (c.response_header_slice) pool.free(c.response_header_slice);
-            c.response_body_tail.release();
-            if (c.is_health_probe || c.health_probe_guard_inherited) release_health_probe_guard(c);
-            free_tls_in_buf(c);
-            free_tls_out_buf(c);
-            release_deferred_epoch(c);
-            c.reset();
-            if (!c.upstream_episode_quarantined && !gen_exhausted)
-                free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
+        // Reclaim immediately only when FlightLedger proves every ordinary op,
+        // independent kernel owner, deadline send close ledger, and batch reuse
+        // pin have drained and accounting is not quarantined.
+        QuiescentProof proof = FlightLedger::try_prove_quiescent(
+            range_int{cid}.value(), quiescence_input_for(c, response_read_batch_reuse_pinned(cid)));
+        if (proof) {
+            finalize_quiescent_slot(c,
+                                    gen_exhausted,
+                                    true,
+                                    checked_connection_slot(cid, connection_capacity),
+                                    proof.transfer());
             return;
         }
         // Kernel ownership remains: defer until its CQEs drain.
@@ -8895,12 +8877,14 @@ public:
                     // cancel's tagged completion carries no bytes and must not
                     // clear/rearm the target's recv_armed state.
                     if (ev.type == IoEventType::Recv && ev.aux == kDownstreamCloseCancelAux) {
-                        if (ev.more || conn.pending_ops == 0) {
+                        if (ev.more ||
+                            !FlightLedger::consume_owned_op(&conn.pending_ops,
+                                                            &conn.flight_accounting_quarantined)) {
+                            conn.flight_accounting_quarantined = true;
                             backend.fatal_error.store(EPROTO, std::memory_order_release);
                             running_.store(false, std::memory_order_release);
                             break;
                         }
-                        conn.pending_ops--;
                         if (conn.fd < 0 && conn.pending_ops == 0) reclaim_slot(conn.id);
                         break;
                     }
@@ -8913,12 +8897,12 @@ public:
                     if (ev.type == IoEventType::Recv && ev.aux == kPauseCancelAux) {
                         // This CQE owns only the cancel SQE. The recv target has
                         // an independent owner and may drain before or after it.
-                        if (conn.pending_ops == 0) {
+                        if (!FlightLedger::consume_owned_op(&conn.pending_ops,
+                                                            &conn.flight_accounting_quarantined)) {
                             backend.fatal_error.store(EPROTO, std::memory_order_release);
                             running_.store(false, std::memory_order_release);
                             break;
                         }
-                        conn.pending_ops--;
                         conn.recv_pause_cancel_pending = false;
                         if (conn.recv_pause_target_inflight) conn.recv_pause_rearm_pending = true;
                         if (conn.fd < 0) {
@@ -9501,6 +9485,7 @@ public:
                     if (conn.pending_ops == 0) {
                         conn.upstream_episode = kInvalidUpstreamEventEpisode;
                         conn.upstream_episode_quarantined = true;
+                        conn.flight_accounting_quarantined = true;
                         backend.fatal_error.store(EPROTO, std::memory_order_release);
                         running_.store(false, std::memory_order_release);
                         break;

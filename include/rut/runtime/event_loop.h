@@ -17,6 +17,7 @@
 #include "rut/runtime/drain.h"
 #include "rut/runtime/dynamic_timer.h"
 #include "rut/runtime/error.h"
+#include "rut/runtime/flight_ledger.h"
 #include "rut/runtime/h1_tls_upstream.h"
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/io_backend.h"
@@ -1619,16 +1620,67 @@ public:
         destroy_slot_storage();
     }
 
+    [[nodiscard]] static FlightQuiescenceInput quiescence_input_for(const Connection& c) {
+        FlightQuiescenceInput input{};
+        input.pending_ops = range_int{c.pending_ops}.value();
+        input.response_read_timer_neutral = c.response_read_timer_owner_is_neutral();
+        input.deadline_send_close_has_owned = c.response_read_deadline_send_close_target_owned ||
+                                              c.response_read_deadline_send_close_cancel_owned;
+        input.flight_accounting_quarantined = c.flight_accounting_quarantined;
+        return input;
+    }
+
+    // Single reclamation sink for async-backend slots: callers must present an
+    // unforgeable QuiescentProof minted by FlightLedger::try_prove_quiescent().
+    void finalize_quiescent_slot(Connection& c,
+                                 bool gen_exhausted,
+                                 bool reset_slot,
+                                 ConnectionSlotIndex slot,
+                                 RUT_CONSUME_PARAM QuiescentProof&& proof) {
+        const i64 proven_slot = proof.consume();
+        if (proven_slot != range_int{c.id}.value())
+            RUT_TRAP("EventLoop::finalize_quiescent_slot proof/slot mismatch");
+        if (c.ws_c2u_out) {
+            pool.free(c.ws_c2u_out);
+            c.ws_c2u_out = nullptr;
+        }
+        if (c.ws_u2c_out) {
+            pool.free(c.ws_u2c_out);
+            c.ws_u2c_out = nullptr;
+        }
+        if (c.recv_slice) {
+            pool.free(c.recv_slice);
+            c.recv_slice = nullptr;
+            c.recv_slice_capacity = 0;
+        }
+        if (c.send_slice) {
+            pool.free(c.send_slice);
+            c.send_slice = nullptr;
+        }
+        if (c.upstream_recv_slice) {
+            pool.free(c.upstream_recv_slice);
+            c.upstream_recv_slice = nullptr;
+        }
+        if (c.response_header_slice) {
+            pool.free(c.response_header_slice);
+            c.response_header_slice = nullptr;
+        }
+        if (reset_slot) c.reset();
+        if (!c.flight_accounting_quarantined && !gen_exhausted) free_stack[free_top++] = slot;
+    }
+
     // Reclaim a single slot from pending_free by conn_id. Frees slices,
     // pushes to free_stack, and removes from the pending_free array.
     // Called inline from dispatch() when a stale CQE completes reclamation,
     // so a later Accept in the same batch can reuse the slot immediately.
     void reclaim_slot(u32 cid) {
-        if (cid >= connection_capacity || !conns[cid].response_read_timer_owner_is_neutral())
-            return;
+        if (cid >= connection_capacity) return;
+        QuiescentProof proof = FlightLedger::try_prove_quiescent(range_int{cid}.value(),
+                                                                 quiescence_input_for(conns[cid]));
+        if (!proof) return;
         bool was_pending = false;
         ConnectionSlotIndex pending_slot;
-        for (u32 i = 0; i < pending_free_count; i++) {
+        for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
                 pending_slot = pending_free[i];
                 pending_free[i] = pending_free[--pending_free_count];
@@ -1636,70 +1688,27 @@ public:
                 break;
             }
         }
-        if (!was_pending) return;
-        if (conns[cid].recv_slice) {
-            pool.free(conns[cid].recv_slice);
-            conns[cid].recv_slice = nullptr;
-            conns[cid].recv_slice_capacity = 0;
+        if (!was_pending) {
+            proof.dismiss();
+            return;
         }
-        if (conns[cid].send_slice) {
-            pool.free(conns[cid].send_slice);
-            conns[cid].send_slice = nullptr;
-        }
-        if (conns[cid].upstream_recv_slice) {
-            pool.free(conns[cid].upstream_recv_slice);
-            conns[cid].upstream_recv_slice = nullptr;
-        }
-        if (conns[cid].response_header_slice) {
-            pool.free(conns[cid].response_header_slice);
-            conns[cid].response_header_slice = nullptr;
-        }
-        if (conns[cid].ws_c2u_out) {
-            pool.free(conns[cid].ws_c2u_out);
-            conns[cid].ws_c2u_out = nullptr;
-        }
-        if (conns[cid].ws_u2c_out) {
-            pool.free(conns[cid].ws_u2c_out);
-            conns[cid].ws_u2c_out = nullptr;
-        }
-        if (!conn_generations.exhausted(cid)) free_stack[free_top++] = pending_slot;
+        finalize_quiescent_slot(
+            conns[cid], conn_generations.exhausted(cid), false, pending_slot, proof.transfer());
     }
 
     // CQE-driven reclamation: only reclaim slots whose in-flight I/O has
     // fully completed and the precise response-read timer has no kernel owner.
     // Slots still waiting for either class remain in pending_free.
     void reclaim_pending() {
-        u32 remaining = 0;
-        for (u32 i = 0; i < pending_free_count; i++) {
+        decltype(pending_free_count) remaining = 0;
+        for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
             const auto slot = pending_free[i];
             const auto cid = slot.template to<decltype(Connection::id)>();
-            if (conns[cid].pending_ops == 0 && conns[cid].response_read_timer_owner_is_neutral()) {
-                if (conns[cid].recv_slice) {
-                    pool.free(conns[cid].recv_slice);
-                    conns[cid].recv_slice = nullptr;
-                    conns[cid].recv_slice_capacity = 0;
-                }
-                if (conns[cid].send_slice) {
-                    pool.free(conns[cid].send_slice);
-                    conns[cid].send_slice = nullptr;
-                }
-                if (conns[cid].upstream_recv_slice) {
-                    pool.free(conns[cid].upstream_recv_slice);
-                    conns[cid].upstream_recv_slice = nullptr;
-                }
-                if (conns[cid].response_header_slice) {
-                    pool.free(conns[cid].response_header_slice);
-                    conns[cid].response_header_slice = nullptr;
-                }
-                if (conns[cid].ws_c2u_out) {
-                    pool.free(conns[cid].ws_c2u_out);
-                    conns[cid].ws_c2u_out = nullptr;
-                }
-                if (conns[cid].ws_u2c_out) {
-                    pool.free(conns[cid].ws_u2c_out);
-                    conns[cid].ws_u2c_out = nullptr;
-                }
-                if (!conn_generations.exhausted(cid)) free_stack[free_top++] = slot;
+            QuiescentProof proof = FlightLedger::try_prove_quiescent(
+                range_int{cid}.value(), quiescence_input_for(conns[cid]));
+            if (proof) {
+                finalize_quiescent_slot(
+                    conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
             } else {
                 pending_free[remaining++] = slot;
             }
@@ -1848,18 +1857,17 @@ public:
             c.ws_u2c_msg = nullptr;
         }
         if constexpr (Backend::kAsyncIo) {
-            // Async backend (io_uring): reclaim immediately only when ordinary
-            // ops and the separately-accounted response-read timer are drained.
-            if (c.pending_ops == 0 && c.response_read_timer_owner_is_neutral()) {
-                if (c.ws_c2u_out) pool.free(c.ws_c2u_out);
-                if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
-                if (c.recv_slice) pool.free(c.recv_slice);
-                if (c.send_slice) pool.free(c.send_slice);
-                if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
-                if (c.response_header_slice) pool.free(c.response_header_slice);
-                c.reset();
-                if (!gen_exhausted)
-                    free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
+            // Async backend (io_uring): reclaim immediately only when
+            // FlightLedger proves every ordinary op and independent kernel
+            // owner has drained.
+            QuiescentProof proof =
+                FlightLedger::try_prove_quiescent(range_int{cid}.value(), quiescence_input_for(c));
+            if (proof) {
+                finalize_quiescent_slot(c,
+                                        gen_exhausted,
+                                        true,
+                                        checked_connection_slot(cid, connection_capacity),
+                                        proof.transfer());
                 return;
             }
             // Kernel ownership remains: defer until its CQEs drain.
@@ -1871,6 +1879,7 @@ public:
             u8* hs = c.response_header_slice;
             u32 ops = c.pending_ops;
             c.reset();
+            conns[cid].id = cid;
             conns[cid].ws_c2u_out = ws_c2u_out;
             conns[cid].ws_u2c_out = ws_u2c_out;
             conns[cid].recv_slice = rs;
