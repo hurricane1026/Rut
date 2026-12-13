@@ -427,6 +427,13 @@ lowered threshold stays unchanged. Apply the same boundary to selected passive
 and active classification counters without moving disabled-threshold returns,
 reset/latch decisions or cooldown updates. Numerical saturation does not alter
 health-policy generation, probe ownership or success/failure state transitions.
+Rate-limit key/rule lists keep their compact native counts. Admit append slots
+against the fixed array capacity, retain typed slot-plus-one through count
+publication, and leave the list unchanged on validation/capacity failure.
+Request-buffer requirement scans carry checked list lengths and terminal loop
+positions; malformed lengths conservatively require the request buffer before
+any out-of-bounds access. GCRA wide precomputation is a separate numerical
+contract from these bounded list operations.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

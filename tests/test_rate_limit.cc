@@ -553,3 +553,50 @@ TEST(rate_limit_decision, retry_after_uses_integer_second_ceiling) {
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(rate_limit_spec, bounded_append_preserves_full_and_invalid_lists) {
+    RateLimitKeySpec key{};
+    for (u8 i = 0; i < kMaxRateLimitKeyComponents; ++i)
+        REQUIRE(key.add(RateLimitKeyKind::Header, "x", 1));
+    CHECK_EQ(key.count, kMaxRateLimitKeyComponents);
+    CHECK(!key.add(RateLimitKeyKind::Ip, nullptr, 0));
+    CHECK_EQ(key.count, kMaxRateLimitKeyComponents);
+    key.count = 255;
+    CHECK(!key.add(RateLimitKeyKind::Header, "x", 1));
+    CHECK_EQ(key.count, 255);
+    CHECK_EQ(key.comps[0].name[0], 'x');
+
+    RateLimitRuleSet rules{};
+    for (u8 i = 0; i < kMaxRateLimitRules; ++i) {
+        REQUIRE_EQ(rules.add_rule(3, 1, 2), i);
+        rules.rules[i].key = key;
+    }
+    CHECK_EQ(rules.add_rule(7, 1, 3), -1);
+    CHECK_EQ(rules.count, kMaxRateLimitRules);
+    CHECK_EQ(rules.rules[0].max, 3);
+    CHECK_EQ(rules.rules[0].key.count, 255);
+    rules.count = 255;
+    CHECK_EQ(rules.add_rule(7, 1, 3), -1);
+    CHECK_EQ(rules.count, 255);
+    CHECK_EQ(rules.rules[3].max, 3);
+}
+
+TEST(rate_limit_spec, request_buffer_scan_checks_lengths_before_indexing) {
+    RateLimitRuleSet rules{};
+    CHECK(!rate_limit_needs_req_buf(rules));
+    rules.count = 255;
+    CHECK(rate_limit_needs_req_buf(rules));
+    rules.count = 1;
+    rules.rules[0].key.count = 255;
+    CHECK(rate_limit_needs_req_buf(rules));
+    rules.rules[0].key.count = 0;
+    CHECK(!rate_limit_needs_req_buf(rules));
+    for (auto& rule : rules.rules) {
+        rule.key.count = kMaxRateLimitKeyComponents;
+        for (auto& component : rule.key.comps) component.kind = RateLimitKeyKind::Query;
+    }
+    rules.count = kMaxRateLimitRules;
+    CHECK(!rate_limit_needs_req_buf(rules));
+    rules.rules[3].key.comps[3].kind = RateLimitKeyKind::Cookie;
+    CHECK(rate_limit_needs_req_buf(rules));
+}

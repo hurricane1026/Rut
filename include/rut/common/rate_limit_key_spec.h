@@ -47,12 +47,14 @@ struct RateLimitKeySpec {
     u8 count = 0;
 
     [[nodiscard]] bool add(RateLimitKeyKind kind, const char* name, i64 name_len) {
-        if (count >= kMaxRateLimitKeyComponents) return false;
+        range_int<0, kMaxRateLimitKeyComponents> slot;
+        if (!slot.try_set(count)) return false;
         if (kind == RateLimitKeyKind::Ip && name_len != 0) return false;
         RateLimitKeyComponent component{};
         component.kind = kind;
         if (kind != RateLimitKeyKind::Ip && !component.set_name(name, name_len)) return false;
-        comps[count++] = component;
+        slot.at(comps) = component;
+        count = (slot + range_constant<1>()).to<u8>();
         return true;
     }
 };
@@ -140,7 +142,8 @@ struct RateLimitRuleSet {
                                i64 window_sec,
                                i64 burst = 0,
                                RateLimitScope scope = RateLimitScope::Shard) {
-        if (count >= kMaxRateLimitRules) return -1;
+        range_int<0, kMaxRateLimitRules> slot;
+        if (!slot.try_set(count)) return -1;
         if (!rate_limit_params_representable(max, window_sec, burst)) return -1;
         const i64 capacity = burst == 0 ? max : burst;
         const u64 emit = rate_limit_emit_interval_us(max, window_sec);
@@ -151,7 +154,7 @@ struct RateLimitRuleSet {
             const __int128_t tolerance_wide = intervals * emit;
             if (!rate_limit_u128_to_u64(tolerance_wide, &tolerance)) return -1;
         }
-        RateLimitRule& r = rules[count];
+        RateLimitRule& r = slot.at(rules);
         r.max = max;
         r.window_sec = window_sec;
         r.burst = capacity;
@@ -159,7 +162,8 @@ struct RateLimitRuleSet {
         r.key = RateLimitKeySpec{};
         r.emit_interval_us = emit;
         r.tau_us = tolerance;
-        return count++;
+        count = (slot + range_constant<1>()).to<u8>();
+        return slot.value();
     }
 };
 
@@ -172,17 +176,29 @@ struct RateLimitRuleSet {
 // separately-supplied request path (RateLimitKeyInput::path) only when its
 // producer marks that path trusted (for example a validated HTTP/2 :path).
 inline bool rate_limit_needs_req_buf(const RateLimitRuleSet& rs) {
-    for (u8 i = 0; i < rs.count; i++) {
-        const RateLimitKeySpec& k = rs.rules[i].key;
-        for (u8 j = 0; j < k.count; j++) {
-            switch (k.comps[j].kind) {
+    range_int<0, kMaxRateLimitRules + 1> rule_count;
+    if (!rule_count.try_set(rs.count)) return true;
+    range_int<0, kMaxRateLimitRules + 1> i;
+    while (i < rule_count.value()) {
+        range_int<0, kMaxRateLimitRules> slot;
+        if (!slot.try_set(i.value())) return true;
+        const RateLimitKeySpec& k = slot.at(rs.rules).key;
+        range_int<0, kMaxRateLimitKeyComponents + 1> component_count;
+        if (!component_count.try_set(k.count)) return true;
+        range_int<0, kMaxRateLimitKeyComponents + 1> j;
+        while (j < component_count.value()) {
+            range_int<0, kMaxRateLimitKeyComponents> component;
+            if (!component.try_set(j.value())) return true;
+            switch (component.at(k.comps).kind) {
                 case RateLimitKeyKind::Header:
                 case RateLimitKeyKind::Cookie:
                     return true;
                 default:
                     break;
             }
+            if (!j.try_set_at_most(j + range_constant<1>(), component_count)) return true;
         }
+        if (!i.try_set_at_most(i + range_constant<1>(), rule_count)) return true;
     }
     return false;
 }
