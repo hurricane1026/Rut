@@ -1,9 +1,9 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[access-log ranges](access-log-ranges.txt): 87 positions
-closed, leaving 3,448 arithmetic inventory entries (12 proof annotations and
-3,436 unannotated candidates). Counts are unique diagnostic source positions,
+[rate-key ranges](rate-key-ranges.txt): 46 positions
+closed, leaving 3,402 arithmetic inventory entries (12 proof annotations and
+3,390 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
 Historical member-step tracking now has 264 remaining positions (208 `++`,
@@ -11,11 +11,13 @@ Historical member-step tracking now has 264 remaining positions (208 `++`,
 runtime and compiler arithmetic remains open. The native arithmetic inventories
 for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
 `src/runtime/access_log.cc` are empty.
+The runtime key extractor and common rate-limit specification inventories are
+also empty.
 
-The access-log report also records a local release benchmark: median formatter
-time increased about 11%, and ring-fill/flush time about 7% (14–15 ns per entry
-for that workload). This batch establishes bounded arithmetic, not a runtime
-throughput improvement.
+The rate-key report records separate release timings for IP-only, four-component
+short input and a long target: approximately unchanged, 16% slower and 12%
+faster for those workloads. No uniform throughput improvement is claimed.
+Previous access-log costs remain recorded in its report.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -54,6 +56,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 | [range-intermediates-and-counts](range-intermediates-and-counts.txt) | [tar.gz](range-intermediates-and-counts.tar.gz) | [JSON](range-intermediates-and-counts-manifest.json) |
 | [range-loop-migration](range-loop-migration.txt) | [tar.gz](range-loop-migration.tar.gz) | [JSON](range-loop-migration-manifest.json) |
 | [rate-spec-counts](rate-spec-counts.txt) | [tar.gz](rate-spec-counts.tar.gz) | [JSON](rate-spec-counts-manifest.json) |
+| [rate-key-ranges](rate-key-ranges.txt) | [tar.gz](rate-key-ranges.tar.gz) | [JSON](rate-key-ranges-manifest.json) |
 | [replay-range-counts](replay-range-counts.txt) | [tar.gz](replay-range-counts.tar.gz) | [JSON](replay-range-counts-manifest.json) |
 | [remaining-operators](remaining-operators.txt) | [tar.gz](remaining-operators.tar.gz) | [JSON](remaining-operators-manifest.json) |
 | [remaining-step-categories](remaining-step-categories.txt) | [tar.gz](remaining-step-categories.tar.gz) | [JSON](remaining-step-categories-manifest.json) |

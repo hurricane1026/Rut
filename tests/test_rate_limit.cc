@@ -16,6 +16,63 @@ static u64 checked_rate_limit_key(u64 id,
 
 static constexpr u64 kTestRateLimitIds[kMaxRateLimitRules] = {1, 2, 3, 4};
 
+TEST(rate_limit_key_ranges, preserves_field_selection_and_empty_value_identity) {
+    const char request[] =
+        "GET /?k=one&k=two#fragment HTTP/1.1\r\n"
+        "X-Ab: \t value \t\r\nAuthorization: A\r\nAuthorization: B\r\n"
+        "Cookie: noeq; k = one \t; empty= ; other=x\r\nCookie: k=two\r\n\r\n";
+    RateLimitKeyInput input{};
+    input.req_buf = reinterpret_cast<const u8*>(request);
+    input.req_header_end = (range_constant<sizeof(request)>() - range_constant<1>()).value();
+    CHECK(rl_detail::header_value(input, "x-ab", 4).eq(Str{"value", 5}));
+    CHECK_EQ(rl_detail::header_value(input, "Authorization", 13).ptr, nullptr);
+    CHECK(rl_detail::query_value(input, "k", 1).eq(Str{"one", 3}));
+    CHECK(rl_detail::cookie_value(input, "k", 1).eq(Str{" one", 4}));
+    const auto empty = rl_detail::cookie_value(input, "empty", 5);
+    CHECK(empty.ptr != nullptr);
+    CHECK_EQ(empty.len.value(), 0);
+}
+
+TEST(rate_limit_key_ranges, every_truncation_returns_views_inside_admitted_input) {
+    const char request[] =
+        "GET /?k=one&other=two HTTP/1.1\r\nX: value\r\nCookie: k=one; b=two\r\n\r\n";
+    RateLimitKeyInput input{};
+    input.req_buf = reinterpret_cast<const u8*>(request);
+    range_int<0, sizeof(request)> length;
+    do {
+        input.req_header_end = length.value();
+        const Str values[]{rl_detail::header_value(input, "X", 1),
+                           rl_detail::query_value(input, "k", 1),
+                           rl_detail::cookie_value(input, "k", 1)};
+        for (const auto value : values) {
+            if (!value.ptr) {
+                CHECK_EQ(value.len.value(), 0);
+            } else {
+                CHECK(value.ptr >= request);
+                CHECK(value.ptr <= request + length.index());
+                CHECK(value.len.value() <= request + length.index() - value.ptr);
+            }
+        }
+    } while (length.try_set((length + range_constant<1>()).value()));
+}
+
+TEST(rate_limit_key_ranges, terminal_positions_and_fnv_vectors_keep_full_domains) {
+    rl_detail::RequestLength end;
+    REQUIRE(end.try_set(UINT32_MAX));
+    rl_detail::RequestLength predecessor;
+    REQUIRE(predecessor.try_set((end - range_constant<1>()).value()));
+    CHECK_EQ(rl_detail::advance_byte(predecessor).value(), end.value());
+    const rl_detail::HeaderPosition terminal = end + range_constant<2>();
+    CHECK_EQ(terminal.value(), (range_constant<UINT32_MAX>() + range_constant<2>()).value());
+    u64 hash = 0;
+    REQUIRE(rl_detail::try_mix(14695981039346656037ull, "hello", 5, &hash));
+    CHECK_EQ(hash, 0xa430d84680aabd0bull);
+    REQUIRE(rl_detail::try_mix(UINT64_MAX, nullptr, 0, &hash));
+    CHECK_EQ(hash, UINT64_MAX);
+    CHECK_EQ(rl_detail::try_mix(1, "x", -1, &hash), false);
+    CHECK_EQ(hash, UINT64_MAX);
+}
+
 TEST(rate_limit_enforce, missing_global_rejects_before_consuming_shard_budget) {
     RateLimiter shard{};
     RateLimitRuleSet rules{};
@@ -382,6 +439,26 @@ TEST(rate_limit_enforce, missing_semantic_id_fails_closed_without_spending) {
     rules.count = 1;
     CHECK(!rate_limit_exceeded_with_limiters(shard, &global, rules, missing_ids, input, 1000));
     CHECK(rate_limit_exceeded_with_limiters(shard, &global, rules, missing_ids, input, 1000));
+}
+
+TEST(rate_limit_arithmetic, full_u64_tolerance_is_exact_and_refusal_is_atomic) {
+    PositiveRateLimitValue capacity = range_constant<2>();
+    u64 tolerance = 31;
+    REQUIRE(rate_limit_tolerance_us(capacity, UINT64_MAX, &tolerance));
+    CHECK_EQ(tolerance, UINT64_MAX);
+    REQUIRE(capacity.try_set(3));
+    CHECK_EQ(rate_limit_tolerance_us(capacity, UINT64_MAX, &tolerance), false);
+    CHECK_EQ(tolerance, UINT64_MAX);
+    REQUIRE(capacity.try_set(1));
+    REQUIRE(rate_limit_tolerance_us(capacity, UINT64_MAX, &tolerance));
+    CHECK_EQ(tolerance, 0u);
+    RateLimitRuleSet rules{};
+    REQUIRE_EQ(rules.add_rule(1, 18446744073709LL, 2), 0);
+    constexpr u64 kEmit = UINT64_MAX - UINT64_MAX % 1000000;
+    CHECK_EQ(rules.rules[0].emit_interval_us, kEmit);
+    CHECK_EQ(rules.rules[0].tau_us, kEmit);
+    CHECK_EQ(rules.add_rule(1, 18446744073709LL, 3), -1);
+    CHECK_EQ(rules.count, 1u);
 }
 
 TEST(rate_limit_arithmetic, rejects_unrepresentable_tau_atomically) {

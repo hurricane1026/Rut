@@ -102,9 +102,9 @@ using PositiveRateLimitValue = range_int<1, kI64ExclusiveEnd>;
 
 [[nodiscard]] constexpr u64 rate_limit_emit_interval_us(PositiveRateLimitValue max,
                                                         PositiveRateLimitValue window_sec) {
-    __int128_t numerator = window_sec.value();
-    numerator *= 1000000;
-    numerator += max.value() - 1;
+    constexpr __int128_t kMicrosPerSecond = 1000000;
+    const __int128_t numerator =
+        window_sec.value() * kMicrosPerSecond + (max - range_constant<1>()).value();
     const __int128_t quotient = numerator / max.value();
     u64 result = 0;
     return rate_limit_u128_to_u64(quotient, &result) ? result : 0;
@@ -117,14 +117,27 @@ using PositiveRateLimitValue = range_int<1, kI64ExclusiveEnd>;
     return rate_limit_emit_interval_us(checked_max, checked_window);
 }
 
+// The nonnegative i64 predecessor times any u64 emit interval fits signed
+// i128. Only the final u64 tolerance boundary can refuse the exact product.
+[[nodiscard]] constexpr bool rate_limit_tolerance_us(PositiveRateLimitValue capacity,
+                                                     u64 emit,
+                                                     u64* out) {
+    const auto intervals = capacity - range_constant<1>();
+    const __int128_t wide_intervals = intervals.value();
+    __int128_t tolerance = 0;
+    if (mul_overflow(wide_intervals, emit, &tolerance)) return false;
+    return rate_limit_u128_to_u64(tolerance, out);
+}
+
 [[nodiscard]] inline bool rate_limit_params_representable(i64 max, i64 window_sec, i64 burst) {
     if (max < 0 || window_sec < 0 || burst < 0) return false;
     if (max == 0 || window_sec == 0) return true;  // disabled rule
-    if (burst == 0) burst = max;
+    PositiveRateLimitValue capacity;
+    if (!capacity.try_set(burst == 0 ? max : burst)) return false;
     const u64 emit = rate_limit_emit_interval_us(max, window_sec);
     if (emit == 0) return false;
-    const __int128_t intervals = burst - 1;
-    return intervals <= UINT64_MAX / emit;
+    u64 tolerance = 0;
+    return rate_limit_tolerance_us(capacity, emit, &tolerance);
 }
 
 static constexpr u32 kMaxRateLimitRules = 4;
@@ -149,10 +162,10 @@ struct RateLimitRuleSet {
         const u64 emit = rate_limit_emit_interval_us(max, window_sec);
         u64 tolerance = 0;
         if (emit != 0) {
-            const __int128_t intervals = capacity - 1;
-            if (intervals < 0 || intervals > UINT64_MAX / emit) return -1;
-            const __int128_t tolerance_wide = intervals * emit;
-            if (!rate_limit_u128_to_u64(tolerance_wide, &tolerance)) return -1;
+            PositiveRateLimitValue positive_capacity;
+            if (!positive_capacity.try_set(capacity) ||
+                !rate_limit_tolerance_us(positive_capacity, emit, &tolerance))
+                return -1;
         }
         RateLimitRule& r = slot.at(rules);
         r.max = max;

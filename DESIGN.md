@@ -691,6 +691,29 @@ syslog port accumulation carries `[0,65536)` and rejects the next value before
 publication, including arbitrarily long nonzero numbers. Leading zeros retain
 their existing semantics.
 
+Rate-limit key extraction carries the admitted full-u32 request/path extent in
+`range_int`, including its terminal position. Header-line continuation uses a
+wider position that also admits the two-byte state past that extent; malformed
+or truncated CRLF handling is preserved. Byte advancement checks its typed
+next position under the existing `position < end` guard. Spans carry typed
+ordered endpoints through trimming and length derivation, and source indices
+use `.index()`. Equality and FNV byte traversal retain their separate full
+nonnegative i64 length domain; their body positions exclude the final i64
+endpoint so computing the terminal step remains representable. FNV-1a uses
+explicit `wrapping_mul` for its intentional modulo-2^64 hash, without reducing
+the hash or extracted value domain. First-value selection, unique Authorization,
+trusted-path fallback, empty-view pointer identity and borrowed lifetimes remain.
+
+Rate-limit configuration keeps positive counts/capacities in `range_int` until
+native wide arithmetic. The microsecond ceiling expression promotes its unit
+constant to signed i128 before multiplication and retains the range getters in
+the expression, since its full result can exceed i64. Tolerance derives the
+nonnegative capacity predecessor in `range_int`, checks the signed-i128 product,
+then admits the final full-u64 result. This replaces duplicate
+`intervals <= UINT64_MAX / emit` checks with the equivalent product boundary;
+it preserves disabled rules, full signed configuration inputs, full unsigned
+emit/tolerance values and atomic refusal before rule publication.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of
