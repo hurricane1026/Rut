@@ -242,9 +242,9 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
                                     kBodySize,
                                     H2OutboundBodySource::JitDynamic,
                                     nullptr));
-    REQUIRE(h2->jit_outbound_slice != nullptr);
-    u8* owned_slice = h2->jit_outbound_slice;
-    CHECK_EQ(h2->outbound_body, h2->jit_outbound_slice);
+    REQUIRE(!h2->jit_outbound_slice.empty());
+    u8* owned_slice = h2->jit_outbound_slice.data();
+    CHECK_EQ(h2->outbound_body, h2->jit_outbound_slice.data());
     CHECK(slice_is_in_use(pool, owned_slice));
     __builtin_memset(source, 0, sizeof(source));
 
@@ -274,7 +274,7 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     bool body_matches = true;
     for (u32 i = 0; i < kBodySize; ++i) body_matches &= received[i] == static_cast<u8>(i % 251);
     CHECK(body_matches);
-    CHECK(h2->jit_outbound_slice == nullptr);
+    CHECK(h2->jit_outbound_slice.empty());
     CHECK_FALSE(slice_is_in_use(pool, owned_slice));
     conn->h2 = nullptr;
     loop->free_conn(*conn);
@@ -352,11 +352,11 @@ route POST "/echo" {
     REQUIRE_EQ(h2->outbound_stream, 1u);
     REQUIRE_EQ(h2->outbound_body_len, kBodySize);
     CHECK_EQ(memcmp(h2->outbound_body, body.data(), kBodySize), 0);
-    CHECK(h2->jit_outbound_slice != nullptr);
+    CHECK(!h2->jit_outbound_slice.empty());
     __builtin_memset(request.data() + request.size() - kBodySize, 'x', kBodySize);
     CHECK_EQ(memcmp(h2->outbound_body, body.data(), kBodySize), 0);
     h2_clear_outbound(*h2);
-    CHECK(h2->jit_outbound_slice == nullptr);
+    CHECK(h2->jit_outbound_slice.empty());
     conn->h2 = nullptr;
     loop->free_conn(*conn);
     pool.destroy();
@@ -510,13 +510,13 @@ TEST(json_network, queued_large_dynamic_body_transfers_slice_ownership) {
                                     sizeof(body),
                                     H2OutboundBodySource::JitDynamic,
                                     nullptr));
-    u8* first_slice = h2->jit_outbound_slice;
+    u8* first_slice = h2->jit_outbound_slice.data();
     REQUIRE(first_slice != nullptr);
     H2Dispatch<SmallLoop> queued{
         loop.get(), conn, response, sizeof(response), dispatch.resp_len, false};
     REQUIRE(h2_stage_owned_response(
         queued, 3, 200, nullptr, 0, body, sizeof(body), H2OutboundBodySource::JitDynamic, nullptr));
-    u8* queued_slice = h2->jit_queued_slice;
+    u8* queued_slice = h2->jit_queued_slice.data();
     REQUIRE(queued_slice != nullptr);
     CHECK(first_slice != queued_slice);
     h2_promote_queued(*h2);
@@ -525,7 +525,7 @@ TEST(json_network, queued_large_dynamic_body_transfers_slice_ownership) {
     CHECK_EQ(h2->outbound_body, queued_slice);
     CHECK(slice_is_in_use(pool, queued_slice));
     CHECK_EQ(memcmp(h2->outbound_body, body, sizeof(body)), 0);
-    CHECK(h2->jit_queued_slice == nullptr);
+    CHECK(h2->jit_queued_slice.empty());
     h2_clear_outbound(*h2);
     CHECK_FALSE(slice_is_in_use(pool, queued_slice));
     conn->h2 = nullptr;

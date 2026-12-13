@@ -231,9 +231,9 @@ inline void h2_close_stream(Http2Conn* h2, Http2WireStreamId stream_id) {
 }
 
 inline void h2_promote_queued(Http2Conn& h2) {
-    if (h2.jit_outbound_slice != nullptr && h2.jit_outbound_pool != nullptr)
-        h2.jit_outbound_pool->free(h2.jit_outbound_slice);
-    h2.jit_outbound_slice = nullptr;
+    if (!h2.jit_outbound_slice.empty() && h2.jit_outbound_pool != nullptr)
+        h2.jit_outbound_slice.release(*h2.jit_outbound_pool);
+    h2.jit_outbound_slice = SliceSlot{nullptr, 0};
     h2.jit_outbound_pool = nullptr;
     h2.outbound_stream = h2.queued_stream;
     h2.outbound_config = h2.queued_config;
@@ -243,11 +243,11 @@ inline void h2_promote_queued(Http2Conn& h2) {
     h2.outbound_final_staged = h2.queued_final_staged;
     h2.outbound_source = h2.queued_source;
     if (h2.outbound_source == H2OutboundBodySource::JitDynamic) {
-        if (h2.jit_queued_slice != nullptr) {
-            h2.jit_outbound_slice = h2.jit_queued_slice;
+        SliceLease queued_lease = h2.jit_queued_slice.take();
+        if (queued_lease) {
             h2.jit_outbound_pool = h2.jit_queued_pool;
-            h2.outbound_body = h2.jit_outbound_slice;
-            h2.jit_queued_slice = nullptr;
+            h2.outbound_body = queued_lease.data();
+            h2.jit_outbound_slice.store_into_empty(queued_lease.transfer());
             h2.jit_queued_pool = nullptr;
         } else {
             __builtin_memcpy(h2.jit_outbound_body, h2.jit_queued_body, h2.outbound_body_len);
@@ -264,9 +264,9 @@ inline void h2_promote_queued(Http2Conn& h2) {
 }
 
 inline void h2_clear_primary_outbound(Http2Conn& h2) {
-    if (h2.jit_outbound_slice != nullptr && h2.jit_outbound_pool != nullptr)
-        h2.jit_outbound_pool->free(h2.jit_outbound_slice);
-    h2.jit_outbound_slice = nullptr;
+    if (!h2.jit_outbound_slice.empty() && h2.jit_outbound_pool != nullptr)
+        h2.jit_outbound_slice.release(*h2.jit_outbound_pool);
+    h2.jit_outbound_slice = SliceSlot{nullptr, 0};
     h2.jit_outbound_pool = nullptr;
     h2.outbound_stream = 0;
     h2.outbound_config = nullptr;
@@ -278,9 +278,9 @@ inline void h2_clear_primary_outbound(Http2Conn& h2) {
 }
 
 inline void h2_clear_queued_outbound(Http2Conn& h2) {
-    if (h2.jit_queued_slice != nullptr && h2.jit_queued_pool != nullptr)
-        h2.jit_queued_pool->free(h2.jit_queued_slice);
-    h2.jit_queued_slice = nullptr;
+    if (!h2.jit_queued_slice.empty() && h2.jit_queued_pool != nullptr)
+        h2.jit_queued_slice.release(*h2.jit_queued_pool);
+    h2.jit_queued_slice = SliceSlot{nullptr, 0};
     h2.jit_queued_pool = nullptr;
     h2.queued_stream = 0;
     h2.queued_config = nullptr;
@@ -385,28 +385,43 @@ template <typename Loop>
                                              source != H2OutboundBodySource::JitDynamic)))
         return false;
     SlicePool* body_pool = nullptr;
-    u8* body_slice = nullptr;
+    const bool needs_jit_slice =
+        source == H2OutboundBodySource::JitDynamic && body != nullptr &&
+        body_len > range_constant<sizeof(h2.jit_outbound_body)>().value() &&
+        body_len <= range_constant<SlicePool::kSliceSize>().value();
+    SliceLease body_lease = [&]() -> SliceLease {
+        if (!needs_jit_slice) return SliceLease{};
+        body_pool = d.conn->json_arena.backend.pool;
+        if (body_pool == nullptr) return SliceLease{};
+        return body_pool->alloc_lease();
+    }();
     if (source == H2OutboundBodySource::RouteConfig) {
-        if (cfg == nullptr || body == nullptr) return false;
+        if (cfg == nullptr || body == nullptr) {
+            if (body_lease) body_lease.release(*body_pool);
+            return false;
+        }
     } else if (source == H2OutboundBodySource::JitDynamic) {
-        if (body == nullptr || body_len > SlicePool::kSliceSize) return false;
-        if (body_len <= sizeof(h2.jit_outbound_body)) {
+        if (body == nullptr || body_len > range_constant<SlicePool::kSliceSize>().value()) {
+            if (body_lease) body_lease.release(*body_pool);
+            return false;
+        }
+        if (body_len <= range_constant<sizeof(h2.jit_outbound_body)>().value()) {
             u8* storage = queued ? h2.jit_queued_body : h2.jit_outbound_body;
             __builtin_memcpy(storage, body, body_len);
             body = storage;
         } else {
-            body_pool = d.conn->json_arena.backend.pool;
-            if (body_pool == nullptr) return false;
-            body_slice = body_pool->alloc();
-            if (body_slice == nullptr) return false;
-            __builtin_memcpy(body_slice, body, body_len);
-            body = body_slice;
+            if (!body_lease) return false;
+            __builtin_memcpy(body_lease.data(), body, body_len);
+            body = body_lease.data();
         }
     } else if (source == H2OutboundBodySource::ProxySynth) {
         if (body != h2.pending_synth || body_len > Http2Conn::kBodySynthCap ||
-            d.conn->h2_proxy_synth_quarantined)
+            d.conn->h2_proxy_synth_quarantined) {
+            if (body_lease) body_lease.release(*body_pool);
             return false;
+        }
     } else {
+        if (body_lease) body_lease.release(*body_pool);
         return false;
     }
     if (queued) {
@@ -428,7 +443,7 @@ template <typename Loop>
                                                body_len,
                                                false);
     if (n == 0) {
-        if (body_slice != nullptr) body_pool->free(body_slice);
+        if (body_lease) body_lease.release(*body_pool);
         if (d.resp_len != 0) d.overflow = true;
         return false;
     }
@@ -442,8 +457,15 @@ template <typename Loop>
         h2.queued_body_offset = 0;
         h2.queued_final_staged = false;
         h2.queued_source = source;
-        h2.jit_queued_slice = body_slice;
-        h2.jit_queued_pool = body_pool;
+        if (!h2.jit_queued_slice.empty() && h2.jit_queued_pool != nullptr)
+            h2.jit_queued_slice.release(*h2.jit_queued_pool);
+        h2.jit_queued_slice = SliceSlot{nullptr, 0};
+        if (body_lease) {
+            h2.jit_queued_slice.store_into_empty(body_lease.transfer());
+            h2.jit_queued_pool = body_pool;
+        } else {
+            h2.jit_queued_pool = nullptr;
+        }
     } else {
         d.owned_resp_end = d.resp_len;
         h2.outbound_stream = stream_id;
@@ -453,8 +475,15 @@ template <typename Loop>
         h2.outbound_body_offset = 0;
         h2.outbound_final_staged = false;
         h2.outbound_source = source;
-        h2.jit_outbound_slice = body_slice;
-        h2.jit_outbound_pool = body_pool;
+        if (!h2.jit_outbound_slice.empty() && h2.jit_outbound_pool != nullptr)
+            h2.jit_outbound_slice.release(*h2.jit_outbound_pool);
+        h2.jit_outbound_slice = SliceSlot{nullptr, 0};
+        if (body_lease) {
+            h2.jit_outbound_slice.store_into_empty(body_lease.transfer());
+            h2.jit_outbound_pool = body_pool;
+        } else {
+            h2.jit_outbound_pool = nullptr;
+        }
     }
     d.owned_hpack_pending = true;
     h2.response_flush_pending = true;
