@@ -1,0 +1,114 @@
+Access-log ranges and bounded formatting
+Base: ec8b7a5ce0098e82404f815b92accbc41edc096e
+Whole-project goal: ACTIVE; this checkpoint closes87 positions, not the audit.
+
+Scope and inventory
+- src/runtime/access_log.cc:87 native arithmetic positions closed,0 added.
+  Operators:52++,29+=,3 binary+,2 binary-,1 multiplication.
+- Native inventory3535->3448:12 proof annotations +3436 unannotated candidates.
+  Remaining unannotated:binary +/-1946;+=/-=219;++/--1006(917++/89--);
+  multiply106;divide11;remainder24;left shifts109;right shifts13;unary negation2.
+- Access-log native arithmetic inventory is empty, alongside the previously
+  migrated harness and traffic_replay files. Existing proved arithmetic and
+  intentional named ring wrapping remain; no exemptions, annotations, baseline
+  expansion or gate/plugin changes.
+- Historical member steps266->264(208++/56--):syslog failure saturation and
+  ring_count registration closed. Other member source positions unchanged.
+  Captured-scalar tracking retains16. Counts are source locations, not bugs.
+
+Implementation and actual bounds
+1. AccessLogText<N> keeps its length in range_int<0,N+1>. put admits a physical
+   slot before writing; append admits a complete prospective span before its
+   memcpy. A failure sticks until finish, which publishes only valid complete
+   records to sufficient non-null caller storage. No partial output on refusal.
+   Decimal output uses a20-byte tail scratch for the full u64 domain, retains
+   typed remaining/count offsets and copies the resulting span once. Arrays and
+   ranges prove scratch and destination arithmetic; no arbitrary numeric cap.
+2. ISO timestamp stores at fixed24 positions. Year/month preserve the former
+   full-u32 admission and four-digit year rendering. Calendar parts are admitted
+   before decimal extraction. Full-u64 timestamps remain accepted when libc
+   gmtime can represent them; failure retains the previous empty-stamp behavior.
+   IPv4 reads the existing address field bytes with a four-byte typed index,
+   emitting at most three decimal digits per octet without generic conversion.
+3. Preserve target states, legacy64-byte scan, complete128-byte binary spans,
+   over-limit marker lengths, gRPC labels and bounded unterminated upstreams.
+   Host-state/schema/padding rules remain; typed source/hex indices preserve
+   all256 byte values on signed and unsigned char. Public entry/ring/flusher
+   layouts, wire schemas and function signatures are unchanged.
+4. Poll writing carries bounded length/progress directly. Completed chunks are
+   admitted against the actual remaining length. Stall counts retain a typed
+   predecessor so next fits i64, then compare the caller's complete signed
+   max_stall domain before admission. Reset/retry/error behavior remains.
+5. Decimal port state is range_int<0,65536>; its next value is computed from an
+   admitted ASCII digit and rejected before publication if beyond65535. Leading
+   zeros and invalid-byte/zero-port refusal retain their previous meanings.
+   Syslog failure saturation uses a predecessor below INT64_MAX; no overflow
+   at the saturated endpoint. Syslog payload traversal carries array bounds.
+6. Ring registration/init/traversal use physical64-slot ranges while retaining
+   the native ring_count field. Invalid external ring_count is refused before
+   indexing. Batch length carries its64KiB bound through addition and copying.
+   Producers may continually refill rings, so total is NOT falsely bounded by
+   ring_count*capacity. Streaming consumption instead stops before another pop
+   at UINT32_MAX, the function's native result boundary, flushes the pending
+   batch and lets the next call continue. This closes the former unbounded
+   signed increment/eventual truncated return without an arbitrary small cap.
+   Failure counts and already-popped entry behavior match the previous path.
+7. DESIGN.md records these contracts. The initial full gate caught an unmarked
+   new unsigned parameter; the IPv4 helper now reads the existing record by
+   reference, retaining its actual field width without a new alias exemption.
+
+Verification
+- Native Clang22.1.8 Debug, JIT/eBPF off, pinned OpenSSL build:rut and
+  test_access_log;55 tests/4375 checks,0 failures. Existing tests cover byte
+  schemas, all bounded target lengths, transactional output, rings, clock
+  fallbacks, backpressure/poll/write failures, compression and thread lifecycle.
+  New tests cover decimal port boundaries/leading zeros and malformed ring
+  count refusal before access.
+- Full integer gate:144 production/321 total compile commands;103308 guard
+  fixtures(55158 unsafe diagnosed/48150 safe accepted),353 Linux source files
+  seen and the same three documented kqueue exclusions. All changed arithmetic,
+  conversions,casts,nodiscard,indices,address arithmetic,mixed-sign and integer
+  source/parameter checks pass. Lexical32-bit types, changed-region format20.1.8,
+  diff and normal no-C++ runtime ELF checks pass.
+- Each default/unsigned-char ASan/UBSan/bounds probe executes exact complete
+  previous/current .cc bodies and the previous header (namespace/include
+  rewrites only), with the real current host-record definitions and libc/zstd:
+  84488 text pairs;148480 host pairs;70256 numeric-port/byte cases;
+  40 full flusher pairs;512 real loopback UDP datagram pairs;100 private-writer
+  boundary cases;75597 decimal pairs;1444588 assertions. Compare full guarded output buffers,
+  all lengths/refusals, plain and compressed output bytes,
+  ring availability, complete RFC3164/5424 datagrams and failure counts.
+  Counts include full byte enum domains, all host byte values, full-u64
+  timestamps, caller capacities, target-state/length boundaries and refused
+  private-buffer append publication. Direct decimal pairs include all65536
+  small values,10000 full-width samples, all u64 powers-of-ten boundaries and
+  UINT64_MAX; a19-byte destination refuses twenty-digit publication intact. Actual flusher/formatter implementations
+  run; no replacement successful formatter, flusher or network-result stubs.
+  Compression probes explicitly construct valid real ZSTD stream contexts and
+  compare flush_once output, then free those contexts. Native tests separately
+  cover actual start/stop/end-frame lifecycle. The zstd archive itself is the
+  ordinary native build, not whole-library sanitizer coverage.
+
+Measured cost (not a speedup claim)
+- Initial two-pass/per-digit writer measured roughly30% slower in an exploratory
+  formatting loop (not directly comparable to the final pinned workload).
+  The final code builds decimal digits once and copies their
+  whole admitted span; IPv4 keeps its bounded fixed-digit path.
+- Final O3 benchmark uses one pinned allowed CPU, alternates old/current order
+  over8 repeats and discards repeat0 as warmup. Each repeat formats300000 rows,
+  or fills/drains400 batches of512 records with actual polling/writes to
+  /dev/null. Output totals keep calls observable. No sanitizer in timings.
+- Median of7 retained samples:format143.764->158.987 ns/entry(+10.589%,+15.223ns);
+  ring-fill/flush195.134->209.097 ns/entry(+7.156%,+13.963ns).
+  This is a recorded cost of dynamic bounded publication for this workload,
+  not a whole-server performance result or runtime throughput improvement.
+  CI batching improvements from earlier commits are unchanged. Benchmark
+  commands/raw results and affinity are archived so later optimization can
+  preserve these safety and byte-identity contracts.
+
+Limits
+No billions-of-entries drain, TSAN, full runtime sanitizer, JIT, production
+io_uring/epoll request integration or TLC is claimed. Local UDP tests exercise
+only access-log output. Concurrent producer activity is covered by the source
+result-bound guard, not a physically executed UINT32_MAX refill experiment.
+The full-project remaining candidate inventory is still an active audit.

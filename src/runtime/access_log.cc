@@ -82,115 +82,145 @@ u64 monotonic_ns() {
     return timespec_to_units(ts, 1'000'000'000ULL);
 }
 
-static u32 write_u64_dec(char* buf, u64 val) {
-    if (val == 0) {
-        buf[0] = '0';
-        return 1;
-    }
-    char tmp[20];
-    i64 n = 0;
-    while (val > 0) {
-        tmp[n++] = last_decimal_digit(val);
-        val /= 10;
-    }
-    for (i64 i = 0; i < n; i++) buf[i] = tmp[n - 1 - i];
-    return static_cast<u32>(n);
-}
+// Build privately and publish only a complete bounded line. A refused append
+// sticks until finish(), so no caller can receive a partially formatted record.
+template <size_t Capacity>
+struct AccessLogText {
+    char bytes[Capacity];
+    range_int<0, Capacity + 1> length;
+    bool valid = true;
 
-static u32 copy_str(char* dst, const char* src) {
-    i64 n = 0;
-    while (src[n]) {
-        dst[n] = src[n];
-        n++;
+    void put(char byte) {
+        if (!valid) return;
+        range_int<0, Capacity> slot;
+        if (!slot.try_set(length.value())) {
+            valid = false;
+            return;
+        }
+        slot.at(bytes) = byte;
+        length = slot + range_constant<1>();
     }
-    return static_cast<u32>(n);
-}
 
-static const char* method_str(u8 m) {
+    void append(const char* source, i64 size) {
+        if (!valid) return;
+        range_int<0, Capacity + 1> amount;
+        const auto previous = length;
+        if (!amount.try_set(size) || (!source && size != 0) ||
+            !length.try_set((previous + amount).value())) {
+            valid = false;
+            return;
+        }
+        if (amount > 0) __builtin_memcpy(bytes + previous.index(), source, amount.to_u64());
+    }
+
+    template <size_t Size>
+    void append(const char (&literal)[Size]) {
+        append(literal, (range_constant<Size>() - range_constant<1>()).value());
+    }
+
+    void decimal(u64 value) {
+        char digits[20];
+        range_int<0, sizeof(digits) + 1> remaining = range_constant<sizeof(digits)>();
+        do {
+            if (remaining == 0) RUT_TRAP("u64 decimal exceeds twenty digits");
+            const auto slot = remaining.max(range_constant<1>()) - range_constant<1>();
+            slot.at(digits) = last_decimal_digit(value);
+            remaining = slot;
+            value /= 10;
+        } while (value != 0);
+        const auto count = range_constant<sizeof(digits)>() - remaining;
+        append(digits + remaining.index(), count.value());
+    }
+
+    [[nodiscard]] i64 finish(char* output, i64 capacity) const {
+        if (!valid || !output || capacity < length.value()) return 0;
+        if (length > 0) __builtin_memcpy(output, bytes, length.to_u64());
+        return length.value();
+    }
+};
+
+[[nodiscard]] static Str method_str(u8 m) {
     switch (static_cast<LogHttpMethod>(m)) {
         case LogHttpMethod::Get:
-            return "GET";
+            return {"GET", 3};
         case LogHttpMethod::Post:
-            return "POST";
+            return {"POST", 4};
         case LogHttpMethod::Put:
-            return "PUT";
+            return {"PUT", 3};
         case LogHttpMethod::Delete:
-            return "DELETE";
+            return {"DELETE", 6};
         case LogHttpMethod::Patch:
-            return "PATCH";
+            return {"PATCH", 5};
         case LogHttpMethod::Head:
-            return "HEAD";
+            return {"HEAD", 4};
         case LogHttpMethod::Options:
-            return "OPTIONS";
+            return {"OPTIONS", 7};
         case LogHttpMethod::Connect:
-            return "CONNECT";
+            return {"CONNECT", 7};
         case LogHttpMethod::Trace:
-            return "TRACE";
+            return {"TRACE", 5};
         default:
-            return "OTHER";
+            return {"OTHER", 5};
     }
 }
 
 // Format ISO8601 timestamp: "YYYY-MM-DDTHH:MM:SS.mmmZ" (24 chars)
-static u32 format_timestamp(char* buf, u64 timestamp_us) {
-    u32 millis = static_cast<u32>((timestamp_us % 1000000ULL) / 1000);
-
+[[nodiscard]] static bool format_timestamp(char (&buf)[24], u64 timestamp_us) {
+    const auto millis = bounded_remainder<1'000'000>(timestamp_us).to_u64() / 1000;
     struct tm tm;
     time_t t;
     if (!bounded_quotient<1'000'000>(timestamp_us).try_to_signed(&t) || !gmtime_r(&t, &tm))
-        return 0;
-
-    i64 w = 0;
+        return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> year;
     range_int<0, __int128_t{UINT32_MAX} + 1> mon;
+    range_int<1, 32> day;
+    range_int<0, 24> hour;
+    range_int<0, 60> minute;
+    range_int<0, 61> second;
     if (!year.try_set((range_int{tm.tm_year} + range_constant<1900>()).value()) ||
-        !mon.try_set((range_int{tm.tm_mon} + range_constant<1>()).value()))
-        return 0;
-    buf[w++] = last_decimal_digit(year.to_u64() / 1000);
-    buf[w++] = last_decimal_digit(year.to_u64() / 100);
-    buf[w++] = last_decimal_digit(year.to_u64() / 10);
-    buf[w++] = last_decimal_digit(year.to_u64());
-    buf[w++] = '-';
-    buf[w++] = last_decimal_digit(mon.to_u64() / 10);
-    buf[w++] = last_decimal_digit(mon.to_u64());
-    buf[w++] = '-';
-    u32 day = static_cast<u32>(tm.tm_mday);
-    buf[w++] = last_decimal_digit(day / 10);
-    buf[w++] = last_decimal_digit(day);
-    buf[w++] = 'T';
-    u32 hour = static_cast<u32>(tm.tm_hour);
-    buf[w++] = last_decimal_digit(hour / 10);
-    buf[w++] = last_decimal_digit(hour);
-    buf[w++] = ':';
-    u32 min = static_cast<u32>(tm.tm_min);
-    buf[w++] = last_decimal_digit(min / 10);
-    buf[w++] = last_decimal_digit(min);
-    buf[w++] = ':';
-    u32 sec = static_cast<u32>(tm.tm_sec);
-    buf[w++] = last_decimal_digit(sec / 10);
-    buf[w++] = last_decimal_digit(sec);
-    buf[w++] = '.';
-    buf[w++] = last_decimal_digit(millis / 100);
-    buf[w++] = last_decimal_digit(millis / 10);
-    buf[w++] = last_decimal_digit(millis);
-    buf[w++] = 'Z';
-    return static_cast<u32>(w);
+        !mon.try_set((range_int{tm.tm_mon} + range_constant<1>()).value()) ||
+        !day.try_set(tm.tm_mday) || !hour.try_set(tm.tm_hour) || !minute.try_set(tm.tm_min) ||
+        !second.try_set(tm.tm_sec))
+        return false;
+    buf[0] = last_decimal_digit(year.to_u64() / 1000);
+    buf[1] = last_decimal_digit(year.to_u64() / 100);
+    buf[2] = last_decimal_digit(year.to_u64() / 10);
+    buf[3] = last_decimal_digit(year.to_u64());
+    buf[4] = '-';
+    buf[5] = last_decimal_digit(mon.to_u64() / 10);
+    buf[6] = last_decimal_digit(mon.to_u64());
+    buf[7] = '-';
+    buf[8] = last_decimal_digit(day.to_u64() / 10);
+    buf[9] = last_decimal_digit(day.to_u64());
+    buf[10] = 'T';
+    buf[11] = last_decimal_digit(hour.to_u64() / 10);
+    buf[12] = last_decimal_digit(hour.to_u64());
+    buf[13] = ':';
+    buf[14] = last_decimal_digit(minute.to_u64() / 10);
+    buf[15] = last_decimal_digit(minute.to_u64());
+    buf[16] = ':';
+    buf[17] = last_decimal_digit(second.to_u64() / 10);
+    buf[18] = last_decimal_digit(second.to_u64());
+    buf[19] = '.';
+    buf[20] = last_decimal_digit(millis / 100);
+    buf[21] = last_decimal_digit(millis / 10);
+    buf[22] = last_decimal_digit(millis);
+    buf[23] = 'Z';
+    return true;
 }
 
-// Format IPv4 from network byte order.
-// Format IPv4 from network byte order.
-// Access raw bytes to be endian-safe (works on both LE and BE hosts).
-static u32 format_ipv4(char* buf, u32 addr) {
-    const auto* bytes = reinterpret_cast<const u8*>(&addr);
-    i64 w = 0;
-    for (i64 i = 0; i < 4; i++) {
-        if (i > 0) buf[w++] = '.';
-        u8 octet = bytes[i];
-        if (octet >= 100) buf[w++] = last_decimal_digit(octet / 100);
-        if (octet >= 10) buf[w++] = last_decimal_digit(octet / 10);
-        buf[w++] = last_decimal_digit(octet);
-    }
-    return static_cast<u32>(w);
+// Access raw bytes so IPv4 formatting works on either byte order.
+template <size_t Capacity>
+static void append_ipv4(AccessLogText<Capacity>& output, const AccessLogEntry& entry) {
+    const auto* bytes = reinterpret_cast<const u8*>(&entry.addr);
+    range_int<0, sizeof(entry.addr)> index;
+    do {
+        if (index > 0) output.put('.');
+        const auto octet = bytes[index.index()];
+        if (octet >= 100) output.put(last_decimal_digit(octet / 100));
+        if (octet >= 10) output.put(last_decimal_digit(octet / 10));
+        output.put(last_decimal_digit(octet));
+    } while (index.try_set((index + range_constant<1>()).value()));
 }
 
 // Format: "2026-03-23T15:30:00.123Z GET /path 200 1234us 256 1024 10.0.0.5 s=3\n"
@@ -205,106 +235,98 @@ static u32 format_ipv4(char* buf, u32 addr) {
         10u + 3u + 10u + 1u + 10u + 1u + 15u + 1u + 24u + 1u + 10u + 2u + 3u + 3u + 16u + 1u;
     static_assert(kWorstCaseLine <= kAccessLogTextLineCapacity);
 
-    char line[kAccessLogTextLineCapacity];
-    i64 w = 0;
+    AccessLogText<kAccessLogTextLineCapacity> line;
+    char timestamp[24];
+    if (format_timestamp(timestamp, entry.timestamp_us)) line.append(timestamp, sizeof(timestamp));
+    line.put(' ');
+    const auto method = method_str(entry.method);
+    line.append(method.ptr, method.len.value());
+    line.put(' ');
 
-    w += range_int{format_timestamp(line + w, entry.timestamp_us)}.template to<i64>();
-    line[w++] = ' ';
-    w += range_int{copy_str(line + w, method_str(entry.method))}.template to<i64>();
-    line[w++] = ' ';
-
-    const auto invalid_target = [&] {
-        w += range_int{copy_str(line + w, kInvalid)}.template to<i64>();
-    };
+    const auto invalid_target = [&] { line.append(kInvalid); };
     switch (entry.target_state) {
         case AccessLogTargetState::LegacyNullTerminated: {
             if (entry.target_length != 0u) {
                 invalid_target();
                 break;
             }
-            i64 path_len = 0;
-            while (path_len < kAccessLogLegacyTargetWidth && entry.path[path_len]) path_len++;
-            for (i64 i = 0; i < path_len; i++) line[w++] = entry.path[i];
+            range_int<0, __int128_t{kAccessLogLegacyTargetWidth} + 1> length;
+            if (!length.try_set(strnlen(entry.path, kAccessLogLegacyTargetWidth))) return 0;
+            line.append(entry.path, length.value());
             break;
         }
-        case AccessLogTargetState::Complete:
-            if (entry.target_length == 0u || entry.target_length > kAccessLogCompleteTargetMax) {
+        case AccessLogTargetState::Complete: {
+            range_int<1, __int128_t{kAccessLogCompleteTargetMax} + 1> length;
+            if (!length.try_set(entry.target_length)) {
                 invalid_target();
                 break;
             }
-            for (i64 i = 0; i < range_int{entry.target_length}.template to<i64>(); i++)
-                line[w++] = entry.path[i];
+            line.append(entry.path, length.value());
             break;
-        case AccessLogTargetState::OverLimit:
-            if (entry.target_length <= kAccessLogCompleteTargetMax ||
-                entry.target_length > kAccessLogObservedStrictH1TargetMax) {
+        }
+        case AccessLogTargetState::OverLimit: {
+            range_int<__int128_t{kAccessLogCompleteTargetMax} + 1,
+                      __int128_t{kAccessLogObservedStrictH1TargetMax} + 1>
+                length;
+            if (!length.try_set(entry.target_length)) {
                 invalid_target();
                 break;
             }
-            w += range_int{copy_str(line + w, kOverLimitPrefix)}.template to<i64>();
-            w += range_int{write_u64_dec(line + w, entry.target_length)}.template to<i64>();
-            line[w++] = '>';
+            line.append(kOverLimitPrefix);
+            line.decimal(length.to_u64());
+            line.put('>');
             break;
+        }
         case AccessLogTargetState::Unavailable:
             if (entry.target_length != 0u)
                 invalid_target();
             else
-                w += range_int{copy_str(line + w, kUnavailable)}.template to<i64>();
+                line.append(kUnavailable);
             break;
         case AccessLogTargetState::Invalid:
         default:
             invalid_target();
             break;
     }
-    line[w++] = ' ';
-
-    w += range_int{write_u64_dec(line + w, entry.status)}.template to<i64>();
-    line[w++] = ' ';
-    w += range_int{write_u64_dec(line + w, entry.duration_us)}.template to<i64>();
-    w += range_int{copy_str(line + w, "us ")}.template to<i64>();
-    w += range_int{write_u64_dec(line + w, entry.req_size)}.template to<i64>();
-    line[w++] = ' ';
-    w += range_int{write_u64_dec(line + w, entry.resp_size)}.template to<i64>();
-    line[w++] = ' ';
-    w += range_int{format_ipv4(line + w, entry.addr)}.template to<i64>();
-
-    // Upstream (if present)
+    line.put(' ');
+    line.decimal(entry.status);
+    line.put(' ');
+    line.decimal(entry.duration_us);
+    line.append("us ");
+    line.decimal(entry.req_size);
+    line.put(' ');
+    line.decimal(entry.resp_size);
+    line.put(' ');
+    append_ipv4(line, entry);
     if (entry.upstream[0] != '\0') {
-        line[w++] = ' ';
-        i64 up_len = 0;
-        while (up_len < sizeof(entry.upstream) && entry.upstream[up_len]) up_len++;
-        for (i64 i = 0; i < up_len; i++) line[w++] = entry.upstream[i];
-        line[w++] = ' ';
-        w += range_int{write_u64_dec(line + w, entry.upstream_us)}.template to<i64>();
-        w += range_int{copy_str(line + w, "us")}.template to<i64>();
+        line.put(' ');
+        range_int<0, sizeof(entry.upstream) + 1> length;
+        if (!length.try_set(strnlen(entry.upstream, sizeof(entry.upstream)))) return 0;
+        line.append(entry.upstream, length.value());
+        line.put(' ');
+        line.decimal(entry.upstream_us);
+        line.append("us");
     }
-
-    w += range_int{copy_str(line + w, " s=")}.template to<i64>();
-    w += range_int{write_u64_dec(line + w, entry.shard_id)}.template to<i64>();
+    line.append(" s=");
+    line.decimal(entry.shard_id);
     range_int<1, 18> grpc_status_plus_one;
     if (grpc_status_plus_one.try_set(entry.grpc_status_plus_one)) {
-        w += range_int{copy_str(line + w, " grpc_status=")}.template to<i64>();
-        w += range_int{write_u64_dec(line + w,
-                                     (grpc_status_plus_one - range_constant<1>()).to_u64())}
-                 .template to<i64>();
+        line.append(" grpc_status=");
+        line.decimal((grpc_status_plus_one - range_constant<1>()).to_u64());
     }
-    line[w++] = '\n';
-    if (w > range_int<(sizeof(line)), __int128_t{(sizeof(line))} + 1>{}.template to<i64>() ||
-        buf == nullptr || buf_size < w)
-        return 0;
-    for (i64 i = 0; i < w; i++) buf[i] = line[i];
-    return w;
+    line.put('\n');
+    return line.finish(buf, buf_size);
 }
 
 u32 format_access_log_downstream_request_bytes_line(const AccessLogEntry& entry,
                                                     char* buf,
                                                     u32 buf_size) {
-    char line[kAccessLogDownstreamRequestBytesLineCapacity];
-    i64 w = write_u64_dec(line, entry.req_size);
-    line[w++] = '\n';
-    if (buf == nullptr || range_int{buf_size}.template to<i64>() < w) return 0;
-    for (i64 i = 0; i < w; i++) buf[i] = line[i];
-    return static_cast<u32>(w);
+    AccessLogText<kAccessLogDownstreamRequestBytesLineCapacity> line;
+    line.decimal(entry.req_size);
+    line.put('\n');
+    range_int<0, __int128_t{kAccessLogDownstreamRequestBytesLineCapacity} + 1> size;
+    if (!size.try_set(line.finish(buf, range_int{buf_size}.value()))) return 0;
+    return size.to<decltype(AccessLogEntry::req_size)>();
 }
 
 u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
@@ -315,36 +337,36 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
         host.reserved[0] != 0u || host.reserved[1] != 0u)
         return 0u;
 
-    const char* state_name = nullptr;
+    Str state_name{};
     switch (host.state) {
         case AccessLogDownstreamHostState::Unavailable:
             if (host.observed_length != 0u) return 0u;
-            state_name = "unavailable";
+            state_name = {"unavailable", 11};
             break;
         case AccessLogDownstreamHostState::Complete:
             if (host.observed_length == 0u || host.observed_length > kAccessLogDownstreamHostMax)
                 return 0u;
-            state_name = "complete";
+            state_name = {"complete", 8};
             break;
         case AccessLogDownstreamHostState::Empty:
             if (host.observed_length != 0u) return 0u;
-            state_name = "empty";
+            state_name = {"empty", 5};
             break;
         case AccessLogDownstreamHostState::Absent:
             if (host.observed_length != 0u) return 0u;
-            state_name = "absent";
+            state_name = {"absent", 6};
             break;
         case AccessLogDownstreamHostState::Duplicate:
             if (host.observed_length != 0u) return 0u;
-            state_name = "duplicate";
+            state_name = {"duplicate", 9};
             break;
         case AccessLogDownstreamHostState::OverLimit:
             if (host.observed_length <= kAccessLogDownstreamHostMax) return 0u;
-            state_name = "over_limit";
+            state_name = {"over_limit", 10};
             break;
         case AccessLogDownstreamHostState::Invalid:
             if (host.observed_length != 0u) return 0u;
-            state_name = "invalid";
+            state_name = {"invalid", 7};
             break;
         default:
             return 0u;
@@ -353,10 +375,12 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
         for (char byte : host.value)
             if (byte != '\0') return 0u;
     } else {
-        for (i64 i = host.observed_length;
-             i < range_int{kAccessLogDownstreamHostMax}.template to<i64>();
-             i++)
-            if (host.value[i] != '\0') return 0u;
+        range_int<0, kAccessLogDownstreamHostMax> tail;
+        if (tail.try_set(host.observed_length)) {
+            do {
+                if (tail.at(host.value) != '\0') return 0u;
+            } while (tail.try_set((tail + range_constant<1>()).value()));
+        }
     }
 
     static constexpr char kHex[] = "0123456789abcdef";
@@ -385,32 +409,31 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
                 .template to<i64>() -
             1 <=
         range_int{kAccessLogDownstreamHostLineCapacity}.template to<i64>());
-    char line[kAccessLogDownstreamHostLineCapacity];
-    i64 w = 0;
-    w += range_int{copy_str(line + w, "host1 request_bytes=")}.template to<i64>();
-    w += range_int{write_u64_dec(line + w, entry.req_size)}.template to<i64>();
-    w += range_int{copy_str(line + w, " status=")}.template to<i64>();
-    w += range_int{write_u64_dec(line + w, entry.status)}.template to<i64>();
-    w += range_int{copy_str(line + w, " host_state=")}.template to<i64>();
-    w += range_int{copy_str(line + w, state_name)}.template to<i64>();
-    w += range_int{copy_str(line + w, " host_length=")}.template to<i64>();
-    w += range_int{write_u64_dec(line + w, host.observed_length)}.template to<i64>();
-    w += range_int{copy_str(line + w, " host_hex=")}.template to<i64>();
+    AccessLogText<kAccessLogDownstreamHostLineCapacity> line;
+    line.append("host1 request_bytes=");
+    line.decimal(entry.req_size);
+    line.append(" status=");
+    line.decimal(entry.status);
+    line.append(" host_state=");
+    line.append(state_name.ptr, state_name.len.value());
+    line.append(" host_length=");
+    line.decimal(host.observed_length);
+    line.append(" host_hex=");
     if (host.state == AccessLogDownstreamHostState::Complete) {
-        for (i64 i = 0; i < range_int{host.observed_length}.template to<i64>(); i++) {
-            const u8 byte = static_cast<u8>(host.value[i]);
-            line[w++] = kHex[byte >> 4u];
-            line[w++] = kHex[byte & 0x0fu];
-        }
+        range_int<0, kAccessLogDownstreamHostMax> index;
+        do {
+            const auto byte = byte_value(index.at(host.value));
+            line.put(bounded_remainder<16>(byte >> 4u).at(kHex));
+            line.put(bounded_remainder<16>(byte).at(kHex));
+            if (!index.try_set((index + range_constant<1>()).value())) break;
+        } while (index < host.observed_length);
     } else {
-        line[w++] = '-';
+        line.put('-');
     }
-    w += range_int{copy_str(line + w, " upstream_history=unavailable\n")}.template to<i64>();
-    if (w > range_int<(sizeof(line)), __int128_t{(sizeof(line))} + 1>{}.template to<i64>() ||
-        range_int{buf_size}.template to<i64>() < w)
-        return 0u;
-    for (i64 i = 0; i < w; i++) buf[i] = line[i];
-    return static_cast<u32>(w);
+    line.append(" upstream_history=unavailable\n");
+    range_int<0, __int128_t{kAccessLogDownstreamHostLineCapacity} + 1> size;
+    if (!size.try_set(line.finish(buf, range_int{buf_size}.value()))) return 0;
+    return size.to<decltype(AccessLogEntry::req_size)>();
 }
 
 // --- write_with_poll ---
@@ -427,8 +450,8 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
     constexpr i64 kMaxOutput = 65536 + 512;
     range_int<0, kMaxOutput + 1> length;
     if (!length.try_set(len) || (!buf && len != 0)) return false;
-    i64 written = 0;
-    i64 stall_polls = 0;
+    range_int<0, kMaxOutput + 1> written;
+    range_int<0, INT64_MAX> stall_polls;
     while (written < len) {
         struct pollfd pfd;
         pfd.fd = fd;
@@ -438,7 +461,8 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
 
         if (rc == 0) {
             if (!running_flag->load(std::memory_order_relaxed)) {
-                if (++stall_polls >= max_stall) return false;
+                const auto next = stall_polls + range_constant<1>();
+                if (next >= max_stall || !stall_polls.try_set(next.value())) return false;
             }
             continue;
         }
@@ -448,19 +472,17 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
         }
         if (pfd.revents & (POLLERR | POLLHUP)) return false;
 
-        range_int<0, kMaxOutput + 1> progress;
-        if (!progress.try_set(written)) return false;
-        const auto remaining = length - progress;
+        const auto remaining = length - written;
         range_int<1, 4097> chunk;
         if (!chunk.try_set(remaining.min(range_int<4096, 4097>{}).value())) return false;
         size_t native_chunk = 0;
         if (!chunk.try_to_unsigned(&native_chunk)) return false;
-        const ssize_t n = ::write(fd, buf + progress.index(), native_chunk);
+        const ssize_t n = ::write(fd, buf + written.index(), native_chunk);
         if (n > 0) {
             range_int<1, 4097> completed;
             if (!completed.try_set(n) || completed.value() > chunk.value()) return false;
-            written = (progress + completed).value();
-            stall_polls = 0;
+            if (!written.try_set_at_most(written + completed, length)) return false;
+            stall_polls = {};
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
             continue;
         } else {
@@ -554,11 +576,13 @@ static bool resolve_syslog_address(const char* endpoint, AccessLogSyslogDestinat
         host_length >=
             range_int<(sizeof(name)), __int128_t{(sizeof(name))} + 1>{}.template to<i64>())
         return false;
-    i32 number = 0;
+    range_int<0, 65536> number;
     for (const char* digit = port; *digit != '\0'; ++digit) {
-        if (*digit < '0' || *digit > '9') return false;
-        number = number * 10 + (*digit - '0');
-        if (number > 65535) return false;
+        range_int<'0', '9' + 1> decimal;
+        if (!decimal.try_set(byte_value(*digit)) ||
+            !number.try_set(
+                (number * range_constant<10>() + (decimal - range_constant<'0'>())).value()))
+            return false;
     }
     if (number == 0) return false;
     memcpy(name, host, static_cast<size_t>(host_length));
@@ -611,8 +635,9 @@ core::Expected<i32, Error> open_access_log_syslog(const char* endpoint,
 }
 
 void AccessLogFlusher::record_syslog_failure() {
-    static constexpr i64 kMaxSyslogSendFailures = INT64_MAX;
-    if (syslog_send_failures_ < kMaxSyslogSendFailures) ++syslog_send_failures_;
+    range_int<0, INT64_MAX> previous;
+    if (previous.try_set(syslog_send_failures_))
+        syslog_send_failures_ = (previous + range_constant<1>()).value();
 }
 
 void AccessLogFlusher::send_syslog(const AccessLogEntry& entry, const char* line, i64 length) {
@@ -669,9 +694,11 @@ void AccessLogFlusher::send_syslog(const AccessLogEntry& entry, const char* line
     memcpy(message, header, header_size.to_u64());
     const auto kPayloadLength = line_length - range_constant<1>();  // strip file record delimiter
     char* payload = message + header_size.index();
-    for (i64 i = 0; i < kPayloadLength.value(); ++i) {
-        const auto byte = byte_value(line[i]);
-        payload[i] = byte < 32 || byte == 127 ? '?' : line[i];
+    range_int<0, kAccessLogTextLineCapacity> position;
+    while (position < kPayloadLength.value()) {
+        const auto byte = byte_value(line[position.index()]);
+        payload[position.index()] = byte < 32 || byte == 127 ? '?' : line[position.index()];
+        if (!position.try_set((position + range_constant<1>()).value())) break;
     }
     const auto kSize = header_size + kPayloadLength;
     ssize_t sent;
@@ -700,7 +727,10 @@ void AccessLogFlusher::init(i32 fd, bool compress_enabled, i32 level, u32 interv
     thread = 0;
     running = false;
     zstd_ctx = nullptr;
-    for (u32 i = 0; i < kMaxRings; i++) rings[i] = nullptr;
+    range_int<0, kMaxRings> slot;
+    do {
+        slot.at(rings) = nullptr;
+    } while (slot.try_set((slot + range_constant<1>()).value()));
 }
 
 void AccessLogFlusher::init_syslog(i32 fd, const AccessLogSyslogDestination& destination) {
@@ -709,9 +739,10 @@ void AccessLogFlusher::init_syslog(i32 fd, const AccessLogSyslogDestination& des
 }
 
 void AccessLogFlusher::add_ring(AccessLogRing* ring) {
-    if (ring_count < kMaxRings) {
-        rings[ring_count++] = ring;
-    }
+    range_int<0, kMaxRings> slot;
+    if (!slot.try_set(ring_count)) return;
+    slot.at(rings) = ring;
+    ring_count = (slot + range_constant<1>()).to<decltype(ring_count)>();
 }
 
 core::Expected<void, Error> AccessLogFlusher::start() {
@@ -839,41 +870,42 @@ u32 AccessLogFlusher::flush_once() {
     // Batch buffer: accumulate text lines, then write (or compress+write).
     static constexpr u32 kBatchSize = 65536;  // 64KB text batch
     char batch[kBatchSize];
-    i64 batch_len = 0;
-    i64 total = 0;
+    range_int<0, __int128_t{kBatchSize} + 1> batch_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> total;
+    range_int<0, __int128_t{kMaxRings} + 1> count;
+    if (!count.try_set(ring_count)) return 0;
     AccessLogEntry entry;
     char line[kAccessLogTextLineCapacity];
-
-    for (u32 i = 0; i < ring_count; i++) {
-        while (rings[i]->pop(entry)) {
+    range_int<0, kMaxRings> slot;
+    while (slot < count.value()) {
+        // Producers can replenish a ring while it drains. Preserve streaming
+        // draining up to the native result limit; the next call resumes there.
+        while (total < UINT32_MAX && slot.at(rings)->pop(entry)) {
             range_int<0, sizeof(line) + 1> formatted_size;
             if (!formatted_size.try_set(format_access_log_text(entry, line, sizeof(line))))
                 return 0;
-            const i64 n = formatted_size.value();
-            if (n > 0 && syslog_.address_length != 0) {
-                send_syslog(entry, line, n);
-            } else if (n > 0) {
-                // Flush batch if this line won't fit.
-                if (batch_len + n > range_int{kBatchSize}.template to<i64>()) {
-                    if (!flush_batch(reinterpret_cast<const u8*>(batch), batch_len)) {
-                        return static_cast<u32>(total);
-                    }
-                    batch_len = 0;
+            if (formatted_size > 0 && syslog_.address_length != 0) {
+                send_syslog(entry, line, formatted_size.value());
+            } else if (formatted_size > 0) {
+                const auto next = batch_len + formatted_size;
+                if (next > range_constant<kBatchSize>().value()) {
+                    if (!flush_batch(reinterpret_cast<const u8*>(batch), batch_len.value()))
+                        return total.to<decltype(ring_count)>();
+                    batch_len = {};
                 }
-                for (i64 j = 0; j < n; j++) batch[batch_len + j] = line[j];
-                batch_len += n;
+                const auto offset = batch_len;
+                if (!batch_len.try_set((offset + formatted_size).value()))
+                    RUT_TRAP("access log line exceeds batch capacity");
+                __builtin_memcpy(batch + offset.index(), line, formatted_size.to_u64());
             }
-            total++;
+            if (!total.try_set((total + range_constant<1>()).value()))
+                RUT_TRAP("access log drain exceeds native result limit");
         }
+        if (!slot.try_set((slot + range_constant<1>()).value())) break;
     }
-
-    // Flush remaining.
-    if (batch_len > 0) {
-        if (!flush_batch(reinterpret_cast<const u8*>(batch), batch_len)) {
-            return static_cast<u32>(total);
-        }
-    }
-    return static_cast<u32>(total);
+    if (batch_len > 0 && !flush_batch(reinterpret_cast<const u8*>(batch), batch_len.value()))
+        return total.to<decltype(ring_count)>();
+    return total.to<decltype(ring_count)>();
 }
 
 void* AccessLogFlusher::thread_entry(void* arg) {

@@ -670,6 +670,27 @@ remain charged, with output failure taking precedence; if a native counter
 cannot represent the result, it retains its preceding value and reports the
 corresponding limit. No wrapped counter can turn a failed replay into success.
 
+Access-log formatting accumulates in an array-bound `range_int` length. A
+checked append admits the whole span before copying; failure remains recorded
+until final publication, leaving caller storage untouched. Decimal scratch
+holds the full twenty-digit u64 domain, timestamps use their fixed 24 positions,
+and IPv4/host hex indices carry their physical array bounds. Target-state,
+padding and output-size validation retain the existing byte-level schema.
+Entry, ring and flusher layouts remain unchanged.
+
+The access-log batch length carries the 64 KiB buffer bound through prospective
+addition and copies. Ring registration and traversal admit native counts against
+the physical 64 slots. Producers may replenish rings during a flush, so total
+drained entries are not bounded by ring capacity: `flush_once()` instead
+preserves streaming consumption through UINT32_MAX entries, its native result
+limit, flushes the pending batch and lets the next call resume. It never pops
+another entry after exhausting that result domain. Syslog failure counts
+saturate at INT64_MAX using an admitted predecessor; poll-stall counts compute
+their next value before comparing the caller's full signed limit. Decimal
+syslog port accumulation carries `[0,65536)` and rejects the next value before
+publication, including arbitrarily long nonzero numbers. Leading zeros retain
+their existing semantics.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of

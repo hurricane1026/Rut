@@ -1,15 +1,21 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[replay counters and budgets](replay-range-counts.txt): 33 positions
-closed, leaving 3,535 arithmetic inventory entries (12 proof annotations and
-3,523 unannotated candidates). Counts are unique diagnostic source positions,
+[access-log ranges](access-log-ranges.txt): 87 positions
+closed, leaving 3,448 arithmetic inventory entries (12 proof annotations and
+3,436 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
-Historical member-step tracking now has 266 remaining positions (210 `++`,
+Historical member-step tracking now has 264 remaining positions (208 `++`,
 56 `--`); the historical verification/model purpose group is zero. Other
 runtime and compiler arithmetic remains open. The native arithmetic inventories
-for `include/rut/harness/`, `src/harness/` and `traffic_replay.h` are empty.
+for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
+`src/runtime/access_log.cc` are empty.
+
+The access-log report also records a local release benchmark: median formatter
+time increased about 11%, and ring-fill/flush time about 7% (14–15 ns per entry
+for that workload). This batch establishes bounded arithmetic, not a runtime
+throughput improvement.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -19,6 +25,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [access-log-ranges](access-log-ranges.txt) | [tar.gz](access-log-ranges.tar.gz) | [JSON](access-log-ranges-manifest.json) |
 | [adapter-range-counts](adapter-range-counts.txt) | [tar.gz](adapter-range-counts.tar.gz) | [JSON](adapter-range-counts-manifest.json) |
 | [automaton-range-walks](automaton-range-walks.txt) | [tar.gz](automaton-range-walks.tar.gz) | [JSON](automaton-range-walks-manifest.json) |
 | [binary-guard-inference](binary-guard-inference.txt) | [tar.gz](binary-guard-inference.tar.gz) | [JSON](binary-guard-inference-manifest.json) |

@@ -792,6 +792,39 @@ TEST(flusher, init_clamps_level_and_clears_slots) {
     CHECK_EQ(flusher.flush_interval_ms, 10u);
 }
 
+TEST(flusher, rejects_invalid_ring_count_before_indexing) {
+    AccessLogFlusher flusher;
+    flusher.init(-1);
+    const auto invalid = range_constant<AccessLogFlusher::kMaxRings>() + range_constant<1>();
+    flusher.ring_count = invalid.to<decltype(flusher.ring_count)>();
+    CHECK_EQ(flusher.flush_once(), 0u);
+    flusher.add_ring(nullptr);
+    CHECK_EQ(flusher.ring_count, invalid.value());
+}
+
+TEST(access_log_syslog, decimal_port_boundaries) {
+    const char* accepted[]{"udp://127.0.0.1:1",
+                           "udp://127.0.0.1:65535",
+                           "udp://127.0.0.1:000000000000000000000000000065535"};
+    for (const char* endpoint : accepted) {
+        AccessLogSyslogDestination destination{};
+        auto opened = open_access_log_syslog(endpoint, AccessLogSyslogFormat::Auto, destination);
+        REQUIRE(opened.has_value());
+        CHECK(destination.address_length > 0);
+        close(opened.value());
+    }
+    const char* rejected[]{"udp://127.0.0.1:0",
+                           "udp://127.0.0.1:65536",
+                           "udp://127.0.0.1:99999999999999999999999999999",
+                           "udp://127.0.0.1:65535x"};
+    for (const char* endpoint : rejected) {
+        AccessLogSyslogDestination destination{};
+        auto opened = open_access_log_syslog(endpoint, AccessLogSyslogFormat::Auto, destination);
+        CHECK_EQ(opened.has_value(), false);
+        CHECK_EQ(destination.address_length, 0u);
+    }
+}
+
 TEST(flusher, add_ring_caps_at_max) {
     AccessLogFlusher flusher;
     flusher.init(-1);
