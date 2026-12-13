@@ -1,0 +1,53 @@
+HTTP/1 parser ranges
+
+Base c9eabeec1988597a91925dcb3c00dce45386b99f
+Scope src/runtime/http_parser.cc and tests/test_http_parser.cc
+
+Requests and responses now share the SIMD header scan, optional whitespace
+handling, token traversal and semantic field dispatch. Typed offsets preserve
+the scan extent and count limits. Fixed literal sizes bound the word and
+tail comparisons. Decimal Content-Length parsing rejects signs before using
+the shared parser. The response count previously checked the final thirteen
+characters alone. Matching the complete name now excludes Xontent-Length.
+The count saturates at 255 even after the header array fills. Conflicting
+duplicates still fail. Request overflow still fails at the physical limit.
+
+The integer inventory fell from 3,223 to 3,155 positions. The delta contains
+29 additions, 24 subtractions, 12 increments, two compound additions and
+one multiplication. Two increments were member steps. Across the project
+11 annotations and 3,144 unannotated candidates remain. Historical member
+tracking retains 254 positions (198 increments and 56 decrements). No new
+sites or gate exemptions. Integer policy covered 144 production and 321
+total commands and 103,308 guard fixtures. Three documented kqueue exclusions
+remain.
+
+Clang 22 Linux Debug with JIT and eBPF disabled for native tests.
+HTTP parser, chunked parser, HTTP tokens and WebSocket upgrade admission
+passed 277 tests and 4,514 checks. The eight WebSocket targets and HTTP cache
+passed as a separate CTest selection, including the upgrade target above.
+Runtime ELF dependencies, lexical types and changed-region formatting passed.
+
+ASan, UBSan and bounds instrumentation on the parser and test translation
+units passed 230 tests and 3,968 checks in each char mode. The differential
+probe compared 666,103 input pairs per mode using the same storage for both
+parsers, poisoned beyond the declared length. It checked status, header end,
+views and parsed records across truncation, field combinations and single-byte
+mutations. The 15,952 corrected counts per run correspond to names with the
+matching suffix and a different first letter. No other differences were
+observed. Signed-char probes with directly instrumented scalar, SSE2 and AVX2
+scanners independently passed the same matrix. No ARM, AVX-512 or full-server
+sanitizer execution.
+
+Local parser timings, baseline and current median ns per call
+simple_get     10.3369   10.6858   +3.4%
+browser_get   139.9018  127.2607   -9.0%
+api_post      112.9926  103.8607   -8.1%
+curl_get       56.4721   53.6717   -5.0%
+chunked_post  104.3034   97.7831   -6.3%
+
+The benchmark uses the five bench/bench_http_parser.cc payloads with SSE2,
+Clang 22 -O3 and one pinned CPU. Eleven alternating rounds per version used
+10,000 warmup and 150,000 measured parses per payload. Thread CPU time
+excludes descheduling. The shortest empty-header case regressed by about
+0.35 ns. Results are local and sensitive to code layout and CPU conditions.
+No server throughput or CI timing claim is inferred.

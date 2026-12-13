@@ -1,12 +1,12 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[HTTP/2 connection ranges](h2-conn-ranges.txt) with 40 positions
-closed, leaving 3,223 arithmetic inventory entries (11 proof annotations and
-3,212 unannotated candidates). Counts are unique diagnostic source positions,
+[HTTP/1 parser ranges](http-parser-ranges.txt) with 68 positions
+closed, leaving 3,155 arithmetic inventory entries (11 proof annotations and
+3,144 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
-Historical member-step tracking now has 256 remaining positions (200 `++`,
+Historical member-step tracking now has 254 remaining positions (198 `++`,
 56 `--`); the historical verification/model purpose group is zero. Other
 runtime and compiler arithmetic remains open. The native arithmetic inventories
 for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
@@ -19,7 +19,8 @@ extension formatting, in-place header rewrites and partial frame handling.
 The native inventories for `ws_handshake.cc`, `ws_extensions.cc`,
 `ws_terminate.cc`, `ws_frame.cc`, `ws_h2.cc` and `callbacks_h1_ws_h2.h` are
 empty. The bridge batch removed 12 unannotated sites and one annotated shift.
-The HTTP/2 connection batch cleared the inventory for `http2_conn.cc`.
+The HTTP/2 connection and HTTP/1 parser batches cleared the inventories for
+`http2_conn.cc` and `http_parser.cc`.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -29,6 +30,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [http-parser-ranges](http-parser-ranges.txt) | [tar.gz](http-parser-ranges.tar.gz) | [JSON](http-parser-ranges-manifest.json) |
 | [h2-conn-ranges](h2-conn-ranges.txt) | [tar.gz](h2-conn-ranges.tar.gz) | [JSON](h2-conn-ranges-manifest.json) |
 | [ws-bridge-ranges](ws-bridge-ranges.txt) | [tar.gz](ws-bridge-ranges.tar.gz) | [JSON](ws-bridge-ranges-manifest.json) |
 | [ws-terminate-ranges](ws-terminate-ranges.txt) | [tar.gz](ws-terminate-ranges.tar.gz) | [JSON](ws-terminate-ranges-manifest.json) |

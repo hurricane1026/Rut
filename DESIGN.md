@@ -752,6 +752,21 @@ selected/declared remaining bytes stay typed through the final comparisons.
 This adds no limit to streamed cumulative counts and changes no compact state
 layout, callback, generation or ownership contract.
 
+HTTP/1 requests and responses share a single-pass header scanner. Offsets
+stay in the SIMD scanner's unsigned 32-bit range. Each line admits its CRLF
+before publishing the next cursor. Raw field values retain whitespace after
+the colon, while semantic values trim only spaces and tabs. An ambiguous
+partial line uses the existing end-of-headers scan to distinguish incomplete
+input from malformed input.
+
+Requests reject header storage overflow. Responses record truncation and
+continue processing semantic headers. Only a complete, case-insensitive
+Content-Length name and a valid unsigned decimal value contribute to the
+response count, which saturates at 255. Conflicting duplicates still fail
+after saturation. Both directions reject signs before calling the shared
+integer parser. Strict request transfer-coding classification remains
+separate from the legacy chunked token flag.
+
 HTTP/2 connection processing keeps the 24-bit frame payload separate from
 the nine-byte frame header. The input cursor advances only after a complete
 frame has been handled. Control writers reserve from the unused output
