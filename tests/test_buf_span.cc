@@ -133,7 +133,10 @@ TEST(buf_span, connection_reanchor_overrides_and_mutations_fail_closed) {
     conn.resp_header_mutations[0].name = Str{kStaticName, 8};
     conn.resp_header_mutations[0].value = Str{reinterpret_cast<const char*>(old_buf + 17), 6};
     conn.resp_header_mutations[0].mode = ConnectionBase::RespHeaderMutationMode::Set;
-    conn.resp_header_mutation_count = 1;
+    conn.resp_header_mutations[1].name = Str{reinterpret_cast<const char*>(old_buf + 10), 7};
+    conn.resp_header_mutations[1].value = Str{reinterpret_cast<const char*>(old_buf + 17), 6};
+    conn.resp_header_mutations[1].mode = ConnectionBase::RespHeaderMutationMode::Add;
+    conn.resp_header_mutation_count = 2;
 
     conn.reanchor_request_overrides(old_buf, 23, new_buf);
     conn.reanchor_response_mutations(old_buf, 23, new_buf);
@@ -141,11 +144,23 @@ TEST(buf_span, connection_reanchor_overrides_and_mutations_fail_closed) {
     CHECK_FALSE(conn.req_header_override_overflow);
     CHECK_FALSE(conn.resp_header_mutation_overflow);
     CHECK_EQ(conn.req_path_override.ptr, reinterpret_cast<const char*>(new_buf));
+    CHECK_EQ(conn.req_path_override.len.value(), 10);
     CHECK_EQ(conn.req_header_overrides[0].name.ptr, reinterpret_cast<const char*>(new_buf + 10));
+    CHECK_EQ(conn.req_header_overrides[0].name.len.value(), 7);
     CHECK_EQ(conn.req_header_overrides[0].value.ptr, reinterpret_cast<const char*>(new_buf + 17));
+    CHECK_EQ(conn.req_header_overrides[0].value.len.value(), 6);
     CHECK_EQ(conn.req_header_overrides[1].name.ptr, kStaticName);
+    CHECK_EQ(conn.req_header_overrides[1].name.len.value(), 8);
     CHECK_EQ(conn.req_header_overrides[1].value.ptr, kStaticVal);
+    CHECK_EQ(conn.req_header_overrides[1].value.len.value(), 6);
+    CHECK_EQ(conn.resp_header_mutations[0].name.ptr, kStaticName);
+    CHECK_EQ(conn.resp_header_mutations[0].name.len.value(), 8);
     CHECK_EQ(conn.resp_header_mutations[0].value.ptr, reinterpret_cast<const char*>(new_buf + 17));
+    CHECK_EQ(conn.resp_header_mutations[0].value.len.value(), 6);
+    CHECK_EQ(conn.resp_header_mutations[1].name.ptr, reinterpret_cast<const char*>(new_buf + 10));
+    CHECK_EQ(conn.resp_header_mutations[1].name.len.value(), 7);
+    CHECK_EQ(conn.resp_header_mutations[1].value.ptr, reinterpret_cast<const char*>(new_buf + 17));
+    CHECK_EQ(conn.resp_header_mutations[1].value.len.value(), 6);
 
     // Null destination must fail closed via overflow flags and clear pointers.
     conn.reanchor_request_overrides(new_buf, 23, nullptr);
@@ -153,7 +168,23 @@ TEST(buf_span, connection_reanchor_overrides_and_mutations_fail_closed) {
     CHECK(conn.req_header_override_overflow);
     CHECK(conn.resp_header_mutation_overflow);
     CHECK(conn.req_path_override.ptr == nullptr);
+    CHECK_EQ(conn.req_path_override.len.value(), 0);
+    CHECK(conn.req_header_overrides[0].name.ptr == nullptr);
+    CHECK_EQ(conn.req_header_overrides[0].name.len.value(), 0);
+    CHECK(conn.req_header_overrides[0].value.ptr == nullptr);
+    CHECK_EQ(conn.req_header_overrides[0].value.len.value(), 0);
+    CHECK_EQ(conn.req_header_overrides[1].name.ptr, kStaticName);
+    CHECK_EQ(conn.req_header_overrides[1].name.len.value(), 8);
+    CHECK_EQ(conn.req_header_overrides[1].value.ptr, kStaticVal);
+    CHECK_EQ(conn.req_header_overrides[1].value.len.value(), 6);
+    CHECK_EQ(conn.resp_header_mutations[0].name.ptr, kStaticName);
+    CHECK_EQ(conn.resp_header_mutations[0].name.len.value(), 8);
     CHECK(conn.resp_header_mutations[0].value.ptr == nullptr);
+    CHECK_EQ(conn.resp_header_mutations[0].value.len.value(), 0);
+    CHECK(conn.resp_header_mutations[1].name.ptr == nullptr);
+    CHECK_EQ(conn.resp_header_mutations[1].name.len.value(), 0);
+    CHECK(conn.resp_header_mutations[1].value.ptr == nullptr);
+    CHECK_EQ(conn.resp_header_mutations[1].value.len.value(), 0);
 }
 
 TEST(buf_span, http2_conn_slice_slots_release_cleanly) {

@@ -560,13 +560,24 @@ struct ConnectionBase {
     u8* response_header_slice;
     SliceBuffer response_header_buf;
 
+    // Evaluate both fields unconditionally so a failed name still clears a dangling value.
+    [[nodiscard]] static bool reanchor_header_pair(
+        const u8* old_base, i64 len, const u8* new_base, Str* name, Str* value) {
+        const bool kNameOk = reanchor_str_within(old_base, len, new_base, len, name);
+        const bool kValueOk = reanchor_str_within(old_base, len, new_base, len, value);
+        return kNameOk && kValueOk;
+    }
+
     void reanchor_request_overrides(const u8* old_base, u32 old_len, const u8* new_base) {
         const i64 len = range_int{old_len}.value();
         if (!reanchor_str_within(old_base, len, new_base, len, &req_path_override))
             req_header_override_overflow = true;
         for (i64 i = 0; i < range_int{req_header_override_count}.value(); i++) {
-            if (!reanchor_str_within(old_base, len, new_base, len, &req_header_overrides[i].name) ||
-                !reanchor_str_within(old_base, len, new_base, len, &req_header_overrides[i].value))
+            if (!reanchor_header_pair(old_base,
+                                      len,
+                                      new_base,
+                                      &req_header_overrides[i].name,
+                                      &req_header_overrides[i].value))
                 req_header_override_overflow = true;
         }
     }
@@ -574,7 +585,11 @@ struct ConnectionBase {
     void reanchor_response_mutations(const u8* old_base, u32 old_len, const u8* new_base) {
         const i64 len = range_int{old_len}.value();
         for (i64 i = 0; i < range_int{resp_header_mutation_count}.value(); i++) {
-            if (!reanchor_str_within(old_base, len, new_base, len, &resp_header_mutations[i].value))
+            if (!reanchor_header_pair(old_base,
+                                      len,
+                                      new_base,
+                                      &resp_header_mutations[i].name,
+                                      &resp_header_mutations[i].value))
                 resp_header_mutation_overflow = true;
         }
     }
