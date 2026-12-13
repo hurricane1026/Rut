@@ -6,6 +6,7 @@
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
+#include "rut/runtime/slice_lease.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -279,6 +280,30 @@ struct SlicePool {
         }
 
         return {};
+    }
+
+    // Allocate one 16KB slice as a compile-time linear SliceLease.
+    [[nodiscard]] SliceLease alloc_lease() {
+        u8* ptr = alloc();
+        constexpr i64 kCap = kSliceSize;
+        constexpr i64 kZero = 0;
+        return SliceLease{ptr, ptr != nullptr ? kCap : kZero};
+    }
+
+    // Borrow one 256KB bulk relay buffer as a compile-time linear SliceLease.
+    [[nodiscard]] SliceLease alloc_bulk_lease() {
+        u8* ptr = alloc_bulk();
+        constexpr i64 kCap = kBulkSliceSize;
+        constexpr i64 kZero = 0;
+        return SliceLease{ptr, ptr != nullptr ? kCap : kZero};
+    }
+
+    // Borrow one 256KB bulk overwrite buffer as a compile-time linear SliceLease.
+    [[nodiscard]] SliceLease alloc_bulk_overwrite_lease() {
+        u8* ptr = alloc_bulk_for_overwrite();
+        constexpr i64 kCap = kBulkSliceSize;
+        constexpr i64 kZero = 0;
+        return SliceLease{ptr, ptr != nullptr ? kCap : kZero};
     }
 
     // Allocate one 16KB slice. Grows committed region if empty.
@@ -661,5 +686,43 @@ private:
         return true;
     }
 };
+
+inline void SliceLease::release(SlicePool& pool) {
+    const Raw raw = detach_raw();
+    pool.free(raw.data_ptr);
+}
+
+inline void SliceLease::release_written(SlicePool& pool, i64 written) {
+    const Raw raw = detach_raw();
+    pool.free_written(raw.data_ptr, written);
+}
+
+inline void SliceLease::release_after_overwrite(SlicePool& pool) {
+    const Raw raw = detach_raw();
+    pool.free_bulk_after_overwrite(raw.data_ptr);
+}
+
+inline void SliceSlot::store(SlicePool& pool, RUT_CONSUME_PARAM SliceLease&& lease) {
+    if (data_ptr != nullptr) pool.free(data_ptr);
+    const auto raw = lease.detach_raw();
+    data_ptr = raw.data_ptr;
+    byte_cap = raw.byte_cap;
+}
+
+inline void SliceSlot::release(SlicePool& pool) {
+    if (data_ptr != nullptr) {
+        pool.free(data_ptr);
+        data_ptr = nullptr;
+        byte_cap = 0;
+    }
+}
+
+inline void SliceSlot::release_written(SlicePool& pool, i64 written) {
+    if (data_ptr != nullptr) {
+        pool.free_written(data_ptr, written);
+        data_ptr = nullptr;
+        byte_cap = 0;
+    }
+}
 
 }  // namespace rut

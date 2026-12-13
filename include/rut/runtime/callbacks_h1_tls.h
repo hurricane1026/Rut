@@ -336,13 +336,13 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
         return false;
     }
     ++transport->handler_gen;
-    auto* memory = loop->pool.alloc();
-    if (!memory) {
+    SliceLease state_lease = loop->pool.alloc_lease();
+    if (!state_lease) {
         loop->free_conn(*transport);
         return false;
     }
     static_assert(sizeof(H1TlsUpstream) <= SlicePool::kSliceSize);
-    auto* state = reinterpret_cast<H1TlsUpstream*>(memory);
+    auto* state = state_lease.as<H1TlsUpstream>();
     *state = {};
     state->owner = &owner;
     state->transport = transport;
@@ -354,13 +354,14 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
             state->tls_spec.server_name[i] = upstream.hc_https_sni[i];
     }
     if (!init_tls_client_context(state->context, state->tls_spec, false)) {
-        loop->pool.free(memory);
+        state_lease.release(loop->pool);
         loop->free_conn(*transport);
         return false;
     }
     // The child connect can outlive its owner, including a probe on reload.
     transport->send_buf.reset();
     transport->send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(addr), addr_len);
+    state = state_lease.release_ownership_as<H1TlsUpstream>();
     owner.h1_tls_upstream = state;
     transport->h1_tls_transport = state;
     transport->on_close = &h1_tls_closed<Loop>;

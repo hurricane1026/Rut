@@ -803,15 +803,32 @@ struct ConnectionBase {
                    pool.capacity_of(ws_c2u_out) == kCapacity &&
                    pool.capacity_of(ws_u2c_out) == kCapacity;
         if (ws_downstream_codec || ws_upstream_codec) return false;
-        // These allocations become mutable reassembly and asynchronous send storage.
-        // NOLINTNEXTLINE(misc-const-correctness)
-        u8* buffers[4]{};
-        for (u32 i = 0; i < 4; ++i) {
-            buffers[i] = kCapacity == SlicePool::kSliceSize ? pool.alloc() : pool.alloc_bulk();
-            if (!buffers[i]) {
-                for (u32 j = 0; j < i; ++j) pool.free(buffers[j]);
-                return false;
-            }
+        // Allocate all four WebSocket slices via linear leases so every
+        // rollback path is statically checked by Clang -Werror=consumed.
+        auto alloc_one = [&pool, kCapacity]() -> SliceLease {
+            return kCapacity == range_constant<SlicePool::kSliceSize>().value()
+                       ? pool.alloc_lease()
+                       : pool.alloc_bulk_lease();
+        };
+        SliceLease c2u_msg = alloc_one();
+        if (!c2u_msg) return false;
+        SliceLease u2c_msg = alloc_one();
+        if (!u2c_msg) {
+            c2u_msg.release(pool);
+            return false;
+        }
+        SliceLease c2u_out = alloc_one();
+        if (!c2u_out) {
+            u2c_msg.release(pool);
+            c2u_msg.release(pool);
+            return false;
+        }
+        SliceLease u2c_out = alloc_one();
+        if (!u2c_out) {
+            c2u_out.release(pool);
+            u2c_msg.release(pool);
+            c2u_msg.release(pool);
+            return false;
         }
 #if RUT_ENABLE_WEBSOCKET
         WsDeflateCodec* const kDownstreamCodec =
@@ -822,16 +839,19 @@ struct ConnectionBase {
             (ws_upstream_deflate.enabled && !kUpstreamCodec)) {
             ws_deflate_destroy(pool, kDownstreamCodec);
             ws_deflate_destroy(pool, kUpstreamCodec);
-            for (u8* buffer : buffers) pool.free(buffer);
+            u2c_out.release(pool);
+            c2u_out.release(pool);
+            u2c_msg.release(pool);
+            c2u_msg.release(pool);
             return false;
         }
         ws_downstream_codec = kDownstreamCodec;
         ws_upstream_codec = kUpstreamCodec;
 #endif
-        ws_c2u_msg = buffers[0];
-        ws_u2c_msg = buffers[1];
-        ws_c2u_out = buffers[2];
-        ws_u2c_out = buffers[3];
+        ws_c2u_msg = c2u_msg.release_ownership();
+        ws_u2c_msg = u2c_msg.release_ownership();
+        ws_c2u_out = c2u_out.release_ownership();
+        ws_u2c_out = u2c_out.release_ownership();
         return true;
     }
     void free_ws_codecs(SlicePool& pool) {

@@ -26,6 +26,7 @@
 #include "rut/runtime/live_dns.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/metrics.h"
+#include "rut/runtime/pool_handle.h"
 #include "rut/runtime/rate_limit.h"
 #include "rut/runtime/receive_headroom.h"
 #include "rut/runtime/route_table.h"  // RouteConfig::kMaxTimers / timers[] for fire_due_timers
@@ -338,12 +339,56 @@ public:
         while (jit_ready_head_) cancel_ready_jit_handler(*jit_ready_head_);
     }
 
+    [[nodiscard]] ConnHandle conn_handle_of([[maybe_unused]] const Connection& c) {
+        if constexpr (requires { self().conn_generations; }) {
+            return self().conn_generations.handle_of(c.id);
+        } else {
+            return ConnHandle::invalid();
+        }
+    }
+
+    [[nodiscard]] Connection* resolve_conn([[maybe_unused]] ConnHandle handle) {
+        if constexpr (requires {
+                          self().conn_generations;
+                          self().conns[0];
+                      }) {
+            if (!self().conn_generations.is_live(handle)) return nullptr;
+            range_int<0, __int128_t{UINT32_MAX} + 1> slot;
+            if (!slot.try_set(handle.index)) return nullptr;
+            if constexpr (requires { self().conns.data(); }) {
+                return &self().conns.data()[slot.index()];
+            } else {
+                return &self().conns[slot.index()];
+            }
+        } else {
+            return nullptr;
+        }
+    }
+
+    [[nodiscard]] H2Handle h2_handle_of([[maybe_unused]] const Connection& c) {
+        if constexpr (requires { self().h2_pool; }) {
+            return self().h2_pool.handle_of(c.h2);
+        } else {
+            return H2Handle::invalid();
+        }
+    }
+
+    [[nodiscard]] Http2Conn* resolve_h2([[maybe_unused]] H2Handle handle) {
+        if constexpr (requires { self().h2_pool; }) {
+            return self().h2_pool.resolve(handle);
+        } else {
+            return nullptr;
+        }
+    }
+
     void drain_ready_jit_handlers() {
         // Detach the batch before invoking callbacks. Closing another owner
-        // cannot splice newly enqueued work into this turn. Connection storage
-        // is shard-owned; generation/fd checks reject closed or reused slots.
+        // cannot splice newly enqueued work into this turn. When the concrete
+        // loop tracks connection generations, entries resolve via non-wrapping
+        // ConnHandle so closed or reused slots are rejected before dereference.
         struct Ready {
-            Connection* conn;
+            ConnHandle handle;
+            Connection* fallback_conn;
             u32 generation;
             u16 state;
         };
@@ -351,11 +396,14 @@ public:
         u32 count = 0;
         while (jit_ready_head_ && count < kJitReadyBatchLimit) {
             Connection& c = *jit_ready_head_;
-            batch[count++] = {&c, c.jit_ready_generation, c.jit_ready_state};
+            batch[count++] = {conn_handle_of(c), &c, c.jit_ready_generation, c.jit_ready_state};
             cancel_ready_jit_handler(c);
         }
         for (u32 i = 0; i < count; ++i) {
-            Connection& c = *batch[i].conn;
+            Connection* resolved =
+                batch[i].handle.valid() ? resolve_conn(batch[i].handle) : batch[i].fallback_conn;
+            if (!resolved) continue;
+            Connection& c = *resolved;
             if (c.fd < 0 || c.handler_gen != batch[i].generation ||
                 c.handler_state != batch[i].state || c.state != ConnState::ExecHandler ||
                 !c.pending_handler_fn || c.pending_yield_kind != jit::YieldKind::Send)
@@ -1289,6 +1337,7 @@ public:
     SlicePool
         pool;  // per-shard buffer pool (3 slices max per connection: recv + send + upstream_recv)
     MappedArray<Connection> conns;
+    ConnGenerationTable conn_generations;
     MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
 
@@ -1342,6 +1391,13 @@ public:
             conns.destroy();
             return core::make_unexpected(p.error());
         }
+        auto g = conn_generations.init(capacity);
+        if (!g) {
+            pending_free.destroy();
+            free_stack.destroy();
+            conns.destroy();
+            return core::make_unexpected(g.error());
+        }
         for (u32 i = 0; i < capacity; i++) {
             conns[i].reset();
             conns[i].id = i;
@@ -1359,6 +1415,7 @@ public:
         connection_capacity = 0;
         pending_free_count = 0;
         free_top = 0;
+        conn_generations.destroy();
         pending_free.destroy();
         free_stack.destroy();
         conns.destroy();
@@ -1605,7 +1662,7 @@ public:
             pool.free(conns[cid].ws_u2c_out);
             conns[cid].ws_u2c_out = nullptr;
         }
-        free_stack[free_top++] = pending_slot;
+        if (!conn_generations.exhausted(cid)) free_stack[free_top++] = pending_slot;
     }
 
     // CQE-driven reclamation: only reclaim slots whose in-flight I/O has
@@ -1642,7 +1699,7 @@ public:
                     pool.free(conns[cid].ws_u2c_out);
                     conns[cid].ws_u2c_out = nullptr;
                 }
-                free_stack[free_top++] = slot;
+                if (!conn_generations.exhausted(cid)) free_stack[free_top++] = slot;
             } else {
                 pending_free[remaining++] = slot;
             }
@@ -1731,23 +1788,37 @@ public:
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
         // Allocate buffer slices from pool before committing the conn slot.
-        u8* rs = pool.alloc();
-        u8* ss = pool.alloc();
-        if (!rs || !ss) {
-            if (rs) pool.free(rs);
-            if (ss) pool.free(ss);
+        SliceLease rs = pool.alloc_lease();
+        if (!rs) return nullptr;  // pool exhausted — back-pressure
+        SliceLease ss = pool.alloc_lease();
+        if (!ss) {
+            rs.release(pool);
             return nullptr;  // pool exhausted — back-pressure
         }
-        const auto id = free_stack[--free_top].template to<decltype(Connection::id)>();
+        decltype(Connection::id) id = 0;
+        bool acquired = false;
+        while (free_top != 0) {
+            id = free_stack[--free_top].template to<decltype(Connection::id)>();
+            if (conn_generations.acquire(id)) {
+                acquired = true;
+                break;
+            }
+        }
+        if (!acquired) {
+            ss.release(pool);
+            rs.release(pool);
+            return nullptr;
+        }
         if constexpr (requires { backend.forget_fd_interest(id); }) backend.forget_fd_interest(id);
         conns[id].reset();
         conns[id].id = id;
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
-        conns[id].bind_request_receive_buffer(rs, SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
         conns[id].json_arena.backend.pool = &pool;
-        conns[id].send_slice = ss;
-        conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
+        u8* const send_ptr = ss.release_ownership();
+        conns[id].send_slice = send_ptr;
+        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf =
                 capture_region_ +
@@ -1758,6 +1829,7 @@ public:
     void free_conn_impl(Connection& c) {
         c.json_arena.destroy();
         u32 cid = c.id;
+        const bool gen_exhausted = conn_generations.release(cid);
         timer.remove(&c);
         // Handshake storage is CPU-only and never owned by a kernel operation.
         free_ws_handshake_slice(c.ws_handshake_slice);
@@ -1786,7 +1858,8 @@ public:
                 if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
                 if (c.response_header_slice) pool.free(c.response_header_slice);
                 c.reset();
-                free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
+                if (!gen_exhausted)
+                    free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
                 return;
             }
             // Kernel ownership remains: defer until its CQEs drain.
@@ -1817,7 +1890,8 @@ public:
             if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
             if (c.response_header_slice) pool.free(c.response_header_slice);
             c.reset();
-            free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
+            if (!gen_exhausted)
+                free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
         }
     }
 

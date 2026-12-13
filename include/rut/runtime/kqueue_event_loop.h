@@ -163,6 +163,7 @@ public:
     static constexpr u32 kH2PoolCap = 2048;
     SlabPool<Http2Conn, kH2PoolCap> h2_pool;
     Connection conns[kMaxConns];
+    ConnGenerationTable conn_generations;
     u32 free_stack[kMaxConns];
     u32 free_top;
 
@@ -255,8 +256,15 @@ public:
             pool.destroy();
             return core::make_unexpected(h2p.error());
         }
+        auto gens = conn_generations.init(kMaxConns);
+        if (!gens) {
+            h2_pool.destroy();
+            pool.destroy();
+            return core::make_unexpected(gens.error());
+        }
         auto be = backend.init(id, lfd);
         if (!be) {
+            conn_generations.destroy();
             h2_pool.destroy();
             pool.destroy();
             return core::make_unexpected(be.error());
@@ -383,6 +391,7 @@ public:
         this->dynamic_timers.clear();
         this->discard_ready_jit_handlers();
         backend.shutdown();
+        conn_generations.destroy();
         h2_pool.destroy();
         pool.destroy();
         if (capture_region_) {
@@ -553,22 +562,36 @@ public:
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u8* rs = pool.alloc();
-        u8* ss = pool.alloc();
-        if (!rs || !ss) {
-            if (rs) pool.free(rs);
-            if (ss) pool.free(ss);
+        SliceLease rs = pool.alloc_lease();
+        if (!rs) return nullptr;
+        SliceLease ss = pool.alloc_lease();
+        if (!ss) {
+            rs.release(pool);
             return nullptr;
         }
-        u32 id = free_stack[--free_top];
+        decltype(Connection::id) id = 0;
+        bool acquired = false;
+        while (free_top != 0) {
+            id = free_stack[--free_top];
+            if (conn_generations.acquire(id)) {
+                acquired = true;
+                break;
+            }
+        }
+        if (!acquired) {
+            ss.release(pool);
+            rs.release(pool);
+            return nullptr;
+        }
         conns[id].reset();
         conns[id].id = id;
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
-        conns[id].bind_request_receive_buffer(rs, SlicePool::kSliceSize);
-        conns[id].send_slice = ss;
-        conns[id].send_buf.bind(ss, SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
+        u8* const send_ptr = ss.release_ownership();
+        conns[id].send_slice = send_ptr;
+        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
         if (capture_region_)
             conns[id].capture_buf = capture_region_ + static_cast<u64>(id) * kCaptureSliceSize;
         return &conns[id];
@@ -578,15 +601,16 @@ public:
     // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
     bool alloc_h2_impl(Connection& c) {
         if (c.h2) return true;  // already attached
-        Http2Conn* h = h2_pool.alloc();
-        if (!h) return false;
-        c.h2 = h;
+        auto lease = h2_pool.alloc_lease();
+        if (!lease) return false;
+        c.h2 = lease.release_ownership();
         return true;
     }
 
     void free_conn_impl(Connection& c) {
         if (c.health_probe_guard_inherited) release_health_probe_guard(c);
         u32 cid = c.id;
+        const bool gen_exhausted = conn_generations.release(cid);
         timer.remove(&c);
         free_ws_handshake_slice(c.ws_handshake_slice);
         c.ws_handshake_slice = nullptr;
@@ -604,11 +628,11 @@ public:
         if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
         if (c.h2) {
             h2_clear_outbound(*c.h2);
-            h2_pool.free(c.h2);
+            h2_pool.free(h2_pool.handle_of(c.h2));
         }
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
-        free_stack[free_top++] = cid;
+        if (!gen_exhausted) free_stack[free_top++] = cid;
     }
 
     bool submit_recv_impl(Connection& c) {
