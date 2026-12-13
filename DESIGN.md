@@ -9967,9 +9967,13 @@ password worker and Redis client in separate routes. A 60-second signed
 ticket selects a fresh login family. Atomic SET NX EXAT enrolls the pair once.
 The family stores the exact access and refresh digests under one Redis key.
 Rotation replaces both in one script and keeps the original expiration.
-Authenticated refresh reuse and logout revoke both. Mutation responses wait
-for local AOF confirmation and connection cleanup. This example keeps the
-existing verifier rules, shard ownership and native ABI unchanged.
+Authenticated refresh reuse and logout revoke both. One deployment choice in
+`commitSession` requires either local AOF confirmation or confirmation by
+the writer and at least one replica. Both paths require connection cleanup
+and check the barrier even when the script denies reuse. Reads use the
+writer. Uncertain history requires fencing, a fresh namespace and rotation
+of both signing keys before traffic resumes. This example keeps the existing
+verifier rules, shard ownership and native ABI unchanged.
 
 ### Trusted fixed-subject session issuance
 

@@ -13,7 +13,7 @@ current refresh token. Multiple devices can have independent families.
 | `BROWSER_ORIGIN` | Exact serialized HTTPS application origin, including a nondefault port |
 | `JWT_SECRET`, `REFRESH_SECRET` | Two distinct, independently generated signing keys of 32–4096 bytes dedicated to this profile. The second signs enrollment and refresh credentials with separate audiences. |
 | `JWT_SESSION_NAMESPACE` | Dedicated Redis prefix of 1–128 bytes, separate from the bearer permit and standalone refresh examples |
-| `REDIS_ENDPOINT` | [TCP endpoint JSON](net-clients.md) for one authoritative Redis 7.2+ instance with verified TLS |
+| `REDIS_ENDPOINT` | [TCP endpoint JSON](net-clients.md) for the authoritative Redis 7.2+ writer with verified TLS |
 | `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DATABASE` | Service identity and database for that authority |
 
 Use AOF, persistent storage that honors fsync and `noeviction`. Limit the Redis
@@ -80,19 +80,56 @@ one success followed by revocation of its newly issued pair. Serialize
 refresh in the browser. A concurrent logout also revokes any winning pair.
 A request already admitted before revocation may finish.
 
-Every mutation requires same-connection `WAITAOF 1 0 500` confirmation and
-acknowledged RESET and release. A service, framing, persistence or cleanup
-failure yields 503 without issuing or clearing cookies. A mutation can have
-taken effect before an acknowledgement was lost. The gateway never retries
-automatically. Start a fresh login after an uncertain enrollment or renewal.
-A missing family denies access and renewal. Logout leaves absent keys absent.
+## Persistence and recovery
 
-The guarantee assumes one authoritative store with intact state and aligned
-clocks. Losing the record also loses the marker that consumed a ticket.
-After data loss or rollback, retire old gateway generations and rotate the
-signing keys and namespace before restarting enrollment. Changing the
-password record alone does not revoke existing families. Distributed failover,
-multi-account registration and OIDC login remain separate work.
+Choose the policy in `commitSession` before loading the program. Use the
+same policy, writer, database and dedicated namespace on every gateway.
+Keep all reads on that writer. The next check sees a completed rotation or
+revocation without waiting for a gateway cache to expire.
+
+| Call in `commitSession` | Same-connection barrier | Required AOF fsyncs |
+| --- | --- | --- |
+| `redisLocalAofExecute(connection, request)` (default) | `WAITAOF 1 0 500` | Writer |
+| `redisReplicatedAofExecute(connection, request)` | `WAITAOF 1 1 1500` | Writer and at least one replica |
+
+To enable replica confirmation, replace the default call with the second
+call and reload. This selects the barrier, receive timeout and reply checks
+together for enrollment, renewal, reuse revocation and logout. The browser
+cannot select the policy. The initial password check issues only a ticket.
+Protected reads perform a fresh EVAL without a persistence barrier.
+
+The gateway pipelines EVAL and WAITAOF on one authenticated connection.
+Even a nil EVAL result needs confirmation because refresh reuse can write
+a tombstone while denying renewal. An absent family denies reads and renewal.
+Logout leaves an absent key absent. A barrier after a no-op cannot establish
+that the store has the latest history.
+
+An insufficient fsync count, timeout, capacity error, invalid response or
+failed RESET or release yields 503 without issuing or clearing cookies.
+The mutation may already have applied. The gateway never retries it
+automatically. Start a fresh login after an uncertain enrollment or renewal.
+
+### Controlled promotion
+
+The tested topology uses one primary and one replica, TLS replication,
+`appendfsync always`, `noeviction`, persistent volumes and aligned clocks.
+
+1. Stop traffic and fence the old writer. Check whether the promotion
+   candidate has the required history. WAITAOF reports a count and cannot
+   identify a particular replica among several.
+2. Keep the existing namespace only when that history is known to be intact.
+   A stale copy can restore a logged-out pair or lose the marker that
+   consumed a ticket. If history is uncertain, retire all old gateway
+   generations, use a fresh namespace and rotate both signing keys. A
+   namespace change alone leaves signed enrollment tickets valid. Require
+   a fresh login after this reset.
+3. Promote the selected node and point every gateway at it. Restore a
+   synchronized AOF replica before resuming mutations. A primary-only
+   acknowledgement never suffices in the replicated profile.
+
+The deployment owns fencing, endpoint selection and promotion. The gateway
+cannot detect a stale writer. Changing the password record alone does not
+revoke existing families.
 
 ## Verification
 
@@ -102,7 +139,9 @@ ctest --test-dir build -R '^test_browser_login_' --output-on-failure
 
 The wire tests use a TLS RESP2 peer without Docker. The live tests use the
 pinned Redis image, including concurrent exchanges, renewal and logout races,
-malformed state, AOF failure and crash recovery. Both Linux backends run
-with two shards after removal of the Rut files. HTTP/1.1 tests inspect the
-actual cookies. HTTP/2 checks include protected reads, duplicate cookie
-rejection and logout.
+malformed state, AOF failure and crash recovery. Replicated tests check
+capacity exhaustion, loss of the replica, recovery of the original expiry
+and both digests, promotion and isolation of stale state. Both Linux
+backends run with two shards after removal of the Rut files. HTTP/1.1
+tests inspect the actual cookies. HTTP/2 checks include protected reads,
+duplicate cookie rejection and logout.

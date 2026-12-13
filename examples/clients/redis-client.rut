@@ -642,29 +642,29 @@ func redisReplayClaim(_ connection: TcpConnection, _ username: Bytes, _ password
     } else { redisReplayResultStatus(redisSessionFinish(connection, result)) }
 }
 
-// Confirmed AOF replay profiles for Redis 7.2+. The SET and same-connection
-// fsync barrier form a finite pipeline, not a MULTI transaction. Four receives
-// preserve the existing sixteen-operation initialization/cleanup budget.
+// Redis 7.2+ SET or EVAL returning OK or nil, followed on the same connection
+// by the AOF barrier. Four receives keep initialization and cleanup within
+// the sixteen-operation budget. A nil script result can still mean a write.
 func redisReplayAofReply(_ frame: Bytes, _ requireReplica: bool) -> RedisSessionResult {
     guard let token = resp2ConfirmedAofReply(frame, requireReplica) else { RedisSessionResult.replyFailure }
     redisReplayClaimReply(token)
 }
-func redisReplayAofSend(_ connection: TcpConnection, _ key: Bytes, _ requireReplica: bool) -> RedisSessionResult {
-    guard let claim = redisReplayClaimRequest(key) else { RedisSessionResult.requestFailure }
-    guard let request = concatBytes(claim, resp2AofBarrier(requireReplica), 8192) else { RedisSessionResult.requestFailure }
+func redisAofSend(_ connection: TcpConnection, _ mutation: Bytes, _ requireReplica: bool) -> RedisSessionResult {
+    guard mutation.count > 0 else { RedisSessionResult.requestFailure }
+    guard let request = concatBytes(mutation, resp2AofBarrier(requireReplica), 8192) else { RedisSessionResult.requestFailure }
     let sending = connection.send(request, 1000)
     guard let sent = sending else { RedisSessionResult.transportFailure(netError()) }
     RedisSessionResult.ok
 }
-func redisReplayDurableExecute(_ connection: TcpConnection, _ key: Bytes) -> RedisSessionResult {
-    let sent = redisReplayAofSend(connection, key, false)
+func redisLocalAofExecute(_ connection: TcpConnection, _ mutation: Bytes) -> RedisSessionResult {
+    let sent = redisAofSend(connection, mutation, false)
     guard redisReplayResultStatus(sent) == 1 else { sent }
     let reading = resp2ReadLocalAofReply(connection)
     guard let frame = reading else { redisSessionFromGet(redisGetReadFailure(netError())) }
     redisReplayAofReply(frame, false)
 }
-func redisReplayReplicatedExecute(_ connection: TcpConnection, _ key: Bytes) -> RedisSessionResult {
-    let sent = redisReplayAofSend(connection, key, true)
+func redisReplicatedAofExecute(_ connection: TcpConnection, _ mutation: Bytes) -> RedisSessionResult {
+    let sent = redisAofSend(connection, mutation, true)
     guard redisReplayResultStatus(sent) == 1 else { sent }
     let reading = resp2ReadReplicatedAofReply(connection)
     guard let frame = reading else { redisSessionFromGet(redisGetReadFailure(netError())) }
@@ -684,7 +684,7 @@ func redisReplayDurableClaim(_ connection: TcpConnection, _ username: Bytes, _ p
            _ database: i32, _ key: Bytes) -> i32 {
     let initialized = redisInitialize(connection, username, password, database)
     guard redisInitializeSucceeded(initialized) else { -1 }
-    let result = redisReplayDurableExecute(connection, key)
+    let result = redisLocalAofExecute(connection, redisReplayClaimRequest(key).or(b""))
     redisReplayAofFinish(connection, result)
 }
 
@@ -693,7 +693,7 @@ func redisReplayReplicatedClaim(_ connection: TcpConnection, _ username: Bytes, 
            _ database: i32, _ key: Bytes) -> i32 {
     let initialized = redisInitialize(connection, username, password, database)
     guard redisInitializeSucceeded(initialized) else { -1 }
-    let result = redisReplayReplicatedExecute(connection, key)
+    let result = redisReplicatedAofExecute(connection, redisReplayClaimRequest(key).or(b""))
     redisReplayAofFinish(connection, result)
 }
 

@@ -116,6 +116,10 @@ class Peer:
                     if self.replicated:
                         assert (command == b"WAITAOF") == awaiting_barrier
                         awaiting_barrier = command == b"SET"
+                        if command == b"EVAL":
+                            # Only the browser access check ends in an empty argument.
+                            assert len(arguments) in (4, 6)
+                            awaiting_barrier = len(arguments) == 4 or bool(arguments[-1])
                     if command == b"AUTH":
                         assert arguments == [b"AUTH", b"gateway", b"service-password"]
                         user = "gateway" if mode != "auth-error" else None
@@ -200,6 +204,7 @@ class Peer:
                         success = b"*2\r\n:1\r\n:1\r\n" if self.replicated else b"*2\r\n:1\r\n:0\r\n"
                         assert_ack_boundary(connection, stream, "cleanup preceded AOF confirmation")
                         reply = {
+                            "aof-nil-primary-only": b"*2\r\n:1\r\n:0\r\n",
                             "aof-primary-only": b"*2\r\n:1\r\n:0\r\n",
                             "aof-replica-only": b"*2\r\n:0\r\n:1\r\n",
                             "aof-multiple": b"*2\r\n:1\r\n:2\r\n",

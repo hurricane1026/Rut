@@ -65,18 +65,12 @@ func logoutScript() -> Bytes {
     Bytes("local k=KEYS[1] local v=redis.call('GET',k) if not v then return false end if redis.call('PTTL',k)<0 or (v~='revoked' and (#v~=128 or v:find('[^a-f0-9]'))) then return -1 end return redis.call('SET',k,'revoked','KEEPTTL')")
 }
 
-func mutateSession(_ connection: TcpConnection, _ request: Bytes) -> RedisSessionResult {
-    let sending = connection.send(request, 1000)
-    guard let sent = sending else { RedisSessionResult.transportFailure(netError()) }
-    let reading = resp2ReadLocalAofReply(connection)
-    guard let frame = reading else { redisSessionFromGet(redisGetReadFailure(netError())) }
-    redisReplayAofReply(frame, false)
-}
 func commitSession(_ connection: TcpConnection, _ request: Bytes) -> i32 {
     let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
         Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
     guard redisInitializeSucceeded(initialized) else { -1 }
-    let result = mutateSession(connection, request)
+    // Select redisReplicatedAofExecute here to require one replica for all mutations.
+    let result = redisLocalAofExecute(connection, request)
     redisReplayAofFinish(connection, result)
 }
 func enrollRequest(_ family: str, _ pair: BrowserPair) {
@@ -84,7 +78,7 @@ func enrollRequest(_ family: str, _ pair: BrowserPair) {
     guard let expiry = json.get(claims, "/exp") else { nil }
     guard let encoded = json.encode(expiry) else { nil }
     guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
-    redisFamilyRequest(enrollScript(), key, pair.record, Bytes(encoded))
+    redisFamilyCommand(enrollScript(), key, pair.record, Bytes(encoded))
 }
 
 @rateLimit(limit: 5, window: 1m, burst: 5, by: ip, scope: global)
@@ -131,7 +125,7 @@ route POST "/session" use chain browserMutation {
 func rotateRequest(_ family: str, _ token: str, _ pair: BrowserPair) {
     guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
     guard let old = sha256(token) else { nil }
-    redisFamilyRequest(rotateScript(), key, Bytes(old), pair.record)
+    redisFamilyCommand(rotateScript(), key, Bytes(old), pair.record)
 }
 
 route POST "/refresh" use chain browserMutation {
@@ -159,7 +153,7 @@ route POST "/logout" use chain browserMutation {
     guard browserConfigured() else { return 503 }
     guard let family = sessionFamily(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
     guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { return 503 }
-    guard let request = redisFamilyLogoutRequest(logoutScript(), key) else { return 503 }
+    guard let request = redisFamilyLogoutCommand(logoutScript(), key) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }
     let status = commitSession(connection, request)

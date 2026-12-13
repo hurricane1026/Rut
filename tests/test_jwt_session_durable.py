@@ -3,7 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from functools import partial
 import json
 import os
@@ -13,9 +13,8 @@ import socket
 import subprocess
 import tempfile
 import time
-import uuid
 
-from test_auth_replay_durable import DurableStore, wait_replica_fsync, wait_replication
+from test_auth_replay_durable import DurableStore, replicated_stores, wait_replication
 from test_jwt_sessions import ISSUE_KEY, KEY, NAMESPACE, Peer, exchange, permit_key, signed
 
 
@@ -186,21 +185,8 @@ class SessionStore(DurableStore):
 
 
 def replicated_recovery(args, root):
-    network = 'rut-jwt-revocation-' + uuid.uuid4().hex
-    docker = DurableStore.docker
     logout = partial(revoke, path='/logout-replicated')
-    with ExitStack() as cleanup:
-        docker('network', 'create', '--label', 'rut.test.suite=jwt-revocation', network)
-        cleanup.callback(docker, 'network', 'rm', network)
-
-        def node(writer=None):
-            store = SessionStore(args, network=network, replica_of=writer)
-            cleanup.callback(store.close)
-            if writer:
-                wait_replication(store, b'master_link_status:up')
-                wait_replica_fsync(writer)
-            return store
-
+    with replicated_stores(args, SessionStore) as node:
         primary = node()
         replica = node(primary)
         with gateway(args, primary, root) as writer, gateway(args, primary, root) as reader:

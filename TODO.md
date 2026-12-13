@@ -972,6 +972,9 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
 - [x] [Replicated exact-token JWT logout](docs/jwt-sessions.md#replicated-exact-token-logout)
   with primary and replica AOF confirmation, two-gateway visibility, controlled
   promotion and namespace cutover for uncertain history (#1075).
+- [x] [Replicated browser session families](docs/browser-session-login.md#persistence-and-recovery)
+  with confirmed enrollment, paired rotation, reuse revocation and logout,
+  controlled promotion and recovery from stale state (#1075).
 
 Contracts and executable coverage: `docs/consumer-registry.md`,
 `docs/auth-replay.md`, `docs/jwks-discovery.md`. These checkboxes describe the named

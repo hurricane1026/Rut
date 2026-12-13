@@ -4655,7 +4655,9 @@ The [browser login program](../examples/browser-session-login.rut) puts
 this worker prefix and TCP calls in the same route. `POST /session` exchanges
 the signed ticket for an access and refresh pair after Redis enrollment.
 `POST /refresh` rotates both credentials and `POST /logout` revokes the
-family. See the [configuration and lifetime rules](browser-session-login.md).
+family. In `commitSession`, use `redisLocalAofExecute` for writer confirmation
+or `redisReplicatedAofExecute` to require a replica as well. See the
+[persistence and recovery rules](browser-session-login.md#persistence-and-recovery).
 
 ## Online HS256 JWT session permits
 
