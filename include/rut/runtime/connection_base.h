@@ -806,8 +806,9 @@ struct ConnectionBase {
         // Allocate all four WebSocket slices via linear leases so every
         // rollback path is statically checked by Clang -Werror=consumed.
         auto alloc_one = [&pool, kCapacity]() -> SliceLease {
-            return kCapacity == SlicePool::kSliceSize ? pool.alloc_lease()
-                                                      : pool.alloc_bulk_lease();
+            return kCapacity == range_constant<SlicePool::kSliceSize>().value()
+                       ? pool.alloc_lease()
+                       : pool.alloc_bulk_lease();
         };
         SliceLease c2u_msg = alloc_one();
         if (!c2u_msg) return false;
