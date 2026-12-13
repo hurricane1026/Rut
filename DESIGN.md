@@ -479,6 +479,14 @@ array access. Preserve scope publication before its route insert, including
 failed inserts. Cache TTL changes preflight the route index and next active
 count within route_count, then publish both fields; reject inconsistent zero,
 underflow/overflow and malformed capacity states without partial mutation.
+FixedVec push admits the native count as a physical append slot before writing.
+After nontrivial element assignment, re-admit the observed count before typed +1
+publication: it may mutate the public count through an alias. Trivial assignment
+only touches the admitted array element, so its original witness remains valid.
+Preserve
+in-range assignment observations, refuse an invalid post-assignment count before
+incrementing, and keep zero-capacity refusal plus native data/count layouts.
+This does not make arbitrary external count mutations or unchecked reads safe.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

@@ -526,3 +526,45 @@ static_assert(signed_magnitude_boundaries());
 TEST(integer_conversion, signed_magnitude_preserves_endpoints_and_failure_output) {
     CHECK(signed_magnitude_boundaries());
 }
+
+TEST(fixedvec, corrupt_count_refuses_before_writing) {
+    FixedVec<u8, 4> v{};
+    v.data[0] = 17;
+    v.len = UINT32_MAX;
+    CHECK_FALSE(v.push(42));
+    CHECK_EQ(v.len, UINT32_MAX);
+    CHECK_EQ(v.data[0], 17);
+}
+
+TEST(fixedvec, assignment_count_mutation_is_readmitted_before_increment) {
+    using NativeCount = decltype(FixedVec<u8, 4>::len);
+    struct Value {
+        NativeCount* owner = nullptr;
+        NativeCount next = 0;
+        Value& operator=(const Value& other) {
+            owner = other.owner;
+            next = other.next;
+            if (owner) *owner = next;
+            return *this;
+        }
+    };
+    FixedVec<Value, 4> v{};
+    Value in_range{&v.len, 2};
+    REQUIRE(v.push(in_range));
+    CHECK_EQ(v.len, 3u);
+    v.len = 0;
+    Value terminal{&v.len, 4};
+    CHECK_FALSE(v.push(terminal));
+    CHECK_EQ(v.len, 4u);
+    v.len = 0;
+    Value invalid{&v.len, UINT32_MAX};
+    CHECK_FALSE(v.push(invalid));
+    CHECK_EQ(v.len, UINT32_MAX);
+}
+
+namespace {
+// Compile the full u32 capacity endpoint without allocating a multi-GiB object.
+[[maybe_unused]] bool fixedvec_max_capacity_instantiation(FixedVec<u8, UINT32_MAX>& v) {
+    return v.push(0);
+}
+}  // namespace
