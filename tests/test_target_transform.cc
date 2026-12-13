@@ -896,3 +896,69 @@ TEST(selector_table_counts, exact_append_copies_full_path_and_retains_remapping_
     CHECK_FALSE(config.append_exact_strict_local_response_binding(source, 1));
     CHECK_EQ(config.exact_strict_local_response_binding_count, UINT32_MAX);
 }
+
+TEST(route_registration_ranges, every_route_kind_publishes_only_within_terminal_slot) {
+    using NativeRequestLength = u32;  // RUT_32BIT: ABI jit::HandlerFn request-length parameter.
+    const auto handler =
+        +[](void*, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) -> u64 { return 0; };
+    const u8 kinds[] = {0, 1, 2};
+    const char hex[] = "0123456789abcdef";
+    for (u8 kind : kinds) {
+        RouteConfig config{};
+        config.upstream_count = 1;
+        auto append = [&](const char* path) {
+            if (kind == 0) return config.add_proxy(path, 'G', 0);
+            if (kind == 1) return config.add_static(path, 'G', 200);
+            return config.add_jit_handler(path, 'G', handler, false, ForwardPreflightMode::None, 0);
+        };
+        range_int<0, RouteConfig::kMaxRoutes> index;
+        while (true) {
+            char path[] = {'/',
+                           index.divided_by<16>().at(hex),
+                           bounded_remainder<16>(index.to_u64()).at(hex),
+                           '\0'};
+            REQUIRE(append(path));
+            CHECK_EQ(config.route_count, (index + range_constant<1>()).value());
+            if (!index.try_set((index + range_constant<1>()).value())) break;
+        }
+        CHECK_FALSE(append("/extra"));
+        CHECK_EQ(config.route_count, RouteConfig::kMaxRoutes);
+        CHECK_EQ(config.match(reinterpret_cast<const u8*>("/7f"), 3, kRouteMethodGet),
+                 &config.routes[RouteConfig::kMaxRoutes - 1]);
+        config.route_count = UINT32_MAX;
+        CHECK_FALSE(append("/extra"));
+        CHECK_EQ(config.route_count, UINT32_MAX);
+    }
+}
+
+TEST(route_registration_ranges, path_terminal_and_parameter_limit_keep_dispatch_semantics) {
+    RouteConfig config{};
+    REQUIRE(config.use_segment_trie());
+    char path[RouteEntry::kMaxPathLen + 1];
+    for (char& c : path) c = 'a';
+    path[0] = '/';
+    path[RouteEntry::kMaxPathLen - 1] = '\0';
+    REQUIRE(config.add_static(path, 'G', 200));
+    CHECK_EQ(config.routes[0].path_len, RouteEntry::kMaxPathLen - 1);
+    path[RouteEntry::kMaxPathLen - 1] = 'a';
+    path[RouteEntry::kMaxPathLen] = '\0';
+    CHECK_FALSE(config.add_static(path, 'G', 200));
+    CHECK_EQ(config.route_count, 1u);
+    char params[(kMaxRouteParams + 1) * 3 + 1]{};
+    range_int<0, kMaxRouteParams + 1> i;
+    while (true) {
+        const auto offset = i.scaled_by<3>();
+        offset.at(params) = '/';
+        (offset + range_constant<1>()).at(params) = ':';
+        (offset + range_constant<2>()).at(params) = (i + range_constant<'a'>()).to<char>();
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    params[kMaxRouteParams * 3] = '\0';
+    REQUIRE(config.add_static(params, 'G', 201));
+    params[kMaxRouteParams * 3] = '/';
+    CHECK_FALSE(config.add_static(params, 'G', 202));
+    CHECK_EQ(config.route_count, 2u);
+    RouteConfig art{};
+    CHECK_FALSE(art.add_static("/:a", 'G', 200));
+    CHECK_EQ(art.route_count, 0u);
+}

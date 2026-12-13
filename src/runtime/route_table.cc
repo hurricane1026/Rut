@@ -76,6 +76,20 @@ struct PolicyBytePlan {
     }
 };
 
+// Keep the original forward-copy and failure observations for route paths.
+[[nodiscard]] bool copy_route_path(const char* source, RouteEntry& destination) {
+    range_int<0, sizeof(RouteEntry::path)> length;
+    constexpr auto kLast = range_constant<sizeof(RouteEntry::path) - 1>();
+    while (length < kLast.value() && source[length.index()]) {
+        length.at(destination.path) = source[length.index()];
+        if (!length.try_set_at_most(length + range_constant<1>(), kLast)) return false;
+    }
+    if (source[length.index()] != '\0') return false;
+    length.at(destination.path) = '\0';
+    destination.path_len = length.to<decltype(RouteEntry::path_len)>();
+    return true;
+}
+
 bool allocate_timer_generation(i64& generation) {
     static std::atomic<i64> last_generation{0};
     i64 previous = last_generation.load(std::memory_order_relaxed);
@@ -485,23 +499,16 @@ bool RouteConfig::populate_dispatch_state(const RouteEntry& r) {
 }
 
 bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
-    if (route_count >= kMaxRoutes) return false;
+    range_int<0, kMaxRoutes> index;
+    if (!index.try_set(route_count)) return false;
     if (upstream_id >= upstream_count) return false;
     if (!is_routable_path(path)) return false;
     if (!dispatch_accepts_path_shape(path)) return false;
     if (!param_count_fits(path)) return false;
     const u8 method_key = route_method_key_from_legacy_char(method);
     if (route_method_slot(method_key) == kMethodSlotInvalid) return false;
-    auto& r = routes[route_count];
-    constexpr i64 kMaxPath = sizeof(r.path) - 1;
-    i64 path_len = 0;
-    while (path_len < kMaxPath && path[path_len]) {
-        r.path[path_len] = path[path_len];
-        path_len++;
-    }
-    if (path[path_len] != '\0') return false;  // path too long (truncated)
-    r.path[path_len] = '\0';
-    if (!range_int{path_len}.to(&r.path_len)) return false;
+    auto& r = index.at(routes);
+    if (!copy_route_path(path, r)) return false;
     r.method = method_key;
     r.action = RouteAction::Proxy;
     r.upstream_id = upstream_id;
@@ -513,7 +520,7 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     if (!populate_dispatch_state(r)) {
         return false;  // active dispatch at capacity — fail loud
     }
-    route_count++;
+    route_count = (index + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -799,22 +806,15 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
 }
 
 bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
-    if (route_count >= kMaxRoutes) return false;
+    range_int<0, kMaxRoutes> index;
+    if (!index.try_set(route_count)) return false;
     if (!is_routable_path(path)) return false;
     if (!dispatch_accepts_path_shape(path)) return false;
     if (!param_count_fits(path)) return false;
     const u8 method_key = route_method_key_from_legacy_char(method);
     if (route_method_slot(method_key) == kMethodSlotInvalid) return false;
-    auto& r = routes[route_count];
-    constexpr i64 kMaxPath = sizeof(r.path) - 1;
-    i64 path_len = 0;
-    while (path_len < kMaxPath && path[path_len]) {
-        r.path[path_len] = path[path_len];
-        path_len++;
-    }
-    if (path[path_len] != '\0') return false;  // path too long
-    r.path[path_len] = '\0';
-    if (!range_int{path_len}.to(&r.path_len)) return false;
+    auto& r = index.at(routes);
+    if (!copy_route_path(path, r)) return false;
     r.method = method_key;
     r.action = RouteAction::Static;
     r.upstream_id = 0;
@@ -826,7 +826,7 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
     if (!populate_dispatch_state(r)) {
         return false;
     }
-    route_count++;
+    route_count = (index + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -892,7 +892,8 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
                                            ForwardPreflightMode forward_preflight_mode,
                                            u16 preflight_forward_policy_bundle_id,
                                            Str host) {
-    if (route_count >= kMaxRoutes) return false;
+    range_int<0, kMaxRoutes> index;
+    if (!index.try_set(route_count)) return false;
     if (fn == nullptr) return false;
     if (!forward_preflight_mode_valid(forward_preflight_mode) ||
         !forward_preflight_metadata_is_verified_runtime_safe(forward_preflight_mode,
@@ -927,16 +928,8 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
                policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
                    .response_buffering)))))
         return false;
-    auto& r = routes[route_count];
-    constexpr i64 kMaxPath = sizeof(r.path) - 1;
-    i64 path_len = 0;
-    while (path_len < kMaxPath && path[path_len]) {
-        r.path[path_len] = path[path_len];
-        path_len++;
-    }
-    if (path[path_len] != '\0') return false;  // path too long
-    r.path[path_len] = '\0';
-    if (!range_int{path_len}.to(&r.path_len)) return false;
+    auto& r = index.at(routes);
+    if (!copy_route_path(path, r)) return false;
     r.method = method_key;
     r.action = RouteAction::JitHandler;
     r.upstream_id = 0;
@@ -957,7 +950,7 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
     if (!populate_dispatch_state(r)) {
         return false;
     }
-    route_count++;
+    route_count = (index + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -1455,25 +1448,30 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
 }
 
 bool RouteConfig::dispatch_accepts_path_shape(const char* path) const {
-    i64 plen = 0;
-    while (path[plen]) plen++;
-    if (!path_has_param_segment(Str{path, plen})) return true;
-    return dispatch_kind_ == DispatchKind::SegmentTrie;
+    if (!path) return false;
+    range_int<0, RouteEntry::kMaxPathLen> length;
+    while (path[length.index()]) {
+        if (!length.try_set((length + range_constant<1>()).value())) return false;
+    }
+    if (!path_has_param_segment(Str{path, length})) return true;
+    return dispatch_kind() == DispatchKind::SegmentTrie;
 }
 
 bool RouteConfig::param_count_fits(const char* path) const {
-    u32 count = 0;
+    if (!path) return false;
+    range_int<0, kMaxRouteParams + 1> count;
+    range_int<0, RouteEntry::kMaxPathLen> i;
     bool at_start = true;
-    for (i64 i = 0; path[i]; i++) {
-        if (path[i] == '/') {
+    while (path[i.index()]) {
+        if (path[i.index()] == '/') {
             at_start = true;
-            continue;
+        } else {
+            if (at_start && path[i.index()] == ':' &&
+                !count.try_set((count + range_constant<1>()).value()))
+                return false;
+            at_start = false;
         }
-        if (at_start && path[i] == ':') {
-            count++;
-            if (count > kMaxRouteParams) return false;
-        }
-        at_start = false;
+        if (!i.try_set((i + range_constant<1>()).value())) return false;
     }
     return true;
 }
