@@ -752,6 +752,19 @@ selected/declared remaining bytes stay typed through the final comparisons.
 This adds no limit to streamed cumulative counts and changes no compact state
 layout, callback, generation or ownership contract.
 
+WebSocket handshakes share a comma-list cursor that retains empty items,
+including the item after a trailing comma. Offsets cover nonnegative i64
+lengths. Only an index strictly below the end may advance. A single presence
+flag per mandatory singleton field rejects duplicates. The HTTP/2 request
+and HTTP/1 translation paths check the physical header count before scanning.
+
+Subprotocol restriction keeps read and write positions within one 16 KiB
+slice. The CR search leaves room for LF. A lone CR advances the search by
+one byte. Before copying, each output line must fit the consumed input prefix.
+This permits in-place compaction while preserving unread lines. The opaque
+frame suffix moves only after its destination fits the original total length.
+The returned length covers the rewritten header alone.
+
 HTTP token/origin list parsing carries its existing 4096-byte input limit and
 64-token capacity through local range types, including checked progress against
 the admitted input extent. Token views publish only after an in-capacity slot

@@ -1,9 +1,9 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[HTTP token/origin ranges](http-token-ranges.txt): 17 positions
-closed, leaving 3,346 arithmetic inventory entries (12 proof annotations and
-3,334 unannotated candidates). Counts are unique diagnostic source positions,
+[WebSocket handshake ranges](ws-restrict-ranges.txt) with 25 positions
+closed, leaving 3,321 arithmetic inventory entries (12 proof annotations and
+3,309 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
 Historical member-step tracking now has 262 remaining positions (206 `++`,
@@ -14,9 +14,8 @@ for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
 The runtime key extractor and common rate-limit specification inventories are
 also empty, as are `uri_normalize.h`, `response_read_deadline.h` and `http_tokens.cc`.
 
-The HTTP token/origin report records local release workloads with 6–93% lower
-cost for four matching/scanning cases and approximately 2.5 ns higher cost for
-the IPv6 origin case. Previous measurements remain in their own reports.
+The WebSocket report covers list validation, singleton fields and in-place
+subprotocol restriction. The native inventory for ws_handshake.cc is empty.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -26,6 +25,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [ws-restrict-ranges](ws-restrict-ranges.txt) | [tar.gz](ws-restrict-ranges.tar.gz) | [JSON](ws-restrict-ranges-manifest.json) |
 | [http-token-ranges](http-token-ranges.txt) | [tar.gz](http-token-ranges.tar.gz) | [JSON](http-token-ranges-manifest.json) |
 | [access-log-ranges](access-log-ranges.txt) | [tar.gz](access-log-ranges.tar.gz) | [JSON](access-log-ranges-manifest.json) |
 | [adapter-range-counts](adapter-range-counts.txt) | [tar.gz](adapter-range-counts.tar.gz) | [JSON](adapter-range-counts-manifest.json) |

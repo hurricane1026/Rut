@@ -671,3 +671,80 @@ TEST(websocket_upgrade_admission, request_policy_rejection_closes_after_send_fai
         CHECK_EQ(conn->fd, -1);
     }
 }
+
+TEST(websocket_upgrade_admission, full_slice_protocol_compaction_preserves_binary_tail) {
+    static constexpr char kPrefix[] =
+        "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+        "Sec-WebSocket-Protocol: other\r\nsec-websocket-protocol:\tchat, extra \t\r\n"
+        "X-Padding: ";
+    static constexpr u8 kTail[]{0x82, 0x06, 0x00, 0xff, '\r', '\n', ':', ','};
+    constexpr i64 kHeaderLength = SlicePool::kSliceSize - sizeof(kTail);
+    u8 request[SlicePool::kSliceSize];
+    __builtin_memset(request, 'a', sizeof(request));
+    __builtin_memcpy(request, kPrefix, sizeof(kPrefix) - 1);
+    __builtin_memcpy(request + kHeaderLength - 4, "\r\n\r\n", 4);
+    __builtin_memcpy(request + kHeaderLength, kTail, sizeof(kTail));
+    i64 offers_len = 0;
+    REQUIRE_EQ(
+        ws_prepare_handshake(request, kHeaderLength, nullptr, 0, &offers_len, lit_str("chat")),
+        WsHandshakeRequestResult::Ready);
+    const i64 result =
+        ws_restrict_subprotocol(request, kHeaderLength, sizeof(request), lit_str("chat"));
+    range_int<4, kHeaderLength> compacted;
+    REQUIRE(compacted.try_set(result));
+    CHECK_EQ(__builtin_memcmp(request + compacted.index(), kTail, sizeof(kTail)), 0);
+    HttpParser parser{};
+    ParsedRequest parsed{};
+    parser.reset();
+    REQUIRE_EQ(parser.parse(request, result, &parsed), ParseStatus::Complete);
+    CHECK_EQ(parser.header_end, result);
+    range_int<0, kMaxHeaders + 1> count;
+    range_int<0, kMaxHeaders> index;
+    while (index < parsed.header_count) {
+        const auto& header = index.at(parsed.headers);
+        if (http_header_name_eq_ci(
+                header.name.ptr, header.name.len.value(), "sec-websocket-protocol", 22)) {
+            REQUIRE(count.try_set((count + range_constant<1>()).value()));
+            CHECK(header.value.eq(lit_str("chat")));
+        }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
+    }
+    CHECK_EQ(count.value(), 1);
+    CHECK_EQ(ws_restrict_subprotocol(request,
+                                     result,
+                                     (compacted + range_constant<sizeof(kTail)>()).value(),
+                                     lit_str("chat")),
+             result);
+}
+
+TEST(websocket_upgrade_admission, h2_protocol_list_preserves_empty_items_and_duplicate_checks) {
+    ParsedRequest req{};
+    req.header_count = 3;
+    req.headers[0].name = lit_str("host");
+    req.headers[0].value = lit_str("example");
+    req.headers[1].name = lit_str("sec-websocket-version");
+    req.headers[1].value = lit_str("13");
+    req.headers[2].name = lit_str("sec-websocket-protocol");
+    req.headers[2].value = lit_str(" chat ,\tother ");
+    u8 storage[38]{};
+    i64 size = 0;
+    auto prepare = [&] { return ws_prepare_h2_handshake(req, storage, sizeof(storage), &size); };
+    REQUIRE_EQ(prepare(), WsHandshakeRequestResult::Ready);
+    CHECK_EQ(size, 10);
+    CHECK_EQ(memcmp(storage + kWsHandshakeAcceptLength, "chat,other", 10), 0);
+    req.headers[2].value = lit_str("other");
+    CHECK(ws_h2_response_matches(&req.headers[2], 1, storage, size));
+    req.headers[2].value = lit_str("othe");
+    CHECK_FALSE(ws_h2_response_matches(&req.headers[2], 1, storage, size));
+    req.headers[2].value = lit_str("chat,");
+    CHECK_EQ(prepare(), WsHandshakeRequestResult::BadRequest);
+    req.headers[2].value = lit_str("chat");
+    req.header_count = 4;
+    for (const auto& duplicate : {req.headers[0], req.headers[1], req.headers[2]}) {
+        req.headers[3] = duplicate;
+        CHECK_EQ(prepare(), WsHandshakeRequestResult::BadRequest);
+    }
+    req.header_count = kMaxHeaders + 1;
+    CHECK_EQ(prepare(), WsHandshakeRequestResult::BadRequest);
+}

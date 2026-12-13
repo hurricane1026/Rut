@@ -1,0 +1,52 @@
+WebSocket handshake ranges
+Base commit 85063cad51f25f398214aab1653817d676bf1731
+
+The native arithmetic inventory for src/runtime/ws_handshake.cc drops from
+25 to zero. The removed operations comprise 18 increments, three compound
+additions, one addition and three subtractions. No gate or exemption changed.
+Across the project 3,321 entries remain, including 12 existing annotations
+and 3,309 unannotated candidates. Historical member tracking remains at 262.
+
+A shared comma cursor handles protocol, Connection and Upgrade values.
+It keeps the original nonnegative signed length domain. A separator below
+the end can advance to the terminal position, preserving a final empty item
+for validation. Offer lookup retains the existing full u32 bound and exits
+at the last item without advancing past the end. Singleton fields use flags.
+HTTP/2 preparation and HTTP/1 translation reject impossible header counts.
+
+In-place restriction bounds all positions by SlicePool::kSliceSize. The CR
+search excludes the final byte so checking LF is always in range. A lone CR
+resumes at the following byte. Colon and comma searches stay inside the line.
+The selected replacement must fit its original line and each write must fit
+the consumed prefix. The opaque suffix moves within the original total span.
+The caller must supply valid storage and a previously validated request.
+
+Verification
+Clang 22 Debug with JIT and eBPF disabled passed 105 tests and 80,399 checks.
+The upgrade suite passed 20 tests and 240 checks, including full-slice
+compaction, a binary tail, HTTP/2 protocol selection, duplicates and empty
+items. Termination passed 85 tests and 80,159 checks. The no-C++ runtime ELF
+test, lexical check, changed-region format and git diff checks passed.
+The full integer gate covered 144 production and 321 total compile commands,
+103,308 guard fixtures and 353 Linux source files with three kqueue exclusions.
+
+ASan, UBSan and bounds probes ran with signed and unsigned char. Per mode,
+67,972 old/current restriction pairs included 18,768 successes and 288 length
+metadata combinations. The probe compared returned lengths, entire guarded
+arrays on success and failure, and the original binary suffix on success.
+It used the actual restriction and trimming bodies from each revision.
+A separate probe exercised 262,866 HTTP/2 preparation pairs, including
+13,021 successful preparations, checking lengths, bytes and selected protocol.
+It exercised all 61 earlier offer slots against the final header.
+It compared Connection and Upgrade parsing for every two-byte value plus
+prefixes of longer lists. The old source uses an isolated namespace and
+spells out default arguments in the unused HTTP/1 translation call.
+The probes cover these helpers only. Whole-server sanitizer and JIT
+integration were outside this run.
+
+Local timings
+Pinned Clang O3 trials include the input reset and restriction call.
+Seven median samples after warm-up gave 129.8 to 120.3 ns for short fields,
+2144.1 to 2116.4 ns for 57 protocol fields, and 7604.5 to 431.2 ns for
+one long padded header filling a slice with its tail. The long-line gain
+depends on the bounded memchr search. These timings apply to this corpus.
