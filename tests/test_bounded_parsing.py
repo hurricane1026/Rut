@@ -46,12 +46,15 @@ func firstValue(_ values: Collected<i32>) -> i32 {
     values.get(0).or(-1)
 }
 route POST "/validate" {
-    guard let tokens = decodeResp2(req.bodyBytes) else { return 400 }
+    // Bind the full 64-step decode before route guards to avoid duplicating its CFG.
+    let decoded = decodeResp2(req.bodyBytes)
+    guard let tokens = decoded else { return 400 }
     guard tokens.count > 0 else { return 500 }
     return 204
 }
 route POST "/item" {
-    guard let tokens = decodeResp2(req.bodyBytes) else { return 400 }
+    let decoded = decodeResp2(req.bodyBytes)
+    guard let tokens = decoded else { return 400 }
     guard let index = parseInt(req.header("X-Index").or("0")) else { return 400 }
     guard let token = tokens.get(index) else { return 416 }
     guard token.kind == parseInt(req.header("X-Kind").or("")).or(-1) &&
@@ -62,7 +65,8 @@ route POST "/item" {
     return response(200, body: payload)
 }
 route POST "/integer" {
-    guard let tokens = decodeResp2(req.bodyBytes) else { return 400 }
+    let decoded = decodeResp2(req.bodyBytes)
+    guard let tokens = decoded else { return 400 }
     guard let root = tokens.get(0) else { return 500 }
     guard let value = resp2Integer(root) else { return 422 }
     guard let expected = parseInt64(req.header("X-Expected").or("")) else { return 400 }
