@@ -752,6 +752,21 @@ selected/declared remaining bytes stay typed through the final comparisons.
 This adds no limit to streamed cumulative counts and changes no compact state
 layout, callback, generation or ownership contract.
 
+HTTP/2 connection processing keeps the 24-bit frame payload separate from
+the nine-byte frame header. The input cursor advances only after a complete
+frame has been handled. Control writers reserve from the unused output
+suffix, so backpressure can leave a frame unconsumed even with an i64-sized
+input. Stream and request header counts admit a new slot before indexing
+the corresponding fixed array. Stream flow-control windows remain signed.
+
+A 32-bit HPACK string length takes one to six octets. The field bound includes
+the literal marker, both length prefixes and both strings before encoding.
+The response writer reserves a full 19-digit Content-Length in its 8192-byte
+block when required. Encoded counts must be nonnegative and fit the block
+or frame. The shared integer parser accepts leading zeros for Content-Length
+after the HTTP layer rules out signs. The decimal formatter returns a view
+into caller-owned storage that remains live through the encoder call.
+
 WebSocket termination keeps per-call input and output cursors in the
 nonnegative i64 domain. A window validates the used prefix against capacity,
 subtracts a transfer from the available suffix, then derives the next cursor

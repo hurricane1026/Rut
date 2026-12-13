@@ -1,12 +1,12 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[WebSocket bridge and frame ranges](ws-bridge-ranges.txt) with 13 positions
-closed, leaving 3,263 arithmetic inventory entries (11 proof annotations and
-3,252 unannotated candidates). Counts are unique diagnostic source positions,
+[HTTP/2 connection ranges](h2-conn-ranges.txt) with 40 positions
+closed, leaving 3,223 arithmetic inventory entries (11 proof annotations and
+3,212 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
-Historical member-step tracking now has 259 remaining positions (203 `++`,
+Historical member-step tracking now has 256 remaining positions (200 `++`,
 56 `--`); the historical verification/model purpose group is zero. Other
 runtime and compiler arithmetic remains open. The native arithmetic inventories
 for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
@@ -18,7 +18,8 @@ The WebSocket reports cover handshake validation, subprotocol selection,
 extension formatting, in-place header rewrites and partial frame handling.
 The native inventories for `ws_handshake.cc`, `ws_extensions.cc`,
 `ws_terminate.cc`, `ws_frame.cc`, `ws_h2.cc` and `callbacks_h1_ws_h2.h` are
-empty. This batch removed 12 unannotated sites and one annotated shift.
+empty. The bridge batch removed 12 unannotated sites and one annotated shift.
+The HTTP/2 connection batch cleared the inventory for `http2_conn.cc`.
 
 Each report records its base commit, scope, validation and limits. Its archive
 contains reproducible commands, inventories and logs; the manifest records file
@@ -28,6 +29,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [h2-conn-ranges](h2-conn-ranges.txt) | [tar.gz](h2-conn-ranges.tar.gz) | [JSON](h2-conn-ranges-manifest.json) |
 | [ws-bridge-ranges](ws-bridge-ranges.txt) | [tar.gz](ws-bridge-ranges.tar.gz) | [JSON](ws-bridge-ranges-manifest.json) |
 | [ws-terminate-ranges](ws-terminate-ranges.txt) | [tar.gz](ws-terminate-ranges.tar.gz) | [JSON](ws-terminate-ranges-manifest.json) |
 | [ws-extension-ranges](ws-extension-ranges.txt) | [tar.gz](ws-extension-ranges.tar.gz) | [JSON](ws-extension-ranges-manifest.json) |

@@ -1546,6 +1546,38 @@ TEST(h2_request, ten_digit_content_length_parsed) {
     CHECK_EQ(req.content_length, 4294967295u);
 }
 
+TEST(h2_request, content_length_requires_unsigned_decimal_in_i64_range) {
+    ParsedRequest req;
+    hpack::Header headers[] = {{lit_str(":method"), lit_str("POST")},
+                               {lit_str(":path"), lit_str("/")},
+                               {lit_str("content-length"), lit_str("00009223372036854775807")}};
+    REQUIRE(h2_headers_to_request(headers, 3, &req));
+    CHECK_EQ(req.content_length, INT64_MAX);
+    for (Str invalid : {lit_str("-0"), lit_str("+1"), lit_str("00009223372036854775808")}) {
+        headers[2].value = invalid;
+        CHECK_FALSE(h2_headers_to_request(headers, 3, &req));
+    }
+}
+
+TEST(http2_conn, header_writer_bounds_literal_prefixes_and_rejects_failed_encoding) {
+    char value[255];
+    memset(value, 0xff, sizeof(value));  // HPACK Huffman coding cannot shorten this value.
+    u8 output[280];
+    for (i64 length : {126, 127, 254, 255}) {
+        const hpack::Header header{lit_str("x"), {value, length}};
+        // Frame header, literal marker, name length and name, then value prefix.
+        const i64 bound = 12 + length + (length < 127 ? 1 : length < 255 ? 2 : 3);
+        memset(output, 0x5a, sizeof(output));
+        CHECK_EQ(http2_write_headers(output, bound - 1, 1, &header, 1, true), 0);
+        CHECK_EQ(output[0], 0x5a);
+        CHECK_EQ(output[9], 0x5a);
+        CHECK_EQ(http2_write_headers(output, bound, 1, &header, 1, true), bound);
+        CHECK_EQ(output[bound], 0x5a);
+    }
+    const hpack::Header invalid{lit_str("x"), {nullptr, 1}};
+    CHECK_EQ(http2_write_headers(output, sizeof(output), 1, &invalid, 1, true), 0);
+}
+
 TEST(h2_request, invalid_or_duplicate_content_length_fails) {
     ParsedRequest req;
     hpack::Header bad[] = {{{":method", 7}, {"POST", 4}},
