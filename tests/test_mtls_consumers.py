@@ -17,7 +17,7 @@ import time
 
 
 @contextmanager
-def registry_gateway(args, source, environment, mode):
+def registry_gateway(args, source, environment, mode, *, startup_timeout=20):
     certificates = Path(args.testdata)
     command = [args.server, "0", str(source), "--backend", args.backend,
                "--shards", "2", "--no-pin", "--drain", "0"]
@@ -31,7 +31,7 @@ def registry_gateway(args, source, environment, mode):
     startup = b""
     try:
         port = None
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + startup_timeout
         while time.monotonic() < deadline:
             if select.select([process.stdout], [], [], 0.05)[0]:
                 startup += os.read(process.stdout.fileno(), 4096)

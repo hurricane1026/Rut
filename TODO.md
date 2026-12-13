@@ -917,8 +917,10 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
 - [x] [Fixed-account browser sessions](docs/browser-session-login.md) with
   one-time enrollment, paired access and refresh rotation, reuse revocation,
   absolute family expiry and local-AOF logout on both Linux backends.
+- [x] [Fixed-account sign-out across devices](docs/browser-session-login.md#sign-out-all-devices)
+  with an atomic account cutoff for families and outstanding enrollment tickets.
 - [ ] Durable user/credential lifecycle, registration, password change/reset,
-  account-level abuse policies, rehash migration and account-wide revocation.
+  account-level abuse policies, rehash migration and multi-account administration.
 
 ### ES256 verification
 
@@ -969,6 +971,12 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
 - [ ] Online signing-key refresh and replicated key coordination remain separate.
 - [x] Primary and one-replica AOF replay claims, with fail-closed loss of
   redundancy and controlled recovery/promotion of the acknowledging replica.
+- [x] [Replicated exact-token JWT logout](docs/jwt-sessions.md#replicated-exact-token-logout)
+  with primary and replica AOF confirmation, two-gateway visibility, controlled
+  promotion and namespace cutover for uncertain history (#1075).
+- [x] [Replicated browser session families](docs/browser-session-login.md#persistence-and-recovery)
+  with confirmed enrollment, paired rotation, reuse revocation and logout,
+  controlled promotion and recovery from stale state (#1075).
 
 Contracts and executable coverage: `docs/consumer-registry.md`,
 `docs/auth-replay.md`, `docs/jwks-discovery.md`. These checkboxes describe the named

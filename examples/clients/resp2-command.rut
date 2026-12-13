@@ -264,13 +264,17 @@ func resp2AofBarrier(_ requireReplica: bool) -> Bytes {
 
 // Always write, including repeated logout and absent permits. A DEL returning
 // zero would not establish this connection's write offset for the AOF barrier.
-func sessionRevokeRequest(_ key: Bytes, _ expiry: Bytes) {
+func sessionRevokeAofRequest(_ key: Bytes, _ expiry: Bytes, _ requireReplica: bool) {
     guard let keyed = resp2BulkArgument(key, 8192) else { nil }
     guard let expiration = resp2BulkArgument(expiry, 8192) else { nil }
     guard let prefix = concatBytes(b"*5\r\n$3\r\nSET\r\n", keyed, 8192) else { nil }
     guard let arguments = concatBytes(prefix, b"$7\r\nrevoked\r\n$4\r\nEXAT\r\n", 8192) else { nil }
     guard let write = concatBytes(arguments, expiration, 8192) else { nil }
-    concatBytes(write, resp2AofBarrier(false), 8192)
+    concatBytes(write, resp2AofBarrier(requireReplica), 8192)
+}
+
+func sessionRevokeRequest(_ key: Bytes, _ expiry: Bytes) {
+    sessionRevokeAofRequest(key, expiry, false)
 }
 
 // Single-key family operations. Scripts are fixed by the importing program.
@@ -292,11 +296,14 @@ func redisFamilyRequest(_ script: Bytes, _ key: Bytes, _ first: Bytes, _ second:
     guard let mutation = redisFamilyCommand(script, key, first, second) else { nil }
     concatBytes(mutation, resp2AofBarrier(false), 8192)
 }
-func redisFamilyLogoutRequest(_ script: Bytes, _ key: Bytes) {
+func redisFamilyLogoutCommand(_ script: Bytes, _ key: Bytes) {
     guard let source = resp2BulkArgument(script, 8192) else { nil }
     guard let family = resp2BulkArgument(key, 8192) else { nil }
     guard let command = concatBytes(b"*4\r\n$4\r\nEVAL\r\n", source, 8192) else { nil }
     guard let count = concatBytes(command, b"$1\r\n1\r\n", 8192) else { nil }
-    guard let mutation = concatBytes(count, family, 8192) else { nil }
+    concatBytes(count, family, 8192)
+}
+func redisFamilyLogoutRequest(_ script: Bytes, _ key: Bytes) {
+    guard let mutation = redisFamilyLogoutCommand(script, key) else { nil }
     concatBytes(mutation, resp2AofBarrier(false), 8192)
 }

@@ -66,7 +66,9 @@ class Store:
 
     def serve(self, connection):
         try:
-            connection.settimeout(3)
+            # Keep idle leases alive past the gateway's 5000 ms pool limit.
+            # Only the selected fault should interrupt a command.
+            connection.settimeout(8)
             if self.context:
                 connection = self.context.wrap_socket(connection, server_side=True)
             with connection, connection.makefile('rb') as stream:

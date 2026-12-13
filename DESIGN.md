@@ -9967,9 +9967,23 @@ password worker and Redis client in separate routes. A 60-second signed
 ticket selects a fresh login family. Atomic SET NX EXAT enrolls the pair once.
 The family stores the exact access and refresh digests under one Redis key.
 Rotation replaces both in one script and keeps the original expiration.
-Authenticated refresh reuse and logout revoke both. Mutation responses wait
-for local AOF confirmation and connection cleanup. This example keeps the
-existing verifier rules, shard ownership and native ABI unchanged.
+Authenticated refresh reuse and family logout revoke both.
+
+`POST /logout-all` checks the current refresh digest before advancing the
+fixed account's persistent cutoff to Redis time. The account owns its entire
+namespace. Each grant checks that cutoff and the family in one two-key EVAL.
+The immutable original refresh expiry minus 3600 seconds identifies when
+the family began. Enrollment also checks the signed ticket's issue time.
+The cutoff is inclusive to handle same-second requests. Missing or invalid
+cutoff state fails closed. This requires aligned clocks and intact Redis
+history. No family index, per-shard cache or cross-shard broadcast is needed.
+
+The deployment selects local AOF confirmation in `commitSession` or requires
+confirmation by the writer and at least one replica. Both paths require
+connection cleanup and check the barrier even when the script denies reuse.
+Reads use the writer. Uncertain history requires fencing, a fresh namespace and rotation
+of both signing keys before traffic resumes. This example keeps the existing
+verifier rules, shard ownership and native ABI unchanged.
 
 ### Trusted fixed-subject session issuance
 
@@ -12151,6 +12165,18 @@ bounded I/O and lease ownership. Native fault and pinned Redis crash/recovery
 fixtures cover both backends and verified TLS. Local AOF recovery does not claim
 replica/failover linearizability, snapshot rollback prevention or cancellation
 of already-admitted work. See `docs/jwt-sessions.md` for deployment assumptions.
+
+### Replicated exact-token JWT revocation
+
+The [replicated permit profile](docs/jwt-sessions.md#replicated-exact-token-logout)
+uses the same exact-token key and signed expiry as single-instance logout.
+It keeps the unconditional SET and `WAITAOF 1 1 1500` on one authenticated
+lease, using the bounded replica reader shared with replay claims. Only
+SET OK, one local and at least one replica fsync, then successful cleanup
+publish 204. Failure returns 503 even if the write took effect. Every shard
+and gateway reads the same fenced writer without a positive permit cache.
+The deployment promotes a known acknowledging replica or starts a fresh
+namespace if history is uncertain. Already-admitted requests can finish.
 
 ### Keycloak access-token role authorization
 

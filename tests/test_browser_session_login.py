@@ -16,13 +16,14 @@ import time
 import uuid
 
 from auth_h2_fixture import request as h2_request
-from test_auth_replay_durable import DurableStore
+from test_auth_replay_durable import DurableStore, replicated_stores, wait_replication
 from test_browser_session_revoke import ORIGIN, exchange
 from test_jwt_sessions import KEY, ISSUE_KEY, Peer, signed
 from test_mtls_consumers import registry_gateway
 from test_password_login import RECORD, decode
 
 NAMESPACE = 'browser:test'
+CUTOFF = NAMESPACE.encode() + b':logout-all'
 ENROLL, ACCESS, REFRESH = ('__Host-rut_' + kind for kind in ('enroll', 'access', 'refresh'))
 GUARDS = [('Origin', ORIGIN), ('Sec-Fetch-Site', 'same-origin')]
 PASSWORD = [('X-Password', 'password')]
@@ -51,7 +52,7 @@ def cookie(jar):
 
 
 @contextmanager
-def browser(args, store):
+def browser(args, store, *, namespace=NAMESPACE, access_key=KEY, refresh_key=ISSUE_KEY):
     cert = Path(args.testdata).resolve() / 'localhost_cert.pem'
     context = ssl.create_default_context(cafile=str(cert))
     h2 = ssl.create_default_context(cafile=str(cert))
@@ -59,16 +60,21 @@ def browser(args, store):
     endpoint = dict(address='127.0.0.1', port=store.port, poolIdleMs=5000, tls=True,
                     caFile=str(cert), serverName='localhost')
     env = dict(os.environ, PASSWORD_HASH=RECORD, PASSWORD_SUBJECT='alice',
-               BROWSER_ORIGIN=ORIGIN, JWT_SECRET=KEY, REFRESH_SECRET=ISSUE_KEY,
-               JWT_SESSION_NAMESPACE=NAMESPACE, REDIS_ENDPOINT=json.dumps(endpoint),
+               BROWSER_ORIGIN=ORIGIN, JWT_SECRET=access_key, REFRESH_SECRET=refresh_key,
+               JWT_SESSION_NAMESPACE=namespace, REDIS_ENDPOINT=json.dumps(endpoint),
                REDIS_USERNAME='gateway', REDIS_PASSWORD='service-password', REDIS_DATABASE='1')
     with tempfile.TemporaryDirectory(prefix='rut-browser-login-') as tmp:
         root = Path(tmp)
         for module in ('clients', 'middleware'):
             shutil.copytree(args.source.parent / module, root / module)
         source = root / args.source.name
-        shutil.copyfile(args.source, source)
-        with registry_gateway(args, source, env, 'server-tls') as port:
+        program = args.source.read_text()
+        if args.replicated:
+            local = 'redisLocalAofExecute(connection, request)'
+            assert program.count(local) == 1
+            program = program.replace(local, 'redisReplicatedAofExecute(connection, request)')
+        source.write_text(program)
+        with registry_gateway(args, source, env, 'server-tls', startup_timeout=60) as port:
             for module in ('clients', 'middleware'):
                 shutil.rmtree(root / module)
 
@@ -104,7 +110,8 @@ def browser(args, store):
                     else:
                         assert attrs == '; Max-Age=0' + ATTRS
                         cleared.add(name)
-                expected_clear = {'/session': {ENROLL}, '/logout': {ENROLL, ACCESS, REFRESH}}
+                expected_clear = {'/session': {ENROLL}, '/logout': {ENROLL, ACCESS, REFRESH},
+                                  '/logout-all': {ENROLL, ACCESS, REFRESH}}
                 assert cleared == expected_clear.get(path, set()), (path, cleared)
                 assert set(issued) == {'/login': {ENROLL}, '/session': {ACCESS, REFRESH},
                                        '/refresh': {ACCESS, REFRESH}}.get(path, set()), (path, set(issued))
@@ -113,9 +120,14 @@ def browser(args, store):
             yield request
 
 
-def configure(store):
+def provision(store, namespace=NAMESPACE):
+    assert store.command(b'SET', namespace.encode() + b':logout-all', b'0', b'NX') == b'OK'
+
+
+def configure(store, namespace=NAMESPACE):
     assert store.command(b'ACL', b'SETUSER', b'gateway', b'resetkeys',
-                         b'~browser:test:*', b'+eval', b'+get', b'+pttl', b'+set') == b'OK'
+                         ('~' + namespace + ':*').encode(), b'+eval', b'+get', b'+pttl', b'+set',
+                         b'+expiretime', b'+time') == b'OK'
 
 
 def race(request, path, jar):
@@ -127,6 +139,7 @@ def race(request, path, jar):
 
 
 def live(args, store):
+    provision(store)
     configure(store)
     with browser(args, store) as request:
         request('/login', headers=[('X-Password', 'wrong')], expected=401)
@@ -212,6 +225,177 @@ def live(args, store):
         request('/refresh', final, expected=401)
         request('/logout', final)
         assert store.command(b'GET', key) is None
+        with browser(args, store) as second_gateway:
+            logout_all_live(store, second_gateway, request)
+
+
+def logout_all_live(store, request, reader):
+    old = request('/session', request('/login', headers=PASSWORD))
+    owner = request('/refresh', old)
+    other = request('/session', request('/login', headers=PASSWORD))
+    ticket = request('/login', headers=PASSWORD)
+    reader('/private', other, expected=200)
+    request('/logout-all', old, expected=401)
+    assert store.command(b'GET', CUTOFF) == b'0'
+    request('/private', owner, expected=200)
+
+    # Never interpret a lost, corrupt, future or expiring cutoff as zero.
+    assert store.command(b'DEL', CUTOFF) == 1
+    for value in (None, b'01', b'invalid', b'999999999999', b'0'):
+        if value is not None:
+            options = (b'EX', b'60') if value == b'0' else ()
+            assert store.command(b'SET', CUTOFF, value, *options) == b'OK'
+        for path, jar in (('/private', owner), ('/refresh', owner),
+                          ('/session', ticket), ('/logout-all', owner)):
+            request(path, jar, expected=503)
+        assert store.command(b'GET', CUTOFF) == value
+    assert store.command(b'SET', CUTOFF, b'0') == b'OK'
+
+    # A refresh ordered before logout can win but its pair must then be denied.
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        rotation = workers.submit(reader, '/refresh', other, expected=(204, 401))
+        request('/logout-all', owner)
+        rotated = rotation.result()
+    cutoff = store.command(b'GET', CUTOFF)
+    assert int(cutoff) >= claims(ticket[ENROLL], 'enroll')['iat']
+    assert store.command(b'PTTL', CUTOFF) == -1
+    for pair in (owner, other, rotated):
+        if pair:
+            reader('/private', pair, expected=401, http2=True)
+            reader('/refresh', pair, expected=401)
+    reader('/session', ticket, expected=401)
+    # Test the inclusive second even if the race crossed a clock tick.
+    same_second = dict(claims(ticket[ENROLL], 'enroll'), iat=int(cutoff), exp=int(cutoff) + 60)
+    reader('/session', {ENROLL: signed(same_second, ISSUE_KEY)}, expected=401)
+    store.kill()
+    store.start()
+    configure(store)
+    assert store.command(b'GET', CUTOFF) == cutoff
+    request('/private', owner, expected=401)
+    time.sleep(1.05)
+    fresh = request('/session', request('/login', headers=PASSWORD))
+    reader('/logout-all', owner, expected=401)
+    reader('/private', fresh, expected=200)
+    assert store.command(b'GET', CUTOFF) == cutoff
+    reader('/logout-all', fresh, http2=True)
+    request('/private', fresh, expected=401)
+
+
+def replicated_live(args):
+    def record(pair):
+        return digest(pair[ACCESS]) + digest(pair[REFRESH])
+
+    def enroll(request, replica):
+        ticket = request('/login', headers=PASSWORD)
+        key = NAMESPACE.encode() + b':' + digest(claims(ticket[ENROLL], 'enroll')['jti'])
+        pair = request('/session', ticket)
+        expiry = claims(pair[REFRESH], 'refresh')['exp']
+        assert replica.command(b'GET', key) == record(pair)
+        assert replica.command(b'EXPIRETIME', key) == expiry
+        return pair, key, expiry
+
+    with replicated_stores(args) as node:
+        primary = node()
+        replica = node(primary)
+        provision(primary)
+        configure(primary)
+        with browser(args, primary) as request:
+            original, key, expiry = enroll(request, replica)
+            reused, reuse_key, reuse_expiry = enroll(request, replica)
+            ended, end_key, end_expiry = enroll(request, replica)
+            # Redis with noeviction must refuse new state at capacity.
+            blocked = request('/login', headers=PASSWORD)
+            assert primary.command(b'CONFIG', b'SET', b'maxmemory', b'1') == b'OK'
+            request('/session', blocked, expected=503)
+            assert primary.command(b'CONFIG', b'SET', b'maxmemory', b'0') == b'OK'
+            time.sleep(1.05)
+            current = request('/refresh', original)
+            assert claims(current[REFRESH], 'refresh')['exp'] > expiry
+            assert replica.command(b'GET', key) == record(current)
+            winner = request('/refresh', reused)
+            request('/refresh', reused, expected=401)
+            request('/logout', ended, http2=True)
+            for revoked in (reuse_key, end_key):
+                assert replica.command(b'GET', revoked) == b'revoked'
+            primary.kill()
+            request('/private', current, expected=503)
+
+        # Recover the sole acknowledging replica from disk with the old writer fenced.
+        replica.kill()
+        replica.start()
+        assert replica.command(b'REPLICAOF', b'NO', b'ONE') == b'OK'
+        configure(replica)
+        for family, deadline in ((key, expiry), (reuse_key, reuse_expiry), (end_key, end_expiry)):
+            assert replica.command(b'EXPIRETIME', family) == deadline
+        standby = node(replica)
+        with browser(args, replica) as request:
+            request('/private', current, expected=200, http2=True)
+            for invalid in (original, winner, ended):
+                request('/private', invalid, expected=401)
+            for invalid in (winner, ended):
+                request('/refresh', invalid, expected=401)
+            fresh = request('/refresh', current)
+            assert standby.command(b'GET', key) == record(fresh)
+            assert standby.command(b'EXPIRETIME', key) == expiry
+            expiring, short_key, _ = enroll(request, standby)
+            assert replica.command(b'PEXPIRE', short_key, b'1') == 1
+            time.sleep(.02)
+            request('/private', expiring, expected=401)
+            request('/refresh', expiring, expected=401)
+            request('/logout', expiring)
+            assert replica.command(b'GET', short_key) is None
+            other, other_key, _ = enroll(request, standby)
+
+            # All three mutations may apply locally while the replica is down.
+            standby.kill()
+            wait_replication(replica, b'connected_slaves:0')
+            ticket = request('/login', headers=PASSWORD)
+            pending = NAMESPACE.encode() + b':' + digest(claims(ticket[ENROLL], 'enroll')['jti'])
+            request('/session', ticket, expected=503)
+            assert len(replica.command(b'GET', pending)) == 128
+            request('/refresh', other, expected=503)
+            changed = replica.command(b'GET', other_key)
+            assert len(changed) == 128 and changed != record(other)
+            request('/refresh', other, expected=503)
+            assert replica.command(b'GET', other_key) == b'revoked'
+            request('/private', other, expected=401)
+            request('/logout', fresh, expected=503)
+            assert replica.command(b'GET', key) == b'revoked'
+            request('/private', fresh, expected=401)
+
+        # The standby missed logout and ticket consumption. Retire both keys
+        # and the namespace before this stale node can serve any traffic.
+        replica.kill()
+        standby.start()
+        assert standby.command(b'REPLICAOF', b'NO', b'ONE') == b'OK'
+        assert standby.command(b'GET', key) == record(fresh)
+        assert standby.command(b'GET', pending) is None
+        namespace = 'browser:recovered'
+        provision(standby, namespace)
+        configure(standby, namespace)
+        replacement = node(standby)
+        with browser(args, standby, namespace=namespace, access_key=KEY + '-new',
+                     refresh_key=ISSUE_KEY + '-new') as request:
+            request('/private', fresh, expected=401)
+            request('/refresh', fresh, expected=401)
+            request('/session', ticket, expected=401)
+            new_ticket = request('/login', headers=PASSWORD)
+            new_pair = request('/session', new_ticket)
+            request('/private', new_pair, expected=200)
+            another = request('/session', request('/login', headers=PASSWORD))
+            request('/logout-all', new_pair)
+            marker = namespace.encode() + b':logout-all'
+            cutoff = standby.command(b'GET', marker)
+            assert int(cutoff) > 0 and replacement.command(b'GET', marker) == cutoff
+            request('/private', another, expected=401)
+            assert replacement.command(b'GET', key) == record(fresh)
+            time.sleep(1.05)
+            latest = request('/session', request('/login', headers=PASSWORD))
+            replacement.kill()
+            wait_replication(standby, b'connected_slaves:0')
+            request('/logout-all', latest, expected=503)
+            assert int(standby.command(b'GET', marker)) > int(cutoff)
+            request('/private', latest, expected=401)
 
 
 def wire(args, peer):
@@ -235,34 +419,67 @@ def wire(args, peer):
             commands = peer.commands[:]
         assert [c[0] for c in commands] == [b'AUTH', b'SELECT', b'EVAL', b'WAITAOF', b'RESET']
         assert commands[2][3] == NAMESPACE.encode() + b':' + digest(original['jti'])
-        assert commands[2][4] == digest(pair[ACCESS]) + digest(pair[REFRESH])
+        assert commands[2][4] == CUTOFF
+        assert commands[2][5] == digest(pair[ACCESS]) + digest(pair[REFRESH])
+        expiry = claims(pair[REFRESH], 'refresh')['exp']
+        assert commands[2][6] == f"{expiry}:{original['iat']}".encode()
         request('/private', {ACCESS: pair[REFRESH]}, expected=401)
         request('/private', pair, headers=cookie(pair), expected=401, http2=True)
         expired = dict(claims(pair[ACCESS], 'access'), iat=now - 301, exp=now - 1)
         request('/private', {ACCESS: signed(expired)}, expected=401)
         request('/private', headers=[('Authorization', 'Bearer ' + pair[ACCESS])], expected=401)
-        for path in ('/refresh', '/logout'):
+        for path in ('/refresh', '/logout', '/logout-all'):
             request(path, {REFRESH: pair[ACCESS]}, expected=401)
             request(path, pair, headers=cookie(pair), expected=401)
             request(path, pair, guards=[GUARDS[0], ('Sec-Fetch-Site', 'cross-site')], expected=403)
             request(path, pair, guards=[('Origin', 'https://other.example'), GUARDS[1]], expected=403)
         with peer.lock:
             assert len(peer.commands) == len(commands)
-        for path, jar in (('/session', ticket), ('/refresh', pair), ('/logout', pair)):
-            for mode in ('auth-error', 'select-error', 'eval-wrong', 'aof-timeout',
-                         'aof-short', 'aof-eof', 'reset-error', 'reset-wrong'):
+        failures = ('auth-error', 'select-error', 'eval-wrong', 'aof-timeout',
+                    'aof-short', 'aof-eof', 'reset-error', 'reset-wrong')
+        if args.replicated:
+            failures += ('aof-primary-only', 'aof-replica-only', 'aof-replica-type',
+                         'aof-trailing', 'aof-negative')
+        for path, jar in (('/session', ticket), ('/refresh', pair), ('/logout', pair), ('/logout-all', pair)):
+            for mode in failures:
                 with peer.lock:
                     peer.mode = mode
                 request(path, jar, expected=503)
+        with peer.lock:
+            peer.mode = 'reset-wrong'
         request('/private', pair, expected=503)
         with peer.lock:
             peer.mode = 'aof-fragmented'
+            start = len(peer.commands)
         renewed = request('/refresh', pair)
         request('/private', renewed, expected=200)
+        request('/logout-all', renewed)
         request('/logout', renewed)
         with peer.lock:
+            mutation = [b'AUTH', b'SELECT', b'EVAL', b'WAITAOF', b'RESET']
+            read = [b'AUTH', b'SELECT', b'EVAL', b'RESET']
+            assert [c[0] for c in peer.commands[start:]] == mutation + read + mutation * 2
+            logout_all = peer.commands[start + len(mutation) + len(read) + 2]
+            assert logout_all[3:] == (commands[2][3], CUTOFF, digest(renewed[REFRESH]), b'all')
             assert all(value.encode() not in arg for command in peer.commands for arg in command
                        for value in (*ticket.values(), *pair.values(), *renewed.values()))
+
+        with peer.lock:
+            peer.mode = 'eval-nil'
+        request('/logout-all', pair, expected=401)
+        if args.replicated:
+            with peer.lock:
+                peer.mode = 'aof-hang'
+            request('/refresh', pair, expected=503)
+            for mode in ('aof-delayed', 'aof-multiple'):
+                with peer.lock:
+                    peer.mode = mode
+                request('/refresh', pair)
+            # A nil EVAL result may have revoked a reused refresh credential.
+            for mode, status in (('eval-nil', 401), ('aof-nil-primary-only', 503)):
+                with peer.lock:
+                    peer.mode = mode
+                request('/refresh', pair, expected=status)
 
 
 def main():
@@ -272,14 +489,21 @@ def main():
     parser.add_argument('--testdata', required=True)
     parser.add_argument('--backend', choices=('epoll', 'io_uring'), required=True)
     parser.add_argument('--live', action='store_true')
+    parser.add_argument('--replicated', action='store_true')
     args = parser.parse_args()
     args.tls = True
     if not args.live:
         def eval_reply(arguments, mode):
-            assert arguments[2] == b'1' and arguments[3].startswith(b'browser:test:')
+            assert arguments[3].startswith(b'browser:test:')
+            if len(arguments) == 4:
+                assert arguments[2] == b'1'
+            else:
+                assert len(arguments) == 7 and arguments[2] == b'2' and arguments[4] == CUTOFF
+            if mode in ('eval-nil', 'aof-nil-primary-only'):
+                return b'$-1\r\n'
             return b':1\r\n' if mode == 'eval-wrong' else b'+OK\r\n'
 
-        peer = Peer(Path(args.testdata), True, eval_reply=eval_reply)
+        peer = Peer(Path(args.testdata), True, eval_reply=eval_reply, replicated=args.replicated)
         try:
             wire(args, peer)
         finally:
@@ -289,6 +513,9 @@ def main():
             ['docker', 'info', '--format', '{{.ServerVersion}}'],
             capture_output=True, timeout=15).returncode:
         return 77
+    if args.replicated:
+        replicated_live(args)
+        return 0
     store = DurableStore(args)
     try:
         live(args, store)

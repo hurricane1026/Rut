@@ -36,8 +36,8 @@ whether a competing open-source edition includes them.
 | SAML / CAS | Pending | Full SP flow, signed assertions/tickets, audience/destination/time checks, XML entity restrictions, signature wrapping and replay protection |
 | Keycloak / Casdoor | Default access-token claim adapters implemented | Keycloak realm/client role gates, realm-or-client policy and exact authorized-party binding, plus Casdoor v4.27.1 DefaultJWT exact owner/tokenType, qualified-group alternatives and deny override compose with verified RS256; native two-backend HTTP/1 + HTTP/2 matrices and pinned Casdoor provider-issued DefaultJWT integration. See [Keycloak roles](keycloak-roles.md) and [Casdoor access-token policy](casdoor-access-token.md). Live-provider conformance, OIDC/browser login and provider management remain separate. |
 | Casbin / Wolf RBAC | Pending | This is a small Rut rule mapper, not a Casbin/Wolf integration. Named model adapters, broader policy updates and their compatibility semantics remain open |
-| Shared identity / sessions | Bounded online HS256 token permits: exact-token SHA-256 keys, mandatory authenticated Redis GET on every request, fail-closed missing/error/cleanup paths, trusted fixed-subject/scoped issuance with atomic NX/EXAT enrollment, online read/write scope authorization, current/previous HS256 verification with current-only signing, idempotent self-service exact-token logout, opt-in local-AOF durable revocation tombstones and verified service TLS tests | Distributed durable ownership and explicit replication/failover consistency. See [JWT sessions](jwt-sessions.md). |
-| Browser sessions | [Cookie exchange](../examples/browser-session-exchange.rut) for an enrolled bearer and [fixed-account password login](browser-session-login.md) with one-time enrollment, host-bound cookies, same-origin checks, paired renewal and family logout | Provider sessions, OIDC logout and account-wide revocation |
+| Shared identity / sessions | Bounded online HS256 token permits: exact-token SHA-256 keys, mandatory authenticated Redis GET on every request, fail-closed missing/error/cleanup paths, trusted fixed-subject/scoped issuance with atomic NX/EXAT enrollment, online read/write scope authorization, current/previous HS256 verification with current-only signing, idempotent self-service exact-token logout, local and [replicated AOF logout](jwt-sessions.md#replicated-exact-token-logout), verified TLS and controlled promotion | Automatic writer fencing, arbitrary replica selection and distributed consensus. See [JWT sessions](jwt-sessions.md). |
+| Browser sessions | [Cookie exchange](../examples/browser-session-exchange.rut) for an enrolled bearer and [fixed-account password login](browser-session-login.md) with one-time enrollment, host-bound cookies, same-origin checks, paired renewal, family logout, [fixed-account logout across devices](browser-session-login.md#sign-out-all-devices) and [optional replica AOF confirmation](browser-session-login.md#persistence-and-recovery) | Automatic failover, provider sessions, OIDC logout and multi-account administration |
 | Refresh credentials | [Single-family rotation](refresh-family.md), absolute family expiry, atomic reuse revocation and explicit family logout. The browser profile manages both credentials in a single family record. | The standalone bearer profile requires external enrollment. |
 
 `auth.rotatingBasic` provides a static current/previous Basic credential window
@@ -1793,7 +1793,7 @@ fixtures verify the cookie attributes and rejection of missing, duplicate or
 nonmatching guard headers on both Linux backends. The browser response can be
 composed after acknowledged session revocation. See [the contract](browser-origin.md#clearing-the-host-bound-session-cookie).
 
-### Single-instance durable session revocation
+### Durable session revocation
 
 The free online session profile exposes `POST /logout-durable`: verified exact-token
 `SET revoked EXAT <signed-exp>` plus same-connection `WAITAOF 1 0 500` and acknowledged
@@ -1802,6 +1802,12 @@ Native protocol fault tests and pinned Redis SIGKILL/AOF recovery tests cover
 failure-closed behavior and TLS. The existing acknowledged-DEL logout remains
 available. See [the durability boundary](jwt-sessions.md#local-aof-durable-logout);
 replica/failover consensus and cancellation of admitted work remain outside it.
+
+The [replicated profile](jwt-sessions.md#replicated-exact-token-logout) adds
+a separate `POST /logout-replicated` route. Two gateways read one writer.
+Pinned Redis tests verify expiry and exact-token isolation after controlled
+promotion, 503 when replica confirmation is unavailable, and a fresh namespace
+after loss of a revocation. Automatic failover remains deployment-owned.
 
 The [browser session exchange](jwt-sessions.md#exchange-an-enrolled-bearer-session-for-a-browser-cookie)
 converts an already enrolled Bearer session into a host-bound HTTPS cookie.
@@ -1815,6 +1821,16 @@ the AOF barrier and connection cleanup succeed. HTTPS fixtures on both Linux
 backends cover malformed and ambiguous cookies and retention on storage failure.
 The same profile checks the exact token's permit before returning a private
 response, including denial after logout and after failed store cleanup.
+
+The [fixed-account browser family](browser-session-login.md#persistence-and-recovery)
+uses a separate key for each login. The table lists CTest patterns for the
+two replicated profiles. Each runs on epoll and io_uring.
+
+| Scenario | Exact-token permit | Browser family |
+| --- | --- | --- |
+| Missing acknowledgement or failed cleanup | `test_jwt_session_replicated_*_wire_tls_opt*` checks 503 and in-flight reads | `test_browser_login_replicated_wire_*` checks 503 without issuing or clearing cookies, including a nil script result |
+| Revocation, expiry, capacity and restart | `test_jwt_session_replicated_*_live_tls` verifies isolation of tokens sharing a subject and ID | `test_browser_login_replicated_live_*` verifies both digests, reuse and logout tombstones and the original family deadline |
+| Promotion and stale state | The live test isolates a missed logout with a fresh permit namespace | The live test rotates the namespace and both signing keys after a missed logout and ticket consumption |
 
 ### Keycloak role claim adapter
 

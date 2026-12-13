@@ -4702,18 +4702,26 @@ if(RUT_ENABLE_JIT)
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
             endforeach()
             foreach(browser_exchange_backend epoll io_uring)
-                add_test(NAME test_browser_login_wire_${browser_exchange_backend}
-                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_browser_session_login.py
+                foreach(browser_profile local replicated)
+                    set(browser_login_prefix test_browser_login)
+                    set(browser_login_flags "")
+                    if(browser_profile STREQUAL "replicated")
+                        set(browser_login_prefix test_browser_login_replicated)
+                        set(browser_login_flags --replicated)
+                    endif()
+                    set(browser_login_command
+                        ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_browser_session_login.py
                         --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/browser-session-login.rut
-                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${browser_exchange_backend})
-                set_tests_properties(test_browser_login_wire_${browser_exchange_backend} PROPERTIES
-                    LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
-                add_test(NAME test_browser_login_live_${browser_exchange_backend}
-                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_browser_session_login.py
-                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/browser-session-login.rut
-                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${browser_exchange_backend} --live)
-                set_tests_properties(test_browser_login_live_${browser_exchange_backend} PROPERTIES
-                    LABELS "integration;auth;docker" TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${browser_exchange_backend} ${browser_login_flags})
+                    add_test(NAME ${browser_login_prefix}_wire_${browser_exchange_backend}
+                        COMMAND ${browser_login_command})
+                    set_tests_properties(${browser_login_prefix}_wire_${browser_exchange_backend} PROPERTIES
+                        LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+                    add_test(NAME ${browser_login_prefix}_live_${browser_exchange_backend}
+                        COMMAND ${browser_login_command} --live)
+                    set_tests_properties(${browser_login_prefix}_live_${browser_exchange_backend} PROPERTIES
+                        LABELS "integration;auth;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+                endforeach()
                 add_test(NAME test_browser_session_exchange_${browser_exchange_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_browser_session_exchange.py
                         --server $<TARGET_FILE:rut>
@@ -4732,6 +4740,21 @@ if(RUT_ENABLE_JIT)
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
             endforeach()
             foreach(session_durable_backend epoll io_uring)
+                foreach(replicated_opt 0 2)
+                    add_test(NAME test_jwt_session_replicated_${session_durable_backend}_wire_tls_opt${replicated_opt}
+                        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_jwt_session_durable.py
+                            --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/jwt-session-replicated.rut
+                            --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${session_durable_backend}
+                            --tls --replicated --opt ${replicated_opt})
+                    set_tests_properties(test_jwt_session_replicated_${session_durable_backend}_wire_tls_opt${replicated_opt}
+                        PROPERTIES LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+                endforeach()
+                add_test(NAME test_jwt_session_replicated_${session_durable_backend}_live_tls
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_jwt_session_durable.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/jwt-session-replicated.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${session_durable_backend} --tls --replicated --live)
+                set_tests_properties(test_jwt_session_replicated_${session_durable_backend}_live_tls
+                    PROPERTIES LABELS "integration;auth;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
                 foreach(session_durable_opt 0 2)
                     add_test(NAME test_jwt_session_durable_${session_durable_backend}_opt${session_durable_opt}
                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_jwt_session_durable.py

@@ -2,7 +2,9 @@
 """Exact-token durable logout: independent wire faults and pinned Redis recovery."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from test_auth_replay_durable import DurableStore
+from test_auth_replay_durable import DurableStore, replicated_stores, wait_replication
 from test_jwt_sessions import ISSUE_KEY, KEY, NAMESPACE, Peer, exchange, permit_key, signed
 
 
@@ -38,9 +40,10 @@ def gateway(args, store, directory, namespace=NAMESPACE):
                REDIS_PASSWORD='service-password', REDIS_DATABASE='1',
                SESSION_ISSUE_KEY=ISSUE_KEY, SESSION_SUBJECT='alice', SESSION_SCOPES='orders:read')
     log = root / 'gateway.log'
+    shards = '2' if args.replicated else '1'
     with log.open('w') as output:
         process = subprocess.Popen([args.server, str(path), '--backend', args.backend,
-                                    '--opt', str(args.opt), '--no-pin', '--shards', '1',
+                                    '--opt', str(args.opt), '--no-pin', '--shards', shards,
                                     '--drain', '0', '--max-connections-per-shard', '128'],
                                    env=env, stdout=output, stderr=subprocess.STDOUT)
     try:
@@ -76,9 +79,9 @@ def token(lifetime=240, **extra):
                        exp=now + lifetime, jti='same-jti', **extra))
 
 
-def revoke(port, value, expected=204, version='HTTP/1.1', **kwargs):
+def revoke(port, value, expected=204, version='HTTP/1.1', *, path='/logout-durable', **kwargs):
     status, body, challenges, cache = exchange(port, version, value, method='POST',
-                                              path='/logout-durable', **kwargs)
+                                              path=path, **kwargs)
     assert status == expected, (status, expected, body)
     if expected == 204:
         assert body == b'' and cache == ['no-store']
@@ -87,7 +90,9 @@ def revoke(port, value, expected=204, version='HTTP/1.1', **kwargs):
 
 
 def wire(args, root):
-    peer = Peer(Path(args.testdata), args.tls)
+    path = '/logout-replicated' if args.replicated else '/logout-durable'
+    logout = partial(revoke, path=path)
+    peer = Peer(Path(args.testdata), args.tls, replicated=args.replicated)
     try:
         with gateway(args, peer, root) as port:
             first, other = token(), token(nonce='other')
@@ -97,7 +102,7 @@ def wire(args, root):
             for version in ('HTTP/1.0', 'HTTP/1.1'):
                 with peer.lock:
                     before = len(peer.commands)
-                revoke(port, first, version=version, fallback_token=other)
+                logout(port, first, version=version, fallback_token=other)
                 with peer.lock:
                     commands = peer.commands[before:]
                     assert [c[0] for c in commands] == [b'AUTH', b'SELECT', b'SET', b'WAITAOF', b'RESET'], commands
@@ -107,36 +112,68 @@ def wire(args, root):
                         base64.urlsafe_b64decode(first.split('.')[1] + '=='))['exp']
                 assert exchange(port, version, first)[0] == 401
                 assert exchange(port, version, other)[0] == 200
-            revoke(port, token(nonce='absent'))  # An absent permit also gets a real write.
+            logout(port, token(nonce='absent'))  # An absent permit also gets a real write.
             with peer.lock:
                 before = len(peer.commands)
             for invalid in (None, '', 'bad', token(lifetime=-1)):
-                revoke(port, invalid, 401, fallback_token=other)
-            revoke(port, other, 401, duplicate=True)
-            assert exchange(port, 'HTTP/1.1', other, path='/logout-durable')[0] == 404
+                logout(port, invalid, 401, fallback_token=other)
+            logout(port, other, 401, duplicate=True)
+            assert exchange(port, 'HTTP/1.1', other, path=path)[0] == 404
             with peer.lock:
                 assert len(peer.commands) == before
-            for mode in ('auth-error', 'select-error', 'set-error', 'set-bulk', 'set-integer',
-                         'set-trailing', 'set-eof', 'set-timeout', 'aof-error', 'aof-timeout',
-                         'aof-type', 'aof-local', 'aof-negative', 'aof-overflow', 'aof-arity',
-                         'aof-trailing', 'aof-short', 'aof-eof', 'aof-hang', 'reset-error', 'reset-wrong'):
+            if args.replicated:
+                for weaker in ('/logout', '/logout-durable'):
+                    logout_response = exchange(port, 'HTTP/1.1', other, method='POST', path=weaker)
+                    assert logout_response[0] == 404
+                with peer.lock:
+                    assert len(peer.commands) == before
+                # Hold a GET after the authority took its snapshot, then
+                # confirm logout on another connection before releasing it.
+                inflight = token(nonce='in-flight')
+                with peer.lock:
+                    peer.store[permit_key(inflight)] = b'active'
+                    peer.mode = 'hold-permit'
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    pending = worker.submit(exchange, port, 'HTTP/1.1', inflight)
+                    try:
+                        assert peer.permit_read.wait(3)
+                        with peer.lock:
+                            peer.mode = 'normal'
+                        logout(port, inflight)
+                        assert not pending.done()
+                    finally:
+                        peer.release_permit.set()
+                    assert pending.result(timeout=3)[0] == 200
+                assert exchange(port, 'HTTP/1.1', inflight)[0] == 401
+            failures = ('auth-error', 'select-error', 'set-error', 'set-bulk', 'set-integer',
+                        'set-trailing', 'set-eof', 'set-timeout', 'aof-error', 'aof-timeout',
+                        'aof-type', 'aof-local', 'aof-negative', 'aof-overflow', 'aof-arity',
+                        'aof-trailing', 'aof-short', 'aof-eof', 'aof-hang', 'reset-error', 'reset-wrong')
+            if args.replicated:
+                failures += ('aof-primary-only', 'aof-replica-only', 'aof-replica-type')
+            for mode in failures:
+                value = token(nonce=mode)
                 with peer.lock:
                     peer.mode = mode
-                revoke(port, token(nonce=mode), 503)
+                    before = len(peer.commands)
+                logout(port, value, 503)
                 with peer.lock:
                     peer.mode = 'normal'
+                    if mode == 'aof-primary-only':
+                        assert peer.store[permit_key(value)] == b'revoked'
+                        assert [c[0] for c in peer.commands[before:]] == [
+                            b'AUTH', b'SELECT', b'SET', b'WAITAOF']
                 # Each poisoned lease must leave a subsequent initialized session usable.
                 assert exchange(port, 'HTTP/1.1', other)[0] == 200
-            for mode in ('set-fragmented', 'aof-fragmented', 'aof-delayed'):
+            for mode in ('set-fragmented', 'aof-fragmented', 'aof-delayed', 'aof-multiple'):
                 with peer.lock:
                     peer.mode = mode
                 started = time.monotonic()
-                revoke(port, token(nonce=mode))
+                logout(port, token(nonce=mode))
                 if mode == 'aof-delayed':
-                    assert time.monotonic() - started >= .28
+                    assert time.monotonic() - started >= (1.1 if args.replicated else .28)
     finally:
         peer.close()
-
 
 
 class SessionStore(DurableStore):
@@ -145,6 +182,84 @@ class SessionStore(DurableStore):
         # Test ACL changes are in-memory; reinstall after every crash/restart.
         assert self.command(b'ACL', b'SETUSER', b'gateway',
                             ('~' + NAMESPACE + ':*').encode(), b'+get') == b'OK'
+
+
+def replicated_recovery(args, root):
+    logout = partial(revoke, path='/logout-replicated')
+    with replicated_stores(args, SessionStore) as node:
+        primary = node()
+        replica = node(primary)
+        with gateway(args, primary, root) as writer, gateway(args, primary, root) as reader:
+            # Separate gateway processes and two JWTs with the same subject and jti.
+            first, other = token(), token(nonce='other')
+            for value in (first, other):
+                assert primary.command(b'SET', permit_key(value), b'active', b'EX', b'240') == b'OK'
+            assert exchange(reader, 'HTTP/1.1', first)[0] == 200
+            logout(writer, first)
+            assert exchange(reader, 'HTTP/1.1', first)[0] == 401
+            assert exchange(reader, 'HTTP/1.1', other)[0] == 200
+            key = permit_key(first)
+            expiry = replica.command(b'EXPIRETIME', key)
+            assert expiry == json.loads(base64.urlsafe_b64decode(first.split('.')[1] + '=='))['exp']
+            logout(reader, first)
+            assert replica.command(b'GET', key) == b'revoked'
+            assert replica.command(b'EXPIRETIME', key) == expiry
+            assert primary.command(b'SET', key, b'active', b'NX', b'EX', b'240') is None
+            assert primary.command(b'CONFIG', b'SET', b'maxmemory', b'1') == b'OK'
+            logout(writer, token(nonce='capacity'), 503)
+            assert primary.command(b'CONFIG', b'SET', b'maxmemory', b'0') == b'OK'
+
+            # Replica loss must not turn a local-only write into a success.
+            replica.kill()
+            wait_replication(primary, b'connected_slaves:0')
+            absent = token(nonce='never-enrolled')
+            logout(writer, absent, 503)
+            assert primary.command(b'GET', permit_key(absent)) == b'revoked'
+            assert exchange(reader, 'HTTP/1.1', absent)[0] == 401
+            primary.kill()
+            assert exchange(reader, 'HTTP/1.1', other)[0] == 503
+
+        # Fence the old writer and promote only the single acknowledging node.
+        replica.start()
+        assert replica.command(b'REPLICAOF', b'NO', b'ONE') == b'OK'
+        assert replica.command(b'GET', key) == b'revoked'
+        assert replica.command(b'EXPIRETIME', key) == expiry
+        assert replica.command(b'GET', permit_key(absent)) is None
+        with gateway(args, replica, root) as port:
+            assert exchange(port, 'HTTP/1.1', first)[0] == 401
+            assert exchange(port, 'HTTP/1.1', other)[0] == 200
+            logout(port, first, 503)
+            standby = node(replica)
+            logout(port, first)
+            assert standby.command(b'EXPIRETIME', key) == expiry
+            short = token(lifetime=4, nonce='short')
+            logout(port, short)
+            assert standby.command(b'GET', permit_key(short)) == b'revoked'
+            time.sleep(4.1)
+            assert replica.command(b'GET', permit_key(short)) is None
+            assert exchange(port, 'HTTP/1.1', short)[0] == 401
+
+            # The next replica misses a revocation of an active permit. A 503
+            # cannot justify serving its old keyspace after losing the writer.
+            assert standby.command(b'GET', permit_key(other)) == b'active'
+            standby.kill()
+            wait_replication(replica, b'connected_slaves:0')
+            logout(port, other, 503)
+            assert exchange(port, 'HTTP/1.1', other)[0] == 401
+        replica.kill()
+        standby.start()
+        assert standby.command(b'REPLICAOF', b'NO', b'ONE') == b'OK'
+        assert standby.command(b'GET', permit_key(other)) == b'active'
+        fresh = NAMESPACE + ':recovered'
+        assert standby.command(b'ACL', b'SETUSER', b'gateway', b'resetkeys',
+                               ('~' + fresh + ':*').encode()) == b'OK'
+        with gateway(args, standby, root, namespace=fresh) as port:
+            assert exchange(port, 'HTTP/1.1', other)[0] == 401
+            replacement = token(nonce='replacement')
+            assert standby.command(b'SET', permit_key(replacement, fresh), b'active',
+                                   b'EX', b'240') == b'OK'
+            assert exchange(port, 'HTTP/1.1', replacement)[0] == 200
+            assert standby.command(b'GET', permit_key(other)) == b'active'
 
 
 def live(args, root):
@@ -245,12 +360,20 @@ def main():
     parser.add_argument('--opt', type=int, choices=(0, 2), default=2)
     parser.add_argument('--tls', action='store_true')
     parser.add_argument('--live', action='store_true')
+    parser.add_argument('--replicated', action='store_true')
     args = parser.parse_args()
+    if args.replicated and not args.tls:
+        parser.error('--replicated requires --tls')
     with tempfile.TemporaryDirectory(prefix='rut-jwt-durable-') as directory:
-        (live if args.live else wire)(args, Path(directory))
-        if args.live:
-            cleanup_recovery(args, Path(directory))
-            cutover(args, Path(directory))
+        root = Path(directory)
+        if not args.live:
+            wire(args, root)
+        elif args.replicated:
+            replicated_recovery(args, root)
+        else:
+            live(args, root)
+            cleanup_recovery(args, root)
+            cutover(args, root)
     print('PASS: durable exact-token logout, fail-closed replies and recovery' if args.live else
           'PASS: durable exact-token logout, wire faults and acknowledgement ordering')
 

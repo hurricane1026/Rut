@@ -376,6 +376,70 @@ tombstone expiry, ACL denial, capacity, read-only role and disabled AOF. Both
 backends, O0/O2 wire tests and verified TLS service tests are registered. These
 single-instance tests do not establish replication/failover consistency.
 
+## Replicated exact-token logout
+
+Use [jwt-session-replicated.rut](../examples/jwt-session-replicated.rut) when
+a logout must survive loss of the writer. This separate example exposes
+`GET /private` and `POST /logout-replicated`. A trusted session owner
+[enrolls permits](#provisioning-and-revocation-ownership) before use. Reserve a
+dedicated namespace for this policy and keep the DEL and local-only logout
+routes off it. Browser refresh families have their own keys and lifecycle.
+
+| Authority | Unit of revocation | When a gateway sees the change |
+| --- | --- | --- |
+| Local JWT policy | Configured issuer and token ID, where the policy checks `jti` | When the gateway adopts the updated policy |
+| Online permit owner | Namespace and SHA-256 of the exact signed compact JWT | On the next GET against the same authoritative writer |
+| [OAuth authorization server](oauth-revocation.md) | The token or grant recognized by the server | According to that server's revocation and introspection policy |
+
+### Deployment
+
+Configure `JWT_SECRET`, `JWT_PREVIOUS_SECRET` (empty disables it), `JWT_ISSUER`,
+`JWT_AUDIENCE` and `JWT_SESSION_NAMESPACE` as for the online permit example.
+Point every gateway's `REDIS_ENDPOINT` at the same writable Redis 7.2+ primary
+over verified TLS. Use the same `REDIS_DATABASE` and restrict the service
+account (`REDIS_USERNAME`, `REDIS_PASSWORD`) to that namespace and AUTH,
+SELECT, GET, SET, WAITAOF and RESET. Serve clients over HTTPS.
+
+The tested topology has one primary and one replica, AOF enabled on both,
+`appendfsync always`, `noeviction`, aligned clocks, intact persistent volumes
+and TLS replication. The deployment owns endpoint selection, fencing and
+promotion. Keep reads on the writer even when replicas can serve GETs.
+
+### Acknowledgement and recovery
+
+After validating the Bearer JWT, the gateway pipelines an unconditional
+`SET <key> revoked EXAT <signed-exp>` and `WAITAOF 1 1 1500` on the same
+authenticated connection. Repeated logout writes again without moving
+the expiry. A 204 with `Cache-Control: no-store` requires an exact SET OK,
+one local and at least one replica AOF acknowledgement, then successful
+RESET and release. The response reader allows four receives of up to
+2000 ms each and bounds the combined reply to 128 bytes.
+
+* A lookup after confirmed logout returns 401 on every gateway using that
+  writer. A request that already read an active permit can finish. A different
+  compact JWT with the same subject and `jti` retains its own permit.
+* An invalid token returns 401 before I/O. A lost reply, insufficient
+  acknowledgements, capacity failure or failed cleanup returns 503. The write
+  may have applied. The gateway never retries it automatically or promises
+  rollback. Repeating logout with a still-valid token writes a fresh tombstone.
+* For controlled failover, stop the old writer and promote a replica known
+  to contain the confirmed history. WAITAOF returns a count and cannot
+  identify which replica to promote. After promotion, new logout requests
+  require a synchronized standby to succeed.
+* If a missed write could leave an active permit behind or the replica's
+  history is uncertain, fence old gateways and
+  [switch namespaces](#recovery-after-losing-authoritative-state) before
+  serving traffic. The gateway cannot detect a stale read or automatically
+  select a safe writer.
+
+Run `ctest --test-dir build -R '^test_jwt_session_replicated_' --output-on-failure`.
+TLS wire tests cover in-flight reads, partial acknowledgements, malformed
+frames and cleanup failures at O0 and O2. The pinned Redis tests use two
+gateway processes and exercise capacity exhaustion, replica loss, crash
+recovery, controlled promotion, restored redundancy, expiry and a stale permit
+isolated by a new namespace. Both Linux backends run after removal of the
+Rut sources.
+
 ## Recovery after losing authoritative state
 
 If the latest revocations cannot be proved after an authority failure or

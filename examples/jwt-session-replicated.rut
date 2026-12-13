@@ -1,0 +1,68 @@
+import "clients/redis-client.rut"
+import "middleware/jwt_session.rut"
+
+listen :8080
+
+// All gateways use the same fenced writer. Only the session owner enrolls
+// permits. Keep weaker logout routes off this namespace.
+func replicatedPermitStatus(_ result: RedisSessionResult) -> i32 {
+    match result {
+        .value(data) => if data == b"active" { 1 } else { 0 }
+        .missing => 0
+        _ => -1
+    }
+}
+
+route GET "/private" {
+    let token = bearerToken(req.authorization.or("")).or("")
+    let document = jwt_session.documentHs256(token, env("JWT_SECRET"), env("JWT_PREVIOUS_SECRET"),
+        env("JWT_ISSUER"), env("JWT_AUDIENCE"))
+    guard let key = jwt_session.key(token, env("JWT_SESSION_NAMESPACE")) else { return 503 }
+    let database = parseInt(env("REDIS_DATABASE")).or(-1)
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let result = redisSessionGet(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), database, key)
+    let active = jwt_session.requireActiveStatus(replicatedPermitStatus(result))
+    guard let subject = json.string(json.get(document, "/sub").or(document)) else { return 503 }
+    return response(200, body: subject, headers: {"Cache-Control": "no-store"})
+}
+
+// The replica barrier waits up to 1500 ms. Use the bounded 2000 ms reader
+// and require both the SET and the two fsync counts on this same lease.
+func replicatedRevokeExecute(_ connection: TcpConnection, _ request: Bytes) -> RedisSessionResult {
+    let sending = connection.send(request, 1000)
+    guard let sent = sending else { RedisSessionResult.transportFailure(netError()) }
+    let reading = resp2ReadReplicatedAofReply(connection)
+    guard let frame = reading else { redisSessionFromGet(redisGetReadFailure(netError())) }
+    sessionRevokeAofReply(frame, true)
+}
+
+func replicatedRevoke(_ connection: TcpConnection, _ request: Bytes) -> i32 {
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    let result = replicatedRevokeExecute(connection, request)
+    redisReplayAofFinish(connection, result)
+}
+
+func replicatedRevokeRequest(_ token: str, _ document: Json) {
+    guard let key = jwt_session.key(token, env("JWT_SESSION_NAMESPACE")) else { nil }
+    guard let expiryValue = json.get(document, "/exp") else { nil }
+    guard let expiry = json.encode(expiryValue) else { nil }
+    sessionRevokeAofRequest(key, Bytes(expiry), true)
+}
+
+route POST "/logout-replicated" {
+    let token = bearerToken(req.authorization.or("")).or("")
+    let document = jwt_session.documentHs256(token, env("JWT_SECRET"), env("JWT_PREVIOUS_SECRET"),
+        env("JWT_ISSUER"), env("JWT_AUDIENCE"))
+    guard let request = replicatedRevokeRequest(token, document) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = replicatedRevoke(connection, request)
+    guard status == 1 else { return 503 }
+    return response(204, headers: {"Cache-Control": "no-store"})
+}
+
+route "/" { return 404 }

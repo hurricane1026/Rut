@@ -3,7 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from email.utils import formatdate
 import hashlib
 from pathlib import Path
@@ -129,18 +129,30 @@ def wait_replica_fsync(primary):
         time.sleep(.05)
 
 
-def replicated_recovery(args, source, root):
+@contextmanager
+def replicated_stores(args, store_type=DurableStore):
+    """Create a private Redis network and wait for each new replica to fsync."""
+    network = 'rut-auth-replication-' + uuid.uuid4().hex
     docker = DurableStore.docker
-    network = 'rut-auth-replay-' + uuid.uuid4().hex
-    docker('network', 'create', '--label', 'rut.test.suite=auth-durable-replay', network)
     with ExitStack() as cleanup:
+        docker('network', 'create', '--label', 'rut.test.suite=auth-durable-replay', network)
         cleanup.callback(docker, 'network', 'rm', network)
-        primary = DurableStore(args, network=network)
-        cleanup.callback(primary.close)
-        replica = DurableStore(args, network=network, replica_of=primary)
-        cleanup.callback(replica.close)
-        wait_replication(replica, b'master_link_status:up')
-        wait_replica_fsync(primary)
+
+        def node(writer=None):
+            store = store_type(args, network=network, replica_of=writer)
+            cleanup.callback(store.close)
+            if writer:
+                wait_replication(store, b'master_link_status:up')
+                wait_replica_fsync(writer)
+            return store
+
+        yield node
+
+
+def replicated_recovery(args, source, root):
+    with replicated_stores(args) as node:
+        primary = node()
+        replica = node(primary)
         admitted = 'replicated-before-crash'
         uncertain = 'local-only-after-replica-loss'
         with gateway(args, source, primary, root) as port:
@@ -166,10 +178,7 @@ def replicated_recovery(args, source, root):
 
         with gateway(args, source, replica, root) as port:
             assert exchange(port, admitted, h2=True) == 503
-            standby = DurableStore(args, network=network, replica_of=replica)
-            cleanup.callback(standby.close)
-            wait_replication(standby, b'master_link_status:up')
-            wait_replica_fsync(replica)
+            standby = node(replica)
             assert exchange(port, admitted, h2=True) == 409
             assert 0 < replica.command(b'PTTL', key(admitted)) <= recovered_ttl
             assert exchange(port, 'after-promotion') == 204

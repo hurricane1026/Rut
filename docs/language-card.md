@@ -4655,7 +4655,12 @@ The [browser login program](../examples/browser-session-login.rut) puts
 this worker prefix and TCP calls in the same route. `POST /session` exchanges
 the signed ticket for an access and refresh pair after Redis enrollment.
 `POST /refresh` rotates both credentials and `POST /logout` revokes the
-family. See the [configuration and lifetime rules](browser-session-login.md).
+family. `POST /logout-all` requires the current refresh credential and
+advances a [permanent account cutoff](browser-session-login.md#provision-the-account-cutoff)
+in the same Redis script that checks the family. In `commitSession`, use
+`redisLocalAofExecute` for writer confirmation or `redisReplicatedAofExecute`
+to require a replica as well. See the
+[persistence and recovery rules](browser-session-login.md#persistence-and-recovery).
 
 ## Online HS256 JWT session permits
 
@@ -4707,6 +4712,16 @@ barrier, protocol or cleanup uncertainty returns 503. This composes existing
 Rut functions and bounded Redis parsing; it introduces no new builtin or syntax.
 The local-instance AOF contract excludes stale replicas, failover, snapshot
 rollback and in-flight cancellation. See [durable logout](jwt-sessions.md#local-aof-durable-logout).
+
+### Replicated JWT logout
+
+The separate [replicated permit example](../examples/jwt-session-replicated.rut)
+checks the online permit at `GET /private`. Its only logout route,
+`POST /logout-replicated`, requires the signed-expiry tombstone and
+same-connection `WAITAOF 1 1 1500` with both primary and replica confirmation.
+Cleanup must finish before 204. An uncertain write returns 503. The deployment
+must fence old writers and select a confirmed recovery point.
+See [replicated exact-token logout](jwt-sessions.md#replicated-exact-token-logout).
 
 ### Trusted JWT issuance with online enrollment
 

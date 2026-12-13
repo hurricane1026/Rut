@@ -401,3 +401,12 @@ func resp2AofAcknowledged(_ barrier: Bytes, _ requireReplica: bool) -> bool {
 func resp2LocalAofAcknowledged(_ barrier: Bytes) -> bool {
     resp2AofAcknowledged(barrier, false)
 }
+
+// Return the first reply only when the remaining frame is exactly the
+// requested WAITAOF acknowledgement. The caller checks its command's reply.
+func resp2ConfirmedAofReply(_ frame: Bytes, _ requireReplica: bool) -> Resp2Token {
+    guard let reply = resp2Token(frame, 0) else { nil }
+    guard let barrier = frame.slice(reply.next, frame.count) else { nil }
+    guard resp2AofAcknowledged(barrier, requireReplica) else { nil }
+    reply
+}

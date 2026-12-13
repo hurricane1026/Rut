@@ -38,7 +38,10 @@ def permit_key(token, namespace=NAMESPACE):
 
 
 class Peer:
-    def __init__(self, certificates, tls, *, eval_reply=None):
+    def __init__(self, certificates, tls, *, eval_reply=None, replicated=False):
+        self.replicated = replicated
+        self.permit_read = threading.Event()
+        self.release_permit = threading.Event()
         self.eval_reply = eval_reply
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -79,12 +82,15 @@ class Peer:
 
     def serve(self, connection):
         try:
-            connection.settimeout(3)
+            # Keep idle leases alive past the gateway's 5000 ms pool limit.
+            # Only the selected fault should interrupt a command.
+            connection.settimeout(8)
             if self.context:
                 connection = self.context.wrap_socket(connection, server_side=True)
             with self.lock:
                 self.connections.add(connection)
             stream = connection.makefile("rb")
+            awaiting_barrier = False
             user, database = None, 0
             try:
                 while not self.stop.is_set():
@@ -93,7 +99,7 @@ class Peer:
                         break
                     assert re.fullmatch(rb"\*[1-9][0-9]*\r\n", line), line
                     count = int(line[1:])
-                    assert 1 <= count <= 6, count
+                    assert 1 <= count <= 7, count
                     arguments = []
                     for _ in range(count):
                         line = stream.readline(64)
@@ -107,6 +113,13 @@ class Peer:
                         mode = self.mode
                         self.commands.append(tuple(arguments))
                     command = arguments[0]
+                    if self.replicated:
+                        assert (command == b"WAITAOF") == awaiting_barrier
+                        awaiting_barrier = command == b"SET"
+                        if command == b"EVAL":
+                            # Only the browser access check ends in an empty argument.
+                            assert len(arguments) in (4, 7)
+                            awaiting_barrier = len(arguments) == 4 or bool(arguments[-1])
                     if command == b"AUTH":
                         assert arguments == [b"AUTH", b"gateway", b"service-password"]
                         user = "gateway" if mode != "auth-error" else None
@@ -123,6 +136,9 @@ class Peer:
                             if self.expiries.get(arguments[1], time.time() + 1) <= time.time():
                                 self.store.pop(arguments[1], None)
                             value = self.store.get(arguments[1])
+                        if mode == "hold-permit":
+                            self.permit_read.set()
+                            assert self.release_permit.wait(3)
                         if mode == "get-error":
                             reply = b"-WRONGTYPE fixture\r\n"
                         elif mode == "wrong-shape":
@@ -170,7 +186,7 @@ class Peer:
                             elif mode == "set-eof":
                                 return
                             elif mode == "set-timeout":
-                                self.stop.wait(1.3)
+                                self.stop.wait(2.3 if self.replicated else 1.3)
                                 return
                             elif mode == "set-delayed":
                                 self.stop.wait(.6)
@@ -183,9 +199,16 @@ class Peer:
                         reply = self.eval_reply(arguments, mode)
                     elif command == b"WAITAOF":
                         assert user == "gateway" and database == 1
-                        assert arguments == [b"WAITAOF", b"1", b"0", b"500"]
+                        expected = [b"1", b"1500"] if self.replicated else [b"0", b"500"]
+                        assert arguments == [b"WAITAOF", b"1", *expected]
+                        success = b"*2\r\n:1\r\n:1\r\n" if self.replicated else b"*2\r\n:1\r\n:0\r\n"
                         assert_ack_boundary(connection, stream, "cleanup preceded AOF confirmation")
                         reply = {
+                            "aof-nil-primary-only": b"*2\r\n:1\r\n:0\r\n",
+                            "aof-primary-only": b"*2\r\n:1\r\n:0\r\n",
+                            "aof-replica-only": b"*2\r\n:0\r\n:1\r\n",
+                            "aof-multiple": b"*2\r\n:1\r\n:2\r\n",
+                            "aof-replica-type": b"*2\r\n:1\r\n$1\r\n1\r\n",
                             "aof-error": b"-ERR AOF disabled\r\n",
                             "aof-timeout": b"*2\r\n:0\r\n:0\r\n",
                             "aof-type": b"*2\r\n$1\r\n1\r\n:0\r\n",
@@ -193,20 +216,20 @@ class Peer:
                             "aof-negative": b"*2\r\n:1\r\n:-1\r\n",
                             "aof-overflow": b"*2\r\n:1\r\n:9223372036854775808\r\n",
                             "aof-arity": b"*1\r\n:1\r\n",
-                            "aof-trailing": b"*2\r\n:1\r\n:0\r\n+OK\r\n",
+                            "aof-trailing": success + b"+OK\r\n",
                             "aof-short": b"*2\r\n:1\r\n",
-                        }.get(mode, b"*2\r\n:1\r\n:0\r\n")
+                        }.get(mode, success)
                         if mode == "aof-eof":
                             return
                         if mode == "aof-hang":
-                            self.stop.wait(1.3)
+                            self.stop.wait(2.3 if self.replicated else 1.3)
                             return
                         if mode == "aof-fragmented":
                             connection.sendall(reply[:4])
                             time.sleep(.02)
                             reply = reply[4:]
                         if mode == "aof-delayed":
-                            self.stop.wait(.3)
+                            self.stop.wait(1.2 if self.replicated else .3)
                         if mode == "aof-short":
                             connection.sendall(reply)
                             return
