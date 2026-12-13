@@ -752,6 +752,15 @@ selected/declared remaining bytes stay typed through the final comparisons.
 This adds no limit to streamed cumulative counts and changes no compact state
 layout, callback, generation or ownership contract.
 
+WebSocket extension rewrites accept the full nonnegative i64 capacity range.
+The line cursor reserves one byte for LF. The first pass subtracts removed
+lines from the original header length. Before any mutation, reserve the
+opaque frame tail and subtract retained bytes, field framing and replacement
+bytes from the remaining capacity. This avoids forming an overflowing sum
+even at INT64_MAX. During compaction the write cursor trails the read cursor
+by the length of the removed lines. The agreed deflate value has a separate
+compile-time length bound derived from the longest supported field value.
+
 WebSocket handshakes share a comma-list cursor that retains empty items,
 including the item after a trailing comma. Offsets cover nonnegative i64
 lengths. Only an index strictly below the end may advance. A single presence
