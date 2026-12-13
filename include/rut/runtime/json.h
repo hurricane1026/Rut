@@ -1,6 +1,8 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/parse_integer.h"
@@ -167,6 +169,35 @@ inline void set_global_limits(Limits limits) {
     mutable_global_limits() = limits;
 }
 
+using CodePoint = u32;  // RUT_32BIT: PROTOCOL Unicode decoder output ABI.
+
+namespace detail {
+using Cursor = range_int<0>;
+using ByteIndex = range_int<0, INT64_MAX>;
+
+[[nodiscard]] inline ByteIndex checked_index(Str source, Cursor position) {
+    ByteIndex index;
+    if (!source.ptr || position >= source.len.value() || !index.try_set(position.value()))
+        RUT_TRAP("JSON byte cursor exceeds source extent");
+    return index;
+}
+
+[[nodiscard]] inline char peek(Str source, Cursor position) {
+    return source.ptr[checked_index(source, position).index()];
+}
+
+inline void advance(Str source, Cursor& position) {
+    position = checked_index(source, position) + range_constant<1>();
+}
+
+[[nodiscard]] inline char consume(Str source, Cursor& position) {
+    const auto index = checked_index(source, position);
+    const char byte = source.ptr[index.index()];
+    position = index + range_constant<1>();
+    return byte;
+}
+}  // namespace detail
+
 struct Writer {
     char* data;
     i64 cap = kMaxBytes;
@@ -177,17 +208,35 @@ struct Writer {
             ok = false;
             return;
         }
-        data[len++] = c;
+        detail::ByteIndex index;
+        if (!index.try_set(len)) RUT_TRAP("JSON writer index exceeds signed extent");
+        len = (index + range_constant<1>()).value();
+        data[index.index()] = c;
     }
     void text(Str s) {
-        if (!ok || cap < 0 || len < 0 || len > cap || (s.len.value() != 0 && (!s.ptr || !data)) ||
-            s.len.value() > cap - len) {
+        detail::Cursor capacity, used;
+        if (!ok || !capacity.try_set(cap) || !used.try_set(len) || used > capacity.value() ||
+            (s.len.value() != 0 && (!s.ptr || !data)) ||
+            s.len.value() > (capacity - used).value()) {
             ok = false;
             return;
         }
-        for (i64 i = 0; i < s.len.value(); ++i) data[len++] = s.ptr[i];
+        if (s.len == 0) return;
+        detail::ByteIndex source_index, destination;
+        if (!destination.try_set(used.value())) RUT_TRAP("JSON writer has no byte headroom");
+        for (;;) {
+            const char byte = s.ptr[source_index.index()];
+            const auto next_source = source_index + range_constant<1>();
+            const auto next_destination = destination + range_constant<1>();
+            len = next_destination.value();
+            data[destination.index()] = byte;
+            if (next_source == s.len.value()) break;
+            if (!source_index.try_set(next_source.value()) ||
+                !destination.try_set(next_destination.value()))
+                RUT_TRAP("JSON writer progression exceeds signed extent");
+        }
     }
-    void utf8(u32 cp) {
+    void utf8(CodePoint cp) {
         if (cp < 0x80)
             put(static_cast<char>(cp));
         else if (cp < 0x800) {
@@ -206,16 +255,16 @@ struct Writer {
     }
 };
 
-[[nodiscard]] inline bool hex4(Str s, i64* cursor, u32* codepoint) {
-    if (!cursor || !codepoint) return false;
-    auto& p = *cursor;
+namespace detail {
+[[nodiscard]] inline bool hex4_cursor(Str s, Cursor& p, CodePoint* codepoint) {
+    if (!codepoint) return false;
     auto& cp = *codepoint;
-    if (!s.ptr || p < 0 || p > s.len.value()) return false;
+    if (!s.ptr || p > s.len.value()) return false;
     cp = 0;
     range_int<0, 65536> parsed;
-    for (i64 i = 0; i < 4; ++i) {
+    for (range_int<0, 4> i;;) {
         if (p == s.len.value()) return false;
-        const char c = s.ptr[p++];
+        const char c = consume(s, p);
         const auto byte = range_int{byte_value(c)};
         range_int<0, 16> digit;
         if (c >= '0' && c <= '9') {
@@ -230,63 +279,69 @@ struct Writer {
             return false;
         }
         if (!parsed.try_set((parsed.scaled_by<16>() + digit).value())) return false;
-        cp = parsed.to<u32>();
+        cp = parsed.to<CodePoint>();
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     return true;
 }
 
 // Consume one Unicode scalar from a raw UTF-8 string. Reject overlong forms,
 // surrogates, truncated sequences, stray continuations and values above U+10FFFF.
-[[nodiscard]] inline bool scalar(Str s, i64* cursor, u32* codepoint) {
-    if (!cursor || !codepoint) return false;
-    auto& p = *cursor;
+[[nodiscard]] inline bool scalar_cursor(Str s, Cursor& p, CodePoint* codepoint) {
+    if (!codepoint) return false;
     auto& cp = *codepoint;
-    if (!s.ptr || p < 0 || p >= s.len.value()) return false;
-    const u8 c = static_cast<u8>(s.ptr[p++]);
+    if (!s.ptr || p >= s.len.value()) return false;
+    const auto c = byte_value(consume(s, p));
     if (c < 128) {
         cp = c;
         return true;
     }
-    i64 n;
-    u32 min;
+    range_int<1, 4> n;
+    range_int<0x80, 0x10001> minimum;
     if (c >= 0xc2 && c <= 0xdf) {
-        n = 1;
-        min = 0x80;
+        n = range_constant<1>();
+        minimum = range_constant<0x80>();
         cp = c & 31;
     } else if (c >= 0xe0 && c <= 0xef) {
-        n = 2;
-        min = 0x800;
+        n = range_constant<2>();
+        minimum = range_constant<0x800>();
         cp = c & 15;
     } else if (c >= 0xf0 && c <= 0xf4) {
-        n = 3;
-        min = 0x10000;
+        n = range_constant<3>();
+        minimum = range_constant<0x10000>();
         cp = c & 7;
     } else
         return false;
-    for (i64 i = 0; i < n; ++i) {
+    range_int<0, 1LL << 21> decoded;
+    if (!decoded.try_set(cp)) RUT_TRAP("JSON UTF-8 prefix exceeds accumulator");
+    for (range_int<0, 3> i;;) {
         if (p >= s.len.value()) return false;
-        const u8 d = static_cast<u8>(s.ptr[p++]);
+        const auto d = byte_value(consume(s, p));
         if ((d & 0xc0) != 0x80) return false;
-        cp = (cp << 6) | (d & 63);
+        const auto tail = bounded_remainder<64>(range_int{d}.to_u64());
+        if (!decoded.try_set((decoded.scaled_by<64>() + tail).value())) return false;
+        cp = decoded.to<CodePoint>();
+        const auto next = i + range_constant<1>();
+        if (next == n.value()) break;
+        if (!i.try_set(next.value())) RUT_TRAP("JSON UTF-8 continuation exceeds width");
     }
-    return cp >= min && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
+    return decoded >= minimum.value() && decoded <= 0x10ffff &&
+           !(decoded >= 0xd800 && decoded <= 0xdfff);
 }
 
-[[nodiscard]] inline bool decode(Str s, i64* cursor, Writer& out) {
-    if (!cursor) return false;
-    auto& p = *cursor;
-    if (!s.ptr || p < 0 || p >= s.len.value() || s.ptr[p] != '"') return false;
-    ++p;
+[[nodiscard]] inline bool decode_cursor(Str s, Cursor& p, Writer& out) {
+    if (!s.ptr || p >= s.len.value() || peek(s, p) != '"') return false;
+    advance(s, p);
     while (p < s.len.value()) {
-        if (s.ptr[p] == '"') {
-            ++p;
+        if (peek(s, p) == '"') {
+            advance(s, p);
             return out.ok;
         }
-        u32 cp;
-        if (s.ptr[p] == '\\') {
-            ++p;
+        CodePoint cp = 0;
+        if (peek(s, p) == '\\') {
+            advance(s, p);
             if (p == s.len.value()) return false;
-            const char e = s.ptr[p++];
+            const char e = consume(s, p);
             switch (e) {
                 case '"':
                     cp = '"';
@@ -313,20 +368,22 @@ struct Writer {
                     cp = 9;
                     break;
                 case 'u': {
-                    if (!hex4(s, &p, &cp)) return false;
+                    if (!hex4_cursor(s, p, &cp)) return false;
                     if (cp >= 0xd800 && cp <= 0xdbff) {
-                        if (s.len.value() - p < 2 || s.ptr[p] != '\\' || s.ptr[p + 1] != 'u')
+                        if ((s.len - p).value() < 2) return false;
+                        auto lookahead = p;
+                        if (consume(s, lookahead) != '\\' || consume(s, lookahead) != 'u')
                             return false;
-                        p += 2;
-                        u32 lo;
-                        if (!hex4(s, &p, &lo) || lo < 0xdc00 || lo > 0xdfff) return false;
+                        p = lookahead;
+                        CodePoint lo = 0;
+                        if (!hex4_cursor(s, p, &lo) || lo < 0xdc00 || lo > 0xdfff) return false;
                         range_int<0xd800, 0xdc00> high;
                         range_int<0xdc00, 0xe000> low;
                         if (!high.try_set(cp) || !low.try_set(lo)) return false;
                         cp = (range_int<0x10000, 0x10001>{} +
                               (high - range_int<0xd800, 0xd801>{}).scaled_by<1024>() +
                               (low - range_int<0xdc00, 0xdc01>{}))
-                                 .to<u32>();
+                                 .to<CodePoint>();
                     } else if (cp >= 0xdc00 && cp <= 0xdfff)
                         return false;
                     break;
@@ -335,11 +392,40 @@ struct Writer {
                     return false;
             }
         } else {
-            if (!scalar(s, &p, &cp) || cp < 32) return false;
+            if (!scalar_cursor(s, p, &cp) || cp < 32) return false;
         }
         out.utf8(cp);
     }
     return false;
+}
+
+}  // namespace detail
+
+[[nodiscard]] inline bool hex4(Str s, i64* cursor, CodePoint* codepoint) {
+    if (!cursor) return false;
+    detail::Cursor position;
+    if (!position.try_set(*cursor)) return false;
+    const bool result = detail::hex4_cursor(s, position, codepoint);
+    *cursor = position.value();
+    return result;
+}
+
+[[nodiscard]] inline bool scalar(Str s, i64* cursor, CodePoint* codepoint) {
+    if (!cursor) return false;
+    detail::Cursor position;
+    if (!position.try_set(*cursor)) return false;
+    const bool result = detail::scalar_cursor(s, position, codepoint);
+    *cursor = position.value();
+    return result;
+}
+
+[[nodiscard]] inline bool decode(Str s, i64* cursor, Writer& out) {
+    if (!cursor) return false;
+    detail::Cursor position;
+    if (!position.try_set(*cursor)) return false;
+    const bool result = detail::decode_cursor(s, position, out);
+    *cursor = position.value();
+    return result;
 }
 
 inline bool quote(Str s, Writer& out) {
@@ -347,10 +433,10 @@ inline bool quote(Str s, Writer& out) {
         (s.len.value() != 0 && !s.ptr) || s.len.value() > out.cap)
         return false;
     out.put('"');
-    i64 p = 0;
+    detail::Cursor p;
     while (p < s.len.value()) {
-        u32 cp;
-        if (!scalar(s, &p, &cp)) return false;
+        CodePoint cp = 0;
+        if (!detail::scalar_cursor(s, p, &cp)) return false;
         if (cp == '"' || cp == '\\') {
             out.put('\\');
             out.put(static_cast<char>(cp));
@@ -386,7 +472,7 @@ struct Document {
     char* scratch = default_scratch;
     char* other = default_other;
     Limits limits{};
-    i64 p = 0;
+    detail::Cursor p;
     bool valid = true;
 
     void configure(Limits custom_limits, Node* nodes_buf, char* scratch_buf, char* other_buf) {
@@ -415,13 +501,14 @@ struct Document {
     }
 
     void whitespace() {
-        while (p < source.len.value() && (source.ptr[p] == ' ' || source.ptr[p] == '\t' ||
-                                          source.ptr[p] == '\r' || source.ptr[p] == '\n'))
-            ++p;
+        while (p < source.len.value() &&
+               (detail::peek(source, p) == ' ' || detail::peek(source, p) == '\t' ||
+                detail::peek(source, p) == '\r' || detail::peek(source, p) == '\n'))
+            detail::advance(source, p);
     }
     bool take(char c) {
-        if (p < source.len.value() && source.ptr[p] == c) {
-            ++p;
+        if (p < source.len.value() && detail::peek(source, p) == c) {
+            detail::advance(source, p);
             return true;
         }
         return false;
@@ -439,24 +526,38 @@ struct Document {
         Writer x{scratch, limits.max_bytes}, y{other, limits.max_bytes};
         return string(a, x) && string(b, y) && Str{scratch, x.len}.eq({other, y.len});
     }
-    [[nodiscard]] i64 parse_value(i64 depth) {
-        whitespace();
-        if (depth < 0 || depth > limits.max_depth || count < 0 || count >= limits.max_nodes ||
-            p < 0 || p >= source.len.value()) {
+    [[nodiscard]] i64 parse_child(detail::Cursor depth) {
+        detail::ByteIndex parent;
+        if (!parent.try_set(depth.value())) {
             valid = false;
             return kNone;
         }
-        const i64 id = count++;
-        nodes[id] = {};
-        nodes[id].start = p;
-        const char c = source.ptr[p];
+        return parse_value((parent + range_constant<1>()).value());
+    }
+    [[nodiscard]] i64 parse_value(i64 depth) {
+        whitespace();
+        detail::Cursor nesting;
+        if (!nesting.try_set(depth) || nesting > limits.max_depth || count < 0 ||
+            count >= limits.max_nodes || p >= source.len.value()) {
+            valid = false;
+            return kNone;
+        }
+        detail::ByteIndex id;
+        if (!id.try_set(count)) {
+            valid = false;
+            return kNone;
+        }
+        count = (id + range_constant<1>()).value();
+        nodes[id.index()] = {};
+        nodes[id.index()].start = p.value();
+        const char c = detail::peek(source, p);
         if (c == '"') {
-            nodes[id].kind = Kind::String;
+            nodes[id.index()].kind = Kind::String;
             Writer w{scratch, limits.max_bytes};
-            if (!decode(source, &p, w)) valid = false;
+            if (!detail::decode_cursor(source, p, w)) valid = false;
         } else if (c == '[' || c == '{') {
-            nodes[id].kind = c == '[' ? Kind::Array : Kind::Object;
-            ++p;
+            nodes[id.index()].kind = c == '[' ? Kind::Array : Kind::Object;
+            detail::advance(source, p);
             whitespace();
             const char close = c == '[' ? ']' : '}';
             i64 last = kNone;
@@ -465,18 +566,18 @@ struct Document {
                     i64 key = kNone;
                     if (c == '{') {
                         whitespace();
-                        if (p == source.len.value() || source.ptr[p] != '"') {
+                        if (p == source.len.value() || detail::peek(source, p) != '"') {
                             valid = false;
                             break;
                         }
-                        key = parse_value(depth + 1);
+                        key = parse_child(nesting);
                         whitespace();
                         if (!valid || !take(':')) {
                             valid = false;
                             break;
                         }
                         // Reject decoded duplicate member names, including escaped aliases.
-                        for (i64 n = nodes[id].child; n != kNone; n = nodes[n].next) {
+                        for (i64 n = nodes[id.index()].child; n != kNone; n = nodes[n].next) {
                             if (key_equal(nodes[n].key, key)) {
                                 valid = false;
                                 break;
@@ -484,11 +585,11 @@ struct Document {
                         }
                     }
                     if (!valid) break;
-                    const i64 child = parse_value(depth + 1);
+                    const i64 child = parse_child(nesting);
                     if (!valid) break;
                     nodes[child].key = key;
                     if (last == kNone)
-                        nodes[id].child = child;
+                        nodes[id.index()].child = child;
                     else
                         nodes[last].next = child;
                     last = child;
@@ -504,41 +605,57 @@ struct Document {
             const Str token = c == 'n'   ? lit_str("null")
                               : c == 't' ? lit_str("true")
                                          : lit_str("false");
-            if (source.len.value() - p < token.len.value() ||
-                !source.slice(p, p + token.len.value()).eq(token))
-                valid = false;
+            bool matches = (source.len - p).value() >= token.len.value();
+            auto end = p;
+            if (matches) {
+                for (range_int<0, 5> i; i < token.len.value();) {
+                    if (detail::consume(source, end) != token.ptr[i.index()]) {
+                        matches = false;
+                        break;
+                    }
+                    if (!i.try_set((i + range_constant<1>()).value())) break;
+                }
+            }
+            if (matches)
+                p = end;
             else
-                p += token.len.value();
-            nodes[id].kind = c == 'n' ? Kind::Null : Kind::Boolean;
+                valid = false;
+            nodes[id.index()].kind = c == 'n' ? Kind::Null : Kind::Boolean;
         } else {
-            nodes[id].kind = Kind::Number;
+            nodes[id.index()].kind = Kind::Number;
             take('-');
             if (!take('0')) {
-                if (p == source.len.value() || source.ptr[p] < '1' || source.ptr[p] > '9')
+                if (p == source.len.value() || detail::peek(source, p) < '1' ||
+                    detail::peek(source, p) > '9')
                     valid = false;
                 else
-                    while (p < source.len.value() && source.ptr[p] >= '0' && source.ptr[p] <= '9')
-                        ++p;
+                    while (p < source.len.value() && detail::peek(source, p) >= '0' &&
+                           detail::peek(source, p) <= '9')
+                        detail::advance(source, p);
             }
             if (valid && take('.')) {
-                const i64 start = p;
-                while (p < source.len.value() && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
-                if (p == start) valid = false;
+                const auto start = p;
+                while (p < source.len.value() && detail::peek(source, p) >= '0' &&
+                       detail::peek(source, p) <= '9')
+                    detail::advance(source, p);
+                if (p == start.value()) valid = false;
             }
             if (valid && (take('e') || take('E'))) {
                 if (!take('+')) take('-');
-                const i64 start = p;
-                while (p < source.len.value() && source.ptr[p] >= '0' && source.ptr[p] <= '9') ++p;
-                if (p == start) valid = false;
+                const auto start = p;
+                while (p < source.len.value() && detail::peek(source, p) >= '0' &&
+                       detail::peek(source, p) <= '9')
+                    detail::advance(source, p);
+                if (p == start.value()) valid = false;
             }
         }
-        nodes[id].end = p;
-        return valid ? id : kNone;
+        nodes[id.index()].end = p.value();
+        return valid ? id.value() : kNone;
     }
     bool parse(Str s) {
         source = s;
         count = 0;
-        p = 0;
+        p = {};
         valid = s.ptr != nullptr && s.len.value() > 0 && s.len.value() <= limits.max_bytes;
         if (!valid || parse_value(0) == kNone) return false;
         whitespace();
@@ -546,20 +663,24 @@ struct Document {
     }
     [[nodiscard]] i64 size(i64 id) const {
         if (id < 0 || id >= count || id >= limits.max_nodes) return 0;
-        i64 n = 0;
+        detail::Cursor n;
         for (i64 i = nodes[id].child; i != kNone; i = nodes[i].next) {
             if (i < 0 || i >= count || i >= limits.max_nodes) return 0;
-            ++n;
+            detail::ByteIndex previous;
+            if (n >= count || !previous.try_set(n.value())) return 0;
+            n = previous + range_constant<1>();
         }
-        return n;
+        return n.value();
     }
     [[nodiscard]] i64 at(i64 id, i64 index) const {
         if (id < 0 || id >= count || id >= limits.max_nodes || index < 0) return kNone;
+        detail::Cursor remaining;
+        if (!remaining.try_set(index)) return kNone;
         i64 n = nodes[id].child;
-        while (n != kNone && index != 0) {
+        while (n != kNone && remaining != 0) {
             if (n < 0 || n >= count || n >= limits.max_nodes) return kNone;
             n = nodes[n].next;
-            --index;
+            remaining = remaining.max(range_constant<1>()) - range_constant<1>();
         }
         return n >= 0 && n < count && n < limits.max_nodes ? n : kNone;
     }
@@ -572,17 +693,18 @@ struct Document {
     // RFC 6901 string form, not URI-fragment form. Empty pointer selects root.
     [[nodiscard]] i64 pointer(Str path) {
         if (!valid || count <= 0 || count > limits.max_nodes) return kNone;
-        i64 id = 0, pos = 0;
+        i64 id = 0;
+        detail::Cursor pos;
         if ((path.len.value() != 0 && !path.ptr) || path.len.value() > limits.max_bytes)
             return kNone;
         while (pos < path.len.value()) {
-            if (path.ptr[pos++] != '/') return kNone;
+            if (detail::consume(path, pos) != '/') return kNone;
             Writer token{other, limits.max_bytes};
-            while (pos < path.len.value() && path.ptr[pos] != '/') {
-                char c = path.ptr[pos++];
+            while (pos < path.len.value() && detail::peek(path, pos) != '/') {
+                char c = detail::consume(path, pos);
                 if (c == '~') {
                     if (pos == path.len.value()) return kNone;
-                    c = path.ptr[pos++];
+                    c = detail::consume(path, pos);
                     if (c == '0')
                         c = '~';
                     else if (c == '1')

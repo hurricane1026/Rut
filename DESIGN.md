@@ -409,6 +409,17 @@ carry typed growth through allocation sizing, and publish the compact count
 only after successful slot/index installation. Failed scratch/cache allocations
 retain their existing cleanup path; hash/probe obligations remain separately
 tracked rather than implied safe by the count migration.
+JSON byte cursors distinguish `[0,INT64_MAX)` readable indices from the
+nonnegative endpoint domain that includes `INT64_MAX`. Document positions and
+UTF-8/UTF-16 helpers retain `range_int`; native `i64*` decoder interfaces validate
+on entry and publish partial advancement on both success and failure. Preserve
+Unicode rejection, forward input/output overlap, partial output on codec failure
+and Writer's whole-text capacity preflight. Writer storage keeps its existing
+signed fields and aggregate ABI so negative state still fails normally. Custom
+external workspaces may exceed default JSON limits; range admission does not
+impose a new 8 KiB ceiling. Admit node/depth increments before publication or
+recursion, keep pointer/query progression typed, and bound size traversal by
+node count so corrupt cyclic child lists return zero rather than overflow.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

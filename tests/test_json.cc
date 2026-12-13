@@ -588,3 +588,100 @@ TEST(json, signed_offsets_access_mapped_bytes_above_u32) {
     CHECK((Str{output, decoded.len}.eq(lit_str("x"))));
 }
 #endif
+
+TEST(json, typed_codec_keeps_partial_native_cursor_and_codepoint_on_failure) {
+    struct Case {
+        Str input;
+        i64 end;
+        json::CodePoint codepoint;
+    };
+    const Case cases[] = {
+        {lit_str("\xE2\x82"), 2, 130},
+        {lit_str("\xE2"
+                 "A"),
+         2,
+         2},
+        {lit_str("\xC0"), 1, 77},
+        {lit_str("\xF4\x90\x80\x80"), 4, 0x110000},
+        {lit_str("\xED\xA0\x80"), 3, 0xd800},
+    };
+    for (const auto& c : cases) {
+        i64 position = 0;
+        json::CodePoint cp = 77;
+        CHECK_FALSE(json::scalar(c.input, &position, &cp));
+        CHECK_EQ(position, c.end);
+        CHECK_EQ(cp, c.codepoint);
+    }
+    char output[8]{};
+    const Str surrogate_cases[] = {lit_str("\"\\ud800x\""), lit_str("\"\\ud800\\x12\"")};
+    for (Str input : surrogate_cases) {
+        i64 position = 0;
+        json::Writer writer{output, sizeof(output)};
+        CHECK_FALSE(json::decode(input, &position, writer));
+        CHECK_EQ(position, 7);
+        CHECK_EQ(writer.len, 0);
+    }
+    i64 position = 0;
+    json::Writer short_writer{output, 2};
+    const auto input = lit_str("\"a\xC3\xA4\"");
+    CHECK_FALSE(json::decode(input, &position, short_writer));
+    CHECK_EQ(position, input.len.value());
+    CHECK_EQ(short_writer.len, 2);
+    CHECK_EQ(byte_value(output[1]), 0xc3);
+}
+
+TEST(json, writer_preserves_forward_overlap_and_terminal_signed_endpoints) {
+    char bytes[] = "abcdef";
+    json::Writer overlap{bytes + 1, 5};
+    overlap.text({bytes, 5});
+    CHECK(overlap.ok);
+    CHECK_EQ(overlap.len, 5);
+    CHECK((Str{bytes, 6}.eq(lit_str("aaaaaa"))));
+    json::Writer terminal{nullptr, INT64_MAX, INT64_MAX};
+    terminal.text({});
+    CHECK(terminal.ok);
+    CHECK_EQ(terminal.len, INT64_MAX);
+    terminal.put('x');
+    CHECK_FALSE(terminal.ok);
+    CHECK_EQ(terminal.len, INT64_MAX);
+
+    char protected_bytes[] = {'a', 'b', 'c', 'd'};
+    json::Writer short_writer{protected_bytes, 4, 3};
+    short_writer.text(lit_str("xx"));
+    CHECK_FALSE(short_writer.ok);
+    CHECK_EQ(short_writer.len, 3);
+    CHECK((Str{protected_bytes, 4}.eq(lit_str("abcd"))));
+}
+
+TEST(json, document_terminal_cursor_depth_and_corrupt_child_count_fail_closed) {
+    json::Document document;
+    REQUIRE(document.parse(lit_str("0")));
+    CHECK_EQ(document.p.value(), 1);
+    CHECK_FALSE(document.p.try_set(-1));
+    CHECK_EQ(document.p.value(), 1);
+    REQUIRE(document.p.try_set(INT64_MAX));
+    document.source = {"", INT64_MAX};
+    document.whitespace();
+    CHECK_FALSE(document.take('x'));
+    CHECK_EQ(document.p.value(), INT64_MAX);
+
+    document.source = lit_str("0");
+    document.p = {};
+    document.count = 0;
+    document.valid = true;
+    document.limits.max_depth = INT64_MAX;
+    CHECK_EQ(document.parse_value(INT64_MAX), 0);
+    CHECK_EQ(document.p.value(), 1);
+    document.p = {};
+    document.count = 0;
+    document.valid = true;
+    document.source = lit_str("[0]");
+    CHECK_EQ(document.parse_value(INT64_MAX), json::kNone);
+    CHECK_FALSE(document.valid);
+    CHECK_EQ(document.p.value(), 1);
+
+    document.limits = {};
+    REQUIRE(document.parse(lit_str("[1]")));
+    document.nodes[1].next = 1;
+    CHECK_EQ(document.size(0), 0);
+}
