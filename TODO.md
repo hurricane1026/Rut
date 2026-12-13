@@ -914,8 +914,11 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
   bounded lifetime/scope, no-store token response and protected-route validation.
 - [x] Offline rut-password hash/verify CLI with hidden terminal input, exact
   redirected bytes, cleansed scratch and private atomic no-replace record files.
+- [x] [Fixed-account browser sessions](docs/browser-session-login.md) with
+  one-time enrollment, paired access and refresh rotation, reuse revocation,
+  absolute family expiry and local-AOF logout on both Linux backends.
 - [ ] Durable user/credential lifecycle, registration, password change/reset,
-  account-level abuse policies, rehash migration and persistent sessions/refresh.
+  account-level abuse policies, rehash migration and account-wide revocation.
 
 ### ES256 verification
 

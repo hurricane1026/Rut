@@ -90,6 +90,7 @@ Choose passwords representable by the credential transport. The login example's
 HTTP header applies normal field-value trimming and rejects CR/LF/NUL; arbitrary
 binary CLI/native passwords are not automatically usable through that header.
 
-This tool supplies provisioning for the fixed-account profile. Durable account
-registration, user lookup, password change/reset, rehash migration, session
-refresh/logout and revocation persistence remain separate work.
+The [browser login example](browser-session-login.md) uses the same password
+record with two dedicated signing keys, Redis enrollment, renewal and logout.
+Durable account registration, user lookup, password change/reset and rehash
+migration remain separate work.

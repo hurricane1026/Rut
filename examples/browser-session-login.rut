@@ -1,0 +1,203 @@
+// Fixed-account browser sessions. Serve only on a dedicated HTTPS origin.
+// The signed family ID is unique to a login. Redis stores only token digests.
+import "clients/redis-client.rut"
+import "middleware/browser_origin.rut"
+import "middleware/jwt_session.rut"
+
+func sameOrigin(_ tls: bool, _ origin: str, _ site: str, _ expected: str) -> bool {
+    tls && expected.hasPrefix("https://") && browser_origin.validOrigin(expected) &&
+        origin == expected && site == "same-origin"
+}
+chain browserMutation {
+    before sameOrigin(req.isTls, req.uniqueHeader("Origin").or(""),
+        req.uniqueHeader("Sec-Fetch-Site").or(""), env("BROWSER_ORIGIN")) else 403
+}
+
+func browserConfigured() -> bool {
+    let access = env("JWT_SECRET")
+    let refresh = env("REFRESH_SECRET")
+    let namespace = env("JWT_SESSION_NAMESPACE")
+    access != refresh && Bytes(access).count >= 32 && Bytes(access).count <= 4096 &&
+        Bytes(refresh).count >= 32 && Bytes(refresh).count <= 4096 &&
+        Bytes(namespace).count > 0 && Bytes(namespace).count <= 128 &&
+        Bytes(env("PASSWORD_SUBJECT")).count > 0 && Bytes(env("PASSWORD_SUBJECT")).count <= 128
+}
+
+struct BrowserPair { access: str refresh: str record: Bytes }
+func issuePair(_ subject: str, _ family: str, _ nonce: str) -> BrowserPair {
+    guard nonce != "" else { nil }
+    let base = family + "." + nonce
+    guard let access = jwtIssueHs256WithIdAndScope(subject, "rut-browser", "access", base + ".a",
+        "private:read", env("JWT_SECRET"), 300) else { nil }
+    guard let refresh = jwtIssueHs256WithIdAndScope(subject, "rut-browser", "refresh", base + ".r",
+        "refresh", env("REFRESH_SECRET"), 3600) else { nil }
+    guard let a = sha256(access) else { nil }
+    guard let r = sha256(refresh) else { nil }
+    BrowserPair(access: access, refresh: refresh, record: Bytes(a + r))
+}
+
+func sessionFamily(_ token: str, _ secret: str, _ audience: str, _ scope: str, _ ttl: i32) -> str {
+    guard let claims = jwtDecode(token, secret, "HS256") else { nil }
+    guard jwtClaimsValidWithLifetime(claims, "rut-browser", audience, i64(ttl), i64(ttl)) &&
+        json.string(json.get(claims, "/scope").or(claims)).or("") == scope &&
+        json.string(json.get(claims, "/sub").or(claims)).or("") == env("PASSWORD_SUBJECT") else { nil }
+    let id = json.string(json.get(claims, "/jti").or(claims)).or("")
+    guard (audience == "enroll" && id.matches(re"^[a-f0-9-]{36}$")) ||
+        (audience == "refresh" && id.matches(re"^[a-f0-9-]{36}[.][a-f0-9-]{36}[.]r$")) ||
+        (audience == "access" && id.matches(re"^[a-f0-9-]{36}[.][a-f0-9-]{36}[.]a$")) else { nil }
+    id.slice(0, 36)
+}
+
+// One 128-byte record holds the access digest then the refresh digest.
+// SET NX consumes the ticket and publishes both digests in the same write.
+// The successful SET returns OK. A nil bulk reply means the ticket was used.
+func enrollScript() -> Bytes {
+    Bytes("local v=ARGV[1] if #v~=128 or v:find('[^a-f0-9]') then return -1 end return redis.call('SET',KEYS[1],v,'NX','EXAT',ARGV[2])")
+}
+func rotateScript() -> Bytes {
+    // Compare the refresh half at byte 65 (Lua uses one-based indices).
+    // Signed reuse revokes the whole family. Neither outcome extends its TTL.
+    Bytes("local k=KEYS[1] local v=redis.call('GET',k) if not v or v=='revoked' then return false end if redis.call('PTTL',k)<=0 or #v~=128 or v:find('[^a-f0-9]') or #ARGV[1]~=64 or #ARGV[2]~=128 or ARGV[2]:find('[^a-f0-9]') then return -1 end if v:sub(65)~=ARGV[1] then redis.call('SET',k,'revoked','KEEPTTL') return false end if v:sub(65)==ARGV[2]:sub(65) then return -1 end return redis.call('SET',k,ARGV[2],'KEEPTTL')")
+}
+func logoutScript() -> Bytes {
+    // Even an earlier signed refresh credential can end its own family.
+    // Repeated logout rewrites a tombstone but never recreates an expired key.
+    Bytes("local k=KEYS[1] local v=redis.call('GET',k) if not v then return false end if redis.call('PTTL',k)<0 or (v~='revoked' and (#v~=128 or v:find('[^a-f0-9]'))) then return -1 end return redis.call('SET',k,'revoked','KEEPTTL')")
+}
+
+func mutateSession(_ connection: TcpConnection, _ request: Bytes) -> RedisSessionResult {
+    let sending = connection.send(request, 1000)
+    guard let sent = sending else { RedisSessionResult.transportFailure(netError()) }
+    let reading = resp2ReadLocalAofReply(connection)
+    guard let frame = reading else { redisSessionFromGet(redisGetReadFailure(netError())) }
+    redisReplayAofReply(frame, false)
+}
+func commitSession(_ connection: TcpConnection, _ request: Bytes) -> i32 {
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    let result = mutateSession(connection, request)
+    redisReplayAofFinish(connection, result)
+}
+func enrollRequest(_ family: str, _ pair: BrowserPair) {
+    guard let claims = jwtDecode(pair.refresh, env("REFRESH_SECRET"), "HS256") else { nil }
+    guard let expiry = json.get(claims, "/exp") else { nil }
+    guard let encoded = json.encode(expiry) else { nil }
+    guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
+    redisFamilyRequest(enrollScript(), key, pair.record, Bytes(encoded))
+}
+
+@rateLimit(limit: 5, window: 1m, burst: 5, by: ip, scope: global)
+route POST "/login" {
+    // The worker prefix must be first. Check origin before using its result.
+    let result = passwordVerifyHeader("X-Password", env("PASSWORD_HASH"), 5000)
+    guard sameOrigin(req.isTls, req.uniqueHeader("Origin").or(""),
+        req.uniqueHeader("Sec-Fetch-Site").or(""), env("BROWSER_ORIGIN")) else { return 403 }
+    guard result != -2 else { return 504 }
+    guard result == 1 || result == 0 else { return 503 }
+    guard result == 1 else { return response(401, headers: {"Cache-Control": "no-store"}) }
+    guard browserConfigured() else { return 503 }
+    let pending = uuid()
+    guard let family = pending else { return 503 }
+    guard let ticket = jwtIssueHs256WithIdAndScope(env("PASSWORD_SUBJECT"), "rut-browser", "enroll",
+        family, "enroll", env("REFRESH_SECRET"), 60) else { return 503 }
+    let reply = response(204)
+    reply.set("Cache-Control", "no-store")
+    reply.add("Set-Cookie", "__Host-rut_enroll=" + ticket + "; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict")
+    return reply
+}
+
+route POST "/session" use chain browserMutation {
+    let token = req.uniqueCookie("__Host-rut_enroll").or("")
+    guard browserConfigured() else { return 503 }
+    guard let family = sessionFamily(token, env("REFRESH_SECRET"), "enroll", "enroll", 60) else { return 401 }
+    let pending = uuid()
+    guard let pair = issuePair(env("PASSWORD_SUBJECT"), family, pending.or("")) else { return 503 }
+    guard let request = enrollRequest(family, pair) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = commitSession(connection, request)
+    guard status == 0 || status == 1 else { return 503 }
+    guard status == 1 else { return 401 }
+    let attrs = "; Path=/; Secure; HttpOnly; SameSite=Strict"
+    let reply = response(204)
+    reply.set("Cache-Control", "no-store")
+    reply.add("Set-Cookie", "__Host-rut_enroll=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+    reply.add("Set-Cookie", "__Host-rut_access=" + pair.access + attrs)
+    reply.add("Set-Cookie", "__Host-rut_refresh=" + pair.refresh + attrs)
+    return reply
+}
+
+func rotateRequest(_ family: str, _ token: str, _ pair: BrowserPair) {
+    guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
+    guard let old = sha256(token) else { nil }
+    redisFamilyRequest(rotateScript(), key, Bytes(old), pair.record)
+}
+
+route POST "/refresh" use chain browserMutation {
+    let token = req.uniqueCookie("__Host-rut_refresh").or("")
+    guard browserConfigured() else { return 503 }
+    guard let family = sessionFamily(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
+    let pending = uuid()
+    guard let pair = issuePair(env("PASSWORD_SUBJECT"), family, pending.or("")) else { return 503 }
+    guard let request = rotateRequest(family, token, pair) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = commitSession(connection, request)
+    guard status == 0 || status == 1 else { return 503 }
+    guard status == 1 else { return 401 }
+    let attrs = "; Path=/; Secure; HttpOnly; SameSite=Strict"
+    let reply = response(204)
+    reply.set("Cache-Control", "no-store")
+    reply.add("Set-Cookie", "__Host-rut_access=" + pair.access + attrs)
+    reply.add("Set-Cookie", "__Host-rut_refresh=" + pair.refresh + attrs)
+    return reply
+}
+
+route POST "/logout" use chain browserMutation {
+    let token = req.uniqueCookie("__Host-rut_refresh").or("")
+    guard browserConfigured() else { return 503 }
+    guard let family = sessionFamily(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
+    guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { return 503 }
+    guard let request = redisFamilyLogoutRequest(logoutScript(), key) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = commitSession(connection, request)
+    guard status == 0 || status == 1 else { return 503 }
+    let reply = response(204)
+    reply.set("Cache-Control", "no-store")
+    reply.add("Set-Cookie", "__Host-rut_access=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+    reply.add("Set-Cookie", "__Host-rut_refresh=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+    reply.add("Set-Cookie", "__Host-rut_enroll=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+    return reply
+}
+
+// Check both the absolute Redis lifetime and the exact current access token.
+func accessRequest(_ family: str, _ token: str) {
+    let script = Bytes("local k=KEYS[1] local v=redis.call('GET',k) if not v or v=='revoked' then return false end if redis.call('PTTL',k)<=0 or #v~=128 or v:find('[^a-f0-9]') then return -1 end if v:sub(1,64)==ARGV[1] then return redis.status_reply('OK') end return false")
+    guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
+    guard let digest = sha256(token) else { nil }
+    redisFamilyCommand(script, key, Bytes(digest), b"")
+}
+func authorizeSession(_ connection: TcpConnection, _ request: Bytes) -> i32 {
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    let result = redisReplayExecuteClaim(connection, request)
+    redisReplayAofFinish(connection, result)
+}
+route GET "/private" {
+    guard req.isTls else { return 403 }
+    let token = req.uniqueCookie("__Host-rut_access").or("")
+    guard browserConfigured() else { return 503 }
+    guard let family = sessionFamily(token, env("JWT_SECRET"), "access", "private:read", 300) else { return 401 }
+    guard let request = accessRequest(family, token) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = authorizeSession(connection, request)
+    guard status == 0 || status == 1 else { return 503 }
+    guard status == 1 else { return 401 }
+    let subject = env("PASSWORD_SUBJECT")
+    return response(200, body: subject, headers: {"Cache-Control": "no-store"})
+}
+route "/" { return 404 }

@@ -272,3 +272,31 @@ func sessionRevokeRequest(_ key: Bytes, _ expiry: Bytes) {
     guard let write = concatBytes(arguments, expiration, 8192) else { nil }
     concatBytes(write, resp2AofBarrier(false), 8192)
 }
+
+// Single-key family operations. Scripts are fixed by the importing program.
+func redisFamilyArguments(_ count: Bytes, _ family: Bytes, _ a: Bytes, _ b: Bytes) {
+    guard let keyed = concatBytes(count, family, 8192) else { nil }
+    guard let prefix = concatBytes(keyed, a, 8192) else { nil }
+    concatBytes(prefix, b, 8192)
+}
+func redisFamilyCommand(_ script: Bytes, _ key: Bytes, _ first: Bytes, _ second: Bytes) {
+    guard let source = resp2BulkArgument(script, 8192) else { nil }
+    guard let family = resp2BulkArgument(key, 8192) else { nil }
+    guard let a = resp2BulkArgument(first, 8192) else { nil }
+    guard let b = resp2BulkArgument(second, 8192) else { nil }
+    guard let start = concatBytes(b"*6\r\n$4\r\nEVAL\r\n", source, 8192) else { nil }
+    guard let count = concatBytes(start, b"$1\r\n1\r\n", 8192) else { nil }
+    redisFamilyArguments(count, family, a, b)
+}
+func redisFamilyRequest(_ script: Bytes, _ key: Bytes, _ first: Bytes, _ second: Bytes) {
+    guard let mutation = redisFamilyCommand(script, key, first, second) else { nil }
+    concatBytes(mutation, resp2AofBarrier(false), 8192)
+}
+func redisFamilyLogoutRequest(_ script: Bytes, _ key: Bytes) {
+    guard let source = resp2BulkArgument(script, 8192) else { nil }
+    guard let family = resp2BulkArgument(key, 8192) else { nil }
+    guard let command = concatBytes(b"*4\r\n$4\r\nEVAL\r\n", source, 8192) else { nil }
+    guard let count = concatBytes(command, b"$1\r\n1\r\n", 8192) else { nil }
+    guard let mutation = concatBytes(count, family, 8192) else { nil }
+    concatBytes(mutation, resp2AofBarrier(false), 8192)
+}
