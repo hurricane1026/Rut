@@ -752,6 +752,20 @@ selected/declared remaining bytes stay typed through the final comparisons.
 This adds no limit to streamed cumulative counts and changes no compact state
 layout, callback, generation or ownership contract.
 
+HPACK integers use a one-to-eight-bit prefix and at most five continuation
+bytes. Each contribution must fit the 32-bit wire value before publication.
+Huffman encoding retains at most seven pending bits between symbols. The code
+table is checked at compile time and the bit budget reserves seven bits for
+padding. An indexed name is copied before a dynamic-table insertion can evict
+its storage.
+
+HTTP/2 response writers validate the cursor against capacity before writing
+and commit only a byte count within the remaining space. The gRPC and DATA
+pumps share the send slice with control frames. Each pump uses the smaller
+of remaining staging space and remaining wire space, accounting for all
+preceding writes. Deferred header mutations retain the same array limit
+during capture and replay.
+
 HTTP/1 requests and responses share a single-pass header scanner. Offsets
 stay in the SIMD scanner's unsigned 32-bit range. Each line admits its CRLF
 before publishing the next cursor. Raw field values retain whitespace after

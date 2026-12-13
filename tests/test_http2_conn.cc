@@ -3144,6 +3144,35 @@ TEST(h2_serving, inject_content_length_exposes_data_only_body) {
     CHECK(Str(reinterpret_cast<const char*>(buf + len - 5), 5).eq(Str{"abcde", 5}));
 }
 
+TEST(h2_serving, inject_content_length_max_digits_exact_fit) {
+    constexpr char original[] = "\r\n\r\nx";
+    constexpr char expected[] = "\r\ncontent-length: 4294967295\r\n\r\nx";
+    u8 buf[sizeof(expected) - 1]{};
+    __builtin_memcpy(buf, original, sizeof(original) - 1);
+    i64 len = sizeof(original) - 1;
+    CHECK_FALSE(h2_inject_content_length(buf, &len, 4, UINT32_MAX, sizeof(buf) - 1));
+    CHECK_EQ(len, 5);
+    CHECK_EQ(__builtin_memcmp(buf, original, sizeof(original) - 1), 0);
+    REQUIRE(h2_inject_content_length(buf, &len, 4, UINT32_MAX, sizeof(buf)));
+    CHECK_EQ(len, range_constant<sizeof(buf)>().value());
+    CHECK_EQ(__builtin_memcmp(buf, expected, sizeof(buf)), 0);
+}
+
+TEST(h2_serving, write_window_rejects_invalid_lengths_without_advancing) {
+    H2WriteWindow window;
+    i64 used = INT64_MAX - 1;
+    CHECK_FALSE(window.open(-1, 0));
+    CHECK_FALSE(window.open(8, -1));
+    CHECK_FALSE(window.open(8, 9));
+    REQUIRE(window.open(INT64_MAX, used));
+    CHECK_EQ(window.room.value(), 1);
+    CHECK_FALSE(window.commit(-1, &used));
+    CHECK_FALSE(window.commit(2, &used));
+    CHECK_EQ(used, INT64_MAX - 1);
+    REQUIRE(window.commit(1, &used));
+    CHECK_EQ(used, i64{INT64_MAX});
+}
+
 TEST(h2_serving, inject_content_length_zero_length_body) {
     u8 buf[128];
     const char* req = "POST /u HTTP/1.1\r\nhost: x\r\n\r\n";

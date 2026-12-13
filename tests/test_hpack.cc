@@ -74,6 +74,25 @@ TEST(hpack_int, roundtrip_boundaries) {
     }
 }
 
+TEST(hpack_int, all_prefix_widths_bound_the_fifth_continuation) {
+    for (u8 width = 1; width <= 8; ++width) {
+        u8 bytes[7]{};
+        REQUIRE(hpack::encode_integer(bytes, UINT32_MAX, width, 0) == 6);
+        i64 result = 123;
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 5, width, &result), 0);
+        CHECK_EQ(result, 123);
+        REQUIRE(hpack::decode_u32_integer(bytes, 6, width, &result) == 6);
+        CHECK_EQ(result, UINT32_MAX);
+        result = 123;
+        bytes[5] = 0x10;
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 6, width, &result), 0);
+        CHECK_EQ(result, 123);
+        bytes[5] = 0x80;
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 7, width, &result), 0);
+        CHECK_EQ(result, 123);
+    }
+}
+
 TEST(hpack_int, decode_truncated_is_error) {
     // First octet says "continuation follows" but no more bytes.
     u8 buf[1] = {0x1f};
@@ -117,6 +136,23 @@ TEST(hpack_int, decode_overflow_is_error) {
 }
 
 // === Huffman (RFC 7541 §5.2 / App. B, examples C.4 / C.6) ===
+
+TEST(hpack_huffman, byte_rounding_and_carry_boundaries) {
+    static_assert(hpack::huffman_encoded_bytes_from_bits(INT64_MAX - 7) == INT64_MAX / 8);
+    static_assert(hpack::huffman_encoded_bytes_from_bits(INT64_MAX - 6) == -1);
+    static_assert(hpack::huffman_encoded_bytes_from_bits(-1) == -1);
+    // Seven 5-bit symbols followed by 30-bit codes straddle the group boundary.
+    const u8 input[] = {'0', '0', '0', '0', '0', '0', '0', 10, 13, 22, 'a'};
+    u8 encoded[64]{}, decoded[sizeof(input)]{};
+    for (i64 n = 1; n <= 11; ++n) {
+        const auto bytes = hpack::huffman_encoded_len(input, n);
+        REQUIRE(hpack::huffman_encode(encoded, input, n) == bytes);
+        CHECK_EQ(hpack::huffman_decode(decoded, n - 1, encoded, bytes), -1);
+        REQUIRE(hpack::huffman_decode(decoded, n, encoded, bytes) == n);
+        CHECK_EQ(__builtin_memcmp(input, decoded, range_int{n}.max(range_constant<0>()).to_u64()),
+                 0);
+    }
+}
 
 TEST(hpack_huffman, every_symbol_roundtrips) {
     // Encoding then decoding each byte must reproduce it — proves every code in
@@ -326,6 +362,27 @@ TEST(hpack_decode, signed_bounds_reject_before_publishing_count) {
     REQUIRE(hpack::decode_header_block(
         dyn, block, sizeof(block), output, sizeof(output), headers, 1, &count));
     CHECK_EQ(count, 1);
+}
+
+TEST(hpack_decode, indexed_name_copy_reserves_space_before_eviction) {
+    hpack::DynamicTable dyn;
+    dyn.init(34);
+    const u8 first[] = {0x40, 1, 'x', 1, 'a'};
+    const u8 next[] = {0x7e, 1, 'b'};  // dynamic name index 62
+    u8 output[2]{};
+    hpack::Header headers[1]{};
+    i64 count = 0;
+    REQUIRE(hpack::decode_header_block(dyn, first, sizeof(first), output, 2, headers, 1, &count));
+    count = 77;
+    CHECK_FALSE(hpack::decode_header_block(dyn, next, sizeof(next), output, 1, headers, 1, &count));
+    CHECK_EQ(count, 77);
+    CHECK_EQ(dyn.nent, 1u);
+    CHECK_EQ(dyn.buf[1], 'a');
+    REQUIRE(hpack::decode_header_block(dyn, next, sizeof(next), output, 2, headers, 1, &count));
+    CHECK_EQ(count, 1);
+    CHECK(hdr_is(headers[0], "x", "b"));
+    CHECK_EQ(dyn.nent, 1u);
+    CHECK_EQ(dyn.buf[1], 'b');
 }
 
 TEST(hpack_decode, c2_1_literal_incremental) {

@@ -9,8 +9,9 @@ namespace {
 
 // HPACK Huffman code table (RFC 7541 Appendix B), indexed by symbol 0..256.
 // code = the bit pattern (right-aligned), bits = its length. Symbol 256 is EOS.
+using HuffmanCodeBits = u32;  // RUT_32BIT: PROTOCOL RFC 7541 Appendix B codes use up to 30 bits.
 struct HuffCode {
-    u32 code;
+    HuffmanCodeBits code;
     u8 bits;
 };
 
@@ -70,6 +71,14 @@ constexpr HuffCode kHuff[kSymCount] = {
     {0x7ffffec, 27},  {0x7ffffed, 27},  {0x7ffffee, 27},  {0x7ffffef, 27},  {0x7fffff0, 27},
     {0x3ffffee, 26},  {0x3fffffff, 30},
 };
+
+static_assert([] {
+    for (const auto& entry : kHuff) {
+        range_int<5, 31> width;
+        if (!width.try_set(entry.bits) || entry.code >= (1ULL << width.value())) return false;
+    }
+    return true;
+}());
 
 constexpr i16 kEosSym = 256;
 
@@ -158,8 +167,11 @@ struct HuffFsm {
             u16 emitted = kNoHuffmanByte;
             u8 failed = 0;
             for (i64 b = 3; b >= 0; b--) {
-                const i64 kBit = (v >> b) & 1;
-                cur = kTrie.child[cur][kBit];
+                range_int<0, 4> bit;
+                if (!bit.try_set(b)) RUT_TRAP("HPACK nibble index exceeds four bits");
+                const auto digit = bounded_remainder<2>(
+                    range_int{v}.max(range_constant<0>()).to_u64() >> bit.value());
+                cur = kTrie.child[cur][digit.index()];
                 if (cur < 0) break;  // unreachable: code is complete
                 if (kTrie.sym[cur] >= 0) {
                     if (kTrie.sym[cur] == kEosSym)
@@ -188,58 +200,63 @@ struct HuffFsm {
 
 constexpr HuffFsm kFsm = build_fsm();
 
+using WireLength = range_int<0, UINT32_MAX + 1LL>;
+using PrefixWidth = range_int<1, 9>;
+using IntegerBytes = range_int<1, 7>;
+constexpr u8 kLowBits[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
+
 }  // namespace
 
 [[nodiscard]] i64 decode_u32_integer(const u8* in, i64 len, u8 prefix_bits, i64* out) {
-    if (len <= 0 || !out || prefix_bits == 0 || prefix_bits > 8) return 0;
-    // RUT_INTEGER_RANGE: the validated prefix is at most one octet.
-    const u32 kMask = ~(~u32{0} << prefix_bits);
-    u32 value = in[0] & kMask;
-    if (value < kMask) {
+    PrefixWidth width;
+    if (len <= 0 || !in || !out || !width.try_set(prefix_bits)) return 0;
+    const u8 mask = width.at(kLowBits);
+    const i64 value = in[0] & mask;
+    if (value < range_int{mask}.value()) {
         *out = value;
         return 1;
     }
-    // Continuation octets: 7 bits each, low-order first; high bit = "more".
-    i64 acc = range_int{kMask}.template to<i64>();
-    i64 shift = 0;
-    i64 i = 1;
-    while (true) {
-        if (i >= len) return 0;  // truncated
-        const u8 kB = in[i++];
-        // RUT_INTEGER_RANGE: acc <= UINT32_MAX and at most 7 bits are added at shift <= 28.
-        acc += bounded_remainder<128>(kB).template to<i64>() << shift;
-        if (acc > 0xffffffffLL) return 0;  // exceeds 32 bits
-        if ((kB & 0x80) == 0) break;
-        shift += 7;
-        if (shift > 28) return 0;  // would overflow on next octet
+    // Five continuation bytes cover 32 bits. Check the full contribution of
+    // the last byte before accepting the result or publishing it to the caller.
+    WireLength acc{mask};
+    range_int<1, 6> pos;
+    for (;;) {
+        if (pos >= len) return 0;
+        const u8 byte = in[pos.index()];
+        const auto shift = (pos - range_constant<1>()).scaled_by<7>();
+        const auto digit = bounded_remainder<128>(byte);
+        range_int<0, 1LL << 35> part;
+        if (!part.try_set(digit.value() << shift.value()) || !acc.try_set((acc + part).value()))
+            return 0;
+        const auto next = pos + range_constant<1>();
+        if ((byte & 0x80) == 0) {
+            *out = acc.value();
+            return next.value();
+        }
+        if (!pos.try_set(next.value())) return 0;
     }
-    *out = acc;
-    return i;
 }
 
 [[nodiscard]] i64 encode_integer(u8* out, i64 value, u8 prefix_bits, u8 prefix_top) {
-    range_int<0, UINT32_MAX + 1LL> bounded_value;
-    if (!bounded_value.try_set(value) || prefix_bits == 0 || prefix_bits > 8) return 0;
-    // RUT_INTEGER_RANGE: the validated prefix is at most one octet.
-    const u32 kMask = ~(~u32{0} << prefix_bits);
-    if (value < kMask) {
-        out[0] = bounded_remainder<256>(range_int{prefix_top}.to_u64() | bounded_value.to_u64())
-                     .to<u8>();
+    WireLength bounded;
+    PrefixWidth width;
+    if (!out || !bounded.try_set(value) || !width.try_set(prefix_bits)) return 0;
+    const u8 mask = width.at(kLowBits);
+    if (value < range_int{mask}.value()) {
+        out[0] = bounded_remainder<256>(range_int{prefix_top}.to_u64() | bounded.to_u64()).to<u8>();
         return 1;
     }
-    out[0] = bounded_remainder<256>(range_int{prefix_top}.to_u64() | kMask).to<u8>();
-    const auto kRemainder = bounded_value - range_int(kMask);
-    i64 remainder = kRemainder.max(range_int<0, 1>{}).value();
-    i64 i = 1;
+    out[0] = prefix_top | mask;
+    auto remainder = (bounded - range_int{mask}).max(range_constant<0>());
+    range_int<1, 6> pos;
     while (remainder >= 128) {
-        out[i++] = (bounded_remainder<128>(range_int{remainder}.max(range_constant<0>()).to_u64()) +
-                    range_int<128, 129>{})
-                       .to<u8>();
-        remainder /= 128;
+        out[pos.index()] =
+            (bounded_remainder<128>(remainder.to_u64()) + range_constant<128>()).to<u8>();
+        remainder = remainder.divided_by<128>();
+        if (!pos.try_set((pos + range_constant<1>()).value())) return 0;
     }
-    out[i++] =
-        bounded_remainder<128>(range_int{remainder}.max(range_constant<0>()).to_u64()).to<u8>();
-    return i;
+    out[pos.index()] = bounded_remainder<128>(remainder.to_u64()).to<u8>();
+    return (pos + range_constant<1>()).value();
 }
 
 // Include the seven padding bits used by huffman_encoded_bytes_from_bits.
@@ -247,69 +264,92 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
 
 [[nodiscard]] i64 huffman_encoded_len(const u8* src, i64 len) {
     if (len < 0 || len > kMaxHuffmanInput || (len != 0 && !src)) return -1;
-    i64 bits = 0;
-    for (i64 i = 0; i < len; i++) bits += range_int{kHuff[src[i]].bits}.template to<i64>();
-
-    return huffman_encoded_bytes_from_bits(bits);
+    constexpr auto kBudget = range_constant<INT64_MAX - 7>();
+    StrLength remaining = kBudget;
+    // Amortize the budget check over eight independent table lookups.
+    while (len >= 8) {
+        const auto group = range_int{kHuff[src[0]].bits} + range_int{kHuff[src[1]].bits} +
+                           range_int{kHuff[src[2]].bits} + range_int{kHuff[src[3]].bits} +
+                           range_int{kHuff[src[4]].bits} + range_int{kHuff[src[5]].bits} +
+                           range_int{kHuff[src[6]].bits} + range_int{kHuff[src[7]].bits};
+        if (!remaining.try_set((remaining - group).value())) return -1;
+        src += 8;
+        len -= 8;
+    }
+    for (i64 i = 0; i < len; ++i)
+        if (!remaining.try_set((remaining - range_int{kHuff[src[i]].bits}).value())) return -1;
+    return huffman_encoded_bytes_from_bits((kBudget - remaining).value());
 }
 
 [[nodiscard]] i64 huffman_encode(u8* out, const u8* src, i64 len) {
     if (len < 0 || len > kMaxHuffmanInput || (len != 0 && (!src || !out))) return -1;
-    u64 acc = 0;    // bit accumulator, MSB-first
-    i64 nbits = 0;  // valid bits in acc
-    i64 o = 0;
-    for (i64 i = 0; i < len; i++) {
-        const HuffCode kEntry = kHuff[src[i]];
-        acc = (acc << kEntry.bits) | kEntry.code;
-        nbits += range_int{kEntry.bits}.template to<i64>();
-        while (nbits >= 8) {
-            nbits -= 8;
-            out[o++] = bounded_remainder<256>(acc >> nbits).to<u8>();
+    // Only the low pending bits of the previous octet are live. Retaining
+    // one byte bounds every append even for a 30-bit Huffman code.
+    u8 carry = 0;
+    range_int<0, 8> pending;
+    range_int<0, INT64_MAX / 8 + 1> written;
+    auto emit = [&] [[nodiscard]] (u8 byte) {
+        const auto slot = written;
+        if (!written.try_set((slot + range_constant<1>()).value())) return false;
+        out[slot.index()] = byte;
+        return true;
+    };
+    for (i64 i = 0; i < len; ++i) {
+        const auto entry = kHuff[src[i]];
+        // The table assertion proves the width fits in five bits.
+        const auto width = bounded_remainder<32>(entry.bits);
+        const u64 acc = (range_int{carry}.to_u64() << width.value()) | entry.code;
+        auto bits = pending + width;
+        while (bits >= 8) {
+            bits = (bits - range_constant<8>()).max(range_constant<0>());
+            if (!emit(bounded_remainder<256>(acc >> bits.value()).to<u8>())) return -1;
         }
+        pending = bounded_remainder<8>(bits.to_u64());
+        carry = bounded_remainder<256>(acc).to<u8>();
     }
-    if (nbits > 0) {
-        // Pad the remaining bits with the EOS prefix (all 1s) to an octet.
-        const i64 kPad = 8 - nbits;
-        const u64 kMask = ~(~u64{0} << kPad);
-        acc = (acc << kPad) | kMask;
-        out[o++] = bounded_remainder<256>(acc).to<u8>();
+    if (pending != 0) {
+        const auto pad = range_constant<8>() - pending;
+        const u64 padded = (range_int{carry}.to_u64() << pad.value()) | pad.at(kLowBits);
+        if (!emit(bounded_remainder<256>(padded).to<u8>())) return -1;
     }
-    return o;
+    return written.value();
 }
 
 [[nodiscard]] i64 huffman_decode(u8* out, i64 cap, const u8* src, i64 len) {
     if (len < 0 || cap < 0 || (len != 0 && !src) || (cap != 0 && !out)) return -1;
+    StrLength written;
+    auto emit = [&] [[nodiscard]] (u16 symbol) {
+        range_int<0, INT64_MAX> slot;
+        if (written >= cap || !slot.try_set(written.value())) return false;
+        out[slot.index()] = bounded_remainder<256>(symbol).to<u8>();
+        written = slot + range_constant<1>();
+        return true;
+    };
     i16 node = 0;
-    i64 o = 0;
     for (i64 i = 0; i < len; i++) {
         const u8 kByte = src[i];
         // High nibble then low nibble — one FSM step each.
         const u32 kHi = kByte >> 4;
         if (kFsm.fail[node][kHi]) return -1;  // EOS symbol in the stream
         const u16 kHiSymbol = kFsm.sym[node][kHi];
-        if (kHiSymbol < kNoHuffmanByte) {
-            if (o >= cap) return -1;
-            out[o++] = bounded_remainder<256>(kHiSymbol).to<u8>();
-        }
+        if (kHiSymbol < kNoHuffmanByte && !emit(kHiSymbol)) return -1;
         node = kFsm.next[node][kHi];
         const u32 kLo = kByte & 0xf;
         if (kFsm.fail[node][kLo]) return -1;
         const u16 kLoSymbol = kFsm.sym[node][kLo];
-        if (kLoSymbol < kNoHuffmanByte) {
-            if (o >= cap) return -1;
-            out[o++] = bounded_remainder<256>(kLoSymbol).to<u8>();
-        }
+        if (kLoSymbol < kNoHuffmanByte && !emit(kLoSymbol)) return -1;
         node = kFsm.next[node][kLo];
     }
     // Trailing bits must be a valid EOS-prefix padding (root or 1..7 ones).
     if (!kFsm.pad_ok[node]) return -1;
-    return o;
+    return written.value();
 }
 
 [[nodiscard]] i64 decode_string(const u8* in, i64 len, u8* out, i64 cap, i64* out_len) {
     range_int<0, UINT32_MAX + 1LL> input_length;
     range_int<0, UINT32_MAX + 1LL> output_capacity;
-    if (!input_length.try_set(len) || !output_capacity.try_set(cap) || len == 0 || !out_len)
+    if (!input_length.try_set(len) || !output_capacity.try_set(cap) || len == 0 || !in ||
+        !out_len || (cap && !out))
         return 0;
     const bool kHuffman = (in[0] & 0x80) != 0;
     i64 slen = 0;
@@ -335,16 +375,19 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
 }
 
 [[nodiscard]] i64 encode_string(u8* out, const u8* src, i64 len) {
-    range_int<0, UINT32_MAX + 1LL> length;
-    if (!length.try_set(len)) return 0;
-    const i64 kHlen = huffman_encoded_len(src, len);
-    if (kHlen >= 0 && kHlen < len) {
-        const i64 kHdr = encode_integer(out, kHlen, 7, 0x80);  // H=1
-        const i64 kN = huffman_encode(out + kHdr, src, len);
-        return kHdr + kN;
+    WireLength length;
+    if (!out || !length.try_set(len) || (len && !src)) return 0;
+    const i64 compressed = huffman_encoded_len(src, len);
+    IntegerBytes header;
+    if (compressed >= 0 && compressed < len) {
+        if (!header.try_set(encode_integer(out, compressed, 7, 0x80))) return 0;
+        WireLength written;
+        if (!written.try_set(huffman_encode(out + header.index(), src, len)) ||
+            written != compressed)
+            return 0;
+        return (header + written).value();
     }
-    range_int<0, 7> header;
-    if (!header.try_set(encode_integer(out, length.value(), 7, 0x00))) return 0;  // H=0
+    if (!header.try_set(encode_integer(out, len, 7, 0x00))) return 0;
     u8* const data = out + header.index();
     for (i64 i = 0; i < length.value(); i++) data[i] = src[i];
     return (header + length).value();
@@ -448,8 +491,8 @@ void dyn_clear(DynamicTable& d) {
 }
 
 [[nodiscard]] bool dyn_evict_oldest(DynamicTable& d) {
-    if (d.nent == 0 || d.nent > DynamicTable::kMaxEntries || d.byte_used > DynamicTable::kByteCap)
-        return false;
+    range_int<1, DynamicTable::kMaxEntries + 1> entries;
+    if (!entries.try_set(d.nent) || d.byte_used > DynamicTable::kByteCap) return false;
     const auto& oldest = d.ents[0];
     const auto payload = range_int(oldest.nlen) + range_int(oldest.vlen);
     const auto cost = payload + range_int<32, 33>{};
@@ -477,7 +520,7 @@ void dyn_clear(DynamicTable& d) {
     __builtin_memmove(d.buf, d.buf + payload.index(), next_used.to_u64());
     d.byte_used = next_used.to<decltype(d.byte_used)>();
     d.table_size = next_size;
-    --d.nent;
+    d.nent = (entries - range_constant<1>()).to<decltype(d.nent)>();
     return true;
 }
 
@@ -493,40 +536,25 @@ void dyn_clear(DynamicTable& d) {
 // Add (name,value). Caller MUST ensure the source bytes do not alias d.buf.
 [[nodiscard]] bool dyn_add(DynamicTable& d, Str name, Str value) {
     if (!valid_str_carrier(name) || !valid_str_carrier(value)) return false;
-    // Keep the untrusted i64 lengths wide until the RFC 7541 oversized-entry
-    // decision is complete.  In particular, do not add the lengths before
-    // proving that both the packed-byte budget and the table-size budget can
-    // contain the sum.
-    constexpr i64 kPayloadCap = DynamicTable::kByteCap;
-    const bool payload_oversized =
-        name.len.value() > kPayloadCap ||
-        (name.len.value() <= kPayloadCap && value.len.value() > kPayloadCap - name.len.value());
-    const i64 max_size = range_int{d.max_size}.template to<i64>();
-    bool cost_oversized = max_size < 32;
-    if (!cost_oversized) {
-        const i64 payload_budget = max_size - 32;
-        cost_oversized = name.len.value() > payload_budget ||
-                         (name.len.value() <= payload_budget &&
-                          value.len.value() > payload_budget - name.len.value());
-    }
-    if (payload_oversized || cost_oversized) {
-        // §4.4: a valid entry larger than the table empties it.  This branch
-        // deliberately precedes every u16/u32 conversion and source read.
+    constexpr auto kByteCap = range_constant<DynamicTable::kByteCap>();
+    using TableBytes = range_int<0, DynamicTable::kByteCap + 1>;
+    TableBytes name_length, value_length;
+    // Oversized entries clear the table before any source bytes are read.
+    if (!name_length.try_set(name.len.value()) || !value_length.try_set(value.len.value())) {
         dyn_clear(d);
         return true;
     }
-
-    constexpr auto kByteCap =
-        range_int<DynamicTable::kByteCap, __int128_t{DynamicTable::kByteCap} + 1>{};
-    range_int<0, __int128_t{DynamicTable::kByteCap} + 1> name_length;
-    range_int<0, __int128_t{DynamicTable::kByteCap} + 1> value_length;
-    if (!name_length.try_set(name.len.value()) || !value_length.try_set(value.len.value()))
-        return false;
     const auto payload = name_length + value_length;
-    const auto cost = payload + range_int<32, 33>{};
+    const auto cost = payload + range_constant<32>();
+    if (payload > kByteCap.value() || cost > d.max_size) {
+        dyn_clear(d);
+        return true;
+    }
     while ((range_int(d.table_size) + cost).value() > d.max_size ||
            d.nent >= DynamicTable::kMaxEntries)
         if (!dyn_evict_oldest(d)) return false;
+    range_int<0, DynamicTable::kMaxEntries> slot;
+    if (!slot.try_set(d.nent)) return false;
     const auto offset = range_int(d.byte_used);
     const auto end = offset + payload;
     if (end.value() > kByteCap.value()) return false;
@@ -536,7 +564,10 @@ void dyn_clear(DynamicTable& d) {
         __builtin_memcpy(d.buf + (offset + name_length).index(), value.ptr, value_length.to<u16>());
     // The eviction loop reserves the entry's full cost, which includes its payload.
     d.byte_used = end.min(kByteCap).to<u32>();
-    d.ents[d.nent++] = {offset.to<u32>(), name_length.to<u16>(), value_length.to<u16>()};
+    d.ents[slot.index()] = {offset.to<decltype(DynamicTable::Entry::off)>(),
+                            name_length.to<u16>(),
+                            value_length.to<u16>()};
+    d.nent = (slot + range_constant<1>()).to<decltype(d.nent)>();
     d.table_size = (range_int(d.table_size) + cost).min(range_int(d.max_size)).to<u32>();
     return true;
 }
@@ -653,119 +684,126 @@ void DynamicTable::init(i64 settings_max) {
                                        Header* headers,
                                        i64 max_headers,
                                        i64* count) {
-    if (len < 0 || out_cap < 0 || max_headers < 0 || !count) return false;
-    const i64 input_size = len;
-    const i64 output_capacity = out_cap;
-    i64 pos = 0;
-    i64 op = 0;  // out_buf write cursor
-    i64 hc = 0;
-    while (pos < input_size) {
-        u32 input_length;
-        if (!range_int{input_size - pos}.to(&input_length)) return false;
-        const u8 kByte = in[pos];
-        if (kByte & 0x80) {
-            // §6.1 Indexed Header Field.
-            i64 idx = 0;
-            const i64 kC = decode_u32_integer(in + pos, input_length, 7, &idx);
-            if (kC == 0 || idx == 0) return false;
-            pos += kC;
+    WireLength input, pos, used, fields;
+    if (!count || !input.try_set(len) || (len && !in) || out_cap < 0 || max_headers < 0)
+        return false;
+
+    auto read_integer = [&] [[nodiscard]] (u8 prefix, i64 * result) {
+        IntegerBytes bytes;
+        return bytes.try_set(
+                   decode_u32_integer(in + pos.index(), (input - pos).value(), prefix, result)) &&
+               pos.try_set_at_most(pos + bytes, input);
+    };
+    auto read_literal = [&] [[nodiscard]] (Str * result) {
+        // Indexed fields do not use the output buffer. Admit its wire-sized
+        // capacity only when a literal is actually present.
+        WireLength capacity;
+        if (!capacity.try_set(out_cap) || (out_cap && !out_buf)) return false;
+        u8* dest = out_buf ? out_buf + used.index() : nullptr;
+        i64 decoded = 0;
+        const i64 consumed = decode_string(
+            in + pos.index(), (input - pos).value(), dest, (capacity - used).value(), &decoded);
+        range_int<1, UINT32_MAX + 1LL> bytes;
+        WireLength length;
+        if (!bytes.try_set(consumed) || !pos.try_set_at_most(pos + bytes, input) ||
+            !length.try_set(decoded) || !used.try_set_at_most(used + length, capacity))
+            return false;
+        *result = {reinterpret_cast<const char*>(dest), length};
+        return true;
+    };
+    auto append = [&] [[nodiscard]] (Str name, Str value) {
+        const auto slot = fields;
+        if (!headers || slot >= max_headers ||
+            !fields.try_set((slot + range_constant<1>()).value()))
+            return false;
+        headers[slot.index()] = {name, value};
+        return true;
+    };
+    while (pos < input.value()) {
+        const u8 byte = in[pos.index()];
+        if (byte & 0x80) {
+            i64 index = 0;
             Str name, value;
-            if (!resolve_full(dyn, idx, &name, &value)) return false;
-            if (hc >= max_headers) return false;
-            headers[hc++] = {name, value};
-            continue;
-        }
-        if (kByte & 0x20 && !(kByte & 0x40)) {
-            // §6.3 Dynamic Table Size Update (001xxxxx).
-            i64 sz = 0;
-            const i64 kC = decode_u32_integer(in + pos, input_length, 5, &sz);
-            if (kC == 0 || sz > dyn.hard_max) return false;
-            pos += kC;
-            if (!dyn_set_max_size(dyn, sz)) return false;
-            continue;
-        }
-        // Literal field: incremental indexing (§6.2.1, 0x40, 6-bit name index)
-        // or without/never indexing (§6.2.2/§6.2.3, 4-bit name index).
-        const bool kIncremental = (kByte & 0x40) != 0;
-        const u8 kPrefix = kIncremental ? 6 : 4;
-        i64 nidx = 0;
-        const i64 kNc = decode_u32_integer(in + pos, input_length, kPrefix, &nidx);
-        if (kNc == 0) return false;
-        pos += kNc;
-
-        Str name;
-        if (nidx == 0) {
-            i64 nlen = 0;
-            u32 output_length;
-            if (!range_int{input_size - pos}.to(&input_length) ||
-                !range_int{output_capacity - op}.to(&output_length))
+            if (!read_integer(7, &index) || index == 0 ||
+                !resolve_full(dyn, index, &name, &value) || !append(name, value))
                 return false;
-            const i64 kSc =
-                decode_string(in + pos, input_length, out_buf + op, output_length, &nlen);
-            if (kSc == 0) return false;
-            pos += kSc;
-            name = {reinterpret_cast<const char*>(out_buf + op), nlen};
-            op += nlen;
-        } else if (!resolve_name(dyn, nidx, &name)) {
+            continue;
+        }
+        if ((byte & 0x20) && !(byte & 0x40)) {
+            i64 size = 0;
+            if (!read_integer(5, &size) || size > range_int{dyn.hard_max}.value() ||
+                !dyn_set_max_size(dyn, size))
+                return false;
+            continue;
+        }
+        const bool incremental = (byte & 0x40) != 0;
+        i64 index = 0;
+        if (!read_integer(incremental ? 6 : 4, &index)) return false;
+        Str name, value;
+        if (index == 0) {
+            if (!read_literal(&name)) return false;
+        } else if (!resolve_name(dyn, index, &name)) {
             return false;
         }
-        // Value is always a literal string.
-        i64 vlen = 0;
-        u32 output_length;
-        if (!range_int{input_size - pos}.to(&input_length) ||
-            !range_int{output_capacity - op}.to(&output_length))
-            return false;
-        const i64 kVc = decode_string(in + pos, input_length, out_buf + op, output_length, &vlen);
-        if (kVc == 0) return false;
-        pos += kVc;
-        Str value = {reinterpret_cast<const char*>(out_buf + op), vlen};
-        op += vlen;
-
-        if (kIncremental) {
-            // The name may alias dyn.buf (table reference); copy it into out_buf
-            // so dyn_add's eviction/compaction can't corrupt the source.
-            if (nidx != 0) {
-                const i64 next_output = op + range_int{name.len.value()}.template to<i64>();
-                if (next_output > output_capacity) return false;
-                __builtin_memcpy(out_buf + op, name.ptr, name.len.value());
-                name = {reinterpret_cast<const char*>(out_buf + op), name.len.value()};
-                op = next_output;
+        if (!read_literal(&value)) return false;
+        if (incremental) {
+            // An indexed name may alias dyn.buf. Preserve it before eviction.
+            if (index != 0) {
+                WireLength length;
+                const auto start = used;
+                if (!length.try_set(name.len.value()) || start + length > out_cap ||
+                    !used.try_set((start + length).value()))
+                    return false;
+                u8* dest = out_buf ? out_buf + start.index() : nullptr;
+                if (length != 0) __builtin_memcpy(dest, name.ptr, length.to_u64());
+                name = {reinterpret_cast<const char*>(dest), length};
             }
             if (!dyn_add(dyn, name, value)) return false;
         }
-        if (hc >= max_headers) return false;
-        headers[hc++] = {name, value};
+        if (!append(name, value)) return false;
     }
-    *count = hc;
+    *count = fields.value();
     return true;
 }
 
-[[nodiscard]] i64 encode_header(u8* out, Str name, Str value) {
-    if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len.value() > UINT32_MAX ||
-        value.len.value() > UINT32_MAX)
+namespace {
+[[nodiscard]] i64 encode_literal(u8* out, i64 index, bool incremental, Str name, Str value) {
+    IntegerBytes prefix;
+    if (!prefix.try_set(encode_integer(out, index, incremental ? 6 : 4, incremental ? 0x40 : 0)))
         return -1;
-    u32 physical_name_len = 0;
-    u32 physical_value_len = 0;
-    if (!name.len.to(&physical_name_len) || !value.len.to(&physical_value_len)) return -1;
+    // Each literal can occupy its entire 32-bit length plus six prefix bytes.
+    using StringBytes = range_int<0, UINT32_MAX + 7LL>;
+    StringBytes name_bytes, value_bytes;
+    if (index == 0 &&
+        (!name_bytes.try_set(encode_string(
+             out + prefix.index(), reinterpret_cast<const u8*>(name.ptr), name.len.value())) ||
+         name_bytes == 0))
+        return -1;
+    const auto offset = prefix + name_bytes;
+    if (!value_bytes.try_set(encode_string(
+            out + offset.index(), reinterpret_cast<const u8*>(value.ptr), value.len.value())) ||
+        value_bytes == 0)
+        return -1;
+    return (offset + value_bytes).value();
+}
+}  // namespace
+
+[[nodiscard]] i64 encode_header(u8* out, Str name, Str value) {
+    if (!out || !valid_str_carrier(name) || !valid_str_carrier(value) ||
+        name.len.value() > range_constant<UINT32_MAX>().value() ||
+        value.len.value() > range_constant<UINT32_MAX>().value())
+        return -1;
     const i64 kFull = static_find_full(name, value);
     if (kFull > 0) return encode_integer(out, kFull, 7, 0x80);
 
-    const i64 kNameIdx = static_find_name(name);
-    // Literal without indexing (0000xxxx): name index (0 = literal name).
-    i64 o = encode_integer(out, kNameIdx, 4, 0x00);
-    if (kNameIdx == 0)
-        o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), physical_name_len);
-    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), physical_value_len);
-    return o;
+    return encode_literal(out, static_find_name(name), false, name, value);
 }
 
 [[nodiscard]] i64 Encoder::encode(u8* out, Str name, Str value) {
-    if (!valid_str_carrier(name) || !valid_str_carrier(value) || name.len.value() > UINT32_MAX ||
-        value.len.value() > UINT32_MAX)
+    if (!out || !valid_str_carrier(name) || !valid_str_carrier(value) ||
+        name.len.value() > range_constant<UINT32_MAX>().value() ||
+        value.len.value() > range_constant<UINT32_MAX>().value())
         return -1;
-    u32 physical_name_len = 0;
-    u32 physical_value_len = 0;
-    if (!name.len.to(&physical_name_len) || !value.len.to(&physical_value_len)) return -1;
     // Exact (name,value) match → Indexed Header Field (§6.1, 1 byte for small
     // indices). Check the dynamic table first: in steady state most fields hit
     // it, and it is far smaller than the 61-entry static table, so this skips
@@ -779,14 +817,12 @@ void DynamicTable::init(i64 settings_max) {
     // and add the field so the next occurrence indexes to 1 byte.
     i64 nidx = static_find_name(name);
     if (nidx == 0) nidx = dyn_find_name(dyn, name);
-    i64 o = encode_integer(out, nidx, 6, 0x40);
-    if (nidx == 0)
-        o += encode_string(out + o, reinterpret_cast<const u8*>(name.ptr), physical_name_len);
-    o += encode_string(out + o, reinterpret_cast<const u8*>(value.ptr), physical_value_len);
+    const i64 encoded = encode_literal(out, nidx, true, name, value);
+    if (encoded < 0) return -1;
     // Index resolution above used the pre-add table — the same order the peer's
     // decoder sees — so adding now keeps both tables in sync.
     if (!dyn_add(dyn, name, value)) return -1;
-    return o;
+    return encoded;
 }
 
 // React to the peer's advertised SETTINGS_HEADER_TABLE_SIZE (RFC 7541 §4.2).

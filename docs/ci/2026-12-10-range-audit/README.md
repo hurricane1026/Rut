@@ -1,13 +1,13 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[HTTP/1 parser ranges](http-parser-ranges.txt) with 68 positions
-closed, leaving 3,155 arithmetic inventory entries (11 proof annotations and
-3,144 unannotated candidates). Counts are unique diagnostic source positions,
+[HPACK and HTTP/2 callback ranges](hpack-ranges.txt) with 88 positions
+closed, leaving 3,067 arithmetic inventory entries (7 proof annotations and
+3,060 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
-Historical member-step tracking now has 254 remaining positions (198 `++`,
-56 `--`); the historical verification/model purpose group is zero. Other
+Historical member-step tracking now has 251 remaining positions (196 `++`,
+55 `--`). The historical verification/model purpose group is zero. Other
 runtime and compiler arithmetic remains open. The native arithmetic inventories
 for `include/rut/harness/`, `src/harness/`, `traffic_replay.h` and
 `src/runtime/access_log.cc` are empty.
@@ -30,6 +30,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [hpack-ranges](hpack-ranges.txt) | [tar.gz](hpack-ranges.tar.gz) | [JSON](hpack-ranges-manifest.json) |
 | [http-parser-ranges](http-parser-ranges.txt) | [tar.gz](http-parser-ranges.tar.gz) | [JSON](http-parser-ranges-manifest.json) |
 | [h2-conn-ranges](h2-conn-ranges.txt) | [tar.gz](h2-conn-ranges.tar.gz) | [JSON](h2-conn-ranges-manifest.json) |
 | [ws-bridge-ranges](ws-bridge-ranges.txt) | [tar.gz](ws-bridge-ranges.tar.gz) | [JSON](ws-bridge-ranges-manifest.json) |
