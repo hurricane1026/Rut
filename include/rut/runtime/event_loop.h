@@ -451,20 +451,26 @@ public:
         return self().submit_connect_impl(c, addr, addr_len);
     }
     void close_conn(Connection& c) {
+        const ConnHandle handle = conn_handle_of(c);
         cancel_ready_jit_handler(c);
         if (password_gateway) password_gateway->cancel(c.id);
-        if (c.h1_tls_upstream) h1_tls_detach(&self(), c);
+        if (c.h1_tls_upstream) {
+            h1_tls_detach(&self(), c);
+            if (handle.valid() && resolve_conn(handle) != &c) return;
+        }
         c.release_backend_active();
         if (c.ws_session_started && !c.ws_session_close_notified) {
             c.ws_session_close_notified = true;
             // Synchronous, exactly once while config, TLS facts and owned Close
             // metadata are still alive. Callback results cannot reopen teardown.
             if (c.ws_close_handler) (void)c.ws_close_handler(&c, WsOpcode::Text, nullptr, 0, true);
+            if (handle.valid() && resolve_conn(handle) != &c) return;
         }
         if (c.on_close) {
             auto cleanup = c.on_close;
             c.on_close = nullptr;
             cleanup(&self(), c);
+            if (handle.valid() && resolve_conn(handle) != &c) return;
         }
         self().close_conn_impl(c);
     }

@@ -44,7 +44,9 @@ bool h1_tls_pause(Loop* loop, Connection& owner) {
     auto* state = owner.h1_tls_upstream;
     if (!state) return false;
     state->receiving = false;
-    auto& transport = *state->transport;
+    auto* transport_ptr = h1_tls_resolve_transport(loop, state);
+    if (!transport_ptr) return false;
+    auto& transport = *transport_ptr;
     if constexpr (requires { loop->pause_recv(transport); })
         return loop->pause_recv(transport);
     else if constexpr (requires {
@@ -75,12 +77,14 @@ template <typename Loop>
 void h1_tls_detach(Loop* loop, Connection& owner) {
     auto* state = owner.h1_tls_upstream;
     if (!state) return;
-    h1_tls_transfer_probe_guard(owner, *state->transport);
+    const ConnHandle transport_handle = state->transport_handle;
     owner.h1_tls_upstream = nullptr;
     owner.upstream_fd = -1;
-    state->owner = nullptr;
-    if constexpr (requires { loop->close_conn(*state->transport); })
-        loop->close_conn(*state->transport);
+    state->owner_handle = ConnHandle::invalid();
+    auto* transport = loop->resolve_conn(transport_handle);
+    if (!transport) return;
+    h1_tls_transfer_probe_guard(owner, *transport);
+    if constexpr (requires { loop->close_conn(*transport); }) loop->close_conn(*transport);
 }
 
 template <typename Loop>
@@ -88,7 +92,8 @@ void h1_tls_closed(void* lp, Connection& transport) {
     auto* loop = static_cast<Loop*>(lp);
     auto* state = transport.h1_tls_transport;
     if (!state) return;
-    Connection* owner = state->owner;
+    const ConnHandle owner_handle = state->owner_handle;
+    Connection* owner = loop->resolve_conn(owner_handle);
     if (owner) h1_tls_transfer_probe_guard(*owner, transport);
     SSL* ssl = transport.tls_engine.ssl ? transport.tls_engine.ssl : transport.tls;
     const bool clean = state->ready && ssl && (SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN);
@@ -138,18 +143,21 @@ void h1_tls_closed(void* lp, Connection& transport) {
     // A failed handshake belongs to the connect continuation. After handshake,
     // a pending upload owns send failure; otherwise the response owns EOF.
     if (!buffered_response_preserved || !h1_tls_dispatch_owner_event(loop, *owner, failure))
-        loop->close_conn(*owner);
+        h1_tls_close_if_live(loop, owner_handle);
 }
 
 template <typename Loop>
 bool h1_tls_recv(Loop* loop, Connection& owner) {
     auto* state = owner.h1_tls_upstream;
     if (!state || !state->ready) return false;
+    const ConnHandle owner_handle = state->owner_handle;
+    const ConnHandle transport_handle = state->transport_handle;
+    auto* transport_ptr = h1_tls_resolve_transport(loop, state);
+    if (!transport_ptr) return false;
     state->receiving = true;
-    auto& transport = *state->transport;
+    auto& transport = *transport_ptr;
     if (state->driving) return true;
     state->driving = true;
-    const u32 generation = transport.handler_gen;
     const auto wants_recv = [&]() {
         return owner.on_upstream_recv ||
                (owner.pending_handler_fn &&
@@ -171,8 +179,19 @@ bool h1_tls_recv(Loop* loop, Connection& owner) {
         transport.recv_buf.consume(n);
         state->receiving = false;
         h1_tls_refresh_timer(loop, owner);
-        if (!h1_tls_dispatch_owner_event(loop, owner, received)) return false;
-        if (transport.h1_tls_transport != state || transport.handler_gen != generation) return true;
+        const bool dispatched = h1_tls_dispatch_owner_event(loop, owner, received);
+        // Re-validate both non-wrapping connection handles before touching
+        // `state` or `transport`: the owner callback may have closed/detached
+        // this sidecar and returned `state` to SlicePool.
+        Connection* live_transport = loop->resolve_conn(transport_handle);
+        Connection* live_owner = loop->resolve_conn(owner_handle);
+        if (!live_transport || !live_owner || live_transport->h1_tls_transport != state ||
+            live_owner->h1_tls_upstream != state)
+            return true;
+        if (!dispatched) {
+            state->driving = false;
+            return false;
+        }
     }
     state->driving = false;
     if (!state->receiving || !wants_recv() || !owner.upstream_recv_buf.write_avail())
@@ -206,6 +225,7 @@ void h1_tls_read(void* lp, Connection& transport, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
     auto* state = transport.h1_tls_transport;
     if (!state) return;
+    const ConnHandle transport_handle = state->transport_handle;
     if (!state->ready) {
         if (ev.result < 0) {
             state->socket_timeout = ev.result == -ETIMEDOUT;
@@ -216,47 +236,56 @@ void h1_tls_read(void* lp, Connection& transport, IoEvent ev) {
         h1_tls_ready(loop, transport);
         return;
     }
+    Connection* owner = h1_tls_resolve_owner(loop, state);
     if (ev.result < 0 && ev.result != -ENOBUFS) {
-        if (ev.aux == kLocalSubmitFailureAux && state->owner && state->owner->is_health_probe)
+        if (ev.aux == kLocalSubmitFailureAux && owner && owner->is_health_probe)
             state->local_setup_failure = true;
         state->socket_timeout = ev.result == -ETIMEDOUT;
         loop->close_conn(transport);
         return;
     }
     if (ev.result == 0) state->eof = true;
-    if (state->owner && state->receiving) {
-        if (!h1_tls_recv(loop, *state->owner) && transport.h1_tls_transport)
-            loop->close_conn(transport);
+    if (owner && state->receiving) {
+        if (!h1_tls_recv(loop, *owner)) {
+            Connection* live_transport = loop->resolve_conn(transport_handle);
+            if (live_transport && live_transport->h1_tls_transport)
+                loop->close_conn(*live_transport);
+        }
     } else if (ev.result == -ENOBUFS) {
-        if (!state->owner || !h1_tls_pause(loop, *state->owner)) loop->close_conn(transport);
-    } else if (state->owner && !h1_tls_pause(loop, *state->owner))
-        loop->close_conn(transport);
+        if (!owner || !h1_tls_pause(loop, *owner)) h1_tls_close_if_live(loop, transport_handle);
+    } else if (owner && !h1_tls_pause(loop, *owner))
+        h1_tls_close_if_live(loop, transport_handle);
 }
 
 template <typename Loop>
 void h1_tls_sent(void* lp, Connection& transport, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
     auto* state = transport.h1_tls_transport;
-    if (!state || !state->owner) return;
+    if (!state) return;
+    const ConnHandle transport_handle = state->transport_handle;
+    Connection* owner = h1_tls_resolve_owner(loop, state);
+    if (!owner) return;
     if (ev.result <= 0) {
         state->socket_timeout = ev.result == -ETIMEDOUT;
         if (ev.aux == kLocalSubmitFailureAux) state->local_setup_failure = true;
         loop->close_conn(transport);
         return;
     }
-    Connection* owner = state->owner;
     transport.on_send = nullptr;
     ev.conn_id = owner->id;
     ev.type = IoEventType::UpstreamSend;
     h1_tls_refresh_timer(loop, *owner);
-    if (!h1_tls_dispatch_owner_event(loop, *owner, ev)) loop->close_conn(transport);
+    if (!h1_tls_dispatch_owner_event(loop, *owner, ev))
+        h1_tls_close_if_live(loop, transport_handle);
 }
 
 template <typename Loop>
 [[nodiscard]] bool h1_tls_send(Loop* loop, Connection& owner, const u8* bytes, i64 length) {
     auto* state = owner.h1_tls_upstream;
     if (!state || !state->ready || length <= 0) return false;
-    auto& transport = *state->transport;
+    auto* transport_ptr = h1_tls_resolve_transport(loop, state);
+    if (!transport_ptr) return false;
+    auto& transport = *transport_ptr;
     // Never give a child SQE an owner-buffer pointer: owner teardown may
     // release its request/config while child cancellation is still draining.
     const i64 n = length < transport.send_buf.capacity() ? length : transport.send_buf.capacity();
@@ -272,11 +301,12 @@ void h1_tls_connected(void* lp, Connection& transport, IoEvent ev) {
     auto* state = transport.h1_tls_transport;
     if (!state) return;
     // TCP is complete; the configured connect deadline does not cover TLS.
-    if (state->owner && state->owner->connect_timeout_episode != 0 &&
-        state->owner->connect_timeout_episode == state->owner_upstream_episode &&
-        state->owner->upstream_episode == state->owner_upstream_episode) {
-        state->owner->connect_timeout_episode = 0;
-        h1_tls_refresh_timer(loop, *state->owner);
+    Connection* owner = h1_tls_resolve_owner(loop, state);
+    if (owner && owner->connect_timeout_episode != 0 &&
+        owner->connect_timeout_episode == state->owner_upstream_episode &&
+        owner->upstream_episode == state->owner_upstream_episode) {
+        owner->connect_timeout_episode = 0;
+        h1_tls_refresh_timer(loop, *owner);
     }
     if (ev.result < 0) {
         state->socket_timeout = ev.result == -ETIMEDOUT;
@@ -341,11 +371,18 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
         loop->free_conn(*transport);
         return false;
     }
+    const ConnHandle owner_handle = loop->conn_handle_of(owner);
+    const ConnHandle transport_handle = loop->conn_handle_of(*transport);
+    if (!owner_handle.valid() || !transport_handle.valid()) {
+        state_lease.release(loop->pool);
+        loop->free_conn(*transport);
+        return false;
+    }
     static_assert(sizeof(H1TlsUpstream) <= SlicePool::kSliceSize);
     auto* state = state_lease.as<H1TlsUpstream>();
     *state = {};
-    state->owner = &owner;
-    state->transport = transport;
+    state->owner_handle = owner_handle;
+    state->transport_handle = transport_handle;
     state->owner_upstream_episode = owner.upstream_episode;
     const auto& upstream = owner.request_config->upstreams[owner.upstream_idx];
     state->tls_spec = upstream.tls;
@@ -385,7 +422,7 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
             paused = false;
         if (!paused) {
             owner.h1_tls_upstream = nullptr;
-            state->owner = nullptr;
+            state->owner_handle = ConnHandle::invalid();
             owner.upstream_fd = -1;
             loop->close_conn(*transport);
             return false;
@@ -395,7 +432,7 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     // Bypass the logical adapter: the transport owns the actual connect CQE.
     if (!loop->submit_connect_impl(*transport, transport->send_buf.data(), addr_len)) {
         owner.h1_tls_upstream = nullptr;
-        state->owner = nullptr;
+        state->owner_handle = ConnHandle::invalid();
         owner.upstream_fd = -1;
         loop->close_conn(*transport);
         return false;

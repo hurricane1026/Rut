@@ -468,16 +468,23 @@ struct VoidQuiesceBackend {
 
 struct VoidQuiesceLoop {
     VoidQuiesceBackend backend;
+    Connection* transport_ptr = nullptr;
+    ConnHandle transport_handle = ConnHandle{0, 1};
+
+    [[nodiscard]] Connection* resolve_conn(ConnHandle handle) {
+        return handle == transport_handle ? transport_ptr : nullptr;
+    }
 };
 
 TEST(h1_tls_upstream, void_quiesce_backend_pause_contract) {
     Connection owner{};
     Connection transport{};
-    H1TlsUpstream state{};
-    state.owner = &owner;
-    state.transport = &transport;
-    owner.h1_tls_upstream = &state;
     VoidQuiesceLoop loop{};
+    loop.transport_ptr = &transport;
+    H1TlsUpstream state{};
+    state.owner_handle = ConnHandle{1, 1};
+    state.transport_handle = loop.transport_handle;
+    owner.h1_tls_upstream = &state;
     CHECK(h1_tls_pause(&loop, owner));
     CHECK(loop.backend.called);
     CHECK_FALSE(state.receiving);
@@ -488,63 +495,192 @@ TEST(h1_tls_upstream, close_preserves_tls_response_before_send_failure) {
     Mapped<EpollEventLoop> mapped;
     REQUIRE(mapped.value != nullptr);
     EpollEventLoop& loop = *mapped.value;
-    REQUIRE(loop.pool.init(4).has_value());
+    REQUIRE(loop.init(0, -1, 4, 8).has_value());
 
-    Connection owner{};
-    Connection transport{};
-    owner.id = 1;
-    owner.upstream_fd = 7;
+    Connection* owner = loop.alloc_conn();
+    Connection* transport = loop.alloc_conn();
+    REQUIRE(owner != nullptr);
+    REQUIRE(transport != nullptr);
+    owner->upstream_fd = 7;
     static constexpr char kResponse[] = "HTTP/1.1 413 Payload Too Large\r\n\r\n";
-    u8 owner_storage[128]{};
-    u8 transport_storage[128]{};
-    owner.upstream_recv_buf.bind(owner_storage, sizeof(owner_storage));
-    transport.recv_buf.bind(transport_storage, sizeof(transport_storage));
     REQUIRE_EQ(
-        transport.recv_buf.write(reinterpret_cast<const u8*>(kResponse), sizeof(kResponse) - 1),
+        transport->recv_buf.write(reinterpret_cast<const u8*>(kResponse), sizeof(kResponse) - 1),
         sizeof(kResponse) - 1);
     H1TlsUpstream* state = reinterpret_cast<H1TlsUpstream*>(loop.pool.alloc());
     REQUIRE(state != nullptr);
     ::new (state) H1TlsUpstream{};
-    state->owner = &owner;
-    state->transport = &transport;
+    state->owner_handle = loop.conn_handle_of(*owner);
+    state->transport_handle = loop.conn_handle_of(*transport);
     state->ready = true;
-    owner.h1_tls_upstream = state;
-    owner.on_upstream_send = &h1_tls_close_send_probe;
-    transport.h1_tls_transport = state;
-    transport.on_send = &h1_tls_sent<EpollEventLoop>;
+    owner->h1_tls_upstream = state;
+    owner->on_upstream_send = &h1_tls_close_send_probe;
+    transport->h1_tls_transport = state;
+    transport->on_send = &h1_tls_sent<EpollEventLoop>;
     g_h1_tls_close_send_failed = false;
     g_h1_tls_close_response_preserved = false;
 
-    h1_tls_closed<EpollEventLoop>(&loop, transport);
+    h1_tls_closed<EpollEventLoop>(&loop, *transport);
     CHECK(g_h1_tls_close_send_failed);
     CHECK(g_h1_tls_close_response_preserved);
-    CHECK_EQ(owner.h1_tls_upstream, nullptr);
-    CHECK_EQ(owner.upstream_recv_buf.len(), sizeof(kResponse) - 1);
-    loop.pool.destroy();
+    CHECK_EQ(owner->h1_tls_upstream, nullptr);
+    CHECK_EQ(owner->upstream_recv_buf.len(), sizeof(kResponse) - 1);
+    owner->upstream_fd = -1;
+    loop.free_conn(*transport);
+    loop.free_conn(*owner);
+    loop.shutdown();
 }
 
 TEST(h1_tls_upstream, local_setup_failure_is_forwarded_as_local_event) {
     Mapped<EpollEventLoop> mapped;
     REQUIRE(mapped.value != nullptr);
     EpollEventLoop& loop = *mapped.value;
-    REQUIRE(loop.pool.init(4).has_value());
-    Connection owner{};
-    Connection transport{};
-    owner.id = 1;
-    owner.on_upstream_send = &h1_tls_close_send_probe;
+    REQUIRE(loop.init(0, -1, 4, 8).has_value());
+    Connection* owner = loop.alloc_conn();
+    Connection* transport = loop.alloc_conn();
+    REQUIRE(owner != nullptr);
+    REQUIRE(transport != nullptr);
+    owner->on_upstream_send = &h1_tls_close_send_probe;
     auto* state = reinterpret_cast<H1TlsUpstream*>(loop.pool.alloc());
     REQUIRE(state != nullptr);
     ::new (state) H1TlsUpstream{};
-    state->owner = &owner;
-    state->transport = &transport;
+    state->owner_handle = loop.conn_handle_of(*owner);
+    state->transport_handle = loop.conn_handle_of(*transport);
     state->local_setup_failure = true;
-    owner.h1_tls_upstream = state;
-    transport.h1_tls_transport = state;
+    owner->h1_tls_upstream = state;
+    transport->h1_tls_transport = state;
     g_h1_tls_close_local_failure = false;
 
-    h1_tls_closed<EpollEventLoop>(&loop, transport);
+    h1_tls_closed<EpollEventLoop>(&loop, *transport);
     CHECK(g_h1_tls_close_local_failure);
-    loop.pool.destroy();
+    loop.free_conn(*transport);
+    loop.free_conn(*owner);
+    loop.shutdown();
+}
+
+bool g_reentrant_close_triggered = false;
+u8* g_reused_slice_after_detach = nullptr;
+bool g_reentrant_on_close_ran = false;
+
+void h1_tls_reentrant_close_on_recv(void* lp, Connection& owner, IoEvent) {
+    auto* loop = reinterpret_cast<EpollEventLoop*>(lp);
+    g_reentrant_close_triggered = true;
+    // Close owner reentrantly: detaches & closes transport and frees H1TlsUpstream.
+    loop->close_conn(owner);
+    // Immediately reallocate the freed H1TlsUpstream slice and fill with sentinel
+    // bytes so any post-callback UAF write (such as state->driving = false)
+    // would visibly corrupt this buffer.
+    g_reused_slice_after_detach = loop->pool.alloc();
+    if (g_reused_slice_after_detach != nullptr)
+        memset(g_reused_slice_after_detach, 0xA5, sizeof(H1TlsUpstream));
+}
+
+void reentrant_self_close_callback(void* lp, Connection& c) {
+    auto* loop = reinterpret_cast<EpollEventLoop*>(lp);
+    g_reentrant_on_close_ran = true;
+    loop->close_conn(c);
+}
+
+TEST(h1_tls_upstream, reentrant_owner_close_during_recv_does_not_uaf_state) {
+    Mapped<EpollEventLoop> mapped;
+    REQUIRE(mapped.value != nullptr);
+    EpollEventLoop& loop = *mapped.value;
+    REQUIRE(loop.init(0, -1, 8, 8).has_value());
+
+    Connection* owner = loop.alloc_conn();
+    Connection* transport = loop.alloc_conn();
+    REQUIRE(owner != nullptr);
+    REQUIRE(transport != nullptr);
+    REQUIRE(loop.alloc_upstream_buf(*owner));
+
+    auto* state = reinterpret_cast<H1TlsUpstream*>(loop.pool.alloc());
+    REQUIRE(state != nullptr);
+    ::new (state) H1TlsUpstream{};
+    state->owner_handle = loop.conn_handle_of(*owner);
+    state->transport_handle = loop.conn_handle_of(*transport);
+    state->ready = true;
+    owner->h1_tls_upstream = state;
+    owner->on_upstream_recv = &h1_tls_reentrant_close_on_recv;
+    transport->h1_tls_transport = state;
+    transport->on_close = &h1_tls_closed<EpollEventLoop>;
+
+    static constexpr char kBody[] = "HTTP/1.1 200 OK\r\n\r\nhello";
+    REQUIRE_EQ(transport->recv_buf.write(reinterpret_cast<const u8*>(kBody), sizeof(kBody) - 1),
+               sizeof(kBody) - 1);
+
+    g_reentrant_close_triggered = false;
+    g_reused_slice_after_detach = nullptr;
+    const i64 free_before = range_int{loop.free_top}.value();
+
+    CHECK(h1_tls_recv(&loop, *owner));
+    CHECK(g_reentrant_close_triggered);
+    // Both owner and transport must be closed exactly once (no double free).
+    CHECK_EQ(range_int{loop.free_top}.value(), free_before + 2);
+    REQUIRE(g_reused_slice_after_detach != nullptr);
+    // Verify not a single byte of the reallocated slice was clobbered after free.
+    for (i64 i = 0; i < range_constant<sizeof(H1TlsUpstream)>().value(); ++i)
+        CHECK_EQ(g_reused_slice_after_detach[i], u8{0xA5});
+
+    loop.pool.free(g_reused_slice_after_detach);
+    g_reused_slice_after_detach = nullptr;
+    loop.shutdown();
+}
+
+TEST(h1_tls_upstream, stale_handles_rejected_after_slot_reallocation) {
+    Mapped<EpollEventLoop> mapped;
+    REQUIRE(mapped.value != nullptr);
+    EpollEventLoop& loop = *mapped.value;
+    REQUIRE(loop.init(0, -1, 8, 8).has_value());
+
+    Connection* owner = loop.alloc_conn();
+    Connection* transport = loop.alloc_conn();
+    REQUIRE(owner != nullptr);
+    REQUIRE(transport != nullptr);
+
+    H1TlsUpstream state{};
+    state.owner_handle = loop.conn_handle_of(*owner);
+    state.transport_handle = loop.conn_handle_of(*transport);
+    state.ready = true;
+
+    // Close and reallocate transport: same slot index, newer generation.
+    const auto old_transport_id = transport->id;
+    loop.free_conn(*transport);
+    Connection* fresh_transport = loop.alloc_conn();
+    REQUIRE(fresh_transport != nullptr);
+    CHECK_EQ(fresh_transport->id, old_transport_id);
+
+    owner->h1_tls_upstream = &state;
+    static constexpr u8 kBytes[] = {'o', 'k'};
+    CHECK_FALSE(h1_tls_send(&loop, *owner, kBytes, 2));
+    CHECK_FALSE(h1_tls_recv(&loop, *owner));
+    CHECK_FALSE(h1_tls_pause(&loop, *owner));
+    // Reallocated slot must remain untouched (still live).
+    CHECK(loop.conn_handle_of(*fresh_transport).valid());
+    owner->h1_tls_upstream = nullptr;
+
+    loop.free_conn(*fresh_transport);
+    loop.free_conn(*owner);
+    loop.shutdown();
+}
+
+TEST(h1_tls_upstream, reentrant_close_conn_in_on_close_does_not_double_free) {
+    Mapped<EpollEventLoop> mapped;
+    REQUIRE(mapped.value != nullptr);
+    EpollEventLoop& loop = *mapped.value;
+    REQUIRE(loop.init(0, -1, 4, 8).has_value());
+
+    Connection* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    const i64 free_before = range_int{loop.free_top}.value();
+    const i64 slices_before = range_int{loop.pool.in_use()}.value();
+    conn->on_close = &reentrant_self_close_callback;
+    g_reentrant_on_close_ran = false;
+
+    loop.close_conn(*conn);
+    CHECK(g_reentrant_on_close_ran);
+    // Slot must be returned to free_stack exactly once (not twice).
+    CHECK_EQ(range_int{loop.free_top}.value(), free_before + 1);
+    CHECK_EQ(range_int{loop.pool.in_use()}.value(), slices_before - 2);
+    loop.shutdown();
 }
 }  // namespace
 
@@ -619,8 +755,8 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     CHECK_EQ(SSL_pending(transport->tls_engine.ssl), 100);
 
     H1TlsUpstream sidecar{};
-    sidecar.owner = owner;
-    sidecar.transport = transport;
+    sidecar.owner_handle = loop.conn_handle_of(*owner);
+    sidecar.transport_handle = loop.conn_handle_of(*transport);
     sidecar.ready = true;
     owner->h1_tls_upstream = &sidecar;
     transport->h1_tls_transport = &sidecar;
@@ -653,8 +789,8 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
 
     owner->h1_tls_upstream = nullptr;
     transport->h1_tls_transport = nullptr;
-    sidecar.owner = nullptr;
-    sidecar.transport = nullptr;
+    sidecar.owner_handle = ConnHandle::invalid();
+    sidecar.transport_handle = ConnHandle::invalid();
     owner->on_upstream_recv = nullptr;
     loop.timer.remove(owner);
     loop.timer.remove(transport);
