@@ -27,13 +27,41 @@ struct ReplayResult {
 
 // Summary of a full replay session.
 struct ReplaySummary {
-    u32 total;       // entries in capture file
-    u32 replayed;    // successfully injected
-    u32 matched;     // status matched
-    u32 mismatched;  // status didn't match
-    u32 skipped;     // intentionally unsupported entries
-    u32 failed;      // injection failures
+    using Count = decltype(CaptureFileHeader::entry_count);
+    Count total;       // entries in capture file
+    Count replayed;    // successfully injected
+    Count matched;     // status matched
+    Count mismatched;  // status didn't match
+    Count skipped;     // intentionally unsupported entries
+    Count failed;      // injection failures
 };
+
+namespace replay_detail {
+
+// Synthetic descriptors belong to one replay at a time. replay_one releases its
+// connection before returning, so cycling this namespace does not cap file size.
+using Descriptor = range_int<10000, __int128_t{INT32_MAX} + 1>;
+
+[[nodiscard]] inline auto take_descriptor(Descriptor& next) {
+    const auto descriptor = next.to<decltype(Connection::fd)>();
+    if (!next.try_set((next + range_constant<1>()).value())) next = Descriptor{};
+    return descriptor;
+}
+
+// Keep the full capture-file count domain; publish classification atomically.
+[[nodiscard]] inline bool record_result(ReplaySummary& summary, const ReplayResult& result) {
+    auto next = summary;
+    auto* count = result.skipped ? &next.skipped : &next.failed;
+    if (result.replayed) {
+        if (!try_add_to(&next.replayed, u64{1})) return false;
+        count = result.status_match ? &next.matched : &next.mismatched;
+    }
+    if (!try_add_to(count, u64{1})) return false;
+    summary = next;
+    return true;
+}
+
+}  // namespace replay_detail
 
 // Read a capture file sequentially. Manages fd and header validation.
 //
@@ -59,28 +87,16 @@ struct ReplayReader {
         fd = ::open(path, O_RDONLY);
         if (fd < 0) return -1;
 
-        u8* p = reinterpret_cast<u8*>(&header);
-        range_int<0> remaining;
-        if (!remaining.try_set(sizeof(header))) {
-            ::close(fd);
-            fd = -1;
-            return -1;
-        }
-        while (remaining.value() > 0) {
-            ssize_t n = ::read(fd, p, remaining.to_u64());
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                ::close(fd);
-                fd = -1;
-                return -1;
-            }
-            if (n == 0) {
-                ::close(fd);
-                fd = -1;
-                return -1;
-            }
-            p += n;
-            if (!remaining.try_set(remaining.value() - n)) {
+        auto* bytes = reinterpret_cast<u8*>(&header);
+        range_int<0, sizeof(header) + 1> remaining = range_constant<sizeof(header)>();
+        while (remaining > 0) {
+            const auto offset =
+                range_constant<sizeof(header)>() - remaining.max(range_constant<1>());
+            const ssize_t n = ::read(fd, &bytes[offset.index()], remaining.to_u64());
+            if (n < 0 && errno == EINTR) continue;
+            range_int<1, sizeof(header) + 1> received;
+            if (!received.try_set(n) || received > remaining.value() ||
+                !remaining.try_set((remaining - received).value())) {
                 ::close(fd);
                 fd = -1;
                 return -1;
@@ -103,9 +119,8 @@ struct ReplayReader {
         if (entries_read >= header.entry_count) return -1;
         const i32 rc = (capture_file_version == 1) ? capture_read_entry_v1(fd, entry)
                                                    : capture_read_entry(fd, entry);
-        if (rc == 0) {
-            entries_read++;
-        }
+        if (rc == 0 && !try_add_to(&entries_read, u64{1}))
+            RUT_TRAP("capture entry count exceeds declared domain");
         return rc;
     }
 
@@ -146,21 +161,36 @@ ReplayResult replay_one(Loop& loop, const CaptureEntry& entry, i32 fake_fd) {
     ReplayResult result{};
     result.expected_status = entry.resp_status;
     result.replayed = false;
+    range_int<0, __int128_t{CaptureEntry::kMaxHeaderLen} + 1> header_length;
+    if (!header_length.try_set(entry.raw_header_len)) return result;
 
     // Step 1: Accept
     IoEvent accept_ev = {0, fake_fd, 0, 0, IoEventType::Accept, 0};
     loop.backend.inject(accept_ev);
     IoEvent events[8];
-    u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
-    result.backend_completions += n;
+    const auto drain = [&]() {
+        range_int<0, 9> count;
+        if (!count.try_set(loop.backend.wait(events, 8)))
+            RUT_TRAP("replay backend exceeded event array capacity");
+        range_int<0, 8> position;
+        while (position < count.value()) {
+            loop.dispatch(position.at(events));
+            if (!position.try_set((position + range_constant<1>()).value())) break;
+        }
+        return count;
+    };
+    const auto accepted = drain();
+    result.backend_completions = accepted.template to<decltype(result.backend_completions)>();
 
     Connection* conn = nullptr;
-    for (u32 i = 0; i < connection_capacity_of(loop); i++) {
-        if (loop.conns[i].fd == fake_fd) {
-            conn = &loop.conns[i];
+    const auto capacity = range_int{connection_capacity_of(loop)};
+    range_int<0, __int128_t{UINT32_MAX} + 1> position;
+    while (position < capacity.value()) {
+        if (loop.conns[position.index()].fd == fake_fd) {
+            conn = &loop.conns[position.index()];
             break;
         }
+        if (!position.try_set((position + range_constant<1>()).value())) break;
     }
     if (!conn) return result;
 
@@ -168,16 +198,15 @@ ReplayResult replay_one(Loop& loop, const CaptureEntry& entry, i32 fake_fd) {
 
     // Step 2: Write raw headers into recv_buf
     conn->reset_request_receive_buffer();
-    u32 hdr_len = entry.raw_header_len;
-    if (hdr_len > conn->recv_buf.write_avail()) hdr_len = conn->recv_buf.write_avail();
-    conn->recv_buf.append_up_to_capacity(entry.raw_headers, hdr_len);
+    const auto hdr_len = header_length.min(range_int{conn->recv_buf.write_avail()});
+    conn->recv_buf.append_up_to_capacity(entry.raw_headers, hdr_len.value());
 
     // Step 3: Dispatch Recv (don't use inject_and_dispatch — it overwrites recv_buf)
-    IoEvent recv_ev = {conn->id, static_cast<i32>(hdr_len), 0, 0, IoEventType::Recv, 0};
+    IoEvent recv_ev = {
+        conn->id, hdr_len.template to<decltype(IoEvent::result)>(), 0, 0, IoEventType::Recv, 0};
     loop.backend.inject(recv_ev);
-    n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
-    result.backend_completions += n;
+    const auto dispatched = accepted + drain();
+    result.backend_completions = dispatched.template to<decltype(result.backend_completions)>();
 
     // Step 4: Proxy/forward routes are not replayable here. The replay
     // harness validates static response decisions only; proxy routes
@@ -194,23 +223,26 @@ ReplayResult replay_one(Loop& loop, const CaptureEntry& entry, i32 fake_fd) {
     }
 
     // Step 5: Complete send (non-static routes that didn't generate a response are not replayable)
-    u32 send_len = conn->send_buf.len();
-    if (send_len == 0) {
+    const auto send_len = conn->send_buf.len();
+    range_int<0, __int128_t{INT32_MAX} + 1> send_length;
+    if (send_len == 0 || !send_length.try_set(send_len)) {
         const i32 saved_upstream_fd = conn->upstream_fd;
         if (saved_upstream_fd >= 0) conn->upstream_fd = -1;
         // Admission may already have closed and reclaimed the connection
         // while handling the receive event. Avoid reclaiming its slot twice.
         if (conn->fd >= 0) loop.close_conn(*conn);
         if (saved_upstream_fd >= 0) ::close(saved_upstream_fd);
-        result.skipped = true;
+        result.skipped = (send_len == 0);
         return result;
     }
     const u16 actual_status = conn->resp_status;
     result.output_bytes = send_len;
-    const u32 conn_id = conn->id;
-    IoEvent send_ev = {conn_id, static_cast<i32>(send_len), 0, 0, IoEventType::Send, 0};
+    const auto conn_id = conn->id;
+    IoEvent send_ev = {
+        conn_id, send_length.template to<decltype(IoEvent::result)>(), 0, 0, IoEventType::Send, 0};
     loop.inject_and_dispatch(send_ev);
-    result.backend_completions++;
+    result.backend_completions =
+        (dispatched + range_constant<1>()).template to<decltype(result.backend_completions)>();
 
     result.actual_status = actual_status;
     result.status_match = (result.expected_status == result.actual_status);
@@ -219,7 +251,8 @@ ReplayResult replay_one(Loop& loop, const CaptureEntry& entry, i32 fake_fd) {
     // Step 6: Close connection (inject EOF to free slot)
     IoEvent eof_ev = {conn_id, 0, 0, 0, IoEventType::Recv, 0};
     loop.inject_and_dispatch(eof_ev);
-    result.backend_completions++;
+    result.backend_completions =
+        (dispatched + range_constant<2>()).template to<decltype(result.backend_completions)>();
 
     return result;
 }
@@ -230,23 +263,13 @@ template <typename Loop>
 ReplaySummary replay_file(Loop& loop, ReplayReader& reader) {
     ReplaySummary summary{};
     CaptureEntry entry{};
-    i32 fake_fd = 10000;  // start with high fd to avoid collisions
-
+    replay_detail::Descriptor descriptor;
     while (reader.next(entry) == 0) {
-        summary.total++;
-        ReplayResult result = replay_one(loop, entry, fake_fd++);
-        if (result.replayed) {
-            summary.replayed++;
-            if (result.status_match)
-                summary.matched++;
-            else
-                summary.mismatched++;
-        } else {
-            if (result.skipped)
-                summary.skipped++;
-            else
-                summary.failed++;
-        }
+        if (!try_add_to(&summary.total, u64{1}))
+            RUT_TRAP("replay count exceeds capture-file count domain");
+        const auto result = replay_one(loop, entry, replay_detail::take_descriptor(descriptor));
+        if (!replay_detail::record_result(summary, result))
+            RUT_TRAP("replay classification exceeds total count domain");
     }
     return summary;
 }

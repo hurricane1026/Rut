@@ -645,6 +645,31 @@ capability enum reserves at least one unknown bit so the marker cannot pass
 spec validation. An invalid connection invariant likewise produces a nonzero
 violation mask rather than appearing clean. No record layout changes.
 
+Synthetic traffic replay carries header-read offsets and fragments in the
+capture-header range, and admits request header lengths against the physical
+8192-byte capture array before accepting a connection. Each backend drain is
+bounded by its eight-event array; the two drains and two direct completions
+carry a maximum count of 18 through `range_int` until native publication.
+Connection lookup retains the loop's full u32 capacity domain. Send completion
+lengths must fit their nonnegative signed I/O result before injection; refusal
+reclaims the connection through the existing cleanup path.
+
+File replay summaries use the capture header's full u64 count domain (the
+internal summary grows from 24 to 48 bytes; capture/connection/harness records
+retain their layouts). Classification publication is checked and atomic.
+Sequential replay releases each connection before advancing its synthetic
+descriptor in `[10000,INT32_MAX]`; exhausting this namespace reuses 10000
+instead of overflowing or limiting the number of file entries.
+The harness admits at most UINT32_MAX semantic events plus one final attempted
+entry, so input accumulation carries the bound
+`(UINT32_MAX+1)*UINT16_MAX` in `range_int`. It compares the prospective total
+with the current full-u64 budget, including after observer callbacks. Output
+and backend totals likewise use checked addition and compare the current
+budgets without unsigned subtraction. Representable over-budget partial totals
+remain charged, with output failure taking precedence; if a native counter
+cannot represent the result, it retains its preceding value and reports the
+corresponding limit. No wrapped counter can turn a failed replay into success.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of

@@ -149,6 +149,180 @@ struct ReplayWitnessLoop : SmallLoop {
     }
 };
 
+TEST(replay_bounds, synthetic_descriptors_cycle_without_signed_overflow) {
+    replay_detail::Descriptor next;
+    CHECK_EQ(replay_detail::take_descriptor(next), 10000);
+    CHECK_EQ(next.value(), 10001);
+    REQUIRE(next.try_set(INT32_MAX - 1));
+    CHECK_EQ(replay_detail::take_descriptor(next), INT32_MAX - 1);
+    CHECK_EQ(replay_detail::take_descriptor(next), INT32_MAX);
+    CHECK_EQ(next.value(), 10000);
+    CHECK_EQ(replay_detail::take_descriptor(next), 10000);
+}
+
+TEST(replay_bounds, summary_retains_full_capture_count_and_atomic_failure) {
+    static_assert(sizeof(ReplaySummary::Count) == sizeof(CaptureFileHeader::entry_count));
+    ReplaySummary summary{};
+    summary.replayed = UINT32_MAX;
+    summary.matched = UINT32_MAX;
+    ReplayResult replay{};
+    replay.replayed = true;
+    replay.status_match = true;
+    REQUIRE(replay_detail::record_result(summary, replay));
+    CHECK_EQ(summary.replayed, range_constant<UINT32_MAX>().to_u64() + 1);
+    CHECK_EQ(summary.matched, summary.replayed);
+    summary.replayed = UINT64_MAX;
+    CHECK_EQ(replay_detail::record_result(summary, replay), false);
+    CHECK_EQ(summary.replayed, UINT64_MAX);
+    CHECK_EQ(summary.matched, range_constant<UINT32_MAX>().to_u64() + 1);
+    summary.replayed = 5;
+    summary.matched = UINT64_MAX;
+    CHECK_EQ(replay_detail::record_result(summary, replay), false);
+    CHECK_EQ(summary.replayed, 5u);
+    CHECK_EQ(summary.matched, UINT64_MAX);
+    replay.status_match = false;
+    REQUIRE(replay_detail::record_result(summary, replay));
+    CHECK_EQ(summary.replayed, 6u);
+    CHECK_EQ(summary.mismatched, 1u);
+    replay.replayed = false;
+    replay.skipped = true;
+    REQUIRE(replay_detail::record_result(summary, replay));
+    CHECK_EQ(summary.skipped, 1u);
+    replay.skipped = false;
+    REQUIRE(replay_detail::record_result(summary, replay));
+    CHECK_EQ(summary.failed, 1u);
+}
+
+TEST(replay_bounds, resource_charging_refuses_wrapping_and_keeps_failure_precedence) {
+    harness::HarnessSpec spec{};
+    spec.limits.max_output_bytes = UINT64_MAX;
+    spec.limits.max_backend_completions = UINT32_MAX;
+    ReplayResult replay{};
+    replay.output_bytes = 2;
+    replay.backend_completions = 4;
+    harness::HarnessResult result{};
+    result.output_bytes = UINT64_MAX - 1;
+    result.backend_completions = UINT32_MAX - 2;
+    CHECK_EQ(harness::detail::charge_replay_resources(spec, result, replay), false);
+    CHECK_EQ(result.reached_limit, harness::LimitKind::OutputBytes);
+    CHECK_EQ(result.output_bytes, UINT64_MAX - 1);
+    CHECK_EQ(result.backend_completions, UINT32_MAX - 2);
+    CHECK_EQ(result.outcome, harness::Outcome::Failed);
+    CHECK(result.has_reached_limit);
+    result = {};
+    result.backend_completions = UINT32_MAX - 2;
+    CHECK_EQ(harness::detail::charge_replay_resources(spec, result, replay), false);
+    CHECK_EQ(result.reached_limit, harness::LimitKind::BackendCompletions);
+    CHECK_EQ(result.output_bytes, 2u);
+    CHECK_EQ(result.backend_completions, UINT32_MAX - 2);
+    result = {};
+    result.output_bytes = 9;
+    spec.limits.max_output_bytes = 10;
+    CHECK_EQ(harness::detail::charge_replay_resources(spec, result, replay), false);
+    CHECK_EQ(result.reached_limit, harness::LimitKind::OutputBytes);
+    CHECK_EQ(result.output_bytes, 11u);
+    CHECK_EQ(result.backend_completions, 4u);
+}
+
+TEST(replay_bounds, semantic_publication_stops_at_native_maximum) {
+    harness::HarnessSpec spec{};
+    spec.limits.max_semantic_events = UINT32_MAX;
+    harness::HarnessResult result{};
+    result.outcome = harness::Outcome::Passed;
+    result.semantic_events = UINT32_MAX - 1;
+    harness::Observation observed{};
+    spec.observations.context = &observed;
+    spec.observations.observe = [](void* context, const harness::Observation& event) {
+        *reinterpret_cast<harness::Observation*>(context) = event;
+        return true;
+    };
+    ReplayResult replay{};
+    REQUIRE(harness::detail::publish_replay_result(spec, result, replay));
+    CHECK_EQ(observed.sequence, range_constant<UINT32_MAX>().value() - 1);
+    CHECK_EQ(result.semantic_events, UINT32_MAX);
+    CHECK_EQ(harness::detail::publish_replay_result(spec, result, replay), false);
+    CHECK_EQ(result.semantic_events, UINT32_MAX);
+    CHECK_EQ(result.reached_limit, harness::LimitKind::SemanticEvents);
+}
+
+TEST(replay_bounds, reader_retains_full_capture_entry_count) {
+    const auto entry = make_captured_request("GET / HTTP/1.1\r\nHost: x\r\n\r\n", 200);
+    TempCapture tmp;
+    REQUIRE(tmp.create(&entry, 1));
+    ReplayReader reader;
+    REQUIRE(reader.open(tmp.path) == 0);
+    reader.header.entry_count = UINT64_MAX;
+    reader.entries_read = UINT64_MAX - 1;
+    CaptureEntry output{};
+    CHECK_EQ(reader.next(output), 0);
+    CHECK_EQ(reader.entries_read, UINT64_MAX);
+    CHECK_EQ(reader.next(output), -1);
+    reader.close();
+}
+
+TEST(replay_bounds, malformed_header_length_is_refused_before_accept) {
+    auto entry = make_captured_request("GET / HTTP/1.1\r\nHost: x\r\n\r\n", 200);
+    SmallLoop loop;
+    loop.setup();
+    entry.raw_header_len = UINT16_MAX;
+    const auto result = replay_one(loop, entry, 10000);
+    CHECK_EQ(result.expected_status, 200u);
+    CHECK_EQ(result.replayed, false);
+    CHECK_EQ(result.backend_completions, 0u);
+    CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
+    entry = make_captured_request("GET / HTTP/1.1\r\nHost: x\r\n\r\n", 200);
+    const auto valid = replay_one(loop, entry, INT32_MAX);
+    CHECK(valid.replayed);
+    CHECK_EQ(valid.backend_completions, 4u);
+    CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
+}
+
+TEST(replay_bounds, lowered_observer_budgets_do_not_underflow) {
+    const auto entry = make_captured_request("GET / HTTP/1.1\r\nHost: x\r\n\r\n", 200);
+    const CaptureEntry entries[]{entry, entry};
+    TempCapture tmp;
+    REQUIRE(tmp.create(entries, 2));
+    range_int<0, 3> kind;
+    do {
+        harness::HarnessSpec spec{};
+        spec.layer = harness::ExecutionLayer::Connection;
+        spec.required_capabilities = harness::CapabilitySet::one(harness::Capability::SyntheticIo);
+        spec.environment_capabilities = spec.required_capabilities;
+        struct Context {
+            harness::RunLimits* limits;
+            i64 kind;
+        } context{&spec.limits, kind.value()};
+        spec.observations.context = &context;
+        spec.observations.observe = [](void* raw, const harness::Observation&) {
+            const auto* context = reinterpret_cast<Context*>(raw);
+            if (context->kind == 0)
+                context->limits->max_input_bytes = 1;
+            else if (context->kind == 1)
+                context->limits->max_output_bytes = 1;
+            else
+                context->limits->max_backend_completions = 1;
+            return true;
+        };
+        ReplayReader reader;
+        REQUIRE(reader.open(tmp.path) == 0);
+        SmallLoop loop;
+        loop.setup();
+        const auto result = harness::drive_replay_file(loop, reader, spec);
+        CHECK_EQ(result.harness.outcome, harness::Outcome::Failed);
+        CHECK(result.harness.has_reached_limit);
+        CHECK_EQ(result.harness.cleanup, harness::CleanupOutcome::Clean);
+        CHECK_EQ(result.harness.semantic_events, 1u);
+        CHECK_EQ(result.replay.total, kind == 0 ? 1u : 2u);
+        CHECK_EQ(result.harness.reached_limit,
+                 kind == 0   ? harness::LimitKind::InputBytes
+                 : kind == 1 ? harness::LimitKind::OutputBytes
+                             : harness::LimitKind::BackendCompletions);
+        CHECK_EQ(result.harness.backend_completions, kind == 0 ? 4u : 8u);
+        CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
+        reader.close();
+    } while (kind.try_set((kind + range_constant<1>()).value()));
+}
+
 // === ReplayReader ===
 
 TEST(replay_reader, open_valid_file) {
