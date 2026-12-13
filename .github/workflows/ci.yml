@@ -305,6 +305,8 @@ jobs:
           U32_PARAMETER_MIGRATION_BASE: 89bffd947396acb31cec9f3b406426619ee8f91d
           # Inventory existing fields and enforce the AST policy on subsequent changes.
           INTEGER_FIELD_MIGRATION_BASE: 3eb65b180fe5131ec1ad9f952f77993aeb098e77
+          # Inventory legacy runtime raw pointers and reject new UAF-prone pointer fields.
+          UAF_POINTER_MIGRATION_BASE: 21de791ca085283365ba8354a13e14856f3cc65c
         run: |
           clang++-22 $(llvm-config-22 --cxxflags) -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
             -lclang-cpp $(llvm-config-22 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
@@ -312,6 +314,7 @@ jobs:
           python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_functional_cast_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_mixed_sign_compare_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_uaf_pointer_gate.py build/check_u64_to_i64.so --clang clang-22
           audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
@@ -347,6 +350,12 @@ jobs:
             fi
             audit_args+=(--nodiscard-base "$nodiscard_base")
             audit_args+=(--mixed-sign-compare-base "$cast_base")
+            uaf_base=$cast_base
+            if git merge-base --is-ancestor "$uaf_base" "$UAF_POINTER_MIGRATION_BASE" 2>/dev/null &&
+               git merge-base --is-ancestor "$UAF_POINTER_MIGRATION_BASE" HEAD; then
+              uaf_base=$UAF_POINTER_MIGRATION_BASE
+            fi
+            audit_args+=(--uaf-pointer-base "$uaf_base")
             parameter_base=$cast_base
             if git merge-base --is-ancestor "$parameter_base" "$U32_PARAMETER_MIGRATION_BASE" 2>/dev/null && \
                git merge-base --is-ancestor "$U32_PARAMETER_MIGRATION_BASE" HEAD; then
@@ -368,6 +377,14 @@ jobs:
             --diagnostic-inventory integer-policy-diagnostics.txt \
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
             --mixed-sign-compare-inventory mixed-sign-comparisons.txt \
+            --uaf-pointer-inventory uaf-pointer-fields.jsonl \
+            --strict-uaf-pointers-in include/rut/runtime/h1_tls_upstream.h \
+            --strict-uaf-pointers-in include/rut/runtime/buf_span.h \
+            --strict-uaf-pointers-in include/rut/runtime/flight_ledger.h \
+            --strict-uaf-pointers-in include/rut/runtime/pool_handle.h \
+            --strict-uaf-pointers-in include/rut/runtime/slice_lease.h \
+            --strict-uaf-pointers-in include/rut/runtime/epoch_pin.h \
+            --strict-uaf-pointers-in include/rut/runtime/mapped_array.h \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
             --strict-signed-buffer-function rut::build_redirect_response \
@@ -465,6 +482,7 @@ jobs:
             unsigned-buffer-arithmetic.jsonl
             unsigned-32-parameters.jsonl
             32bit-fields.jsonl
+            uaf-pointer-fields.jsonl
             unsigned-32-parameter-coverage.json
             unsigned-32-parameter-identities.json
             nodiscard.txt

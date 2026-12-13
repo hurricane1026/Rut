@@ -47,10 +47,29 @@ SIGNED_BUFFER_MESSAGE = 'use i64 or range_int for buffer size and offset arithme
 MIXED_SIGN_COMPARE_MESSAGE = (
     'mixed signed and unsigned integer comparison; align operand types or widen via range_int'
 )
+UAF_POOLED_PTR_MESSAGE = (
+    'persistent runtime field stores raw pooled-object pointer; use ConnHandle or PoolHandle'
+)
+UAF_RCU_PTR_MESSAGE = (
+    'persistent runtime field stores raw RCU config pointer; use PinnedConfigSlot or EpochLease'
+)
+UAF_SLICE_PTR_MESSAGE = (
+    'persistent runtime field stores raw byte-slice pointer; use SliceSlot, SliceLease, or BufSpan'
+)
+UAF_VOID_PTR_MESSAGE = (
+    'persistent runtime field stores raw void* pointer; use typed handle or ownership slot'
+)
+UAF_POINTER_MESSAGES = (
+    UAF_POOLED_PTR_MESSAGE,
+    UAF_RCU_PTR_MESSAGE,
+    UAF_SLICE_PTR_MESSAGE,
+    UAF_VOID_PTR_MESSAGE,
+)
 STRICT_SIGNED_BUFFER_MESSAGE = 'narrow buffer extent in strict signed function'
 STRICT_SIGNED_BUFFER_OBSERVED = 'strict signed function definition observed'
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
 MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, MIXED_SIGN_COMPARE_MESSAGE,
+            *UAF_POINTER_MESSAGES,
             STRICT_SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_OBSERVED, STR_BOUND_MESSAGE,
             STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
@@ -100,6 +119,10 @@ def first_party(path):
 
 def in_cast_scope(path):
     return any(path.is_relative_to(ROOT / folder) for folder in CAST_FOLDERS)
+
+
+def in_runtime_scope(path):
+    return any(path.is_relative_to(ROOT / folder) for folder in ('include/rut/runtime', 'src/runtime'))
 
 
 def check_builtin_locations():
@@ -335,6 +358,12 @@ def main():
                         help='reject mixed signed/unsigned integer comparisons changed since this commit')
     parser.add_argument('--mixed-sign-compare-inventory', type=Path,
                         help='write existing mixed signed/unsigned integer comparison diagnostics')
+    parser.add_argument('--uaf-pointer-base',
+                        help='reject UAF-prone raw pointer fields in runtime structs changed since this commit')
+    parser.add_argument('--uaf-pointer-inventory', type=Path,
+                        help='write existing UAF-prone raw pointer fields in runtime structs as JSONL')
+    parser.add_argument('--strict-uaf-pointers-in', type=Path, action='append', default=[],
+                        help='require production compile coverage and reject all UAF-prone raw pointer fields in this runtime file')
     parser.add_argument('--strict-signed-buffer-function', action='append', default=[],
                         help='reject narrow buffer extents in this qualified function')
     parser.add_argument('--range-cast-inventory', type=Path,
@@ -397,6 +426,10 @@ def main():
     for path in strict_field_files:
         if not first_party(path) or not path.is_file():
             parser.error(f'invalid strict 32-bit field file {path}')
+    strict_uaf_files = {(ROOT / path).resolve() for path in args.strict_uaf_pointers_in}
+    for path in strict_uaf_files:
+        if not in_runtime_scope(path) or not path.is_file():
+            parser.error(f'invalid strict uaf pointer file {path}')
     tracked_parameter_files = set()
     if (args.u32_parameter_coverage or args.require_u32_parameter_baseline_coverage or
             args.require_u32_parameter_source_coverage):
@@ -417,7 +450,7 @@ def main():
             ROOT / identity.rpartition(':')[0]
             for identity in parameter_budget.keys() | previous_counts.keys()
         } & tracked_parameter_files
-    parameter_files = strict_parameter_files | strict_field_files | tracked_parameter_files
+    parameter_files = strict_parameter_files | strict_field_files | strict_uaf_files | tracked_parameter_files
     parameter_file_names = {path.name for path in parameter_files}
     subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
                     '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
@@ -483,6 +516,12 @@ def main():
                     str(args.plugin.resolve()), *mixed_sign_compare_check, '-Xclang', '-verify',
                     '-I', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/mixed_sign_compare_cases.cc'], check=True)
+    uaf_pointer_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-pointer-gate']
+    for char_flags in ((), ('-funsigned-char',)):
+        subprocess.run([args.clang, *char_flags, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                        str(args.plugin.resolve()), *uaf_pointer_check, '-Xclang', '-verify',
+                        '-I', ROOT / 'include', '-std=c++23',
+                        ROOT / 'scripts/clang/uaf_pointer_gate_cases.cc'], check=True)
     cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
@@ -494,6 +533,8 @@ def main():
                              if args.signed_buffer_base else {})
     mixed_sign_compare_changed = (changed_source_lines(args.mixed_sign_compare_base)
                                   if args.mixed_sign_compare_base else {})
+    uaf_pointer_changed = (changed_source_lines(args.uaf_pointer_base, path_filter=in_runtime_scope)
+                           if args.uaf_pointer_base else {})
     narrowing_changed = (changed_source_lines(args.arithmetic_narrowing_base)
                          if args.arithmetic_narrowing_base else {})
     parameter_changed = (changed_source_lines(args.u32_parameter_base)
@@ -584,8 +625,8 @@ def main():
                     '-fdiagnostics-print-source-range-info']
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check,
-                         *mixed_sign_compare_check, *overflow_check, *arithmetic_check,
-                         *nodiscard_check, *address_check]
+                         *mixed_sign_compare_check, *uaf_pointer_check, *overflow_check,
+                         *arithmetic_check, *nodiscard_check, *address_check]
             compiler += parameter_width_check
             if parameter_files:
                 compiler.append('-H')
@@ -612,6 +653,9 @@ def main():
             line = int(line)
             if message in CAST_MESSAGES:
                 if not in_cast_scope(path):
+                    continue
+            elif message in UAF_POINTER_MESSAGES:
+                if not in_runtime_scope(path):
                     continue
             elif not first_party(path):
                 continue
@@ -652,6 +696,9 @@ def main():
     uncovered = (strict_parameter_files | strict_field_files) - covered
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict width checks')
+    uncovered_uaf = strict_uaf_files - covered
+    for path in sorted(uncovered_uaf):
+        print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict UAF pointer checks')
     uncovered_legacy = legacy_parameter_files - covered
     for path in sorted(uncovered_legacy):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for parameter baseline')
@@ -693,8 +740,8 @@ def main():
     mutable_references = [site for site in sites if site[-1] == MUTABLE_REFERENCE_MESSAGE]
     failures = [site for site in sites if site[-1] not in
                 (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
-                 SIGNED_BUFFER_MESSAGE, MIXED_SIGN_COMPARE_MESSAGE, *PARAMETER_MESSAGES,
-                 *FIELD_MESSAGES)]
+                 SIGNED_BUFFER_MESSAGE, MIXED_SIGN_COMPARE_MESSAGE, *UAF_POINTER_MESSAGES,
+                 *PARAMETER_MESSAGES, *FIELD_MESSAGES)]
     parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
     current_parameter_counts = sum(parameter_keys.values(), Counter())
     if args.write_u32_parameter_baseline and not (uncovered or uncovered_legacy or uncovered_sources):
@@ -789,6 +836,26 @@ def main():
     enforced = sum(site[-1] == MIXED_SIGN_COMPARE_MESSAGE for site in failures)
     print(f'{enforced} changed mixed signed/unsigned comparisons '
           f'({len(mixed_sign_compares)} in production)')
+    uaf_pointers = [site for site in sites if site[-1] in UAF_POINTER_MESSAGES]
+    uaf_rows = []
+    for path, line, column, span, message in uaf_pointers:
+        first, last = (span[0], span[2]) if span else (line, line)
+        rejected = path in strict_uaf_files or (
+            bool(args.uaf_pointer_base) and any(
+                interval and interval.start <= last and first < interval.stop
+                for interval in uaf_pointer_changed.get(path, ())
+            )
+        )
+        if rejected:
+            failures.append((path, line, column, span, message))
+        if args.uaf_pointer_inventory:
+            uaf_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
+                                            column=column, message=message, rejected=rejected)))
+    if args.uaf_pointer_inventory:
+        args.uaf_pointer_inventory.write_text(''.join(row + '\n' for row in uaf_rows))
+    enforced_uaf = sum(site[-1] in UAF_POINTER_MESSAGES for site in failures)
+    print(f'{enforced_uaf} rejected UAF-prone raw pointer fields '
+          f'({len(uaf_pointers)} in runtime)')
     casts = [site for site in sites if site[-1] in CAST_MESSAGES]
     if args.cast_inventory:
         args.cast_inventory.write_text(''.join(
@@ -881,8 +948,8 @@ def main():
     direct = check_builtin_locations()
     for location in direct:
         print(location)
-    return bool(failures or direct or uncovered or uncovered_legacy or uncovered_sources or
-                missing_strict_functions)
+    return bool(failures or direct or uncovered or uncovered_uaf or uncovered_legacy or
+                uncovered_sources or missing_strict_functions)
 
 
 if __name__ == '__main__':

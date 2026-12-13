@@ -2806,6 +2806,133 @@ class MixedSignCompareAction : public PluginASTAction {
         return args.empty();
     }
 };
+
+class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> {
+    ASTContext& context;
+    llvm::DenseSet<unsigned> reported;
+
+    static bool is_tcb_record_name(llvm::StringRef name) {
+        return name == "rut::SliceLease" || name == "rut::SliceSlot" || name == "rut::SlicePool" ||
+               name == "rut::EpochLease" || name == "rut::PinnedConfigSlot" ||
+               name == "rut::QuiescentProof" || name == "rut::FlightLedger" ||
+               name == "rut::SlabPool" || name == "rut::SlabLease" || name == "rut::PoolHandle" ||
+               name == "rut::MappedArray" || name == "rut::Arena" || name == "rut::BasicBuffer" ||
+               name == "rut::BasicView" || name == "rut::BufferedSendVector" ||
+               name == "rut::TimerWheel" || name == "rut::TimerNode" || name == "rut::IoEvent" ||
+               name == "rut::ScopedH2Dispatch";
+    }
+
+    static bool is_pooled_object_name(llvm::StringRef name) {
+        return name == "rut::Connection" || name == "rut::ConnectionBase" ||
+               name == "rut::Http2Conn" || name == "rut::H1TlsUpstream" || name == "rut::TimerNode";
+    }
+
+    static bool is_rcu_config_name(llvm::StringRef name) {
+        return name == "rut::RouteConfig" || name == "rut::RouteEntry";
+    }
+
+    static bool record_in_tcb_or_local(const CXXRecordDecl* record) {
+        for (const DeclContext* dc = record; dc != nullptr; dc = dc->getParent()) {
+            const auto* cur = dyn_cast<CXXRecordDecl>(dc);
+            if (!cur) continue;
+            if (cur->isLocalClass() || cur->isLambda()) return true;
+            if (is_tcb_record_name(cur->getQualifiedNameAsString())) return true;
+        }
+        return false;
+    }
+
+    const char* classify_forbidden_pointer(QualType type) const {
+        type = type.getCanonicalType();
+        while (true) {
+            if (const auto* array = context.getAsArrayType(type)) {
+                type = array->getElementType().getCanonicalType();
+                continue;
+            }
+            if (const auto* atomic = dyn_cast<AtomicType>(type.getTypePtr())) {
+                type = atomic->getValueType().getCanonicalType();
+                continue;
+            }
+            break;
+        }
+        const auto* ptr = dyn_cast<PointerType>(type.getTypePtr());
+        if (!ptr) return nullptr;
+        QualType pointee = ptr->getPointeeType().getCanonicalType();
+        if (pointee->isFunctionType()) return nullptr;
+        while (const auto* nested = dyn_cast<PointerType>(pointee.getTypePtr())) {
+            QualType inner = nested->getPointeeType().getCanonicalType();
+            if (inner->isFunctionType()) return nullptr;
+            pointee = inner;
+        }
+        pointee = pointee.getUnqualifiedType();
+        if (pointee->isVoidType()) {
+            return "persistent runtime field stores raw void* pointer; "
+                   "use typed handle or ownership slot";
+        }
+        if (pointee->isSpecificBuiltinType(BuiltinType::UChar)) {
+            return "persistent runtime field stores raw byte-slice pointer; "
+                   "use SliceSlot, SliceLease, or BufSpan";
+        }
+        if (const auto* target = pointee->getAsCXXRecordDecl()) {
+            const std::string qname = target->getQualifiedNameAsString();
+            if (is_pooled_object_name(qname)) {
+                return "persistent runtime field stores raw pooled-object pointer; "
+                       "use ConnHandle or PoolHandle";
+            }
+            if (is_rcu_config_name(qname)) {
+                return "persistent runtime field stores raw RCU config pointer; "
+                       "use PinnedConfigSlot or EpochLease";
+            }
+        }
+        return nullptr;
+    }
+
+    void audit_member(const DeclaratorDecl& member, const CXXRecordDecl* owner) {
+        if (!owner || member.isImplicit() || record_in_tcb_or_local(owner)) return;
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(member.getLocation());
+        if (loc.isInvalid() || source.isInSystemHeader(loc)) return;
+        const char* message = classify_forbidden_pointer(member.getType());
+        if (!message) return;
+        if (!reported.insert(loc.getRawEncoding()).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
+        diagnostics.Report(loc, id)
+            << message << SourceRange(member.getBeginLoc(), member.getLocation());
+    }
+
+public:
+    explicit UafPointerGateVisitor(ASTContext& context) : context(context) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitFieldDecl(const FieldDecl* field) {
+        audit_member(*field, dyn_cast<CXXRecordDecl>(field->getParent()));
+        return true;
+    }
+
+    bool VisitVarDecl(const VarDecl* declaration) {
+        if (declaration->isStaticDataMember())
+            audit_member(*declaration, dyn_cast<CXXRecordDecl>(declaration->getDeclContext()));
+        return true;
+    }
+};
+
+class UafPointerGateConsumer : public ASTConsumer {
+public:
+    void HandleTranslationUnit(ASTContext& context) override {
+        UafPointerGateVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class UafPointerGateAction : public PluginASTAction {
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<UafPointerGateConsumer>();
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        return args.empty();
+    }
+};
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
@@ -2842,3 +2969,7 @@ static FrontendPluginRegistry::Add<UnsignedParameterWidthAction> parameter_width
 static FrontendPluginRegistry::Add<MixedSignCompareAction> mixed_sign_compare_registration(
     "rut-mixed-sign-compare",
     "Disallow mixed signed and unsigned integer comparisons without explicit widening");
+
+static FrontendPluginRegistry::Add<UafPointerGateAction> uaf_pointer_gate_registration(
+    "rut-uaf-pointer-gate",
+    "Disallow new raw UAF-prone pointer fields in persistent runtime structs outside TCB");
