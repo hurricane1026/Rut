@@ -999,6 +999,13 @@ struct ConnectionBase {
     // must never return to the allocator or wrap back to an old kernel token.
     bool upstream_episode_quarantined = false;
 
+    // Fail-closed terminal state for flight-accounting corruption (for example
+    // an owned kernel CQE arriving when pending_ops is already 0). Like
+    // upstream_episode_quarantined, this deliberately survives reset() and
+    // additionally blocks FlightLedger::try_prove_quiescent() so kernel-owned
+    // slices are never returned to SlicePool while DMA custody is uncertain.
+    bool flight_accounting_quarantined = false;
+
     // Persistent generation plus current-owner metadata for the bounded
     // explicit first-response deadline.  The generation deliberately survives
     // reset()/slot reuse; active ownership does not.

@@ -1,0 +1,384 @@
+#include "rut/runtime/event_loop.h"
+#include "rut/runtime/flight_ledger.h"
+#ifdef __linux__
+#include "rut/runtime/iouring_event_loop.h"
+
+#include <sys/mman.h>
+#endif
+#include "test.h"
+
+#include <errno.h>
+
+using namespace rut;
+
+namespace {
+
+struct MockAsyncBackend {
+    static constexpr bool kAsyncIo = true;
+
+    [[nodiscard]] core::Expected<void, Error> init(i64, i64, i64) { return {}; }
+    void shutdown() {}
+    [[nodiscard]] bool add_accept(i64) { return true; }
+    [[nodiscard]] bool add_recv(i64, i64) { return true; }
+    [[nodiscard]] bool add_send(i64, i64, const u8*, i64) { return true; }
+    [[nodiscard]] bool add_connect(i64, i64, const void*, i64) { return true; }
+    [[nodiscard]] bool add_send_upstream(i64, i64, const u8*, i64) { return true; }
+    [[nodiscard]] bool add_recv_upstream(i64, i64) { return true; }
+    [[nodiscard]] decltype(Connection::pending_ops) cancel(i64, i64, bool, bool, bool, bool, bool) {
+        return 0;
+    }
+    [[nodiscard]] i64 wait(IoEvent*, i64) { return 0; }
+};
+
+[[nodiscard]] i64 consume_proof_for_test(RUT_CONSUME_PARAM QuiescentProof&& proof) {
+    return proof.consume();
+}
+
+#ifdef __linux__
+struct ScopedIoUringLoop {
+    IoUringEventLoop* loop = nullptr;
+
+    ScopedIoUringLoop() = default;
+    ScopedIoUringLoop(const ScopedIoUringLoop&) = delete;
+    [[nodiscard]] ScopedIoUringLoop& operator=(const ScopedIoUringLoop&) = delete;
+
+    [[nodiscard]] bool init() {
+        void* mem = mmap(nullptr,
+                         sizeof(IoUringEventLoop),
+                         PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS,
+                         -1,
+                         0);
+        if (mem == MAP_FAILED) return false;
+        loop = new (mem) IoUringEventLoop();
+        auto res = loop->init(0, -1, 0, 32);
+        if (!res) {
+            loop->~IoUringEventLoop();
+            munmap(mem, sizeof(IoUringEventLoop));
+            loop = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    ~ScopedIoUringLoop() {
+        if (loop) {
+            loop->shutdown();
+            loop->~IoUringEventLoop();
+            munmap(loop, sizeof(IoUringEventLoop));
+            loop = nullptr;
+        }
+    }
+};
+#endif
+
+}  // namespace
+
+TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
+    const FlightQuiescenceInput clean{};
+    CHECK(clean.is_quiescent());
+
+    {
+        QuiescentProof proof = FlightLedger::try_prove_quiescent(7, clean);
+        if (!proof) {
+            FAIL("expected clean snapshot to mint QuiescentProof");
+        } else {
+            const i64 expected_slot = 7;
+            CHECK_EQ(consume_proof_for_test(proof.transfer()), expected_slot);
+        }
+    }
+
+    auto expect_blocked = [&](const FlightQuiescenceInput& input) {
+        CHECK_FALSE(input.is_quiescent());
+        QuiescentProof proof = FlightLedger::try_prove_quiescent(7, input);
+        if (proof) {
+            proof.dismiss();
+            FAIL("expected kernel-owned barrier to block QuiescentProof");
+        }
+    };
+
+    {
+        FlightQuiescenceInput in = clean;
+        in.pending_ops = 1;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.batch_reuse_pinned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.upstream_retirement_active = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.upstream_retirement_has_owned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.upstream_close_has_owned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.chain_direct_recv_active = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.relay_has_owned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.response_read_timer_neutral = false;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.deadline_send_close_has_owned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
+        in.flight_accounting_quarantined = true;
+        expect_blocked(in);
+    }
+    {
+        QuiescentProof negative = FlightLedger::try_prove_quiescent(-1, clean);
+        if (negative) {
+            negative.dismiss();
+            FAIL("expected negative slot index to fail QuiescentProof");
+        }
+    }
+}
+
+TEST(flight_ledger, consume_owned_op_quarantines_fail_closed_on_underflow) {
+    decltype(Connection::pending_ops) pending = 2;
+    bool quarantined = false;
+
+    constexpr i64 kZero = 0;
+    constexpr i64 kOne = 1;
+    CHECK(FlightLedger::consume_owned_op(&pending, &quarantined));
+    CHECK_EQ(range_int{pending}.value(), kOne);
+    CHECK_FALSE(quarantined);
+
+    CHECK(FlightLedger::consume_owned_op(&pending, &quarantined));
+    CHECK_EQ(range_int{pending}.value(), kZero);
+    CHECK_FALSE(quarantined);
+
+    // Underflow must not wrap and must fail-closed quarantine the slot.
+    CHECK_FALSE(FlightLedger::consume_owned_op(&pending, &quarantined));
+    CHECK_EQ(range_int{pending}.value(), kZero);
+    CHECK(quarantined);
+}
+
+TEST(flight_ledger, state_model_handles_out_of_order_cancel_and_sq_full_retry) {
+    constexpr i64 kZero = 0;
+    constexpr i64 kTwo = 2;
+    constexpr i64 kThree = 3;
+    constexpr i64 kFive = 5;
+    FlightStateModel s{};
+    s = s.step(FlightAction::SubmitRecv);
+    s = s.step(FlightAction::SubmitSend);
+    s = s.step(FlightAction::SubmitUpstream);
+    s = s.step(FlightAction::ArmTimer);
+    s = s.step(FlightAction::PinBatch);
+    CHECK_EQ(s.pending_ops, kThree);
+    CHECK_FALSE(s.is_quiescent());
+
+    // Multishot F_MORE keeps Recv in flight and pending_ops unchanged.
+    s = s.step(FlightAction::RecvMoreCqe);
+    CHECK_EQ(s.pending_ops, kThree);
+
+    // Close with mixed SQ availability: Recv/Send cancel SQ ok, Upstream SQ full.
+    s = s.step(FlightAction::BeginClose);
+    s = s.step(FlightAction::CancelRecvSqOk);
+    s = s.step(FlightAction::CancelSendSqOk);
+    s = s.step(FlightAction::CancelUpstreamSqFull);
+    CHECK_EQ(s.pending_ops, kFive);
+    CHECK_FALSE(s.is_quiescent());
+
+    // Cancel arrives before target on Recv; target arrives before cancel on Send.
+    s = s.step(FlightAction::CancelRecvCqe);
+    CHECK_FALSE(s.is_quiescent());
+    s = s.step(FlightAction::SendFinalCqe);
+    // Send cancel still owns deadline_send_close -> must remain non-quiescent.
+    CHECK_FALSE(s.is_quiescent());
+    // Target completes on Upstream while cancel retry was queued -> retry retired.
+    s = s.step(FlightAction::UpstreamFinalCqe);
+    CHECK_EQ(s.cancel_retry_mask, u8{0});
+    CHECK_EQ(s.pending_ops, kTwo);
+    CHECK_FALSE(s.is_quiescent());
+
+    // Duplicate/stale completions are idempotent no-ops.
+    s = s.step(FlightAction::UpstreamFinalCqe);
+    s = s.step(FlightAction::CancelRecvCqe);
+    CHECK_EQ(s.pending_ops, kTwo);
+
+    s = s.step(FlightAction::RecvFinalCqe);
+    s = s.step(FlightAction::CancelSendCqe);
+    CHECK_EQ(s.pending_ops, kZero);
+    // Still blocked by independent timer and batch reuse pin.
+    CHECK_FALSE(s.is_quiescent());
+
+    s = s.step(FlightAction::TimerDrainCqe);
+    CHECK_FALSE(s.is_quiescent());
+
+    s = s.step(FlightAction::UnpinBatch);
+    CHECK(s.is_quiescent());
+}
+
+TEST(flight_ledger, full_three_lane_exhaustive_state_space_proof) {
+    CHECK(verify_flight_state_model_bfs<true>());
+}
+
+TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quarantine) {
+    EventLoop<MockAsyncBackend> loop{};
+    REQUIRE(loop.init(0, -1, 0, 8).has_value());
+
+    Connection* c = loop.alloc_conn();
+    REQUIRE(c != nullptr);
+    const auto cid = c->id;
+    const i64 slices_before_free = range_int{loop.pool.in_use()}.value();
+    const i64 free_before = range_int{loop.free_top}.value();
+
+    constexpr i64 kZero = 0;
+    constexpr i64 kOne = 1;
+    // Defer reclamation with pending_ops = 1.
+    c->pending_ops = 1;
+    loop.free_conn(*c);
+    CHECK_EQ(range_int{loop.pending_free_count}.value(), kOne);
+    CHECK_EQ(range_int{loop.free_top}.value(), free_before);
+    CHECK(loop.conns[cid].recv_slice != nullptr);
+    CHECK(loop.conns[cid].send_slice != nullptr);
+
+    // Direct reclaim_slot() while pending_ops > 0 MUST refuse reclamation.
+    loop.reclaim_slot(cid);
+    CHECK_EQ(range_int{loop.pending_free_count}.value(), kOne);
+    CHECK_EQ(range_int{loop.pool.in_use()}.value(), slices_before_free);
+    CHECK(loop.conns[cid].recv_slice != nullptr);
+
+    // Fail-closed quarantine blocks reclamation even when pending_ops == 0.
+    loop.conns[cid].pending_ops = 0;
+    loop.conns[cid].flight_accounting_quarantined = true;
+    loop.reclaim_slot(cid);
+    loop.reclaim_pending();
+    CHECK_EQ(range_int{loop.pending_free_count}.value(), kOne);
+    CHECK_EQ(range_int{loop.pool.in_use()}.value(), slices_before_free);
+    CHECK(loop.conns[cid].recv_slice != nullptr);
+
+    // Clear quarantine for clean loop teardown verification.
+    loop.conns[cid].flight_accounting_quarantined = false;
+    loop.reclaim_slot(cid);
+    CHECK_EQ(range_int{loop.pending_free_count}.value(), kZero);
+    CHECK_EQ(range_int{loop.free_top}.value(), free_before + 1);
+    CHECK(loop.conns[cid].recv_slice == nullptr);
+    CHECK(loop.conns[cid].send_slice == nullptr);
+
+    loop.shutdown();
+}
+
+#ifdef __linux__
+TEST(flight_ledger, iouring_reclaim_blocks_while_deadline_send_close_owned) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    IoUringEventLoop* loop = guard.loop;
+
+    Connection* c = loop->alloc_conn();
+    REQUIRE(c != nullptr);
+    const auto cid = c->id;
+    const i64 slices_in_use = range_int{loop->pool.in_use()}.value();
+    const i64 free_before = range_int{loop->free_top}.value();
+
+    constexpr i64 kZero = 0;
+    constexpr i64 kOne = 1;
+    // Simulate a closed slot where pending_ops reached 0 prematurely while a
+    // tagged response_read_deadline send-close cancel SQE is still owned.
+    c->pending_ops = 0;
+    c->response_read_deadline_send_close_generation = 42;
+    c->response_read_deadline_send_close_cancel_owned = true;
+    loop->free_conn(*c);
+
+    // free_conn_impl must NOT immediately reclaim slices or slot.
+    CHECK_EQ(range_int{loop->pending_free_count}.value(), kOne);
+    CHECK_EQ(range_int{loop->free_top}.value(), free_before);
+    CHECK_EQ(range_int{loop->pool.in_use()}.value(), slices_in_use);
+    CHECK(loop->conns[cid].recv_slice != nullptr);
+    CHECK(loop->conns[cid].send_slice != nullptr);
+
+    // Neither direct reclaim_slot() nor reclaim_pending() may free slices
+    // while deadline_send_close_cancel_owned (or target_owned) is set.
+    loop->reclaim_slot(cid);
+    loop->reclaim_pending();
+    CHECK_EQ(range_int{loop->pending_free_count}.value(), kOne);
+    CHECK_EQ(range_int{loop->pool.in_use()}.value(), slices_in_use);
+
+    // Once the final cancel drains, reclamation succeeds cleanly.
+    loop->conns[cid].response_read_deadline_send_close_cancel_owned = false;
+    loop->conns[cid].response_read_deadline_send_close_generation = 0;
+    loop->reclaim_slot(cid);
+    CHECK_EQ(range_int{loop->pending_free_count}.value(), kZero);
+    CHECK_EQ(range_int{loop->free_top}.value(), free_before + 1);
+    CHECK(loop->conns[cid].recv_slice == nullptr);
+    CHECK(loop->conns[cid].send_slice == nullptr);
+}
+
+TEST(flight_ledger, iouring_tagged_send_close_underflow_quarantines_without_reclaim) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    IoUringEventLoop* loop = guard.loop;
+
+    Connection* c = loop->alloc_conn();
+    REQUIRE(c != nullptr);
+    const auto cid = c->id;
+    const i64 slices_in_use = range_int{loop->pool.in_use()}.value();
+    const i64 free_before = range_int{loop->free_top}.value();
+
+    constexpr i64 kOne = 1;
+    // Park the closed slot with pending_ops == 0 (corrupted underflow state)
+    // while both target and cancel are still owned for generation 77.
+    c->pending_ops = 0;
+    c->response_read_deadline_send_close_generation = 77;
+    c->response_read_deadline_send_close_target_owned = true;
+    c->response_read_deadline_send_close_cancel_owned = true;
+    loop->free_conn(*c);
+    REQUIRE_EQ(range_int{loop->pending_free_count}.value(), kOne);
+
+    // Deliver the target Send CQE while pending_ops is 0:
+    // must fail-closed with EPROTO + flight_accounting_quarantined and MUST NOT
+    // fall through to reclaim_slot() or return slices to SlicePool.
+    IoEvent ev{};
+    ev.conn_id = cid;
+    ev.result = -ECANCELED;
+    ev.type = IoEventType::Send;
+    ev.non_upstream_generation = 77;
+    loop->dispatch(ev);
+
+    CHECK_EQ(loop->backend.fatal_error.load(std::memory_order_acquire), EPROTO);
+    CHECK(loop->conns[cid].flight_accounting_quarantined);
+    CHECK(loop->conns[cid].upstream_episode_quarantined);
+    CHECK_EQ(range_int{loop->pending_free_count}.value(), kOne);
+    CHECK_EQ(range_int{loop->free_top}.value(), free_before);
+    CHECK_EQ(range_int{loop->pool.in_use()}.value(), slices_in_use);
+    CHECK(loop->conns[cid].recv_slice != nullptr);
+    CHECK(loop->conns[cid].send_slice != nullptr);
+
+    // Even if all remaining flags clear later, quarantine permanently keeps
+    // slices out of SlicePool and slot out of free_stack (zero DMA UAF).
+    loop->conns[cid].response_read_deadline_send_close_cancel_owned = false;
+    loop->conns[cid].response_read_deadline_send_close_generation = 0;
+    loop->reclaim_slot(cid);
+    loop->reclaim_pending();
+    CHECK_EQ(range_int{loop->pending_free_count}.value(), kOne);
+    CHECK_EQ(range_int{loop->free_top}.value(), free_before);
+    CHECK_EQ(range_int{loop->pool.in_use()}.value(), slices_in_use);
+}
+#endif
+
+int main(int argc, char** argv) {
+    return rut::test::run_all(argc, argv);
+}
