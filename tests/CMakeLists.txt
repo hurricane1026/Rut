@@ -4635,6 +4635,12 @@ if(RUT_ENABLE_JIT)
                     set_tests_properties(test_consumer_query_forward_${auth_free_backend}_O${consumer_query_opt} PROPERTIES
                         LABELS "integration;auth" TIMEOUT 90 SKIP_RETURN_CODE 77)
                 endforeach()
+                add_test(NAME test_consumer_registry_live_${auth_free_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_registry.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/consumer-registry-auth.rut
+                        --backend ${auth_free_backend} --live)
+                set_tests_properties(test_consumer_registry_live_${auth_free_backend} PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
                 add_test(NAME test_consumer_registry_${auth_free_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_registry.py
                         --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/consumer-registry-auth.rut

@@ -1725,8 +1725,9 @@ JIT tests also cover the 1024/1025-byte bound. See
   preserves expired windows, and uses private key-first/snapshot-second publication.
   Diff validates both private inputs before output, omits key fields and reports
   only metadata plus key-material/representation booleans. It creates no files.
-  Neither command publishes configuration. Online management APIs remain open
-  under #1072.
+  The standalone gateway supports [live file publication](consumer-registry.md#live-file-publication)
+  with per-shard adoption, concurrent authentication and rejection of invalid
+  updates. Administrative HTTP APIs remain open under #1072.
 - [Replay claims](auth-replay.md): authenticated Redis NX arbitration after signed
   Standard Webhooks, fixed HMAC requests and GitHub body digests,
   cleanup-before-allow, two-shard concurrency and gateway-restart retention. The

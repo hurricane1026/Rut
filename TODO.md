@@ -965,8 +965,10 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
   stable key and credential IDs, duplicate rejection and per-key identity.
 - [x] Opt-in legacy access logging without query fields, including denied
   requests and admitted HTTP/2 gRPC targets.
-- [ ] Remaining #1072 interfaces include online administrative management and
-  online scheduling/revocation publication.
+- [x] [Live Consumer registry publication](docs/consumer-registry.md#live-file-publication)
+  via private file and SIGHUP with per-shard adoption and invalid-update rejection.
+- [ ] Remaining #1072 interfaces include administrative APIs and coordinated
+  scheduling across gateways.
 - [ ] Replay-store failover and fencing beyond verified persistence profiles.
 - [ ] Online signing-key refresh and replicated key coordination remain separate.
 - [x] Primary and one-replica AOF replay claims, with fail-closed loss of

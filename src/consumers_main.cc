@@ -3,6 +3,7 @@
 #include "rut/common/types.h"
 #include "rut/platform/write.h"
 #include "rut/runtime/auth.h"
+#include "rut/runtime/consumer_file.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/hash.h"
@@ -23,12 +24,7 @@
 namespace {
 using namespace rut;
 
-struct Buffer {
-    char data[json::kMaxBytes + 1]{};
-    i64 len = 0;
-    [[nodiscard]] Str view() const { return {data, len}; }
-    ~Buffer() { rut_crypto_clear_v1(data, sizeof(data)); }
-};
+using Buffer = ConsumerFile;
 struct SensitiveDocument : json::Document {
     ~SensitiveDocument() { rut_crypto_clear_v1(this, sizeof(*this)); }
 };
@@ -92,34 +88,6 @@ bool sync_fd(int fd) {
     } while (rc < 0 && errno == EINTR);
     return rc == 0;
 }
-bool read_private(const char* path, Buffer& result) {
-    const int kFd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (kFd < 0) return false;
-    struct stat st{};
-    bool ok = fstat(kFd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
-              (st.st_mode & 0077) == 0 && st.st_size > 0 && st.st_size <= json::kMaxBytes;
-    constexpr auto kCapacity = range_constant<sizeof(result.data)>();
-    range_int<0, sizeof(result.data) + 1> len;
-    while (ok && len.value() < kCapacity.value()) {
-        const auto kRemaining = kCapacity - len;
-        const auto kN = read(kFd, result.data + len.index(), kRemaining.to_u64());
-        if (kN < 0 && errno == EINTR) continue;
-        if (kN < 0) {
-            ok = false;
-            break;
-        }
-        if (kN == 0) break;
-        range_int<0, sizeof(result.data) + 1> chunk;
-        if (!chunk.try_set(kN) || !len.try_set((len + chunk).value())) {
-            ok = false;
-            break;
-        }
-    }
-    result.len = len.value();
-    if (close(kFd) != 0) ok = false;
-    return ok && result.len > 0 && result.len <= json::kMaxBytes;
-}
-
 [[nodiscard]] int create_temporary_snapshot(int directory, char (&name)[64]) {
     for (u32 attempt = 0; attempt < 32; ++attempt) {
         const long pid = getpid();

@@ -233,9 +233,49 @@ proves old-group completion while new dispatches reject the retired key and lose
 old group rights. This synchronous registry API does not introduce a new timer
 continuation or promise arbitrary live JSON values across legacy `wait` routes. Invalid replacement compilation does not publish a new program.
 The offline administration tool below prepares validated replacement files.
-It does not add a CLI file watcher, administrative HTTP endpoint or a new
-RCU reclamation manager. Standalone CLI deployments can install a new program by
-restart; embedding hosts already own configuration publication and retirement.
+Static deployments install a new program by restart. Embedding hosts own
+configuration publication and retirement.
+
+### Live file publication
+
+The standalone server can load one private registry for all Consumer
+operations whose configuration argument is the exact compile-time string
+`@live`. Inline JSON registries retain their original immutable contents.
+To opt in with the [registry example](../examples/consumer-registry-auth.rut),
+prepare a private version-1 snapshot and start the server with
+
+```sh
+AUTH_REGISTRY=@live build/src/rut 8080 examples/consumer-registry-auth.rut \
+  --consumer-registry-file /run/rut/active.json
+```
+
+Use a trusted directory and an owner-only regular file owned by the gateway
+user. The final component must not be a symlink. The file limit is 8192 bytes.
+The gateway rejects unreadable or invalid startup files. With no file bound,
+`@live` authentication yields nil. Keep the ordinary static JSON mode for
+deployments that do not need updates.
+
+1. Prepare and validate a separate candidate with `rut-consumers`. Coordinate
+   writers and atomically rename the finished file over the configured path
+   on the same filesystem. Never edit the active file in place.
+2. Send `SIGHUP` to the gateway process. Only the control thread reads the
+   file. A failed update logs `Consumer registry reload rejected` and leaves
+   all shards on the prior snapshot. Restore a valid file before restarting.
+3. Wait for `Consumer registry active on all shards` after each publication.
+   The gateway also emits this acknowledgement at startup. Standard signals
+   can coalesce. Serialize changes if each version needs an acknowledgement.
+
+Each shard adopts the full registry between dispatch batches. During the
+transition different shards can serve different generations. An admitted
+request retains its projected identity and groups. An explicit later
+authentication after suspension can see a newer generation. New checks on
+keep-alive connections use the adopted registry. Removal and disablement
+take effect on every shard by the acknowledgement. No file I/O or request
+field selects a registry on the authentication path.
+
+Run `ctest --test-dir build -R test_consumer_registry_live --output-on-failure`
+to exercise group changes, credential removal, disablement, rejection and
+concurrent reads on both Linux backends.
 
 Protect source/configuration and compiled artifacts containing secrets with
 appropriate filesystem permissions. This API exposes no registry dump/management
@@ -578,8 +618,8 @@ These are immutable administrative files, not a live multiwriter registry.
 Administrators must select the intended base version and coordinate which
 replacement is installed; a new filename alone is not compare-and-swap against
 the currently running gateway. `apply` never activates configuration. For the
-standalone server, pass the selected file's contents through trusted
-`AUTH_REGISTRY` configuration when compiling/loading or restarting. Embedding
+standalone server, use [live file publication](#live-file-publication) or pass
+the file's contents as `AUTH_REGISTRY` when compiling/loading. Embedding
 hosts use the existing RCU publication/retirement boundary described above.
 
 The CLI regression covers creation, generated bearer/header keys, exact

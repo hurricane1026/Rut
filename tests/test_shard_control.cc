@@ -1,6 +1,8 @@
 // Per-shard independent control system tests.
 #include "es256_fixture.h"
 #include "rs256_fixture.h"
+#include "rut/runtime/consumer_file.h"
+#include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/route_table.h"
 #ifdef __linux__
@@ -954,14 +956,37 @@ TEST(shard_control, config_ptr_readable_in_loop) {
     CHECK_EQ((*loop.config_ptr)->route_count, 77u);
 }
 
+TEST(shard_control, consumer_snapshot_acknowledges_adoption_before_reuse) {
+    ShardControlBlock cb{};
+    ConsumerFile first{}, second{};
+    first.data[0] = '1';
+    second.data[0] = '2';
+    first.len = second.len = 1;
+    const Str live = lit_str("@live");
+    CHECK_EQ(resolve_consumer_config(live).len, 0);
+    cb.pending_consumers.store(&first, std::memory_order_release);
+    cb.adopt_consumers();
+    CHECK(cb.pending_consumers.load(std::memory_order_acquire) == nullptr);
+    cb.pending_consumers.store(&second, std::memory_order_release);
+    CHECK(resolve_consumer_config(live).eq(lit_str("1")));
+    cb.adopt_consumers();
+    CHECK(cb.pending_consumers.load(std::memory_order_acquire) == nullptr);
+    CHECK(resolve_consumer_config(live).eq(lit_str("2")));
+    CHECK(resolve_consumer_config(lit_str("static")).eq(lit_str("static")));
+    set_shard_consumers(nullptr);
+}
+
 TEST(shard_control, reload_config_updates_ptr) {
     // Set initial config, poll_command with pending_config pointing to a new config.
     SmallLoop loop;
     loop.setup();
 
-    RouteConfig cfg1{};
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(2).has_value());
+    configs.construct_to(2);
+    RouteConfig& cfg1 = configs[0];
     cfg1.route_count = 10;
-    RouteConfig cfg2{};
+    RouteConfig& cfg2 = configs[1];
     cfg2.route_count = 20;
 
     const RouteConfig* active = &cfg1;
@@ -1543,9 +1568,12 @@ TEST(shard_control, consecutive_reload_last_wins) {
     loop.config_ptr = &active;
     loop.control = &cb;
 
-    RouteConfig cfg1{};
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(2).has_value());
+    configs.construct_to(2);
+    RouteConfig& cfg1 = configs[0];
     cfg1.route_count = 11;
-    RouteConfig cfg2{};
+    RouteConfig& cfg2 = configs[1];
     cfg2.route_count = 22;
 
     // Two writes, no poll in between — second overwrites first.

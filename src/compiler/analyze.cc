@@ -6114,7 +6114,8 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
     }
     if (kMtls) {
         json::Document scratch;
-        if (!consumer_registry_valid(scratch, value->str_value))
+        if (!consumer_live_reference(value->str_value) &&
+            !consumer_registry_valid(scratch, value->str_value))
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expression.span,
                                   lit_str("invalid Consumer registry snapshot"));
@@ -6159,7 +6160,8 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                               expression.span,
                               lit_str("Consumer method must be bearer, basic or header"));
     json::Document scratch;
-    if (!consumer_registry_valid(scratch, value->str_value))
+    if (!consumer_live_reference(value->str_value) &&
+        !consumer_registry_valid(scratch, value->str_value))
         return frontend_error(FrontendError::UnsupportedSyntax,
                               expression.span,
                               lit_str("invalid Consumer registry snapshot"));

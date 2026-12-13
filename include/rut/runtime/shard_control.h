@@ -5,6 +5,8 @@
 
 namespace rut {
 
+struct ConsumerFile;
+void set_shard_consumers(const ConsumerFile* file);
 class PasswordGateway;
 struct RouteConfig;  // forward declare
 struct CaptureRing;  // forward declare
@@ -23,10 +25,21 @@ static inline CaptureRing* kCaptureDisable = reinterpret_cast<CaptureRing*>(1);
 // Consumer: pending_config.exchange(nullptr, acq_rel)
 // Single atomic op per slot — no flag, no load-clear race.
 struct alignas(64) ShardControlBlock {
+    // One publisher waits for all slots to clear before reusing the previous buffer.
+    std::atomic<const ConsumerFile*> pending_consumers{nullptr};
     std::atomic<const RouteConfig*> pending_config{nullptr};
     std::atomic<void*> pending_jit{nullptr};
     std::atomic<PasswordGateway*> pending_password_gateway{nullptr};
     std::atomic<CaptureRing*> pending_capture{nullptr};
+
+    void adopt_consumers() {
+        if (auto* file = pending_consumers.load(std::memory_order_acquire)) {
+            set_shard_consumers(file);
+            // Publication is consumed between dispatch batches, after the last
+            // synchronous verifier using the previous file has returned.
+            pending_consumers.store(nullptr, std::memory_order_release);
+        }
+    }
 };
 
 // Per-shard monotonic epoch for RCU progress tracking.

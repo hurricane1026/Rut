@@ -907,6 +907,7 @@ public:
     void poll_command() {
         if (config_ptr && *config_ptr) (*config_ptr)->refresh_jwks(shard_id);
         if (!control) return;
+        control->adopt_consumers();
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
         // A prepared worker is published before its requiring config. Acquire
         // config FIRST, then service, so config adoption cannot outrun binding.

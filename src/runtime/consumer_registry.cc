@@ -1,14 +1,17 @@
 #include "rut/runtime/consumer_registry.h"
 
 #include "rut/runtime/auth.h"
+#include "rut/runtime/consumer_file.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/hash.h"
+#include "rut/runtime/shard_control.h"
 
 #include <string.h>
 #include <time.h>
 
 namespace rut {
 namespace {
+thread_local const ConsumerFile* shard_consumers = nullptr;
 constexpr u32 kMaxConsumers = 32;
 constexpr u32 kMaxCredentials = 64;
 struct Consumer {
@@ -269,6 +272,15 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
     return true;
 }
 }  // namespace
+
+void set_shard_consumers(const ConsumerFile* file) {
+    shard_consumers = file;
+}
+
+Str resolve_consumer_config(Str value) {
+    if (!consumer_live_reference(value)) return value;
+    return shard_consumers ? shard_consumers->view() : Str{};
+}
 
 bool consumer_registry_valid(json::Document& document, Str configuration) {
     Registry registry;

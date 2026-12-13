@@ -4784,7 +4784,10 @@ not rewrite their claims or permits. See [the full policy](jwt-sessions.md#scope
 `bearer`, `basic` and exact custom `header` credentials in a version-1 bounded
 registry. Registry and method must resolve to trusted compile-time `str` configuration;
 invalid JSON/schema or request-derived configuration rejects compilation/loading.
-It returns only request-owned `consumerId`, `credentialId`, `method` and `groups`.
+The exact configuration string `@live` selects the standalone gateway's
+[private registry](consumer-registry.md#live-file-publication). The control thread
+validates that file at startup and on SIGHUP. An unbound reference denies access.
+The helper returns only request-owned `consumerId`, `credentialId`, `method` and `groups`.
 Authentication failure is nil; group authorization stays explicit. Pass singleton
 request header accessors; duplicates do not become guest access. No query/body
 credential source is implicitly enabled by this profile. See [Consumer registry](consumer-registry.md)

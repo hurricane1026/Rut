@@ -4242,14 +4242,15 @@ extern "C" void rut_helper_json(void* conn,
     if (operation == json::Op::ConsumerAuthenticateQuery ||
         operation == json::Op::ConsumerAuthenticateForm) {
         if (!consumer_registry_authenticate_fields(document,
-                                                   {b, b_len},
+                                                   resolve_consumer_config({b, b_len}),
                                                    {c, c_len},
                                                    {a, a_len},
                                                    operation == json::Op::ConsumerAuthenticateQuery,
                                                    writer))
             return;
     } else if (operation == json::Op::ConsumerAuthenticate) {
-        if (!consumer_registry_authenticate(document, {b, b_len}, {c, c_len}, {a, a_len}, writer))
+        if (!consumer_registry_authenticate(
+                document, resolve_consumer_config({b, b_len}), {c, c_len}, {a, a_len}, writer))
             return;
     } else if (operation == json::Op::ConsumerAuthenticateMtls) {
         u8 has_fingerprint = 0;
@@ -4257,8 +4258,11 @@ extern "C" void rut_helper_json(void* conn,
         u32 fingerprint_len = 0;
         rut_helper_req_tls_client_cert_sha256(
             conn, &has_fingerprint, &fingerprint, &fingerprint_len);
-        if (!has_fingerprint || !consumer_registry_authenticate_mtls(
-                                    document, {a, a_len}, {fingerprint, fingerprint_len}, writer))
+        if (!has_fingerprint ||
+            !consumer_registry_authenticate_mtls(document,
+                                                 resolve_consumer_config({a, a_len}),
+                                                 {fingerprint, fingerprint_len},
+                                                 writer))
             return;
     } else if (operation == json::Op::OauthIntrospectionRequest) {
         if (!oauth_introspection_request({a, a_len}, {b, b_len}, writer)) return;

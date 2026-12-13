@@ -11930,6 +11930,16 @@ loading a new program; no per-request key loading, network refresh or new
 keyword is introduced. Online key refresh and distributed coordination remain
 separate. See [the registry example](examples/signing-key-registry.rut).
 
+The standalone gateway accepts a trusted `@live` reference in a Consumer
+configuration slot. The control thread validates a bounded private file
+before serving and on SIGHUP. It owns two snapshots and publishes immutable
+pointers through the shard control blocks. Each shard switches at a dispatch
+boundary and acknowledges only after synchronous readers have finished.
+Authentication returns request-owned JSON. Once every shard has acknowledged,
+the control thread clears the retired buffer before reuse. Failed candidates
+leave the previous generation active. The [publication contract](docs/consumer-registry.md#live-file-publication)
+describes mixed generations during adoption and signal coalescing.
+
 Offline `rut-consumers check-policy` evaluates a bounded private policy object
 against a validated private registry snapshot. An explicit Unix-second argument
 makes preflight decisions reproducible. Checks consume metadata and emit only
