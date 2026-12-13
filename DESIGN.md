@@ -740,6 +740,18 @@ nonnegative signed length domain; only an in-span cursor below INT64_MAX may
 advance. Parsing keeps full-u64 numbers and leaves both scalar outputs unchanged
 on failure. Header-only timeout validation retains its exact field requirements.
 
+Response-read frame checks retain typed buffer-capacity differences for successor
+stash admission. Combined sends admit positive body and original-header lengths
+into the existing full-u32 buffer domain, compute both complete spans in a wider
+range, and admit each total against its actual buffer capacity before comparing
+body bytes. Staged body storage may extend beyond the header buffer's logical
+length but must remain within capacity; the original body must match exactly.
+Owner and post-commit accounting carry submitted/completed values in full
+nonnegative-i64 ranges. Their differences, sent-minus-header framing and
+selected/declared remaining bytes stay typed through the final comparisons.
+This adds no limit to streamed cumulative counts and changes no compact state
+layout, callback, generation or ownership contract.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of

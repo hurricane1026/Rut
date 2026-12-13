@@ -70275,6 +70275,68 @@ static void drain_strict_304_timer_cancel(rut::test::TestCase* _tc,
                                           bool cancel_first);
 #endif
 
+TEST(response_frame_ranges, exact_fit_staged_frame_rejects_capacity_and_length_corruption) {
+    Connection conn{};
+    u8 staged[]{'H', 'D', 'R', 'b', 'o', 'd', 'y'};
+    u8 origin[]{'R', 'A', 'W', '\r', '\n', 'b', 'o', 'd', 'y'};
+    conn.response_header_buf.bind(staged, sizeof(staged));
+    conn.response_header_buf.set_len(3);
+    conn.upstream_recv_buf.bind(origin, sizeof(origin));
+    conn.upstream_recv_buf.set_len(sizeof(origin));
+    conn.response_read_deadline_post_commit_phase =
+        ResponseReadDeadlinePostCommitPhase::CombinedSend;
+    conn.response_read_deadline_buffering = ForwardResponseBufferingMode::CompleteContentLength;
+    conn.response_read_deadline_state = ResponseReadDeadlineState::BodyComplete;
+    conn.response_read_deadline_post_commit_response_class =
+        CompleteContentLengthResponseClass::BoundedPositiveBody;
+    conn.response_read_deadline_post_commit_declared_body = 4;
+    conn.response_read_deadline_post_commit_raw_header_end = 5;
+    conn.response_read_deadline_post_commit_origin_received = 4;
+    conn.response_read_deadline_post_commit_send_body = 4;
+    conn.response_read_deadline_post_commit_downstream_submitted = 4;
+    conn.response_read_deadline_post_commit_downstream_completed = 0;
+    conn.response_read_deadline_post_commit_inflight_body = 4;
+    conn.resp_body_mode = BodyMode::ContentLength;
+    conn.resp_body_sent = sizeof(staged);
+    conn.resp_body_remaining = 0;
+    conn.upstream_send_len = sizeof(origin);
+    conn.response_read_deadline_send_kind = ResponseReadDeadlineSendKind::Combined;
+    conn.response_read_deadline_send_src = staged;
+    conn.response_read_deadline_send_len = sizeof(staged);
+    conn.fd = 4;
+    conn.response_read_deadline_send_fd = 4;
+    conn.response_read_deadline_generation = 5;
+    conn.response_read_deadline_send_deadline_generation = 5;
+    conn.response_read_deadline_post_commit_episode = 2;
+    conn.response_read_deadline_send_upstream_episode = 2;
+    conn.response_read_deadline_send_owner_generation = 1;
+    REQUIRE(response_read_deadline_combined_send_frame_is_stable(conn));
+    staged[3] ^= 1;
+    CHECK_FALSE(response_read_deadline_combined_send_frame_is_stable(conn));
+    staged[3] ^= 1;
+    for (i64 bad : {INT64_MIN, i64{0}, i64{UINT32_MAX}, i64{UINT32_MAX} + 1, INT64_MAX}) {
+        conn.response_read_deadline_post_commit_declared_body = bad;
+        CHECK_FALSE(response_read_deadline_combined_send_frame_is_stable(conn));
+        conn.response_read_deadline_post_commit_declared_body = 4;
+        conn.response_read_deadline_post_commit_raw_header_end = bad;
+        CHECK_FALSE(response_read_deadline_combined_send_frame_is_stable(conn));
+        conn.response_read_deadline_post_commit_raw_header_end = 5;
+    }
+    conn.response_header_buf.bind(staged, sizeof(staged) - 1);
+    conn.response_header_buf.set_len(3);
+    CHECK_FALSE(response_read_deadline_combined_send_frame_is_stable(conn));
+    conn.response_header_buf.bind(staged, sizeof(staged));
+    conn.response_header_buf.set_len(3);
+    conn.upstream_recv_buf.bind(origin, sizeof(origin) - 1);
+    conn.upstream_recv_buf.set_len(sizeof(origin) - 1);
+    CHECK_FALSE(response_read_deadline_combined_send_frame_is_stable(conn));
+    conn.upstream_recv_buf.bind(origin, sizeof(origin));
+    conn.upstream_recv_buf.set_len(sizeof(origin));
+    CHECK(response_read_deadline_combined_send_frame_is_stable(conn));
+    CHECK_EQ(conn.response_header_buf.len(), 3);
+    CHECK_EQ(conn.upstream_recv_buf.len(), sizeof(origin));
+}
+
 TEST(response_header_ranges, full_header_array_and_duplicate_failure_outputs) {
     ParsedResponse response{};
     response.reset();

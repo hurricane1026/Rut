@@ -1,0 +1,90 @@
+Response-read frame and accounting range propagation
+Base:64c61000bccabc22deba6ef6bd88302602dc62d6
+Whole-project goal:ACTIVE. This checkpoint closes nine positions,not the audit.
+
+Inventory and scope
+- response_read_deadline.h closes seven binary - and two binary + positions.
+  Its native arithmetic inventory is now empty. No new native candidates.
+- Native inventory3372->3363:12 proof annotations +3351 unannotated positions.
+  Remaining:binary +/-1901;+=/-=214;++/--976(889++/87--);multiplication103;
+  division9;remainder24;left shifts109;right shifts13;unary negation2.
+- Historical member steps remain263(207++/56--);captured scalar tracking16.
+  No gate,annotation,exemption,baseline,dependency,public signature or compact
+  record layout changes. DESIGN.md records the bounds and storage contract.
+
+Implementation
+1. Retain typed full-u32 SliceBuffer capacity minus full-u16 pipeline stash,
+   comparing the difference directly to receive length. Both successor stash
+   checks preserve existing owner/proof,send-length and nonzero-stash conditions.
+   No early conversion to full native i64 loses the intermediate range proof.
+2. Combined frames can only fit in existing full-u32 SliceBuffers. Admit positive
+   body and original-header counts into[1,UINT32_MAX+1),keep generated header
+   length in its native full-u32 range,and add in the wider typed result range.
+   Admit BOTH complete spans against their respective actual buffer capacities
+   before comparisons or pointer reads. This consolidates predecessor capacity
+   subtraction,addition,UINT32_MAX checks and final count conversion. It does not
+   restrict any frame that could fit in the existing buffers.
+3. Typed original-header offsets use index();the body length crosses the memcmp
+   size boundary through to_u64(). Logical generated-header length remains
+   header-only;staged body bytes beyond it are valid through admitted capacity.
+   All retained body bytes must match origin bytes. Generation,episode,source,
+   fd,ownership,mode and exact native length checks remain required.
+4. Owner and post-commit entry checks carry submitted/completed counts as full
+   nonnegative-i64 StrLength values. Their typed difference fits
+   [-INT64_MAX,INT64_MAX],including before ordering-based rejection. Retain
+   selected/declared/sent values through typed framing and remaining arithmetic.
+   Validate sent>=header_length before sent-minus-header comparison. No narrowing
+   of streamed cumulative domains,no saturating/clamping change,no wrapped
+   intermediary and no publication/state mutation on refusal.
+
+Verification
+- Clang22.1.8 Debug,JIT/eBPF off:build rut,test_network. Filtered suites
+  response_frame_ranges,response_header_ranges,response_buffering_runtime,
+  response_read_deadline,iouring_timeout_policy:235 tests/18878 checks,zero
+  failures.1503 framework exclusions lie outside the requested filter. Existing
+  tests cover stash forgery,combined-send capacity fallback,corrupt staging,
+  send short/error,partial progress,timeout,retirement and ownership paths.
+- New retained regression constructs a real exact-fit staged/origin frame;
+  accepts before/after mutations,refuses a body mismatch,either capacity one
+  byte short,zero/negative lengths,and native UINT32_MAX/UINT32_MAX+1/INT64_MAX
+  length corruptions. Buffer logical lengths remain unchanged by predicates.
+- Both default/unsigned-char ASan/UBSan/bounds configurations pass393265 exact
+  old/current combined-frame pairs,including49152 accepted frames and49 length
+  metadata endpoints:1179795 assertions each. Eight generated-header sizes,
+  eight original-header sizes,128 positive body sizes,three capacity slacks,
+  and16 mode/content/accounting/ownership/capacity mutations. Metadata combines
+  INT64_MIN,-1,0,1,UINT32_MAX,UINT32_MAX+1,INT64_MAX body and original-header
+  fields with actual small buffers;these cases reject without giant reads.
+- Execute the exact previous combined-frame predicate from the base header
+  with namespace renaming only,and the real current predicate. Shared modes,
+  Connection,Buffer and range definitions are unchanged. No result stubs or
+  external native archives. Poison prefix guards and all storage after each
+  declared BUFFER CAPACITY;staged body deliberately lies after the generated
+  header's logical length. Compare bool and complete guarded source/destination
+  arrays including unused tails. No invalid bound is treated as real 4GiB storage.
+- Standalone differential coverage concerns the complete combined-frame
+  predicate. Stash and full owner/post-commit paths are checked by native suites,
+  source bounds and the integer gate;they are not claimed as whole-owner
+  differential/sanitizer execution. Range guards retain full scalar domains;
+  no physical INT64_MAX stream or billion-step run is claimed.
+- Full integer gate:144 production/321 total compile commands,103308 fixtures
+  (55158 unsafe diagnosed/48150 safe accepted),353 Linux source files and the
+  same three kqueue exclusions. No changed arithmetic,conversion,cast,index,
+  address,mixed-sign,type/parameter or result-publication failures. Lexical
+  types,changed-region clang-format20.1.8,diff and no-C++ runtime ELF dependency
+  checks pass. The plugin and proof baseline are unchanged.
+
+Local performance evidence
+O3/NDEBUG,one pinned allowed CPU,externally visible noinline wrappers,eight
+alternating old/new repeats,discard repeat0,seven-sample medians,500000 calls
+per trial. Real complete combined-frame predicate with8-byte header/original
+prefixes,exact-fit capacities and matching staged/origin body bytes.
+- Four-byte body:8.620->7.844 ns/call(-9.00%,-0.776 ns).
+-128-byte body:9.007->8.175 ns/call(-9.24%,-0.832 ns).
+These are two scoped helper measurements,not full runtime/CI throughput. Raw
+samples,affinity and commands are archived. Previous costs retain their reports.
+
+Limits
+Caller spans/lifetimes must describe real storage. No full production network
+suite,JIT,TLC,TSAN or whole-runtime sanitizer claim. All3351 unannotated project
+positions remain active audit work despite the empty scoped header inventory.
