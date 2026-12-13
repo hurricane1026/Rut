@@ -5628,18 +5628,20 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                 }
                 if (inst.op == rir::Opcode::JsonOp) {
                     const auto kJsonOp = static_cast<json::Op>(inst.imm.i32_val);
+                    const bool kOauthUnary = kJsonOp == json::Op::OauthPkceS256 ||
+                                             kJsonOp == json::Op::OauthFormComponent;
                     const bool kConsumer = kJsonOp == json::Op::ConsumerAuthenticate ||
                                            kJsonOp == json::Op::ConsumerAuthenticateQuery ||
                                            kJsonOp == json::Op::ConsumerAuthenticateForm ||
                                            kJsonOp == json::Op::ConsumerAuthenticateMtls;
                     if (kJsonOp == json::Op::OauthIntrospectionRequest ||
                         kJsonOp == json::Op::OauthIntrospectionValid ||
-                        kJsonOp == json::Op::OauthClientCredentialsRequest ||
+                        kJsonOp == json::Op::OauthClientCredentialsRequest || kOauthUnary ||
                         kJsonOp == json::Op::OauthClientBasicAuthorization ||
                         kJsonOp == json::Op::OauthClientCredentialsResourceRequest ||
                         kJsonOp == json::Op::OauthTokenExchangeRequest || kConsumer) {
                         const u32 kCount =
-                            (kJsonOp == json::Op::ConsumerAuthenticateMtls) ? 1u
+                            (kJsonOp == json::Op::ConsumerAuthenticateMtls || kOauthUnary) ? 1u
                             : (kJsonOp == json::Op::OauthClientCredentialsResourceRequest ||
                                kJsonOp == json::Op::OauthTokenExchangeRequest || kConsumer)
                                 ? 3u
@@ -5658,7 +5660,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                         }
                         const auto* result = fn.values[inst.result.id].type;
                         if (kJsonOp == json::Op::OauthIntrospectionRequest ||
-                            kJsonOp == json::Op::OauthClientCredentialsRequest ||
+                            kJsonOp == json::Op::OauthClientCredentialsRequest || kOauthUnary ||
                             kJsonOp == json::Op::OauthClientBasicAuthorization ||
                             kJsonOp == json::Op::OauthClientCredentialsResourceRequest ||
                             kJsonOp == json::Op::OauthTokenExchangeRequest || kConsumer) {

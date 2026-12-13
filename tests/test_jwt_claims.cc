@@ -946,6 +946,33 @@ TEST(jwt_claims, any_scope_bounds_and_scratch_aliases) {
     CHECK(!jwt_has_any_scope(scratch, lit_str(R"({"scope":"read write"})"), lit_str("reader")));
 }
 
+TEST(oauth_client, pkce_s256_vector_and_component_bounds) {
+    char bytes[1536];
+    json::Writer challenge{bytes, sizeof(bytes)};
+    REQUIRE(oauth_pkce_s256(lit_str("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), challenge));
+    CHECK((Str{bytes, challenge.len}.eq(lit_str("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"))));
+    char input[513];
+    memset(input, '~', sizeof(input));
+    json::Writer maximum{bytes, sizeof(bytes)};
+    CHECK(oauth_pkce_s256({input, 128}, maximum));
+    CHECK(!oauth_pkce_s256({input, 42}, maximum));
+    CHECK(!oauth_pkce_s256({input, 129}, maximum));
+    input[42] = '+';
+    CHECK(!oauth_pkce_s256({input, 43}, maximum));
+    CHECK_EQ(maximum.len, 43);
+    json::Writer small{bytes, 42};
+    CHECK(!oauth_pkce_s256({input + 43, 43}, small));
+    json::Writer component{bytes, sizeof(bytes)};
+    REQUIRE(oauth_form_component(lit_str("a b&%/+~"), component));
+    CHECK((Str{bytes, component.len}.eq(lit_str("a%20b%26%25%2F%2B~"))));
+    memset(input, '&', sizeof(input));
+    json::Writer bound{bytes, sizeof(bytes)};
+    CHECK(!oauth_form_component({input, 513}, bound));
+    CHECK(!oauth_form_component({}, bound));
+    CHECK(oauth_form_component({input, 512}, bound));
+    CHECK_EQ(bound.len, 1536);
+}
+
 TEST(oauth_client, basic_authorization_encodes_components_before_base64) {
     const struct {
         Str id;

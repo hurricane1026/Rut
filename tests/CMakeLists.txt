@@ -4730,6 +4730,12 @@ if(RUT_ENABLE_JIT)
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
             endforeach()
             foreach(browser_exchange_backend epoll io_uring)
+                add_test(NAME test_oidc_login_${browser_exchange_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_oidc_login.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/oidc-login.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${browser_exchange_backend})
+                set_tests_properties(test_oidc_login_${browser_exchange_backend} PROPERTIES
+                    LABELS "integration;auth;docker" TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
                 foreach(browser_profile local replicated)
                     set(browser_login_prefix test_browser_login)
                     set(browser_login_flags "")

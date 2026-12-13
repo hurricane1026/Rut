@@ -51958,13 +51958,18 @@ TEST(frontend, upstream_weights_reject_invalid_shapes_and_integer_overflow) {
     CHECK_FALSE(parse_file_heap(tokens.value()));
 }
 
-TEST(frontend, oauth_client_basic_authorization_optional_string_and_shadowing) {
+TEST(frontend, oauth_optional_strings_and_shadowing) {
     const Str valid[] = {lit_str(R"(route GET "/" {
+            guard let challenge = oauthPkceS256(req.path) else { return 400 }
+            guard let form = oauthFormComponent(challenge) else { return 503 }
             guard let header = oauthClientBasicAuthorization("client", "secret") else { return 503 }
             let fallback = oauthClientBasicAuthorization("", "secret").or("fallback")
-            let combined = header + fallback
+            let combined = header + fallback + form
             return response(200, body: combined)
         })"),
+                         lit_str(R"(func oauthPkceS256(_ x: i32) -> i32 => x
+            func oauthFormComponent(_ x: i32) -> i32 => x
+            route GET "/" { if oauthPkceS256(oauthFormComponent(1)) == 1 { return 200 } else { return 500 } })"),
                          lit_str(R"(func oauthClientBasicAuthorization(_ x: i32) -> i32 => x
             route GET "/" { if oauthClientBasicAuthorization(1) == 1 { return 200 } else { return 500 } })")};
     for (Str source : valid) {
@@ -51982,6 +51987,10 @@ TEST(frontend, oauth_client_basic_authorization_optional_string_and_shadowing) {
         rir.destroy();
     }
     const Str invalid[] = {
+        lit_str(R"(route GET "/" { let x = oauthPkceS256(1) return 204 })"),
+        lit_str(R"(route GET "/" { let x = oauthPkceS256(req.header("X")) return 204 })"),
+        lit_str(R"(route GET "/" { let x = oauthFormComponent() return 204 })"),
+        lit_str(R"(route GET "/" { let x = oauthFormComponent("a", "b") return 204 })"),
         lit_str(R"(route GET "/" { let x = oauthClientBasicAuthorization("client") return 204 })"),
         lit_str(
             R"(route GET "/" { let x = oauthClientBasicAuthorization("client", "secret", "extra") return 204 })"),

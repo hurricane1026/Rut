@@ -4139,19 +4139,24 @@ extern "C" [[nodiscard]] u8 rut_helper_ws_json_count_compare_at_path(const char*
 }
 
 namespace {
-void oauth_client_basic_result(void* conn,
-                               SliceArena* arena,
-                               Str client_id,
-                               Str client_secret,
-                               u8* has_value,
-                               const char** out_ptr,
-                               i64* out_len) {
+void oauth_string_result(json::Op op,
+                         void* conn,
+                         SliceArena* arena,
+                         Str value,
+                         Str secret,
+                         u8* has_value,
+                         const char** out_ptr,
+                         i64* out_len) {
     struct Sensitive {
         char bytes[2048];
         ~Sensitive() { rut_crypto_clear_v1(this, sizeof(*this)); }
     } result;
     json::Writer output{result.bytes, sizeof(result.bytes)};
-    if (!oauth_client_basic_authorization(client_id, client_secret, output)) return;
+    const bool kOk = op == json::Op::OauthPkceS256 ? oauth_pkce_s256(value, output)
+                     : op == json::Op::OauthFormComponent
+                         ? oauth_form_component(value, output)
+                         : oauth_client_basic_authorization(value, secret, output);
+    if (!kOk) return;
     if (!arena && conn) {
         auto& owned = static_cast<ConnectionBase*>(conn)->json_arena;
         if (!owned.backend.pool || (!owned.current && !owned.init(owned.backend.pool))) return;
@@ -4192,8 +4197,17 @@ extern "C" void rut_helper_json(void* conn,
     *out_number = 0;
     if (a_len < 0 || b_len < 0 || c_len < 0 || (a_len && !a) || (b_len && !b) || (c_len && !c))
         return;
-    if (op == static_cast<u32>(json::Op::OauthClientBasicAuthorization)) {
-        oauth_client_basic_result(conn, arena, {a, a_len}, {b, b_len}, has_value, out_ptr, out_len);
+    if (op == static_cast<u32>(json::Op::OauthClientBasicAuthorization) ||
+        op == static_cast<u32>(json::Op::OauthPkceS256) ||
+        op == static_cast<u32>(json::Op::OauthFormComponent)) {
+        oauth_string_result(static_cast<json::Op>(op),
+                            conn,
+                            arena,
+                            {a, a_len},
+                            {b, b_len},
+                            has_value,
+                            out_ptr,
+                            out_len);
         return;
     }
     if (op > static_cast<u32>(json::Op::Sha256HexValid) &&

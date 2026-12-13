@@ -9962,6 +9962,15 @@ query/body target, or invalidate other tokens with the same subject/jti. See
 
 ### Fixed-account browser session families
 
+[Fixed-provider OIDC](docs/oidc-login.md) binds the callback to a signed
+browser flow. A durable state claim precedes the code exchange. The same
+route closes its Redis connection before the HTTPS call to stay within
+the I/O budget. Discovery checks configured endpoints and the static RS256
+policy owns signing trust. A verified subject receives a fresh local
+enrollment ticket. The IdP and gateway own independent sessions.
+`oauthPkceS256` and `oauthFormComponent` are optional string operations
+using bounded scratch space and the request arena.
+
 [Browser login and renewal](docs/browser-session-login.md) composes the
 password worker and Redis client in separate routes. A 60-second signed
 ticket selects a fresh login family. Atomic SET NX EXAT enrolls the pair once.

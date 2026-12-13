@@ -4130,6 +4130,22 @@ are ordinary library functions, not new syntax or implicit authentication. See
 accommodate the existing eight route guards plus continuations and match arms.
 
 
+### OAuth components and OIDC code flow
+
+`oauthPkceS256(verifier: str) -> str?` accepts 43–128 unreserved ASCII
+characters (letters, digits, `-`, `.`, `_`, `~`). It returns the 43-character
+unpadded Base64URL encoding of the binary SHA-256 digest.
+`oauthFormComponent(value: str) -> str?` percent-encodes 1–512 bytes,
+leaving only unreserved bytes literal and using uppercase hex and `%20`.
+Both require an unwrapped string, return nil on invalid input or allocation
+failure, and can be shadowed by ordinary declarations. Each result uses
+request-owned storage.
+
+The [fixed-provider login](oidc-login.md) combines these functions with
+verified HTTPS discovery, a signed callback cookie, a single-use Redis
+claim and RS256 ID-token verification. Its enrollment ticket feeds the
+[local session routes](browser-session-login.md).
+
 ### OAuth2 introspection composition
 
 Import `middleware/introspection.rut` and follow

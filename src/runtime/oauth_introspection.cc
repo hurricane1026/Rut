@@ -1,6 +1,7 @@
 #include "rut/runtime/oauth_introspection.h"
 
 #include "rut/common/http_header_validation.h"
+#include "rut/common/integer_types.h"
 #include "rut/common/types.h"
 #include "rut/runtime/auth.h"
 #include "rut/runtime/crypto_c.h"
@@ -128,13 +129,16 @@ bool resource_identifier_valid(Str resource) {
     return true;
 }
 
+bool unreserved(u8 byte) {
+    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+           (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' || byte == '~';
+}
+
 void form_value(Str value, json::Writer& form) {
     constexpr char kHex[] = "0123456789ABCDEF";
     for (i64 i = 0; i < value.len.value(); ++i) {
         const auto kByte = byte_value(value.ptr[i]);
-        if ((kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
-            (kByte >= '0' && kByte <= '9') || kByte == '-' || kByte == '.' || kByte == '_' ||
-            kByte == '~') {
+        if (unreserved(kByte)) {
             form.put(static_cast<char>(kByte));
         } else {
             form.put('%');
@@ -156,6 +160,42 @@ bool form_request(Str body, Str authorization, json::Writer& output) {
     return output.ok;
 }
 }  // namespace
+
+bool oauth_form_component(Str value, json::Writer& output) {
+    if (!value.ptr || value.len.value() <= 0 || value.len.value() > 512) return false;
+    form_value(value, output);
+    return output.ok;
+}
+
+bool oauth_pkce_s256(Str verifier, json::Writer& output) {
+    range_int<43, 129> length;
+    if (!verifier.ptr || !length.try_set(verifier.len.value())) return false;
+    for (i64 i = 0; i < length.value(); ++i) {
+        if (!unreserved(byte_value(verifier.ptr[i]))) return false;
+    }
+    u8 digest[32];
+    u8 encoded[45];
+    using Size = decltype(rut_crypto_span_v1::len);
+    Size size = 0;
+    if (!rut_crypto_digest_v1(RUT_CRYPTO_SHA256_V1,
+                              reinterpret_cast<const u8*>(verifier.ptr),
+                              length.to<Size>(),
+                              nullptr,
+                              0,
+                              0,
+                              digest,
+                              sizeof(digest),
+                              &size) ||
+        size != sizeof(digest) ||
+        !rut_crypto_base64_encode_v1(digest, sizeof(digest), encoded, sizeof(encoded), &size) ||
+        size != 44 || encoded[43] != '=')
+        return false;
+    for (i64 i = 0; i < 43; ++i) {
+        const auto kByte = static_cast<char>(encoded[i]);
+        output.put(kByte == '+' ? '-' : kByte == '/' ? '_' : kByte);
+    }
+    return output.ok;
+}
 
 bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Writer& output) {
     const auto kValid = [](Str value) {

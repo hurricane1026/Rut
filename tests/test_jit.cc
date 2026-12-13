@@ -36908,8 +36908,20 @@ TEST(jit, oauth_client_basic_authorization_owned_results_and_rir_shapes) {
     const ValueId kOtherArgs[] = {kOtherId, kOtherSecret};
     const auto kSecond = V(builder.emit_json(kOp, TypeKind::Str, true, kOtherArgs, 2));
     const auto kSecondText = V(builder.emit_opt_unwrap(kSecond, kType));
-    const ValueId kParts[] = {kFirstText, kSecondText};
-    const auto kCombined = V(builder.emit_str_interpolate(kParts, 2));
+    const auto kVerifier =
+        V(builder.emit_const_str(lit("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")));
+    const auto kPkce = static_cast<u32>(json::Op::OauthPkceS256);
+    const auto kForm = static_cast<u32>(json::Op::OauthFormComponent);
+    CHECK(!builder.emit_json(kPkce, TypeKind::Str, false, kArgs, 1));
+    CHECK(!builder.emit_json(kPkce, TypeKind::Str, true, kArgs, 2));
+    CHECK(!builder.emit_json(kForm, TypeKind::Str, true, kWrong, 1));
+    CHECK(!builder.emit_json(kForm, TypeKind::Bool, true, kArgs, 1));
+    const auto kChallenge = V(builder.emit_json(kPkce, TypeKind::Str, true, &kVerifier, 1));
+    const auto kComponent = V(builder.emit_json(kForm, TypeKind::Str, true, &kId, 1));
+    const auto kChallengeText = V(builder.emit_opt_unwrap(kChallenge, kType));
+    const auto kComponentText = V(builder.emit_opt_unwrap(kComponent, kType));
+    const ValueId kParts[] = {kFirstText, kSecondText, kChallengeText, kComponentText};
+    const auto kCombined = V(builder.emit_str_interpolate(kParts, 4));
     const auto kEmpty = V(builder.emit_const_str(lit("")));
     const ValueId kInvalidArgs[] = {kEmpty, kSecret};
     const auto kInvalid = V(builder.emit_json(kOp, TypeKind::Str, true, kInvalidArgs, 2));
@@ -36943,7 +36955,8 @@ TEST(jit, oauth_client_basic_authorization_owned_results_and_rir_shapes) {
     CHECK_EQ(kResult.status_code, 200u);
     REQUIRE(conn->jit_response_body_valid);
     CHECK(conn->jit_response_body.eq(
-        lit_str("Basic aWQlM0ErJTJCJTI1JTdFKjpzZWNyZXQlM0ElMkYlMkIrJTI1JTI2JTNEBasic YTpi")));
+        lit_str("Basic aWQlM0ErJTJCJTI1JTdFKjpzZWNyZXQlM0ElMkYlMkIrJTI1JTI2JTNEBasic YTpi"
+                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cMid%3A%20%2B%25~%2A")));
     auto& malformed = fn->blocks[kEntry.id].insts[kFirstInstruction];
     REQUIRE_EQ(malformed.op, Opcode::JsonOp);
     malformed.operand_count = 1;

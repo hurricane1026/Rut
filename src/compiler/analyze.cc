@@ -18511,6 +18511,20 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         return out;
     }
 
+    if ((expr.name.eq(lit_str("oauthPkceS256")) || expr.name.eq(lit_str("oauthFormComponent"))) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        if (expr.args.len != 1 || !expr.args[0])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
+        auto value = analyze_builtin_arg(*expr.args[0]);
+        if (!value) return core::make_unexpected(value.error());
+        if (value->type != HirTypeKind::Str || value->may_nil || value->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, expr.name);
+        const auto kOp = expr.name.eq(lit_str("oauthPkceS256")) ? json::Op::OauthPkceS256
+                                                                : json::Op::OauthFormComponent;
+        return make_json_op(
+            kOp, HirTypeKind::Str, true, &value.value(), nullptr, nullptr, expr.span, route);
+    }
+
     if (expr.name.eq(lit_str("oauthClientBasicAuthorization")) &&
         !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
         if (expr.args.len != 2)
