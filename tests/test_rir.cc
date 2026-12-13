@@ -4363,3 +4363,129 @@ TEST(RirBuilder, HttpRaceTimerBoundsKeepPackedFieldsDisjoint) {
     CHECK_EQ(bits, (i64{UINT16_MAX} << 32) + (i64{1} << 24) + 60000);
     ctx.destroy();
 }
+
+TEST(RirVerifier, HandlerBuilderFillsMaximumBranchCapacity) {
+    VerifyHandlerAutomaton automaton{};
+    automaton.node_count = VerifyHandlerAutomaton::kMaxNodes;
+    for (auto& node : automaton.nodes) {
+        node.kind = VerifyHandlerNodeKind::Branch;
+        node.target_count = 2;
+        node.targets[0] = 0;
+        node.targets[1] = VerifyHandlerAutomaton::kMaxNodes - 1;
+    }
+    VerifyHandlerProtocolModel protocol;
+    REQUIRE(build_handler_protocol_model(
+                automaton, VerifyHandlerAutomaton::kMaxNodes - 1, nullptr, protocol)
+                .ok);
+    CHECK_EQ(protocol.model.action_count, VerifyHandlerAutomaton::kMaxNodes * 2);
+    CHECK_EQ(protocol.model.actor_count, 1u);
+    CHECK_EQ(protocol.model.actors[0].initial, VerifyHandlerAutomaton::kMaxNodes - 1);
+    CHECK_EQ(protocol.model.actors[0].terminal, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(protocol.model.actors[0].location_count, VerifyHandlerAutomaton::kMaxNodes + 1);
+    CHECK_EQ(protocol.model.actions[0].from, 0u);
+    CHECK_EQ(protocol.model.actions[1].to, VerifyHandlerAutomaton::kMaxNodes - 1);
+    CHECK_EQ(protocol.model.actions[VerifyHandlerAutomaton::kMaxNodes * 2 - 2].from,
+             VerifyHandlerAutomaton::kMaxNodes - 1);
+    CHECK_EQ(protocol.model.actions[VerifyHandlerAutomaton::kMaxNodes * 2 - 1].to,
+             VerifyHandlerAutomaton::kMaxNodes - 1);
+}
+
+TEST(RirVerifier, HandlerBuilderPreservesMaximumPeerActorRebaseAndFailureOwnership) {
+    VerifyHandlerAutomaton automaton{};
+    automaton.node_count = 2;
+    automaton.nodes[0].kind = VerifyHandlerNodeKind::Yield;
+    automaton.nodes[0].target_count = 1;
+    automaton.nodes[0].targets[0] = 1;
+    automaton.nodes[0].wait_arm_mask = kWaitEventArmRecv | kWaitEventArmTimer;
+    verify::Action actions[7]{};
+    verify::Model peer{};
+    peer.actor_count = 7;
+    peer.actions = actions;
+    peer.action_count = 7;
+    verify::Invariant invariant{};
+    peer.invariants = &invariant;
+    peer.invariant_count = 1;
+    for (range_int<0, 7> actor;;) {
+        actor.at(peer.actors) = {2, 0, 1};
+        actor.at(actions).actor = actor.to<decltype(verify::Action::actor)>();
+        actor.at(actions).to = 1;
+        if (!actor.try_set((actor + range_constant<1>()).value())) break;
+    }
+    VerifyPeerBinding binding{};
+    binding.block_index = 0;
+    binding.arm_count = 2;
+    binding.arms[0] = {kWaitEventArmRecv, 1, 1};
+    binding.arms[1] = {kWaitEventArmTimer, 2, 2};
+    VerifyPeerEnvironment environment{0, &peer, &binding, 1};
+    VerifyHandlerProtocolModel protocol;
+    REQUIRE(build_handler_protocol_model(automaton, 0, &environment, protocol).ok);
+    CHECK_EQ(protocol.model.actor_count, 8u);
+    CHECK_EQ(protocol.model.action_count, 11u);
+    CHECK_EQ(protocol.model.actors[0].terminal, 3u);
+    CHECK(protocol.model.invariants == &invariant);
+    CHECK_EQ(protocol.model.invariant_count, 1u);
+    for (range_int<0, 7> actor;;) {
+        CHECK_EQ(protocol.model.actions[actor.index()].actor,
+                 (actor + range_constant<1>()).to<decltype(verify::Action::actor)>());
+        CHECK_EQ(actor.at(actions).actor, actor.to<decltype(verify::Action::actor)>());
+        if (!actor.try_set((actor + range_constant<1>()).value())) break;
+    }
+    CHECK_EQ(protocol.model.actions[7].from, 0u);
+    CHECK_EQ(protocol.model.actions[7].to, 2u);
+    CHECK_EQ(protocol.model.actions[8].from, 2u);
+    CHECK_EQ(protocol.model.actions[8].guard_set, 1u);
+    CHECK_EQ(protocol.model.actions[9].guard_set, 2u);
+    CHECK_EQ(protocol.model.actions[10].to, 3u);
+    CHECK_EQ(build_handler_protocol_model(automaton, UINT32_MAX, &environment, protocol).issue.code,
+             VerifyIssueCode::InvalidHandlerAutomaton);
+    CHECK_EQ(protocol.model.actor_count, 0u);
+    CHECK(protocol.model.actions == nullptr);
+    CHECK(protocol.arena.current == nullptr);
+    environment.model = nullptr;
+    CHECK_EQ(build_handler_protocol_model(automaton, 0, &environment, protocol).issue.code,
+             VerifyIssueCode::ConcurrentProtocolFailure);
+    CHECK_EQ(protocol.model.actor_count, 0u);
+    CHECK(protocol.model.actions == nullptr);
+    CHECK(protocol.arena.current != nullptr);
+}
+
+TEST(RirVerifier, HandlerFailureTraceKeepsCycleAndTruncationBoundaries) {
+    const i64 lengths[] = {5, 40};
+    for (auto size : lengths) {
+        range_int<1, 41> length;
+        REQUIRE(length.try_set(size));
+        const auto last = length - range_constant<1>();
+        VerifyHandlerAutomaton automaton{};
+        automaton.node_count = length.to<decltype(automaton.node_count)>();
+        for (range_int<0, 40> i; i < length.value();) {
+            auto& node = i.at(automaton.nodes);
+            node.kind =
+                i == last.value() ? VerifyHandlerNodeKind::Yield : VerifyHandlerNodeKind::Jump;
+            node.target_count = 1;
+            node.targets[0] = i == last.value()
+                                  ? last.to<decltype(BlockId::id)>()
+                                  : (i + range_constant<1>()).to<decltype(BlockId::id)>();
+            node.wait_arm_mask = kWaitEventArmTimer;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        const auto result =
+            verify_handler_concurrency(automaton, 0, 17, {}, {50, 50, 1000}, nullptr);
+        CHECK_FALSE(result.ok);
+        CHECK_EQ(result.issue.code, VerifyIssueCode::HandlerLivelock);
+        CHECK_EQ(result.issue.function_index, 17u);
+        CHECK_EQ(result.issue.block_index, last.to<decltype(result.issue.block_index)>());
+        CHECK_EQ(result.issue.trace_count,
+                 (length + range_constant<1>())
+                     .min(range_constant<VerifyIssue::kMaxTrace>())
+                     .to<decltype(result.issue.trace_count)>());
+        CHECK_EQ(result.issue.trace_truncated, size == 40);
+        CHECK_EQ(result.issue.cycle_start,
+                 size == 40 ? 255 : last.to<decltype(result.issue.cycle_start)>());
+        for (range_int<0, VerifyIssue::kMaxTrace> i; i < result.issue.trace_count;) {
+            CHECK_EQ(i.at(result.issue.trace),
+                     i.min(last).to<decltype(VerifyIssue::block_index)>());
+            CHECK_EQ(i.at(result.issue.trace_actors), 0u);
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+    }
+}

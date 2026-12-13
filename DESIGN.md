@@ -523,6 +523,18 @@ supply a range proof.
 Remove the former HPACK/HTTP-token/WebSocket shift annotation markers once
 these getter bounds prove their shifts automatically; retain their explanatory
 comments. No new annotation or baseline exemption is introduced.
+Protocol model builders carry range_int counts through action/invariant append
+slots, actor rebasing, handler/wait locations and flag offsets. The wait model
+keeps its 64-action/eight-invariant records; two generations with one or two
+arms generate at most 45 actions and five invariants. Fixed typed mask tables
+retain operation/arm bounds through bit packing. Handler action capacity stays
+2*nodes + 2*bindings + peer_actions (up to 2^20 + 4*4096), with lookup/copy order,
+borrowed peer invariants and model publication unchanged. Building remains
+separate from checking; do not cap generated actions at the explorer's input
+limit. Body-range counters use checked for advancement so continue cannot skip
+a step. Failure traces keep bounded copy/count/cycle positions and clamp to the
+32-entry issue trace without widening records. Preserve reset-before-validation
+and existing arena ownership on early versus later failure.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

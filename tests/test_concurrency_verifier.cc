@@ -673,6 +673,67 @@ TEST(ConcurrencyVerifier, OversizedModelAndLimitsRefuseBeforeArrayTraversal) {
     CHECK_EQ(check(model, {2, 1}).issue, Issue::InvalidModel);
 }
 
+TEST(ConcurrencyVerifier, WaitBuilderKeepsDerivedBoundsAndOperationIds) {
+    const u8 masks[] = {1, 3};
+    for (auto first : masks) {
+        for (auto second : masks) {
+            WaitProtocolModel protocol{};
+            REQUIRE(build_wait_protocol_model(first, second, protocol));
+            range_int<2, 5> operations;
+            REQUIRE(operations.try_set(protocol.operation_count));
+            CHECK_EQ(protocol.model.action_count,
+                     (operations.scaled_by<9>() + range_constant<9>())
+                         .to<decltype(Model::action_count)>());
+            CHECK_EQ(protocol.model.invariant_count,
+                     (operations + range_constant<1>()).to<decltype(Model::invariant_count)>());
+            CHECK_EQ(protocol.model.actor_count,
+                     (operations + range_constant<1>()).to<decltype(Model::actor_count)>());
+            CHECK_EQ(protocol.model.actors[0].location_count,
+                     (operations + range_constant<6>()).to<decltype(Actor::location_count)>());
+            CHECK_EQ(protocol.model.actors[0].terminal,
+                     (operations + range_constant<5>()).to<decltype(Actor::terminal)>());
+            CHECK_EQ(protocol.reclaim_action + 1, protocol.model.action_count);
+            for (range_int<0, 4> operation;;) {
+                if (operation < operations.value()) {
+                    CHECK(protocol.win_actions[operation.index()] < protocol.model.action_count);
+                    CHECK(protocol.drain_actions[operation.index()] < protocol.model.action_count);
+                    CHECK(protocol.cancel_ack_actions[operation.index()] <
+                          protocol.model.action_count);
+                    CHECK_EQ(protocol.actions[protocol.win_actions[operation.index()]].actor,
+                             (operation + range_constant<1>()).to<decltype(Action::actor)>());
+                    CHECK_EQ(protocol.actions[protocol.win_actions[operation.index()]].fairness,
+                             operation.to<decltype(Action::fairness)>());
+                } else {
+                    CHECK_EQ(protocol.win_actions[operation.index()], kNoIndex);
+                    CHECK_EQ(protocol.drain_actions[operation.index()], kNoIndex);
+                    CHECK_EQ(protocol.cancel_ack_actions[operation.index()], kNoIndex);
+                }
+                if (!operation.try_set((operation + range_constant<1>()).value())) break;
+            }
+        }
+    }
+}
+
+TEST(ConcurrencyVerifier, WaitBuilderInvalidReuseResetsPublishedStateAndKeepsBacking) {
+    WaitProtocolModel protocol{};
+    REQUIRE(build_wait_protocol_model(3, 3, protocol));
+    const auto saved = protocol.actions[0];
+    CHECK_FALSE(build_wait_protocol_model(7, 1, protocol));
+    CHECK_EQ(protocol.model.actor_count, 0u);
+    CHECK_EQ(protocol.model.action_count, 0u);
+    CHECK_EQ(protocol.model.invariant_count, 0u);
+    CHECK(protocol.model.actions == nullptr);
+    CHECK_EQ(protocol.operation_count, 0u);
+    CHECK_EQ(protocol.reclaim_action, kNoIndex);
+    for (auto id : protocol.win_actions) CHECK_EQ(id, kNoIndex);
+    for (auto id : protocol.drain_actions) CHECK_EQ(id, kNoIndex);
+    for (auto id : protocol.cancel_ack_actions) CHECK_EQ(id, kNoIndex);
+    CHECK_EQ(protocol.actions[0].from, saved.from);
+    CHECK_EQ(protocol.actions[0].to, saved.to);
+    CHECK_EQ(protocol.actions[0].set, saved.set);
+    CHECK_EQ(protocol.actions[0].assert_clear, saved.assert_clear);
+}
+
 int export_reference(const char* name) {
     ReferenceCase fixture{};
     if (!reference_case(name, fixture)) return 2;
