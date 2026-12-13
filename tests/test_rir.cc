@@ -4597,3 +4597,173 @@ TEST(RirVerifier, PhiDepthPreservesNegativeDomainAndRejectsExhaustedDepth) {
     CHECK(verify_phi_dominates(fn, {1}, {1}));
     CHECK_FALSE(verify_phi_dominates(fn, {1}, {2}));
 }
+
+TEST(RirVerifier, FunctionReachabilityRetainsMaximumQueueAndEdgeCounts) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Function fn{};
+    fn.block_count = VerifyHandlerAutomaton::kMaxNodes;
+    fn.blocks = ctx.arena.alloc_array<Block>(VerifyHandlerAutomaton::kMaxNodes);
+    auto* terms = ctx.arena.alloc_array<Instruction>(VerifyHandlerAutomaton::kMaxNodes);
+    REQUIRE(fn.blocks && terms);
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes> i;;) {
+        auto& block = fn.blocks[i.index()];
+        block = Block{};
+        block.id = {i.to<decltype(BlockId::id)>()};
+        block.insts = &terms[i.index()];
+        block.inst_count = 1;
+        auto& term = terms[i.index()];
+        term = Instruction{};
+        term.op = Opcode::RetStatus;
+        if (i < VerifyHandlerAutomaton::kMaxNodes - 1) {
+            term.op = Opcode::Br;
+            term.imm.block_targets[0] = {(i + range_constant<1>()).to<decltype(BlockId::id)>()};
+            term.imm.block_targets[1] = {VerifyHandlerAutomaton::kMaxNodes - 1};
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    auto result = verify_function(&fn);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.summary.block_count, 4096u);
+    CHECK_EQ(result.summary.reachable_block_count, 4096u);
+    CHECK_EQ(result.summary.branch_edge_count, 8190u);
+    CHECK_EQ(result.summary.terminal_block_count, 1u);
+    fn.has_explicit_resume_blocks = true;
+    fn.resume_blocks[0] = VerifyHandlerAutomaton::kMaxNodes - 1;
+    VerifyOptions permissive{};
+    permissive.require_all_blocks_reachable = false;
+    result = verify_function(&fn, 0, permissive);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.summary.reachable_block_count, 1u);
+    CHECK_EQ(result.summary.branch_edge_count, 0u);
+    result = verify_function(&fn);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::UnreachableBlock);
+    CHECK_EQ(result.issue.block_index, 0u);
+    CHECK_EQ(result.summary.reachable_block_count, 1u);
+    for (range_int<0, 3> i;;) {
+        ctx.mod.functions[i.index()] = fn;
+        ctx.mod.functions[i.index()].has_explicit_resume_blocks = false;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    ctx.mod.func_count = 3;
+    result = verify_module(ctx.mod);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.summary.function_count, 3u);
+    CHECK_EQ(result.summary.block_count, 12288u);
+    CHECK_EQ(result.summary.reachable_block_count, 12288u);
+    CHECK_EQ(result.summary.terminal_block_count, 3u);
+    CHECK_EQ(result.summary.branch_edge_count, 24570u);
+    ctx.destroy();
+}
+
+TEST(RirVerifier, FunctionWalkPreservesPartialSummaryAndTerminatorErrorOrder) {
+    Instruction terms[2]{};
+    terms[0].op = Opcode::RetStatus;
+    terms[1].op = Opcode::Br;
+    terms[1].imm.block_targets[0] = {2};
+    Block blocks[2]{};
+    blocks[0].id = {0};
+    blocks[0].insts = &terms[0];
+    blocks[0].inst_count = 1;
+    blocks[1].id = {1};
+    blocks[1].insts = &terms[1];
+    blocks[1].inst_count = 1;
+    Function fn{};
+    fn.blocks = blocks;
+    fn.block_count = 2;
+    auto result = verify_function(&fn, 17);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::InvalidBranchTarget);
+    CHECK_EQ(result.issue.function_index, 17u);
+    CHECK_EQ(result.issue.block_index, 1u);
+    CHECK_EQ(result.issue.inst_index, 0u);
+    CHECK_EQ(result.summary.block_count, 2u);
+    CHECK_EQ(result.summary.terminal_block_count, 1u);
+    CHECK_EQ(result.summary.reachable_block_count, 0u);
+    blocks[0].inst_count = 2;
+    result = verify_function(&fn, 17);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::TerminatorBeforeEnd);
+    CHECK_EQ(result.issue.block_index, 0u);
+    CHECK_EQ(result.issue.inst_index, 0u);
+    CHECK_EQ(result.summary.terminal_block_count, 0u);
+}
+
+TEST(RirVerifier, InternalRaceSsaAndCycleWalkRetainMaximumBlockDomain) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("race_chain"), lit("/race-chain"), 'G'));
+    const auto entry = V(b.create_block(fn, lit("entry")));
+    const auto call = V(b.create_block(fn, lit("call")));
+    const auto resume = V(b.create_block(fn, lit("resume")));
+    const auto success = V(b.create_block(fn, lit("success")));
+    const auto failure = V(b.create_block(fn, lit("failure")));
+    FixedVec<BlockId, VerifyHandlerAutomaton::kMaxNodes - 5> chain;
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes - 5> i;;) {
+        REQUIRE(chain.push(V(b.create_block(fn, lit("chain")))));
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    auto* string = V(b.make_type(TypeKind::Str));
+    auto* integer = V(b.make_type(TypeKind::I32));
+    auto* optional_string = V(b.make_type(TypeKind::Optional, string));
+    FieldDef fields[3] = {
+        {lit("outcome"), integer}, {lit("winner"), integer}, {lit("reply"), optional_string}};
+    auto* structure = V(b.create_struct(lit("HttpRace"), fields, 3));
+    auto* aggregate = V(b.make_type(TypeKind::Struct, nullptr, structure));
+    fn->yield_count = 1;
+    fn->yield_payload = ctx.arena.alloc_array<decltype(+*fn->yield_payload)>(1);
+    fn->yield_kinds = ctx.arena.alloc_array<u8>(1);
+    fn->yield_arm_masks = ctx.arena.alloc_array<u8>(1);
+    REQUIRE(fn->yield_payload && fn->yield_kinds && fn->yield_arm_masks);
+    fn->yield_payload[0] = 0;
+    fn->yield_kinds[0] = 0xff;
+    fn->yield_arm_masks[0] = 0;
+    fn->has_explicit_resume_blocks = true;
+    fn->resume_blocks[0] = entry.id;
+    fn->resume_blocks[1] = resume.id;
+    b.set_insert_point(fn, entry);
+    const auto policy = V(b.emit_const_str(
+        lit(R"({"address":"127.0.0.1","serverName":"localhost","caFile":"/ca.pem","path":"/"})")));
+    const auto request = V(b.emit_const_str(lit("{}")));
+    const auto timeout = V(b.emit_const_i32(100));
+    VOK(b.emit_jmp(call));
+    b.set_insert_point(fn, call);
+    ValueId arguments[6] = {policy, request, timeout, policy, request, timeout};
+    const auto race = V(b.emit_yield_http_race(aggregate, arguments, 6, 0xff, 0, 1));
+    b.set_insert_point(fn, resume);
+    V(b.emit_struct_field(race, lit("outcome"), integer));
+    V(b.emit_struct_field(race, lit("winner"), integer));
+    V(b.emit_struct_field(race, lit("reply"), optional_string));
+    const auto condition = V(b.emit_const_bool(true));
+    VOK(b.emit_br(condition, success, chain.data[0]));
+    b.set_insert_point(fn, success);
+    VOK(b.emit_ret_status(204));
+    b.set_insert_point(fn, failure);
+    VOK(b.emit_ret_status(503));
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes - 5> i;;) {
+        b.set_insert_point(fn, i.at(chain.data));
+        const auto next = i + range_constant<1>();
+        const auto target = next < chain.len ? chain.data[next.index()] : failure;
+        VOK(b.emit_br(condition, target, failure));
+        if (!i.try_set(next.value())) break;
+    }
+    auto result = verify_function(fn);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.summary.block_count, 4096u);
+    CHECK_EQ(result.summary.reachable_block_count, 4096u);
+    CHECK_EQ(result.summary.branch_edge_count, 8186u);
+    CHECK_EQ(result.summary.yield_count, 1u);
+    auto& last = fn->blocks[VerifyHandlerAutomaton::kMaxNodes - 1].insts[0];
+    last.imm.block_targets[0] = resume;
+    result = verify_function(fn);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::NonYieldingControlCycle);
+    last.imm.block_targets[0] = call;
+    result = verify_function(fn);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::YieldMetadataMismatch);
+    ctx.destroy();
+}

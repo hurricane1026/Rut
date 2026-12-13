@@ -544,6 +544,15 @@ at most two runtime transitions of each kind per node; externally supplied
 runtime metadata retains its full byte count, so runtime checking allows up to
 4096*(1+2*255) transitions. Preserve partial failure counters and the negative
 depth domain of the recursive phi type helper while proving its next depth.
+Function verification carries the same node bounds through HTTP-race SSA and
+cycle walks, resume-root ranges and the reachability queue. Mark nodes when
+enqueuing, so at most 4096 entries and 8192 visited edges are published. Keep
+instruction/operand/field counters valid over their full declared u32 domains;
+positive instruction witnesses provide the last index without native subtraction.
+The timeout-return shape counter distinguishes zero, one, two and more than two,
+so saturate it at three. Module summary addition checks the full u32 destination
+range in a temporary record and publishes all fields together; an unrepresentable
+total returns TooManyBlocks with the preceding aggregate, never a wrapped proof.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

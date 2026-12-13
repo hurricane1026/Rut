@@ -51,17 +51,23 @@ namespace rut::rir {
         const Type* type = fn.values[id.id].type;
         return type && type->kind == kind && type->inner == nullptr && type->struct_def == nullptr;
     };
-    for (i64 i = 0; i < inst.operand_count; ++i) {
+    bool more_operands = true;
+    for (range_int<0, 6> i; more_operands && i < inst.operand_count;
+         more_operands = i.try_set((i + range_constant<1>()).value())) {
         decltype(inst.operand_count) op_index = 0;
-        if (!range_int{i}.to(&op_index) ||
-            !exact(inst.operand(op_index), i % 3 == 2 ? TypeKind::I32 : TypeKind::Str))
+        if (!i.to(&op_index) ||
+            !exact(inst.operand(op_index),
+                   bounded_remainder<3>(i.to_u64()) == 2 ? TypeKind::I32 : TypeKind::Str))
             return false;
     }
-    for (i64 arm = 0; arm < inst.operand_count / 3; ++arm) {
+    bool more_arms = true;
+    for (range_int<0, 2> arm; more_arms && arm < inst.operand_count / 3;
+         more_arms = arm.try_set((arm + range_constant<1>()).value())) {
         decltype(inst.operand_count) policy_op = 0;
         decltype(inst.operand_count) timeout_op = 0;
-        if (!range_int{arm * 3}.to(&policy_op) || !range_int{arm * 3 + 2}.to(&timeout_op))
-            return false;
+        const auto policy_index = arm.scaled_by<3>();
+        const auto timeout_index = policy_index + range_constant<2>();
+        if (!policy_index.to(&policy_op) || !timeout_index.to(&timeout_op)) return false;
         const ValueId policy_id = inst.operand(policy_op);
         const ValueId timeout_id = inst.operand(timeout_op);
         const Value& policy_value = fn.values[policy_id.id];
@@ -100,27 +106,30 @@ namespace rut::rir {
     if (!fn.has_explicit_resume_blocks || next_state == 0 || next_state > fn.yield_count ||
         next_state >= Function::kMaxResumeBlocks || !fn.blocks)
         return false;
-    const i64 resume_id = fn.resume_blocks[next_state];
+    const auto resume_id = range_int{fn.resume_blocks[next_state]};
     if (resume_id >= fn.block_count) return false;
-    const Block& resume = fn.blocks[resume_id];
-    if (!resume.insts || resume.inst_count < 4) return false;
+    const Block& resume = fn.blocks[resume_id.index()];
+    range_int<4, __int128_t{UINT32_MAX} + 1> instructions;
+    if (!resume.insts || !instructions.try_set(resume.inst_count)) return false;
     const Type* aggregate = fn.values[race.result.id].type;
     if (!aggregate || !aggregate->struct_def) return false;
-    for (i64 i = 0; i < 3; ++i) {
-        const Instruction& field = resume.insts[i];
+    for (range_int<0, 3> i;;) {
+        const Instruction& field = resume.insts[i.index()];
         if (field.op != Opcode::StructField || field.operand_count != 1 ||
             field.operand(0) != race.result || field.result == kNoValue ||
             field.result.id >= fn.value_count || !fn.values || !field.imm.struct_ref.type)
             return false;
         const Value& projected = fn.values[field.result.id];
-        if (projected.def_block.id != resume_id || projected.def_inst != i ||
+        if (resume_id != projected.def_block.id || i != projected.def_inst ||
             projected.def_inst >= resume.inst_count ||
             resume.insts[projected.def_inst].result != field.result)
             return false;
         const Type* result = fn.values[field.result.id].type;
         const FieldDef* selected = nullptr;
-        for (i64 j = 0; j < aggregate->struct_def->field_count; ++j) {
-            const FieldDef& candidate = aggregate->struct_def->fields()[j];
+        bool more_fields = true;
+        for (range_int<0, UINT32_MAX> j; more_fields && j < aggregate->struct_def->field_count;
+             more_fields = j.try_set((j + range_constant<1>()).value())) {
+            const FieldDef& candidate = aggregate->struct_def->fields()[j.index()];
             if (candidate.name.eq(field.imm.struct_ref.name)) {
                 selected = &candidate;
                 break;
@@ -128,15 +137,19 @@ namespace rut::rir {
         }
         if (!selected || selected->type != result || selected->type != field.imm.struct_ref.type)
             return false;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
-    const Instruction& terminal = resume.insts[resume.inst_count - 1];
+    const auto last = instructions - range_constant<1>();
+    const Instruction& terminal = resume.insts[last.index()];
     return terminal.is_terminator() && !terminal.is_yield();
 }
 
 [[nodiscard]] static bool valid_http_race_ssa(
     const Function& fn, const Instruction& race, i64 race_block, i64 race_inst, u16 next_state) {
     if (race.result == kNoValue || race.result.id >= fn.value_count || !fn.values ||
-        race_block < 0 || race_block >= fn.block_count || !fn.blocks)
+        race_block < 0 || range_int{race_block} >= fn.block_count || !fn.blocks ||
+        fn.block_count > VerifyHandlerAutomaton::kMaxNodes ||
+        fn.yield_count >= Function::kMaxResumeBlocks)
         return false;
     const Value& produced = fn.values[race.result.id];
     if (produced.def_block.id != race_block || produced.def_inst != race_inst ||
@@ -146,24 +159,29 @@ namespace rut::rir {
     auto reaches_without_def = [&](i64 start, i64 forbidden, i64 target) {
         static constexpr i64 kMaxBlocks = 4096;
         bool seen[kMaxBlocks]{};
-        i64 stack[kMaxBlocks]{};
-        i64 count = 0;
+        verifier_detail::NodeStack pending;
+        verifier_detail::NodeIndex first;
         if (start < 0 || start >= fn.block_count || start == forbidden) return false;
-        stack[count++] = start;
-        seen[start] = true;
-        while (count != 0) {
-            const i64 block_id = stack[--count];
+        if (!first.try_set(start) || !pending.push({first.to<decltype(BlockId::id)>()}))
+            return true;
+        first.at(seen) = true;
+        while (!pending.empty()) {
+            verifier_detail::NodeIndex top;
+            verifier_detail::NodeIndex block_id;
+            if (!verifier_detail::stack_top(pending, &top) ||
+                !block_id.try_set(top.at(pending.data).id))
+                return true;
+            pending.len = top.to<decltype(pending.len)>();
             if (block_id == target) return true;
-            const Block& block = fn.blocks[block_id];
+            const Block& block = fn.blocks[block_id.index()];
             const Instruction* term = block.terminator();
             if (!term) continue;
-            i64 successors[2]{};
-            i64 successor_count = 0;
+            FixedVec<BlockId, 2> successors;
             if (term->op == Opcode::Br) {
-                successors[successor_count++] = term->imm.block_targets[0].id;
-                successors[successor_count++] = term->imm.block_targets[1].id;
+                if (!successors.push(term->imm.block_targets[0])) return true;
+                if (!successors.push(term->imm.block_targets[1])) return true;
             } else if (term->op == Opcode::Jmp) {
-                successors[successor_count++] = term->imm.block_targets[0].id;
+                if (!successors.push(term->imm.block_targets[0])) return true;
             } else if (term->op == Opcode::YieldHttpRace) {
                 if (!fn.has_explicit_resume_blocks || !fn.resume_blocks || fn.yield_count == 0)
                     return true;
@@ -174,29 +192,34 @@ namespace rut::rir {
                 if (state.value() == 0 || state.value() > fn.yield_count ||
                     state.value() >= Function::kMaxResumeBlocks)
                     return true;
-                successors[successor_count++] = fn.resume_blocks[state.index()];
+                if (!successors.push({fn.resume_blocks[state.index()]})) return true;
             } else if (term->op == Opcode::YieldTimer) {
                 if (!fn.has_explicit_resume_blocks || !fn.resume_blocks || fn.yield_count == 0)
                     return true;
-                const i64 state = verify_yield_timer_next_state(*term);
-                if (state == 0 || state > fn.yield_count || state >= Function::kMaxResumeBlocks)
+                range_int<1, Function::kMaxResumeBlocks> state;
+                if (!state.try_set(verify_yield_timer_next_state(*term)) || state > fn.yield_count)
                     return true;
-                successors[successor_count++] = fn.resume_blocks[state];
+                if (!successors.push({fn.resume_blocks[state.index()]})) return true;
             }
-            for (i64 si = 0; si < successor_count; ++si) {
-                const i64 next = successors[si];
-                if (next < 0 || next >= fn.block_count || next == forbidden) continue;
-                if (!seen[next]) {
-                    if (count >= kMaxBlocks) return true;
-                    seen[next] = true;
-                    stack[count++] = next;
+            bool more_successors = true;
+            for (range_int<0, 2> si; more_successors && si < successors.len;
+                 more_successors = si.try_set((si + range_constant<1>()).value())) {
+                verifier_detail::NodeIndex next;
+                if (!next.try_set(si.at(successors.data).id) || next >= fn.block_count ||
+                    next == forbidden)
+                    continue;
+                if (!next.at(seen)) {
+                    next.at(seen) = true;
+                    if (!pending.push({next.to<decltype(BlockId::id)>()})) return true;
                 }
             }
         }
         return false;
     };
-    for (i64 i = 0; i < race.operand_count; ++i) {
-        const ValueId id = race.operand(i);
+    bool more_operands = true;
+    for (range_int<0, UINT32_MAX> i; more_operands && i < race.operand_count;
+         more_operands = i.try_set((i + range_constant<1>()).value())) {
+        const ValueId id = race.operand(i.to<decltype(Instruction::operand_count)>());
         if (id == kNoValue || id.id >= fn.value_count) return false;
         const Value& value = fn.values[id.id];
         if (value.def_block.id >= fn.block_count || !fn.blocks[value.def_block.id].insts ||
@@ -207,9 +230,17 @@ namespace rut::rir {
             if (value.def_inst >= race_inst) return false;
         } else {
             bool bypass = false;
-            const i64 root_count = fn.has_explicit_resume_blocks ? fn.yield_count + 1 : 1;
-            for (i64 root = 0; root < root_count && !bypass; ++root) {
-                const i64 start = fn.has_explicit_resume_blocks ? fn.resume_blocks[root] : 0;
+            range_int<0, Function::kMaxResumeBlocks> yield_count;
+            if (!yield_count.try_set(fn.yield_count)) return false;
+            const auto roots =
+                fn.has_explicit_resume_blocks
+                    ? yield_count + range_constant<1>()
+                    : range_int<1, Function::kMaxResumeBlocks + 1>{range_constant<1>()};
+            bool more_roots = true;
+            for (range_int<0, Function::kMaxResumeBlocks> root;
+                 more_roots && root < roots.value() && !bypass;
+                 more_roots = root.try_set((root + range_constant<1>()).value())) {
+                const i64 start = fn.has_explicit_resume_blocks ? root.at(fn.resume_blocks) : 0;
                 bypass = reaches_without_def(start, value.def_block.id, race_block);
             }
             if (bypass) return false;
@@ -219,14 +250,21 @@ namespace rut::rir {
     const i64 resume_id = fn.resume_blocks[next_state];
     if (resume_id >= fn.block_count || !fn.blocks[resume_id].insts) return false;
     i64 seen_fields = 0;
-    for (i64 bi = 0; bi < fn.block_count; ++bi) {
-        const Block& block = fn.blocks[bi];
+    bool more_blocks = true;
+    for (verifier_detail::NodeIndex bi; more_blocks && bi < fn.block_count;
+         more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+        const Block& block = fn.blocks[bi.index()];
         if (!block.insts) continue;
-        for (i64 ii = 0; ii < block.inst_count; ++ii) {
-            const Instruction& inst = block.insts[ii];
+        bool more_instructions = true;
+        for (range_int<0, UINT32_MAX> ii; more_instructions && ii < block.inst_count;
+             more_instructions = ii.try_set((ii + range_constant<1>()).value())) {
+            const Instruction& inst = block.insts[ii.index()];
             if (inst.result == race.result && !(bi == race_block && ii == race_inst)) return false;
-            for (i64 oi = 0; oi < inst.operand_count; ++oi) {
-                if (inst.operand(oi) != race.result) continue;
+            bool more_uses = true;
+            for (range_int<0, UINT32_MAX> oi; more_uses && oi < inst.operand_count;
+                 more_uses = oi.try_set((oi + range_constant<1>()).value())) {
+                if (inst.operand(oi.to<decltype(Instruction::operand_count)>()) != race.result)
+                    continue;
                 if (bi != resume_id || ii >= 3 || inst.op != Opcode::StructField || oi != 0)
                     return false;
                 i64 bit = 0;
@@ -248,33 +286,47 @@ namespace rut::rir {
 }
 
 [[nodiscard]] static bool internal_http_race_cfg_acyclic(const Function& fn) {
-    u8 color[4096]{};
-    u8 next_edge[4096]{};
-    i64 stack[4096]{};
-    for (i64 root = 0; root < fn.block_count; ++root) {
-        if (color[root]) continue;
-        i64 depth = 0;
-        stack[depth++] = root;
-        color[root] = 1;
-        while (depth) {
-            const i64 bi = stack[depth - 1];
-            const Instruction& term = fn.blocks[bi].insts[fn.blocks[bi].inst_count - 1];
-            const i64 count =
+    range_int<1, verifier_detail::kMaxNodes + 1> blocks;
+    if (!fn.blocks || !blocks.try_set(fn.block_count)) return false;
+    u8 color[VerifyHandlerAutomaton::kMaxNodes]{};
+    u8 next_edge[VerifyHandlerAutomaton::kMaxNodes]{};
+    verifier_detail::NodeStack stack;
+    bool more_roots = true;
+    for (verifier_detail::NodeIndex root; more_roots && root < blocks.value();
+         more_roots = root.try_set((root + range_constant<1>()).value())) {
+        if (root.at(color)) continue;
+        if (!stack.push({root.to<decltype(BlockId::id)>()})) return false;
+        root.at(color) = 1;
+        while (!stack.empty()) {
+            verifier_detail::NodeIndex top;
+            verifier_detail::NodeIndex bi;
+            if (!verifier_detail::stack_top(stack, &top) || !bi.try_set(top.at(stack.data).id))
+                return false;
+            const Block& block = fn.blocks[bi.index()];
+            range_int<1, __int128_t{UINT32_MAX} + 1> instructions;
+            if (!block.insts || !instructions.try_set(block.inst_count)) return false;
+            const auto last = instructions - range_constant<1>();
+            const Instruction& term = block.insts[last.index()];
+            const auto count =
                 term.op == Opcode::Br
                     ? 2
                     : (term.op == Opcode::Jmp || term.op == Opcode::YieldHttpRace ? 1 : 0);
             if (term.is_yield() && term.op != Opcode::YieldHttpRace) return false;
-            if (next_edge[bi] == count) {
-                color[bi] = 2;
-                --depth;
+            range_int<0, 3> cursor;
+            if (!cursor.try_set(bi.at(next_edge))) return false;
+            if (cursor == count) {
+                bi.at(color) = 2;
+                stack.len = top.to<decltype(stack.len)>();
                 continue;
             }
-            const i64 edge = next_edge[bi]++;
-            i64 target = 0;
+            range_int<0, 2> edge;
+            if (!edge.try_set(cursor.value())) return false;
+            bi.at(next_edge) = (edge + range_constant<1>()).to<u8>();
+            decltype(BlockId::id) raw_target = 0;
             if (term.op == Opcode::Br)
-                target = term.imm.block_targets[edge].id;
+                raw_target = edge.at(term.imm.block_targets).id;
             else if (term.op == Opcode::Jmp)
-                target = term.imm.block_targets[0].id;
+                raw_target = term.imm.block_targets[0].id;
             else {
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term.imm.i64_val)) return false;
@@ -283,12 +335,14 @@ namespace rut::rir {
                 if (state.value() == 0 || state.value() > fn.yield_count ||
                     state.value() >= Function::kMaxResumeBlocks)
                     return false;
-                target = fn.resume_blocks[state.index()];
+                raw_target = fn.resume_blocks[state.index()];
             }
-            if (target < 0 || target >= fn.block_count || color[target] == 1) return false;
-            if (!color[target]) {
-                color[target] = 1;
-                stack[depth++] = target;
+            verifier_detail::NodeIndex target;
+            if (!target.try_set(raw_target) || target >= blocks.value() || target.at(color) == 1)
+                return false;
+            if (!target.at(color)) {
+                target.at(color) = 1;
+                if (!stack.push({target.to<decltype(BlockId::id)>()})) return false;
             }
         }
     }
@@ -310,10 +364,12 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
     }
 
     static constexpr u32 kMaxVerifierBlocks = 4096;
-    if (fn->block_count > kMaxVerifierBlocks) {
+    range_int<1, kMaxVerifierBlocks + 1> blocks;
+    if (!blocks.try_set(fn->block_count)) {
         return verify_fail(summary, VerifyIssueCode::TooManyBlocks, function_index);
     }
-    if (fn->yield_count >= Function::kMaxResumeBlocks) {
+    range_int<0, Function::kMaxResumeBlocks> yields;
+    if (!yields.try_set(fn->yield_count)) {
         return verify_fail(
             summary, VerifyIssueCode::TooManyYieldStates, function_index, 0, 0, fn->yield_count);
     }
@@ -326,23 +382,32 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
     summary.block_count = fn->block_count;
 
     bool reachable[kMaxVerifierBlocks]{};
-    u32 worklist[kMaxVerifierBlocks]{};
-    u32 work_start = 0;
-    u32 work_end = 0;
+    verifier_detail::NodeStack worklist;
+    range_int<0, kMaxVerifierBlocks + 1> work_start;
+    const auto enqueue = [&](BlockId target) {
+        verifier_detail::NodeIndex index;
+        if (!index.try_set(target.id) || index >= blocks.value()) return false;
+        if (index.at(reachable)) return true;
+        index.at(reachable) = true;
+        return worklist.push(target);
+    };
 
-    u32 seen_yield_terminators = 0;
+    range_int<0, kMaxVerifierBlocks + 1> seen_yield_terminators;
     bool seen_yield_next_state[Function::kMaxResumeBlocks]{};
     bool seen_unlowered_http_race_state[Function::kMaxResumeBlocks]{};
     bool has_unlowered_http_race = false;
-    i64 unlowered_http_race_count = 0;
+    range_int<0, 3> unlowered_http_race_count;
 
     if (fn->yield_count > 0 && (fn->yield_payload == nullptr || fn->yield_kinds == nullptr ||
                                 fn->yield_arm_masks == nullptr)) {
         return verify_fail(summary, VerifyIssueCode::MissingYieldMetadata, function_index);
     }
 
-    for (u32 bi = 0; bi < fn->block_count; bi++) {
-        const Block& block = fn->blocks[bi];
+    bool more_blocks = true;
+    for (verifier_detail::NodeIndex block_index; more_blocks && block_index < blocks.value();
+         more_blocks = block_index.try_set((block_index + range_constant<1>()).value())) {
+        const auto bi = block_index.to<decltype(BlockId::id)>();
+        const Block& block = fn->blocks[block_index.index()];
         if (block.id.id != bi) {
             return verify_fail(summary, VerifyIssueCode::BlockIdMismatch, function_index, bi);
         }
@@ -352,14 +417,26 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
         if (block.inst_count == 0 || block.terminator() == nullptr) {
             return verify_fail(summary, VerifyIssueCode::MissingTerminator, function_index, bi);
         }
-        for (u32 ii = 0; ii + 1 < block.inst_count; ii++) {
-            if (block.insts[ii].is_terminator()) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> instructions;
+        if (!instructions.try_set(block.inst_count))
+            return verify_fail(summary, VerifyIssueCode::MissingTerminator, function_index, bi);
+        const auto last = instructions - range_constant<1>();
+        const auto last_index = last.to<decltype(Value::def_inst)>();
+        bool more_instructions = true;
+        for (range_int<0, UINT32_MAX> instruction; more_instructions && instruction < last.value();
+             more_instructions = instruction.try_set((instruction + range_constant<1>()).value())) {
+            const auto ii = instruction.to<decltype(Value::def_inst)>();
+            if (block.insts[instruction.index()].is_terminator()) {
                 return verify_fail(
                     summary, VerifyIssueCode::TerminatorBeforeEnd, function_index, bi, ii);
             }
         }
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const Instruction& inst = block.insts[ii];
+        more_instructions = true;
+        for (range_int<0, UINT32_MAX> instruction;
+             more_instructions && instruction < instructions.value();
+             more_instructions = instruction.try_set((instruction + range_constant<1>()).value())) {
+            const auto ii = instruction.to<decltype(Value::def_inst)>();
+            const Instruction& inst = block.insts[instruction.index()];
             if (inst.op == Opcode::YieldHttpRace &&
                 (!options.allow_unlowered_http_race || !valid_http_race_instruction(*fn, inst)))
                 return verify_fail(
@@ -490,14 +567,14 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                     summary, VerifyIssueCode::InvalidJwtClaimsLifetime, function_index, bi, ii);
         }
 
-        const Instruction& term = block.insts[block.inst_count - 1];
+        const Instruction& term = block.insts[last.index()];
         if (term.op == Opcode::Br) {
             if (!verify_valid_block_target(*fn, term.imm.block_targets[0])) {
                 return verify_fail(summary,
                                    VerifyIssueCode::InvalidBranchTarget,
                                    function_index,
                                    bi,
-                                   block.inst_count - 1,
+                                   last_index,
                                    term.imm.block_targets[0].id);
             }
             if (!verify_valid_block_target(*fn, term.imm.block_targets[1])) {
@@ -505,7 +582,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                    VerifyIssueCode::InvalidBranchTarget,
                                    function_index,
                                    bi,
-                                   block.inst_count - 1,
+                                   last_index,
                                    term.imm.block_targets[1].id);
             }
         } else if (term.op == Opcode::Jmp) {
@@ -514,7 +591,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                    VerifyIssueCode::InvalidJumpTarget,
                                    function_index,
                                    bi,
-                                   block.inst_count - 1,
+                                   last_index,
                                    term.imm.block_targets[0].id);
             }
         } else if (term.op == Opcode::RetRedirect) {
@@ -524,7 +601,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                    VerifyIssueCode::InvalidRedirectPolicyId,
                                    function_index,
                                    bi,
-                                   block.inst_count - 1,
+                                   last_index,
                                    static_cast<u32>(policy_id));
             }
         } else if (term.is_yield()) {
@@ -533,7 +610,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                    VerifyIssueCode::UnsupportedYieldTerminator,
                                    function_index,
                                    bi,
-                                   block.inst_count - 1,
+                                   last_index,
                                    static_cast<u32>(term.op));
             }
             if (term.op == Opcode::YieldHttpRace) {
@@ -542,14 +619,14 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::UnsupportedYieldTerminator,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1);
+                                       last_index);
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term.imm.i64_val))
                     return verify_fail(summary,
                                        VerifyIssueCode::InvalidYieldNextState,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        0);
                 const u16 next_state =
                     bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64())
@@ -560,7 +637,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::InvalidYieldNextState,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        next_state);
                 range_int<1, Function::kMaxResumeBlocks> state_range;
                 if (!state_range.try_set(next_state))
@@ -568,22 +645,24 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::InvalidYieldNextState,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        next_state);
                 const auto yi = state_range - range_constant<1>();
                 if (!fn->yield_kinds || !fn->yield_payload || !fn->yield_arm_masks ||
                     fn->yield_kinds[yi.index()] != kUnloweredHttpRaceYieldKind ||
                     fn->yield_payload[yi.index()] != 0 || fn->yield_arm_masks[yi.index()] != 0 ||
-                    !valid_http_race_ssa(*fn, term, bi, block.inst_count - 1, next_state) ||
+                    !valid_http_race_ssa(*fn, term, bi, last_index, next_state) ||
                     !valid_http_race_resume(*fn, term, next_state))
                     return verify_fail(summary,
                                        VerifyIssueCode::YieldMetadataMismatch,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        next_state);
                 has_unlowered_http_race = true;
-                if (++unlowered_http_race_count != 1)
+                if (!unlowered_http_race_count.try_set(
+                        (unlowered_http_race_count + range_constant<1>()).value()) ||
+                    unlowered_http_race_count != 1)
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidHttpCallProfile, function_index);
                 seen_unlowered_http_race_state[yi.index()] = true;
@@ -595,7 +674,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::InvalidYieldKind,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        kind);
                 }
 
@@ -605,7 +684,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::InvalidYieldNextState,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        next_state);
                 }
                 if (seen_yield_next_state[next_state]) {
@@ -613,7 +692,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::DuplicateYieldNextState,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        next_state);
                 }
                 range_int<1, Function::kMaxResumeBlocks> state_range;
@@ -622,7 +701,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::InvalidYieldNextState,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        next_state);
                 }
                 const auto yi = state_range - range_constant<1>();
@@ -634,7 +713,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::InvalidYieldRuntimeProtocol,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        kind,
                                        payload);
                 }
@@ -644,38 +723,49 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        VerifyIssueCode::YieldMetadataMismatch,
                                        function_index,
                                        bi,
-                                       block.inst_count - 1,
+                                       last_index,
                                        next_state);
                 }
                 seen_yield_next_state[next_state] = true;
             }
-            seen_yield_terminators++;
+            if (!seen_yield_terminators.try_set(
+                    (seen_yield_terminators + range_constant<1>()).value()))
+                return verify_fail(summary, VerifyIssueCode::TooManyYieldStates, function_index);
         } else {
-            summary.terminal_block_count++;
+            if (!verifier_detail::add_count<kMaxVerifierBlocks>(&summary.terminal_block_count,
+                                                                range_constant<1>()))
+                return verify_fail(
+                    summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
         }
     }
 
-    if (fn->yield_count != seen_yield_terminators) {
+    if (seen_yield_terminators != fn->yield_count) {
         return verify_fail(summary,
                            VerifyIssueCode::YieldCountMismatch,
                            function_index,
                            0,
-                           seen_yield_terminators,
+                           seen_yield_terminators.to<decltype(VerifyIssue::inst_index)>(),
                            fn->yield_count);
     }
-    for (u32 yi = 1; yi <= fn->yield_count; yi++) {
-        if (!seen_yield_next_state[yi]) {
+    bool more_states = true;
+    for (range_int<1, Function::kMaxResumeBlocks> state; more_states && state <= yields.value();
+         more_states = state.try_set((state + range_constant<1>()).value())) {
+        const auto yi = state.to<decltype(VerifyIssue::inst_index)>();
+        if (!state.at(seen_yield_next_state)) {
             return verify_fail(
                 summary, VerifyIssueCode::MissingYieldNextState, function_index, 0, yi, yi);
         }
     }
-    for (i64 yi = 0; yi < fn->yield_count; yi++) {
+    more_states = true;
+    for (range_int<0, Function::kMaxResumeBlocks> state; more_states && state < yields.value();
+         more_states = state.try_set((state + range_constant<1>()).value())) {
+        const auto yi = state.index();
         if (!verify_valid_yield_kind(fn->yield_kinds[yi])) {
             if (options.allow_unlowered_http_race && seen_unlowered_http_race_state[yi] &&
                 fn->yield_kinds[yi] == kUnloweredHttpRaceYieldKind)
                 continue;
             decltype(fn->yield_count) yield_index = 0;
-            if (!range_int{yi}.to(&yield_index))
+            if (!state.to(&yield_index))
                 return verify_fail(summary, VerifyIssueCode::TooManyYieldStates, function_index);
             return verify_fail(summary,
                                VerifyIssueCode::InvalidYieldKind,
@@ -700,8 +790,11 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
         if (fn->yield_count >= Function::kMaxResumeBlocks) {
             return verify_fail(summary, VerifyIssueCode::InvalidResumeBlock, function_index);
         }
-        for (u32 i = 0; i <= fn->yield_count; i++) {
-            if (fn->resume_blocks[i] >= fn->block_count) {
+        more_states = true;
+        for (range_int<0, Function::kMaxResumeBlocks> state; more_states && state <= yields.value();
+             more_states = state.try_set((state + range_constant<1>()).value())) {
+            const auto i = state.to<decltype(VerifyIssue::inst_index)>();
+            if (state.at(fn->resume_blocks) >= fn->block_count) {
                 return verify_fail(summary,
                                    VerifyIssueCode::InvalidResumeBlock,
                                    function_index,
@@ -718,63 +811,70 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
     } else if (fn->state_zero_enters_entry) {
         reachable_root = fn->state_zero_entry_block;
     }
-    reachable[reachable_root] = true;
-    worklist[work_end++] = reachable_root;
+    if (!enqueue({reachable_root}))
+        return verify_fail(summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
 
-    while (work_start < work_end) {
-        const u32 bi = worklist[work_start++];
-        summary.reachable_block_count++;
-        const Block& block = fn->blocks[bi];
-        const Instruction& term = block.insts[block.inst_count - 1];
+    while (work_start < worklist.len) {
+        verifier_detail::NodeIndex slot;
+        verifier_detail::NodeIndex block_index;
+        if (!slot.try_set(work_start.value()) || !block_index.try_set(slot.at(worklist.data).id) ||
+            !work_start.try_set((work_start + range_constant<1>()).value()) ||
+            !verifier_detail::add_count<kMaxVerifierBlocks>(&summary.reachable_block_count,
+                                                            range_constant<1>()))
+            return verify_fail(summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
+        const auto bi = block_index.to<decltype(BlockId::id)>();
+        const Block& block = fn->blocks[block_index.index()];
+        range_int<1, __int128_t{UINT32_MAX} + 1> instructions;
+        if (!instructions.try_set(block.inst_count))
+            return verify_fail(summary, VerifyIssueCode::MissingTerminator, function_index, bi);
+        const auto last = instructions - range_constant<1>();
+        const auto last_index = last.to<decltype(Value::def_inst)>();
+        const Instruction& term = block.insts[last.index()];
+        const auto visit = [&](BlockId target) {
+            return verifier_detail::add_count<kMaxVerifierBlocks * 2>(&summary.branch_edge_count,
+                                                                      range_constant<1>()) &&
+                   enqueue(target);
+        };
         if (term.op == Opcode::Br) {
-            const u32 targets[2] = {term.imm.block_targets[0].id, term.imm.block_targets[1].id};
-            for (u32 i = 0; i < 2; i++) {
-                summary.branch_edge_count++;
-                if (!reachable[targets[i]]) {
-                    reachable[targets[i]] = true;
-                    worklist[work_end++] = targets[i];
-                }
+            for (range_int<0, 2> edge;;) {
+                if (!visit(edge.at(term.imm.block_targets)))
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
+                if (!edge.try_set((edge + range_constant<1>()).value())) break;
             }
         } else if (term.op == Opcode::Jmp) {
-            const u32 target = term.imm.block_targets[0].id;
-            summary.branch_edge_count++;
-            if (!reachable[target]) {
-                reachable[target] = true;
-                worklist[work_end++] = target;
-            }
+            if (!visit(term.imm.block_targets[0]))
+                return verify_fail(
+                    summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
         } else if (term.op == Opcode::YieldTimer || term.op == Opcode::YieldHttpRace) {
             const u16 next_state = verify_yield_timer_next_state(term);
-
-            if (next_state == 0 || next_state > fn->yield_count) {
+            range_int<1, Function::kMaxResumeBlocks> state;
+            if (!state.try_set(next_state) || state > yields.value()) {
                 return verify_fail(summary,
                                    VerifyIssueCode::InvalidYieldNextState,
                                    function_index,
                                    bi,
-                                   block.inst_count - 1,
+                                   last_index,
                                    next_state);
             }
-
             if (fn->has_explicit_resume_blocks) {
-                const u32 target = fn->resume_blocks[next_state];
-                summary.branch_edge_count++;
-                if (!reachable[target]) {
-                    reachable[target] = true;
-                    worklist[work_end++] = target;
-                }
+                if (!visit({state.at(fn->resume_blocks)}))
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
             } else if (fn->state_zero_enters_entry) {
-                const u32 target = fn->resume_terminal_block;
-                summary.branch_edge_count++;
-                if (!reachable[target]) {
-                    reachable[target] = true;
-                    worklist[work_end++] = target;
-                }
+                if (!visit({fn->resume_terminal_block}))
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
             }
         }
     }
 
     if (options.require_all_blocks_reachable) {
-        for (u32 bi = 0; bi < fn->block_count; bi++) {
-            if (!reachable[bi]) {
+        more_blocks = true;
+        for (verifier_detail::NodeIndex block_index; more_blocks && block_index < blocks.value();
+             more_blocks = block_index.try_set((block_index + range_constant<1>()).value())) {
+            const auto bi = block_index.to<decltype(BlockId::id)>();
+            if (!block_index.at(reachable)) {
                 return verify_fail(summary, VerifyIssueCode::UnreachableBlock, function_index, bi);
             }
         }
@@ -844,6 +944,23 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
 }
 
 namespace {
+
+[[nodiscard]] bool add_function_summary(VerifySummary& total, const VerifySummary& function) {
+    VerifySummary next = total;
+    if (!verifier_detail::add_count<UINT32_MAX>(&next.block_count,
+                                                range_int{function.block_count}) ||
+        !verifier_detail::add_count<UINT32_MAX>(&next.reachable_block_count,
+                                                range_int{function.reachable_block_count}) ||
+        !verifier_detail::add_count<UINT32_MAX>(&next.terminal_block_count,
+                                                range_int{function.terminal_block_count}) ||
+        !verifier_detail::add_count<UINT32_MAX>(&next.yield_count,
+                                                range_int{function.yield_count}) ||
+        !verifier_detail::add_count<UINT32_MAX>(&next.branch_edge_count,
+                                                range_int{function.branch_edge_count}))
+        return false;
+    total = next;
+    return true;
+}
 
 VerifyResult verify_module_impl(const Module& mod,
                                 VerifyOptions options,
@@ -999,8 +1116,11 @@ VerifyResult verify_module_impl(const Module& mod,
         return verify_fail(summary, VerifyIssueCode::MissingFunction, 0);
     }
 
-    for (u32 fi = 0; fi < mod.func_count; fi++) {
-        const Function& fn = mod.functions[fi];
+    bool more_functions = true;
+    for (range_int<0, UINT32_MAX> function_index; more_functions && function_index < mod.func_count;
+         more_functions = function_index.try_set((function_index + range_constant<1>()).value())) {
+        const auto fi = function_index.to<decltype(VerifyIssue::function_index)>();
+        const Function& fn = mod.functions[function_index.index()];
         if (fn.http_cache_ttl > 86400 || (fn.http_cache_ttl && (fn.http_method != kRouteMethodGet ||
                                                                 fn.is_timer || fn.yield_count)))
             return verify_fail(summary, VerifyIssueCode::InvalidHttpCachePolicy, fi);
@@ -1015,15 +1135,18 @@ VerifyResult verify_module_impl(const Module& mod,
         const bool framing_preflight =
             preflight_mode == ForwardPreflightMode::AfterRequestFramingSelection;
         const bool has_preflight = eager_preflight || deferred_preflight || framing_preflight;
+        range_int<1, kMaxForwardFailurePolicies + 1> preflight;
         if (has_preflight &&
-            (preflight_id > mod.policy_bundle_count ||
+            (!preflight.try_set(preflight_id) || preflight > mod.policy_bundle_count ||
              !response_read_timeout_seconds_valid(
-                 mod.policy_bundles[preflight_id - 1].response_read_timeout_seconds)))
+                 mod.policy_bundles[(preflight - range_constant<1>()).index()]
+                     .response_read_timeout_seconds)))
             return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
 
         const Instruction* sole_timeout_ret = nullptr;
         u32 sole_timeout_block = 0;
-        u32 timeout_ret_count = 0;
+        // Only 0, 1, 2 and more-than-two are observed by the shape checks.
+        range_int<0, 4> timeout_ret_count;
         auto const_i32 = [&](ValueId id, i32* out) {
             if (out == nullptr || id == kNoValue || id.id >= fn.value_count || fn.values == nullptr)
                 return false;
@@ -1037,11 +1160,19 @@ VerifyResult verify_module_impl(const Module& mod,
             *out = def.imm.i32_val;
             return true;
         };
-        for (u32 bi = 0; bi < fn.block_count; bi++) {
-            const Block& block = fn.blocks[bi];
+        bool more_blocks = true;
+        for (range_int<0, UINT32_MAX> block_index; more_blocks && block_index < fn.block_count;
+             more_blocks = block_index.try_set((block_index + range_constant<1>()).value())) {
+            const auto bi = block_index.to<decltype(BlockId::id)>();
+            const Block& block = fn.blocks[block_index.index()];
             if (block.insts == nullptr) continue;
-            for (u32 ii = 0; ii < block.inst_count; ii++) {
-                const Instruction& inst = block.insts[ii];
+            bool more_instructions = true;
+            for (range_int<0, UINT32_MAX> instruction;
+                 more_instructions && instruction < block.inst_count;
+                 more_instructions =
+                     instruction.try_set((instruction + range_constant<1>()).value())) {
+                const auto ii = instruction.to<decltype(Value::def_inst)>();
+                const Instruction& inst = block.insts[instruction.index()];
                 if (inst.op == Opcode::CacheNotify &&
                     (static_cast<u32>(inst.imm.i32_val) >= mod.cache_instance_count ||
                      static_cast<u32>(inst.imm.i32_val) >= Module::kMaxCacheInstances))
@@ -1056,9 +1187,16 @@ VerifyResult verify_module_impl(const Module& mod,
                             summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
                     if ((encoded & 255) == static_cast<u32>(LoadBalancePolicy::ConsistentHash)) {
                         i32 ch_upstream = -1;
-                        u32 hashes = 0;
-                        for (u32 before = 0; before < ii; ++before)
-                            if (block.insts[before].op == Opcode::ReqSetHash) ++hashes;
+                        range_int<0, __int128_t{UINT32_MAX} + 1> hashes;
+                        bool more_before = true;
+                        for (range_int<0, UINT32_MAX> before;
+                             more_before && before < instruction.value();
+                             more_before = before.try_set((before + range_constant<1>()).value())) {
+                            if (block.insts[before.index()].op == Opcode::ReqSetHash &&
+                                !hashes.try_set((hashes + range_constant<1>()).value()))
+                                return verify_fail(
+                                    summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
+                        }
                         if (hashes != 1 || inst.operand_count == 0 ||
                             !const_i32(inst.operand(0), &ch_upstream) || ch_upstream < 0 ||
                             static_cast<u32>(ch_upstream) >= mod.upstream_count)
@@ -1106,10 +1244,15 @@ VerifyResult verify_module_impl(const Module& mod,
                             summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
                     continue;
                 }
+                range_int<1, kMaxForwardFailurePolicies + 1> bundle;
+                if (!bundle.try_set(bundle_id))
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
+                const auto bundle_slot = bundle - range_constant<1>();
                 const bool duration = response_read_timeout_seconds_valid(
-                    mod.policy_bundles[bundle_id - 1].response_read_timeout_seconds);
+                    mod.policy_bundles[bundle_slot.index()].response_read_timeout_seconds);
                 if (!duration) continue;
-                const auto& policy_bundle = mod.policy_bundles[bundle_id - 1];
+                const auto& policy_bundle = mod.policy_bundles[bundle_slot.index()];
                 const bool fixed_upload_head_policy =
                     policy_bundle.response_buffering == ForwardResponseBufferingMode::None &&
                     fixed_upload_head_route_method_is_admitted(fn.http_method) &&
@@ -1158,7 +1301,8 @@ VerifyResult verify_module_impl(const Module& mod,
                                        static_cast<u32>(bundle_id));
                 sole_timeout_ret = &inst;
                 sole_timeout_block = bi;
-                timeout_ret_count++;
+                timeout_ret_count =
+                    (timeout_ret_count + range_constant<1>()).min(range_constant<3>());
             }
         }
         if (eager_preflight) {
@@ -1169,12 +1313,21 @@ VerifyResult verify_module_impl(const Module& mod,
                 fn.throttle_down_bps != 0 || fn.request_body_limit != 0 || fn.http_cache_ttl != 0)
                 return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
             const Block& block = fn.blocks[0];
-            for (u32 ii = 0; ii + 1 < block.inst_count; ii++) {
-                if (block.insts[ii].op != Opcode::ConstI32)
+            range_int<4, __int128_t{UINT32_MAX} + 1> instructions;
+            if (!instructions.try_set(block.inst_count))
+                return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
+            const auto last = instructions - range_constant<1>();
+            bool more_instructions = true;
+            for (range_int<0, UINT32_MAX> instruction;
+                 more_instructions && instruction < last.value();
+                 more_instructions =
+                     instruction.try_set((instruction + range_constant<1>()).value())) {
+                const auto ii = instruction.to<decltype(Value::def_inst)>();
+                if (block.insts[instruction.index()].op != Opcode::ConstI32)
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidForwardPreflight, fi, 0, ii);
             }
-            if (&block.insts[block.inst_count - 1] != sole_timeout_ret)
+            if (&block.insts[last.index()] != sole_timeout_ret)
                 return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
         }
         if (framing_preflight) {
@@ -1362,33 +1515,40 @@ VerifyResult verify_module_impl(const Module& mod,
                 forward.operand(1).id == request_policy.result.id &&
                 forward.operand(2).id == bundle.result.id && &forward == sole_timeout_ret &&
                 forward_response_buffering_uses_content_length_machinery(
-                    mod.policy_bundles[preflight_id - 1].response_buffering);
+                    mod.policy_bundles[(preflight - range_constant<1>()).index()]
+                        .response_buffering);
             if (!entry_shape || !result_types || !redirect_shape || !forward_shape)
                 return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
         }
-        for (u32 bi = 0; bi < mod.functions[fi].block_count; bi++) {
-            const auto& block = mod.functions[fi].blocks[bi];
+        more_blocks = true;
+        for (range_int<0, UINT32_MAX> block_index; more_blocks && block_index < fn.block_count;
+             more_blocks = block_index.try_set((block_index + range_constant<1>()).value())) {
+            const auto bi = block_index.to<decltype(BlockId::id)>();
+            const auto& block = fn.blocks[block_index.index()];
             if (block.inst_count == 0 || block.insts == nullptr) continue;
-            const auto& term = block.insts[block.inst_count - 1];
+            range_int<1, __int128_t{UINT32_MAX} + 1> instructions;
+            if (!instructions.try_set(block.inst_count))
+                return verify_fail(summary, VerifyIssueCode::MissingTerminator, fi, bi);
+            const auto last = instructions - range_constant<1>();
+            const auto& term = block.insts[last.index()];
             if (term.op == Opcode::RetRedirect) {
                 const i64 id = term.imm.i32_val;
-                if (id <= 0 || static_cast<u64>(id) > mod.redirect_policy_count ||
-                    !redirect_policy_spec_valid(mod.redirect_policies[id - 1]))
+                range_int<1, __int128_t{INT32_MAX} + 1> policy;
+                if (!policy.try_set(id) || policy > mod.redirect_policy_count ||
+                    !redirect_policy_spec_valid(
+                        mod.redirect_policies[(policy - range_constant<1>()).index()]))
                     return verify_fail(summary,
                                        VerifyIssueCode::InvalidRedirectPolicyId,
                                        fi,
                                        bi,
-                                       block.inst_count - 1,
+                                       last.to<decltype(VerifyIssue::inst_index)>(),
                                        static_cast<u32>(id));
             }
         }
         VerifyResult result = verify_function(&mod.functions[fi], fi, options);
         if (!result.ok) return result;
-        summary.block_count += result.summary.block_count;
-        summary.reachable_block_count += result.summary.reachable_block_count;
-        summary.terminal_block_count += result.summary.terminal_block_count;
-        summary.yield_count += result.summary.yield_count;
-        summary.branch_edge_count += result.summary.branch_edge_count;
+        if (!add_function_summary(summary, result.summary))
+            return verify_fail(summary, VerifyIssueCode::TooManyBlocks, fi);
     }
 
     VerifyResult result{};

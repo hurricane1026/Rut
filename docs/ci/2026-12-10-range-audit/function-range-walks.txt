@@ -1,0 +1,144 @@
+Range-carrying function/module verification (2026-12-13)
+======================================================
+
+Migrate all 71 arithmetic inventory positions in src/compiler/verifier.cc to
+range_int witnesses, checked containers and checked aggregate publication. The
+source now has zero arithmetic inventory rows. Keep Function, Block, VerifyIssue,
+VerifySummary and other public records/signatures unchanged. No gate rule,
+annotation, baseline expansion, dependency or language feature is introduced.
+DESIGN.md records the new contracts. The whole-project audit remains active.
+
+Function and internal HTTP-race walks
+------------------------------------
+Retain the verified 1..4096 block count and 0..7 yield count through block,
+instruction, state and resume-root iteration. Body-range checked for advancement
+processes the last actual slot and preserves continue behavior. Instruction,
+operand and structure-field loops keep the full declared u32 domain rather than
+assuming a smaller generated-program limit. A positive instruction-count witness
+supplies the final index, including the UINT32_MAX count endpoint, without
+native subtraction. Only the final issue/API boundary converts bounded indices
+back to the existing native fields.
+
+The HTTP-race operand shape admits three or six operands; keep the zero-based
+operand and arm positions typed through arm*3 and +2. Bounded remainder expresses
+the three-field kind selection. Resume projection lookup retains typed field
+indices and positive terminal predecessors. SSA root count is a bounded
+one-based transformation of the yield count, with all eight resume slots still
+available. Native control/payload packing and protocol semantics stay unchanged.
+
+SSA reachability and internal acyclic walks use checked FixedVec<BlockId,4096>
+stacks, positive stack-top witnesses, typed successor cursors and a two-entry
+successor vector. Mark visited nodes before pushing them. Invalid private-walk
+capacity/input states refuse conservatively; no cutoff or failed append is
+accepted as proof. These private walks are called after the public verifier has
+admitted the block/yield bounds. Preserve successor order, resume-edge handling
+and bypass/cycle detection.
+
+The public reachability walk uses the same checked container as a queue, with a
+separate bounded read position. Mark each node on enqueue, so at most 4096 entries
+are published even with duplicate edges. Reachable/terminal counts cap at 4096;
+visited edges cap at 8192 (at most two per visited block). Preserve the selected
+entry/resume root, per-edge statistics including duplicates, error ordering,
+partial function summaries and all-block reachability requirements. Internal
+HTTP-race verification still follows the existing structural proof path rather
+than publishing an unsupported runtime ABI model.
+
+Module counters and one-based tables
+-----------------------------------
+Function/block/instruction and preceding-hash scans retain their full u32 input
+domains; checked advancement prevents end-state wrap. Hash counts are bounded by
+the preceding instruction domain. Convert admitted one-based preflight, forward
+bundle and redirect IDs to typed zero-based indices. Existing metadata/table
+validation and short-circuiting order remain in place.
+
+The private timeout-return counter is observed only as zero, one, two or more.
+Saturate its range_int at three, preserving every relevant distinction without
+wrapping a potentially very large scan. Saturation cannot admit a shape that
+would fail the existing exact block/instruction checks. Tests exercise zero
+through five return instructions in every preflight mode.
+
+Module summary totals previously performed five native u32 additions. Function
+counts alone do not prove that their sum fits: many individually valid functions
+can exceed a destination field. add_function_summary computes in range_int,
+admits each full-u32 sum into a temporary VerifySummary, and publishes the whole
+record only if all fields fit. On failure verify_module returns TooManyBlocks
+with the preceding module aggregate and the current function index. This is an
+intentional refusal of a formerly wrapping summary; no new error code or wider
+public record is needed. Per-function failures still return their original
+function-level result before aggregation.
+
+Validation
+----------
+Native Clang 22 Debug build: rut, test_rir, test_concurrency_verifier and
+ test_frontend. 1,925 tests / 50,330 checks passed:
+  RIR 122 / 15,436; concurrency 29 / 4,309; frontend 1,774 / 30,585.
+Three new RIR tests cover a 4096-node graph with duplicate targets, the full
+4096-entry queue and 8190 visited edges; alternate roots/permissive versus strict
+reachability; three-function aggregation (12,288 blocks / 24,570 edges); partial
+summary and terminator diagnostic ordering; and a real 4096-block internal race
+whose argument definitions are in a separate predecessor block. The last fixture
+exercises the SSA walk and cycle walk across the full domain, then rejects a
+resume cycle and a path that bypasses the argument definitions.
+
+Standalone probes compile the complete actual before/after verifier.cc bodies
+in separate namespaces; each module calls its matching function implementation.
+Both versions share the unchanged common helpers. Directly compile the real
+handler/wait builders, finite concurrency checker and the required endpoint/
+policy/DNS/TLS implementations with ASan, UBSan and bounds, recovery disabled.
+Use the existing pinned static OpenSSL headers/libraries for those dependencies;
+no network workers are started and there is no substitute verifier/parser return
+value. Default-char and -funsigned-char configurations each pass:
+  12,035 function pairs; 4,170 module pairs;
+  250 checked-summary boundary cases; 81 preflight/forward shapes;
+  six extracted native scenarios; 580,117 checks.
+Pairs compare success/refusal, every summary/error field and all issue trace
+entries. Exercise generated branches/jumps/cycles, yield/root metadata, malformed
+but physically backed inputs, missing/oversized public counts, normal/internal
+module entry points, real native HTTP-race/loop/max-capacity fixtures, preflight
+modes with zero..five return instructions and zero..eight preceding hash markers.
+
+Summary boundary cases test each destination at/near UINT32_MAX, accepted exact
+endpoints and amounts up to UINT32_MAX, plus failure in later fields after earlier
+sums would have succeeded. Check that failed publication leaves every original
+field unchanged. These are direct tests of the actual private helper; a module
+with billions of physical blocks is not executed. Old wrapping totals are not
+an equivalence contract. The full declared counter domains are additionally
+proved by the range types/gate; tests do not iterate billions of instructions.
+
+Full integer policy: 144 production / 321 total commands, 103,308 guard fixtures
+(55,158 unsafe diagnosed / 48,150 safe accepted), 353 Linux files seen and the
+same three documented kqueue exclusions. No changed arithmetic/cast/index/
+mixed-sign/32-bit-field failures. Lexical type gate, changed-region clang-format
+20.1.8, git diff --check and no-C++-runtime ELF dependency check pass. Production
+and native test sources remain unchanged during the final scan. Existing
+always-nonnull resume-array warnings remain; no warning-free claim is made.
+No TLC, LLVM/JIT, full network/runtime integration or whole-program sanitizer/
+TSAN run is claimed. This batch makes no additional CI timing claim.
+
+Inventory delta
+---------------
+Native arithmetic source positions: 3,686 -> 3,615 (71 removed, zero added).
+All removals are in src/compiler/verifier.cc:
+  30 ++; two --; five +=; four additions; 28 subtractions; two multiplications.
+Annotation rows stay 12; unannotated candidates: 3,674 -> 3,603.
+Remaining operator groups:
+  binary +/- 1,973; +=/-= 260; ++ 1,013 / -- 89 (steps 1,102);
+  multiplication including *= 107; division 11; remainder 24;
+  left shift 111; right shift 13; unary negation two.
+Historical member steps: 304 -> 298 (242++ / 56--); verification/model purpose
+group 10 -> four. All other purpose groups unchanged. Resource-pool and health
+member categories remain zero; captured-scalar steps remain 16. Member positions
+are mapped from the historical classification through diffs to final diagnostics,
+not freshly reclassified ASTs. Counts are diagnostic source positions, not
+vulnerabilities or one row per template instantiation.
+
+Evidence
+--------
+Base: 49fb69eba4f59227b0af5227814ae5b46db9f29f. Keep fixed arithmetic-proof migration
+snapshot ed90c2c7bc66fb0f50660e684bb81e6a14a593e5 and the getter-aware integer plugin.
+The archive retains exact commands, extracted old/new sources and native cases,
+probe/native/policy logs, complete inventories and per-position/member deltas.
+The manifest records SHA-256 and byte lengths for every archived file, final
+source inputs, report, archive and unchanged plugin. Paths refer to the same
+workspace/pinned native build/database used in previous reports. Earlier reports
+remain historical snapshots; the whole-project range_int goal is not complete.
