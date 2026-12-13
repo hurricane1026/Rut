@@ -688,3 +688,73 @@ TEST(route_byte_pools, transform_endpoints_preflight_both_strings) {
     CHECK_EQ(config.add_target_transform(transform(lit_str("/a/"), lit_str("/b/"))), 0u);
     CHECK_EQ(config.target_transform_count, 1u);
 }
+
+TEST(policy_byte_plans, every_family_preflights_last_field_and_keeps_full_pool_duplicates) {
+    RouteConfig config{};
+    StrictLocalResponsePolicySpec local{};
+    local.version = StrictLocalResponseVersion::Http11;
+    local.status_code = 400;
+    local.date = StrictLocalResponseDate::Current;
+    local.connection = StrictLocalResponseConnection::Request;
+    local.head_mode = StrictLocalResponseHeadMode::Reject;
+    local.reason = lit_str("R");
+    local.content_type = lit_str("text/plain");
+    local.server = lit_str("S");
+    local.body = lit_str("b");
+    config.strict_local_response_bytes_used = RouteConfig::kStrictLocalResponseBytesPoolBytes - 12;
+    config.strict_local_response_bytes[RouteConfig::kStrictLocalResponseBytesPoolBytes - 12] = 'z';
+    CHECK_EQ(config.add_strict_local_response_policy(local), 0u);
+    CHECK_EQ(config.strict_local_response_policy_count, 0u);
+    CHECK_EQ(
+        config.strict_local_response_bytes[RouteConfig::kStrictLocalResponseBytesPoolBytes - 12],
+        'z');
+    config.strict_local_response_bytes_used = RouteConfig::kStrictLocalResponseBytesPoolBytes - 13;
+    REQUIRE_EQ(config.add_strict_local_response_policy(local), 1u);
+    CHECK_EQ(config.strict_local_response_bytes_used,
+             RouteConfig::kStrictLocalResponseBytesPoolBytes);
+    CHECK_EQ(config.add_strict_local_response_policy(local), 1u);
+
+    ForwardFailurePolicySpec failure{};
+    failure.version = ForwardFailurePolicyVersion::Http11;
+    failure.status_code = 502;
+    failure.date = ForwardFailurePolicyDate::Current;
+    failure.connection = ForwardFailurePolicyConnection::Request;
+    failure.reason = local.reason;
+    failure.content_type = local.content_type;
+    failure.server = local.server;
+    failure.body = local.body;
+    config.failure_policy_bytes_used = RouteConfig::kFailurePolicyBytesPoolBytes - 12;
+    config.failure_policy_bytes[RouteConfig::kFailurePolicyBytesPoolBytes - 12] = 'z';
+    CHECK_EQ(config.add_failure_policy(failure), 0u);
+    CHECK_EQ(config.failure_policy_count, 0u);
+    CHECK_EQ(config.failure_policy_bytes[RouteConfig::kFailurePolicyBytesPoolBytes - 12], 'z');
+    config.failure_policy_bytes_used = RouteConfig::kFailurePolicyBytesPoolBytes - 13;
+    REQUIRE_EQ(config.add_failure_policy(failure), 1u);
+    CHECK_EQ(config.failure_policy_bytes_used, RouteConfig::kFailurePolicyBytesPoolBytes);
+    CHECK_EQ(config.add_failure_policy(failure), 1u);
+
+    RedirectPolicySpec redirect{};
+    redirect.scheme = RedirectPolicyScheme::Http;
+    redirect.authority = RedirectPolicyAuthority::RequestHost;
+    redirect.port = RedirectPolicyPort::ActualListener;
+    redirect.path = RedirectPolicyPath::Static;
+    redirect.query = RedirectPolicyQuery::PreserveRaw;
+    redirect.date = RedirectPolicyDate::Current;
+    redirect.connection = RedirectPolicyConnection::Close;
+    redirect.header_order = RedirectPolicyHeaderOrder::LocationThenConnection;
+    redirect.status_code = 302;
+    redirect.reason = local.reason;
+    redirect.server = local.server;
+    redirect.content_type = local.content_type;
+    redirect.target_path = lit_str("/");
+    redirect.body = local.body;
+    config.redirect_policy_bytes_used = RouteConfig::kRedirectPolicyBytesPoolBytes - 13;
+    config.redirect_policy_bytes[RouteConfig::kRedirectPolicyBytesPoolBytes - 13] = 'z';
+    CHECK_EQ(config.add_redirect_policy(redirect), 0u);
+    CHECK_EQ(config.redirect_policy_count, 0u);
+    CHECK_EQ(config.redirect_policy_bytes[RouteConfig::kRedirectPolicyBytesPoolBytes - 13], 'z');
+    config.redirect_policy_bytes_used = RouteConfig::kRedirectPolicyBytesPoolBytes - 14;
+    REQUIRE_EQ(config.add_redirect_policy(redirect), 1u);
+    CHECK_EQ(config.redirect_policy_bytes_used, RouteConfig::kRedirectPolicyBytesPoolBytes);
+    CHECK_EQ(config.add_redirect_policy(redirect), 1u);
+}

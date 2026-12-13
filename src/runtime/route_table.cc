@@ -35,6 +35,47 @@
 namespace rut {
 
 namespace {
+// Preflight every field before touching a policy record or its byte pool.
+template <i64 Capacity, i64 Fields>
+struct PolicyBytePlan {
+    static_assert(Fields > 0);
+    using Offset = range_int<0, __int128_t{Capacity} + 1>;
+    Offset offsets[Fields], lengths[Fields], end;
+
+    [[nodiscard]] bool prepare(Offset used, const Str (&fields)[Fields]) {
+        end = used;
+        range_int<0, Fields> i;
+        while (true) {
+            i.at(offsets) = end;
+            if (!i.at(lengths).try_set(i.at(fields).len.value()) ||
+                !end.try_set((end + i.at(lengths)).value()))
+                return false;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        return true;
+    }
+
+    template <bool BulkCopy>
+    void copy(char (&pool)[Capacity],
+              const Str (&fields)[Fields],
+              Str* const (&destinations)[Fields]) const {
+        range_int<0, Fields> i;
+        while (true) {
+            const auto length = i.at(lengths);
+            char* out = pool + i.at(offsets).index();
+            if constexpr (BulkCopy) {
+                if (length > 0) __builtin_memcpy(out, i.at(fields).ptr, length.to_u64());
+            } else {
+                for (Offset c; c < length.value();
+                     c = c.min(length - range_constant<1>()) + range_constant<1>())
+                    out[c.index()] = i.at(fields).ptr[c.index()];
+            }
+            *i.at(destinations) = {out, length.value()};
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+    }
+};
+
 bool allocate_timer_generation(i64& generation) {
     static std::atomic<i64> last_generation{0};
     i64 previous = last_generation.load(std::memory_order_relaxed);
@@ -199,36 +240,27 @@ bool RouteConfig::add_es256_configuration(Str value) {
 
 u16 RouteConfig::add_validated_strict_local_response_policy(
     const StrictLocalResponsePolicySpec& policy) {
-    if (strict_local_response_policy_count > kMaxStrictLocalResponsePolicies ||
-        strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes)
+    using Bytes = range_int<0, __int128_t{kStrictLocalResponseBytesPoolBytes} + 1>;
+    range_int<0, kMaxStrictLocalResponsePolicies + 1> count;
+    Bytes used;
+    if (!count.try_set(strict_local_response_policy_count) ||
+        !used.try_set(strict_local_response_bytes_used))
         return 0;
-    for (u32 i = 0; i < strict_local_response_policy_count; i++) {
-        range_int<0, UINT16_MAX> index;
-        if (!index.try_set(i)) return 0;
-        const auto policy_id = (index + range_constant<1>()).to<u16>();
-        if (!strict_local_response_policy_id_is_owned(policy_id)) return 0;
-        if (strict_local_response_policy_spec_equal(strict_local_response_policies[i], policy))
-            return policy_id;
+    range_int<0, kMaxStrictLocalResponsePolicies> slot;
+    range_int<0, kMaxStrictLocalResponsePolicies + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        const auto id = (slot + range_constant<1>()).to<u16>();
+        if (!strict_local_response_policy_id_is_owned(id)) return 0;
+        if (strict_local_response_policy_spec_equal(slot.at(strict_local_response_policies),
+                                                    policy))
+            return id;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (strict_local_response_policy_count == kMaxStrictLocalResponsePolicies) return 0;
-    i64 total = 0;
-    const i64 available = range_int{kStrictLocalResponseBytesPoolBytes}.to<i64>() -
-                          range_int{strict_local_response_bytes_used}.to<i64>();
     const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
-    for (Str field : fields) {
-        if (field.len.value() > available - total) return 0;
-        total += field.len.value();
-    }
-    range_int<0, __int128_t{kStrictLocalResponseBytesPoolBytes} + 1> end;
-    if (!end.try_set(range_int{strict_local_response_bytes_used}.to<i64>() + total)) return 0;
-    i64 cursor = range_int{strict_local_response_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = strict_local_response_bytes + cursor;
-        if (src.len.value() != 0) __builtin_memcpy(out, src.ptr, src.len.to_u64());
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
-    };
-    auto& dst = strict_local_response_policies[strict_local_response_policy_count];
+    PolicyBytePlan<kStrictLocalResponseBytesPoolBytes, 4> bytes;
+    if (!slot.try_set(count.value()) || !bytes.prepare(used, fields)) return 0;
+    auto& dst = slot.at(strict_local_response_policies);
     dst.version = policy.version;
     dst.reserved0 = policy.reserved0;
     dst.status_code = policy.status_code;
@@ -236,12 +268,12 @@ u16 RouteConfig::add_validated_strict_local_response_policy(
     dst.connection = policy.connection;
     dst.head_mode = policy.head_mode;
     dst.header_order = policy.header_order;
-    copy(policy.reason, dst.reason);
-    copy(policy.content_type, dst.content_type);
-    copy(policy.server, dst.server);
-    copy(policy.body, dst.body);
-    strict_local_response_bytes_used = end.to<u32>();
-    return static_cast<u16>(++strict_local_response_policy_count);
+    Str* const destinations[] = {&dst.reason, &dst.content_type, &dst.server, &dst.body};
+    bytes.copy<true>(strict_local_response_bytes, fields, destinations);
+    strict_local_response_bytes_used = bytes.end.template to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    strict_local_response_policy_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_strict_local_response_policy(const StrictLocalResponsePolicySpec& policy) {
@@ -1090,47 +1122,34 @@ u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
 
 u16 RouteConfig::add_failure_policy(const ForwardFailurePolicySpec& policy) {
     if (!forward_failure_policy_table_spec_valid(policy)) return 0;
-    if (failure_policy_count > kMaxForwardFailurePolicies ||
-        failure_policy_bytes_used > kFailurePolicyBytesPoolBytes)
-        return 0;
-    for (u32 i = 0; i < failure_policy_count; i++)
-        if (forward_failure_policy_spec_equal(failure_policies[i], policy)) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
-    if (failure_policy_count >= kMaxForwardFailurePolicies) return 0;
-    i64 total = 0;
-    const i64 available = range_int{kFailurePolicyBytesPoolBytes}.to<i64>() -
-                          range_int{failure_policy_bytes_used}.to<i64>();
-    const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
-    for (const Str field : fields) {
-        if (field.len.value() > available - total) return 0;
-        total += field.len.value();
+    using Bytes = range_int<0, __int128_t{kFailurePolicyBytesPoolBytes} + 1>;
+    range_int<0, kMaxForwardFailurePolicies + 1> count;
+    Bytes used;
+    if (!count.try_set(failure_policy_count) || !used.try_set(failure_policy_bytes_used)) return 0;
+    range_int<0, kMaxForwardFailurePolicies> slot;
+    range_int<0, kMaxForwardFailurePolicies + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        const auto id = (slot + range_constant<1>()).to<u16>();
+        if (forward_failure_policy_spec_equal(slot.at(failure_policies), policy)) return id;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    range_int<0, __int128_t{kFailurePolicyBytesPoolBytes} + 1> end;
-    if (!end.try_set(range_int{failure_policy_bytes_used}.to<i64>() + total)) return 0;
-    i64 cursor = range_int{failure_policy_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = failure_policy_bytes + cursor;
-        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
-    };
-    auto& dst = failure_policies[failure_policy_count];
+    const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
+    PolicyBytePlan<kFailurePolicyBytesPoolBytes, 4> bytes;
+    if (!slot.try_set(count.value()) || !bytes.prepare(used, fields)) return 0;
+    auto& dst = slot.at(failure_policies);
     dst.version = policy.version;
     dst.status_code = policy.status_code;
     dst.date = policy.date;
     dst.connection = policy.connection;
     dst.head_mode = policy.head_mode;
     dst.header_order = policy.header_order;
-    copy(policy.reason, dst.reason);
-    copy(policy.content_type, dst.content_type);
-    copy(policy.server, dst.server);
-    copy(policy.body, dst.body);
-    failure_policy_bytes_used = end.to<u32>();
-    failure_policy_count++;
-    return static_cast<u16>(failure_policy_count);
+    Str* const destinations[] = {&dst.reason, &dst.content_type, &dst.server, &dst.body};
+    bytes.copy<false>(failure_policy_bytes, fields, destinations);
+    failure_policy_bytes_used = bytes.end.template to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    failure_policy_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
@@ -1293,42 +1312,30 @@ u16 RouteConfig::add_target_transform(const ForwardTargetTransformSpec& spec) {
 }
 
 u16 RouteConfig::add_redirect_policy(const RedirectPolicySpec& policy) {
-    if (redirect_policy_count > kMaxRedirectPolicies ||
-        redirect_policy_bytes_used > kRedirectPolicyBytesPoolBytes)
+    using Bytes = range_int<0, __int128_t{kRedirectPolicyBytesPoolBytes} + 1>;
+    range_int<0, kMaxRedirectPolicies + 1> count;
+    Bytes used;
+    if (!count.try_set(redirect_policy_count) || !used.try_set(redirect_policy_bytes_used))
         return 0;
     if (!redirect_policy_spec_valid(policy)) return 0;
-    for (u32 i = 0; i < redirect_policy_count; i++) {
-        if (!redirect_policy_strings_are_owned(redirect_policies[i])) return 0;
-        if (redirect_policy_spec_equal(redirect_policies[i], policy)) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
+    range_int<0, kMaxRedirectPolicies> slot;
+    range_int<0, kMaxRedirectPolicies + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        const auto id = (slot + range_constant<1>()).to<u16>();
+        if (!redirect_policy_strings_are_owned(slot.at(redirect_policies))) return 0;
+        if (redirect_policy_spec_equal(slot.at(redirect_policies), policy)) return id;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (redirect_policy_count >= kMaxRedirectPolicies) return 0;
     const Str fields[] = {policy.reason,
                           policy.server,
                           policy.content_type,
                           policy.static_authority,
                           policy.target_path,
                           policy.body};
-    i64 total = 0;
-    const i64 available = range_int{kRedirectPolicyBytesPoolBytes}.to<i64>() -
-                          range_int{redirect_policy_bytes_used}.to<i64>();
-    for (const Str field : fields) {
-        if (field.len.value() > available - total) return 0;
-        total += field.len.value();
-    }
-    range_int<0, __int128_t{kRedirectPolicyBytesPoolBytes} + 1> end;
-    if (!end.try_set(range_int{redirect_policy_bytes_used}.to<i64>() + total)) return 0;
-    i64 cursor = range_int{redirect_policy_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = redirect_policy_bytes + cursor;
-        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
-    };
-    auto& dst = redirect_policies[redirect_policy_count];
+    PolicyBytePlan<kRedirectPolicyBytesPoolBytes, 6> bytes;
+    if (!slot.try_set(count.value()) || !bytes.prepare(used, fields)) return 0;
+    auto& dst = slot.at(redirect_policies);
     dst.scheme = policy.scheme;
     dst.authority = policy.authority;
     dst.port = policy.port;
@@ -1338,15 +1345,17 @@ u16 RouteConfig::add_redirect_policy(const RedirectPolicySpec& policy) {
     dst.connection = policy.connection;
     dst.header_order = policy.header_order;
     dst.status_code = policy.status_code;
-    copy(policy.reason, dst.reason);
-    copy(policy.server, dst.server);
-    copy(policy.content_type, dst.content_type);
-    copy(policy.static_authority, dst.static_authority);
-    copy(policy.target_path, dst.target_path);
-    copy(policy.body, dst.body);
-    redirect_policy_bytes_used = end.to<u32>();
-    redirect_policy_count++;
-    return static_cast<u16>(redirect_policy_count);
+    Str* const destinations[] = {&dst.reason,
+                                 &dst.server,
+                                 &dst.content_type,
+                                 &dst.static_authority,
+                                 &dst.target_path,
+                                 &dst.body};
+    bytes.copy<false>(redirect_policy_bytes, fields, destinations);
+    redirect_policy_bytes_used = bytes.end.template to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    redirect_policy_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32 count) {

@@ -1,0 +1,124 @@
+Range-carrying fixed policy byte plans (2026-12-13)
+================================================
+
+Strict-local response, forward-failure and redirect registration now share an
+internal PolicyBytePlan. Admit native table count/byte usage, retain typed
+slots during duplicate lookup, then preflight every field length and cumulative
+endpoint before modifying any destination record or pool. Keep per-field offsets
+and lengths as range_int during copying. Publish typed one-based IDs/counts and
+the typed final pool endpoint through the existing native fields.
+
+The helper is confined to route_table.cc, uses fixed stack arrays, and adds no
+allocation, external API/dependency, detector exemption, proof annotation or
+migration-baseline expansion. All policy field layouts, capacities, validation
+vocabulary and caller storage/lifetime requirements stay unchanged. DESIGN.md
+records the plan/preflight/copy contract. Response-policy hide-header lists and
+complete-table installers are outside this batch.
+
+Behavior retained
+-----------------
+Keep each family's validation order and existing ownership checks. Deduplicate
+before refusing a new slot, so full tables/pools still accept an existing policy.
+Strict-local copying keeps memcpy and its non-overlap precondition, skipping
+zero lengths. Failure/redirect copying keeps field order and forward byte order,
+including accepted input/output overlap. Empty fields keep valid pool-relative
+views, including terminal endpoints. Refusal at any field's capacity check
+leaves records, bytes, counts and published pool usage unchanged.
+
+The plan validates only numeric storage boundaries; original policy validators
+and ownership helpers continue to enforce shape, HEAD modes, headers and spans.
+It does not turn malformed existing tables into globally valid configurations.
+Scalar metadata assignments and final byte/count publication follow the same
+sequence as the original registration methods.
+
+Verification
+------------
+Clang 22 Debug rut/test_target_transform/test_route_art/test_route_select/
+test_network built with JIT/eBPF disabled and pinned static OpenSSL. Final runs:
+  all target transforms/descriptors: 27 tests / 131,754 checks
+  all route ART/configuration:      47 tests /   1,517 checks
+  all route selection:              11 tests /      26 checks
+  selected policy network tests:    87 tests /  10,398 checks (1,648 skipped)
+Total: 172 tests / 143,695 checks, zero failures. Network filters use OR semantics:
+response_policy, failure_policy, redirect, strict_. One new native cross-family
+case covers last-field refusal without partial output, exact terminal capacity
+and duplicate acceptance after byte-pool exhaustion. Existing cases exercise
+strict ownership/forgeries, HEAD handling, fixed/legacy responses and redirects.
+Runtime no-C++ dependency CTest, lexical, changed-region clang-format 20.1.8
+and git diff checks passed; existing warnings are recorded.
+
+The initial new fixture omitted the required strict-local HEAD mode, recording
+26 passes/one failure in target tests. Only its initialization was corrected;
+production source was unchanged. Final rebuild, all related tests and a full
+gate rerun include the corrected test source. Initial fixture/full-gate logs are
+kept separately from final passing logs. No entire network/frontend/integration/
+LLVM suite execution is claimed.
+
+Full production integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+All 103,308 independent guard cases passed: 55,158 unsafe diagnosed / 48,150 safe
+accepted. Changed arithmetic/index/address boundaries require no exemptions.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+  1,784,592 exhaustive numerical plan cases
+     40,698 guarded copy cases
+      4,907 before/after policy-registration cases
+The direct model exhausts used counts 0..16 and every four-field length tuple
+0..17 against a 16-byte plan. Independently sum lengths and require admission
+iff used+sum<=16. Every admitted tuple executes both memcpy and forward-copy
+variants; compare all output bytes, view lengths/offsets, terminal endpoint and
+surrounding canaries. The production helper is extracted exactly, instantiated
+at a small capacity for exhaustive testing rather than replaced by a mock.
+
+Policy probes execute complete exact old/new methods and strict-local wrappers
+in separate namespaces using classes derived from the actual RouteConfig and
+shared production policy/ownership validators. Derived sizes/alignments agree.
+Compare every logical scalar field, all inline pool bytes and every string's
+length/owner-relative offset, without comparing uninitialized record padding.
+Independent expectations check IDs/counts/usage, syntax-invalid inputs, existing
+ownership refusals, duplicates and byte capacity. Fixtures cover each family,
+zero/full/corrupt u32 counts, used-capacity neighbors/u32 MAX, empty/1/2/64/
+4095/4096/4097-byte bodies, existing owned/unowned views and full-table duplicates.
+Failure/redirect add 56 cross-field/forward-overlap cases with an independent
+sequential byte model. Strict-local overlapping memcpy inputs are excluded,
+retaining the original precondition. Native tests complement actual policy
+selection and request/response behavior.
+
+Only extracted methods/helper/inline core code and the harness receive
+sanitizers; the linked runtime archive is not a whole-runtime sanitizer build.
+Full cloud workflows, native macOS/kqueue, enabled kernel eBPF, complete LLVM/JIT,
+frontend/integration/network and concurrency suites were not repeated. No timing,
+zero-overhead or whole-CI performance claim is made for this numerical follow-up.
+
+Inventory
+---------
+3,906 -> 3,891 native arithmetic locations = 15 existing proof annotations +
+3,876 unannotated candidates. Source/column-normalized comparison removes exactly
+15 positions and adds none: three member ++, three binary +, three binary -,
+and six +=. Every removal is in route_table.cc; unchanged-file rows match exactly.
+Related previously-proved native copy/duplicate loop advances also become typed.
+
+Current steps: 1,107 ++ / 102 -- = 1,209. Other totals: binary +/- 2,055; +=/-=
+281; multiplication 136; division 12; remainder 24; left shifts 144; right shifts
+13; unary negation two. These are unresolved proof candidates, not confirmed
+vulnerabilities. A green migration gate does not prove all legacy arithmetic
+safe or establish universal range_int use.
+
+Mapped member steps: 346 -> 343 (284 ++ / 59 --). Historical routing/auth/policy
+purpose group: 28 -> 25. Health-threshold and resource/cache/ready-heap member
+purpose groups remain zero; captured steps remain sixteen. Historical AST
+metadata is mapped through diff hunks to current diagnostics, not freshly
+extracted from every AST. The 499-row CSV remains a historical snapshot. Other
+policy/route counts, response hide-header storage and table installers remain
+separately tracked.
+
+Reproduce
+---------
+Extract evidence with matching checkout/native runtime archive:
+  RUT_POLICY_BYTE_PLAN_REPO=/path/to/checkout \
+    RUT_POLICY_BYTE_PLAN_BUILD=/path/to/native-build bash run-probe.sh
+prepare-probes.py extracts archived prior/current methods and the exact new
+helper. run-tests.sh records final commands. Build the five named targets with
+cmake. The gate driver uses absolute local plugin/database paths requiring
+substitution elsewhere. Manifest hashes cover sources, evidence, report and
+archive. Prior commit: 5f6e6509c6ed6be4c0e101de45b145a691c2dd31.

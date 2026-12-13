@@ -447,6 +447,13 @@ Preflight both transform-string endpoints before writing either string; keep
 forward-copy ordering and borrowed response-body pointer/lifetime semantics.
 Full transform tables still deduplicate before refusing a new slot. Byte-pool
 and compact descriptor layouts stay unchanged.
+Strict-local, forward-failure and redirect policy registration share a bounded
+byte plan: admit the existing count/usage, retain typed duplicate-scan indices,
+and preflight each field length and cumulative endpoint before any copy. Keep
+field offsets and lengths typed through copying and one-based ID publication.
+Preserve strict-local memcpy preconditions, forward-copy ordering for the other
+two families, ownership checks, validation order and full-table deduplication.
+All native policy layouts and pool capacities remain unchanged.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in
