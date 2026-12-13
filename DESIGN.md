@@ -9967,11 +9967,21 @@ password worker and Redis client in separate routes. A 60-second signed
 ticket selects a fresh login family. Atomic SET NX EXAT enrolls the pair once.
 The family stores the exact access and refresh digests under one Redis key.
 Rotation replaces both in one script and keeps the original expiration.
-Authenticated refresh reuse and logout revoke both. One deployment choice in
-`commitSession` requires either local AOF confirmation or confirmation by
-the writer and at least one replica. Both paths require connection cleanup
-and check the barrier even when the script denies reuse. Reads use the
-writer. Uncertain history requires fencing, a fresh namespace and rotation
+Authenticated refresh reuse and family logout revoke both.
+
+`POST /logout-all` checks the current refresh digest before advancing the
+fixed account's persistent cutoff to Redis time. The account owns its entire
+namespace. Each grant checks that cutoff and the family in one two-key EVAL.
+The immutable original refresh expiry minus 3600 seconds identifies when
+the family began. Enrollment also checks the signed ticket's issue time.
+The cutoff is inclusive to handle same-second requests. Missing or invalid
+cutoff state fails closed. This requires aligned clocks and intact Redis
+history. No family index, per-shard cache or cross-shard broadcast is needed.
+
+The deployment selects local AOF confirmation in `commitSession` or requires
+confirmation by the writer and at least one replica. Both paths require
+connection cleanup and check the barrier even when the script denies reuse.
+Reads use the writer. Uncertain history requires fencing, a fresh namespace and rotation
 of both signing keys before traffic resumes. This example keeps the existing
 verifier rules, shard ownership and native ABI unchanged.
 

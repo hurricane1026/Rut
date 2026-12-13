@@ -3,7 +3,8 @@
 [The example](../examples/browser-session-login.rut) serves one configured
 account on a dedicated HTTPS origin. Each successful login starts a fresh
 session family. A family contains exactly one current access token and one
-current refresh token. Multiple devices can have independent families.
+current refresh token. Devices have independent families. A user can end one
+family with `POST /logout` or end all of them with `POST /logout-all`.
 
 ## Configure the example
 
@@ -18,8 +19,29 @@ current refresh token. Multiple devices can have independent families.
 
 Use AOF, persistent storage that honors fsync and `noeviction`. Limit the Redis
 account to the configured namespace and AUTH, SELECT, EVAL, GET, PTTL, SET,
-WAITAOF and RESET. Protect compiled artifacts, which contain the configured
-secrets. Keep passwords, cookies and token values out of logs.
+EXPIRETIME, TIME, WAITAOF and RESET. Keep the Redis and gateway clocks aligned.
+Protect compiled artifacts, which contain the configured secrets. Keep
+passwords, cookies and token values out of logs.
+
+### Provision the account cutoff
+
+Reserve one namespace per fixed account. Before serving a **new** namespace,
+initialize its permanent logout cutoff once in the selected Redis database.
+For example, with `JWT_SESSION_NAMESPACE=browser:alice`, run the following
+through the deployment's authenticated Redis connection and confirm the
+write under the chosen [persistence policy](#persistence-and-recovery).
+
+```redis
+SET browser:alice:logout-all 0 NX
+```
+
+Do not reset this value at startup. For a first upgrade from the family-only
+example, stop all old gateways, grant TIME and EXPIRETIME, then initialize
+the cutoff once if the family history is intact. The existing 128-byte
+records and deadlines are compatible. Old gateways ignore the cutoff and
+must stay fenced. If a previously provisioned cutoff is lost or history is
+uncertain, follow [recovery](#controlled-promotion) with a fresh namespace
+and keys. Recreating a lost cutoff as zero can restore old sessions.
 
 With those variables supplied by the deployment, run the gateway with the
 application certificate and key.
@@ -45,6 +67,7 @@ use `Cache-Control: no-store`.
 | `GET /private` | Access cookie over TLS | 200 returns the configured subject after a fresh Redis check of the exact token and family lifetime. |
 | `POST /refresh` | Refresh cookie | 204 replaces both cookies together. The old access token immediately loses its permit. An expired access token need not accompany the refresh. |
 | `POST /logout` | Still-valid signed refresh cookie | 204 clears all three cookies after revoking that family. A previously rotated refresh credential can also end its family. Repeated logout and an absent family are acknowledged. |
+| `POST /logout-all` | Current refresh cookie for an active family | 204 clears the three cookies on this device and invalidates all families of the configured account. A stale or already revoked credential gets 401. |
 
 The compiler keeps the password worker prefix and TCP calls in separate
 routes. The login route applies the process-wide peer-IP admission rule before
@@ -80,6 +103,31 @@ one success followed by revocation of its newly issued pair. Serialize
 refresh in the browser. A concurrent logout also revokes any winning pair.
 A request already admitted before revocation may finish.
 
+## Sign out all devices
+
+Redis checks the caller's exact refresh digest and family lifetime and sets
+`<namespace>:logout-all` to the Redis Unix second in one script. Only the
+configured account uses that namespace. No request field selects the account.
+The script leaves each family's record to expire on its original deadline.
+Other devices may retain cookies, but their next access or refresh fails.
+
+Enrollment, access, renewal and account logout check the cutoff in the same
+script as their family operation. A missing, malformed, expiring or future
+cutoff yields 503. The original family issue time equals its Redis EXPIRETIME
+minus the fixed 3600-second refresh lifetime. Rotation preserves that deadline,
+so even a refresh that wins a race with logout cannot extend the family past
+the cutoff. Keep that lifetime fixed for the namespace and never extend
+family TTLs externally.
+
+Enrollment also checks the signed ticket's `iat`. Both the ticket and the
+family must be strictly newer than the cutoff. A ticket issued in the logout
+second gets 401 even if the password check completed later in that second.
+Sign in again after the clock advances. This boundary assumes aligned clocks.
+After a confirmed account logout, the caller needs a new login before
+using this route again. A 503 leaves the outcome uncertain even if the
+caller subsequently sees 401. A fresh login and another confirmed account
+logout can establish a new cutoff on a healthy writer.
+
 ## Persistence and recovery
 
 Choose the policy in `commitSession` before loading the program. Use the
@@ -94,7 +142,7 @@ revocation without waiting for a gateway cache to expire.
 
 To enable replica confirmation, replace the default call with the second
 call and reload. This selects the barrier, receive timeout and reply checks
-together for enrollment, renewal, reuse revocation and logout. The browser
+together for enrollment, renewal, reuse revocation and both logout routes. The browser
 cannot select the policy. The initial password check issues only a ticket.
 Protected reads perform a fresh EVAL without a persistence barrier.
 
@@ -138,7 +186,8 @@ ctest --test-dir build -R '^test_browser_login_' --output-on-failure
 ```
 
 The wire tests use a TLS RESP2 peer without Docker. The live tests use the
-pinned Redis image, including concurrent exchanges, renewal and logout races,
+pinned Redis image, including two gateways racing renewal with account logout,
+pending tickets, same-second denial, corrupt cutoffs, concurrent exchanges,
 malformed state, AOF failure and crash recovery. Replicated tests check
 capacity exhaustion, loss of the replica, recovery of the original expiry
 and both digests, promotion and isolation of stale state. Both Linux

@@ -99,7 +99,7 @@ class Peer:
                         break
                     assert re.fullmatch(rb"\*[1-9][0-9]*\r\n", line), line
                     count = int(line[1:])
-                    assert 1 <= count <= 6, count
+                    assert 1 <= count <= 7, count
                     arguments = []
                     for _ in range(count):
                         line = stream.readline(64)
@@ -118,7 +118,7 @@ class Peer:
                         awaiting_barrier = command == b"SET"
                         if command == b"EVAL":
                             # Only the browser access check ends in an empty argument.
-                            assert len(arguments) in (4, 6)
+                            assert len(arguments) in (4, 7)
                             awaiting_barrier = len(arguments) == 4 or bool(arguments[-1])
                     if command == b"AUTH":
                         assert arguments == [b"AUTH", b"gateway", b"service-password"]

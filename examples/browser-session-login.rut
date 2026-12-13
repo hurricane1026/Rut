@@ -36,7 +36,8 @@ func issuePair(_ subject: str, _ family: str, _ nonce: str) -> BrowserPair {
     BrowserPair(access: access, refresh: refresh, record: Bytes(a + r))
 }
 
-func sessionFamily(_ token: str, _ secret: str, _ audience: str, _ scope: str, _ ttl: i32) -> str {
+struct BrowserCredential { family: str claims: Json }
+func sessionCredential(_ token: str, _ secret: str, _ audience: str, _ scope: str, _ ttl: i32) -> BrowserCredential {
     guard let claims = jwtDecode(token, secret, "HS256") else { nil }
     guard jwtClaimsValidWithLifetime(claims, "rut-browser", audience, i64(ttl), i64(ttl)) &&
         json.string(json.get(claims, "/scope").or(claims)).or("") == scope &&
@@ -45,19 +46,30 @@ func sessionFamily(_ token: str, _ secret: str, _ audience: str, _ scope: str, _
     guard (audience == "enroll" && id.matches(re"^[a-f0-9-]{36}$")) ||
         (audience == "refresh" && id.matches(re"^[a-f0-9-]{36}[.][a-f0-9-]{36}[.]r$")) ||
         (audience == "access" && id.matches(re"^[a-f0-9-]{36}[.][a-f0-9-]{36}[.]a$")) else { nil }
-    id.slice(0, 36)
+    guard let family = id.slice(0, 36) else { nil }
+    BrowserCredential(family: family, claims: claims)
 }
 
-// One 128-byte record holds the access digest then the refresh digest.
-// SET NX consumes the ticket and publishes both digests in the same write.
-// The successful SET returns OK. A nil bulk reply means the ticket was used.
+// The dedicated namespace belongs to one configured subject. Validate its
+// permanent cutoff in the same EVAL as each grant or account-wide logout.
+func accountCheck() -> str {
+    "local a=KEYS[2] local c=redis.call('GET',a) local now=redis.call('TIME')[1] if not c or redis.call('PTTL',a)~=-1 or #c>12 or (c~='0' and not c:match('^[1-9]%d*$')) or tonumber(c)>tonumber(now) then return -1 end "
+}
+func activeCheck() -> str {
+    // EXAT is fixed at first refresh iat + 3600. KEEPTTL preserves this
+    // family boundary across rotations, including a racing refresh.
+    accountCheck() + "local k=KEYS[1] local v=redis.call('GET',k) if not v or v=='revoked' then return false end local exp=redis.call('EXPIRETIME',k) if exp<0 or exp-3600>tonumber(now) or #v~=128 or v:find('[^a-f0-9]') then return -1 end if exp<=tonumber(now) or exp-3600<=tonumber(c) then return false end "
+}
 func enrollScript() -> Bytes {
-    Bytes("local v=ARGV[1] if #v~=128 or v:find('[^a-f0-9]') then return -1 end return redis.call('SET',KEYS[1],v,'NX','EXAT',ARGV[2])")
+    // The ticket predates the pair. Both must be newer than the cutoff.
+    Bytes(accountCheck() + "local v=ARGV[1] local exp,iat=ARGV[2]:match('^(%d+):(%d+)$') if not exp or #v~=128 or v:find('[^a-f0-9]') or tonumber(exp)-3600>tonumber(now) then return -1 end if tonumber(iat)<=tonumber(c) or tonumber(exp)-3600<=tonumber(c) then return false end return redis.call('SET',KEYS[1],v,'NX','EXAT',exp)")
 }
 func rotateScript() -> Bytes {
-    // Compare the refresh half at byte 65 (Lua uses one-based indices).
-    // Signed reuse revokes the whole family. Neither outcome extends its TTL.
-    Bytes("local k=KEYS[1] local v=redis.call('GET',k) if not v or v=='revoked' then return false end if redis.call('PTTL',k)<=0 or #v~=128 or v:find('[^a-f0-9]') or #ARGV[1]~=64 or #ARGV[2]~=128 or ARGV[2]:find('[^a-f0-9]') then return -1 end if v:sub(65)~=ARGV[1] then redis.call('SET',k,'revoked','KEEPTTL') return false end if v:sub(65)==ARGV[2]:sub(65) then return -1 end return redis.call('SET',k,ARGV[2],'KEEPTTL')")
+    Bytes(activeCheck() + "if #ARGV[1]~=64 or #ARGV[2]~=128 or ARGV[2]:find('[^a-f0-9]') then return -1 end if v:sub(65)~=ARGV[1] then redis.call('SET',k,'revoked','KEEPTTL') return false end if v:sub(65)==ARGV[2]:sub(65) then return -1 end return redis.call('SET',k,ARGV[2],'KEEPTTL')")
+}
+func logoutAllScript() -> Bytes {
+    // A superseded refresh may end its own family but cannot revoke others.
+    Bytes(activeCheck() + "if v:sub(65)~=ARGV[1] then return false end return redis.call('SET',a,now,'XX')")
 }
 func logoutScript() -> Bytes {
     // Even an earlier signed refresh credential can end its own family.
@@ -73,12 +85,25 @@ func commitSession(_ connection: TcpConnection, _ request: Bytes) -> i32 {
     let result = redisLocalAofExecute(connection, request)
     redisReplayAofFinish(connection, result)
 }
-func enrollRequest(_ family: str, _ pair: BrowserPair) {
+func accountCommand(_ script: Bytes, _ key: Bytes, _ first: Bytes, _ second: Bytes) {
+    guard let source = resp2BulkArgument(script, 8192) else { nil }
+    guard let family = resp2BulkArgument(key, 8192) else { nil }
+    guard let account = resp2BulkArgument(Bytes(env("JWT_SESSION_NAMESPACE") + ":logout-all"), 8192) else { nil }
+    guard let keys = concatBytes(family, account, 8192) else { nil }
+    guard let a = resp2BulkArgument(first, 8192) else { nil }
+    guard let b = resp2BulkArgument(second, 8192) else { nil }
+    guard let start = concatBytes(b"*7\r\n$4\r\nEVAL\r\n", source, 8192) else { nil }
+    guard let count = concatBytes(start, b"$1\r\n2\r\n", 8192) else { nil }
+    redisFamilyArguments(count, keys, a, b)
+}
+func enrollRequest(_ ticket: BrowserCredential, _ pair: BrowserPair) {
+    guard let issued = json.get(ticket.claims, "/iat") else { nil }
+    guard let iat = json.encode(issued) else { nil }
     guard let claims = jwtDecode(pair.refresh, env("REFRESH_SECRET"), "HS256") else { nil }
     guard let expiry = json.get(claims, "/exp") else { nil }
     guard let encoded = json.encode(expiry) else { nil }
-    guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
-    redisFamilyCommand(enrollScript(), key, pair.record, Bytes(encoded))
+    guard let key = jwt_session.key(ticket.family, env("JWT_SESSION_NAMESPACE")) else { nil }
+    accountCommand(enrollScript(), key, pair.record, Bytes(encoded + ":" + iat))
 }
 
 @rateLimit(limit: 5, window: 1m, burst: 5, by: ip, scope: global)
@@ -104,10 +129,10 @@ route POST "/login" {
 route POST "/session" use chain browserMutation {
     let token = req.uniqueCookie("__Host-rut_enroll").or("")
     guard browserConfigured() else { return 503 }
-    guard let family = sessionFamily(token, env("REFRESH_SECRET"), "enroll", "enroll", 60) else { return 401 }
+    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), "enroll", "enroll", 60) else { return 401 }
     let pending = uuid()
-    guard let pair = issuePair(env("PASSWORD_SUBJECT"), family, pending.or("")) else { return 503 }
-    guard let request = enrollRequest(family, pair) else { return 503 }
+    guard let pair = issuePair(env("PASSWORD_SUBJECT"), credential.family, pending.or("")) else { return 503 }
+    guard let request = enrollRequest(credential, pair) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }
     let status = commitSession(connection, request)
@@ -125,16 +150,16 @@ route POST "/session" use chain browserMutation {
 func rotateRequest(_ family: str, _ token: str, _ pair: BrowserPair) {
     guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
     guard let old = sha256(token) else { nil }
-    redisFamilyCommand(rotateScript(), key, Bytes(old), pair.record)
+    accountCommand(rotateScript(), key, Bytes(old), pair.record)
 }
 
 route POST "/refresh" use chain browserMutation {
     let token = req.uniqueCookie("__Host-rut_refresh").or("")
     guard browserConfigured() else { return 503 }
-    guard let family = sessionFamily(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
+    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
     let pending = uuid()
-    guard let pair = issuePair(env("PASSWORD_SUBJECT"), family, pending.or("")) else { return 503 }
-    guard let request = rotateRequest(family, token, pair) else { return 503 }
+    guard let pair = issuePair(env("PASSWORD_SUBJECT"), credential.family, pending.or("")) else { return 503 }
+    guard let request = rotateRequest(credential.family, token, pair) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }
     let status = commitSession(connection, request)
@@ -148,30 +173,53 @@ route POST "/refresh" use chain browserMutation {
     return reply
 }
 
-route POST "/logout" use chain browserMutation {
-    let token = req.uniqueCookie("__Host-rut_refresh").or("")
-    guard browserConfigured() else { return 503 }
-    guard let family = sessionFamily(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
-    guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { return 503 }
-    guard let request = redisFamilyLogoutCommand(logoutScript(), key) else { return 503 }
-    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
-    guard let connection = opening else { return 503 }
-    let status = commitSession(connection, request)
-    guard status == 0 || status == 1 else { return 503 }
+func clearedSession() -> Response {
     let reply = response(204)
     reply.set("Cache-Control", "no-store")
     reply.add("Set-Cookie", "__Host-rut_access=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
     reply.add("Set-Cookie", "__Host-rut_refresh=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
     reply.add("Set-Cookie", "__Host-rut_enroll=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+    reply
+}
+route POST "/logout" use chain browserMutation {
+    let token = req.uniqueCookie("__Host-rut_refresh").or("")
+    guard browserConfigured() else { return 503 }
+    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
+    guard let key = jwt_session.key(credential.family, env("JWT_SESSION_NAMESPACE")) else { return 503 }
+    guard let request = redisFamilyLogoutCommand(logoutScript(), key) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = commitSession(connection, request)
+    guard status == 0 || status == 1 else { return 503 }
+    let reply = clearedSession()
+    return reply
+}
+
+func logoutAllRequest(_ family: str, _ token: str) {
+    guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
+    guard let digest = sha256(token) else { nil }
+    accountCommand(logoutAllScript(), key, Bytes(digest), b"all")
+}
+route POST "/logout-all" use chain browserMutation {
+    let token = req.uniqueCookie("__Host-rut_refresh").or("")
+    guard browserConfigured() else { return 503 }
+    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
+    guard let request = logoutAllRequest(credential.family, token) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = commitSession(connection, request)
+    guard status == 0 || status == 1 else { return 503 }
+    guard status == 1 else { return 401 }
+    let reply = clearedSession()
     return reply
 }
 
 // Check both the absolute Redis lifetime and the exact current access token.
 func accessRequest(_ family: str, _ token: str) {
-    let script = Bytes("local k=KEYS[1] local v=redis.call('GET',k) if not v or v=='revoked' then return false end if redis.call('PTTL',k)<=0 or #v~=128 or v:find('[^a-f0-9]') then return -1 end if v:sub(1,64)==ARGV[1] then return redis.status_reply('OK') end return false")
+    let script = Bytes(activeCheck() + "if v:sub(1,64)==ARGV[1] then return redis.status_reply('OK') end return false")
     guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
     guard let digest = sha256(token) else { nil }
-    redisFamilyCommand(script, key, Bytes(digest), b"")
+    accountCommand(script, key, Bytes(digest), b"")
 }
 func authorizeSession(_ connection: TcpConnection, _ request: Bytes) -> i32 {
     let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
@@ -184,8 +232,8 @@ route GET "/private" {
     guard req.isTls else { return 403 }
     let token = req.uniqueCookie("__Host-rut_access").or("")
     guard browserConfigured() else { return 503 }
-    guard let family = sessionFamily(token, env("JWT_SECRET"), "access", "private:read", 300) else { return 401 }
-    guard let request = accessRequest(family, token) else { return 503 }
+    guard let credential = sessionCredential(token, env("JWT_SECRET"), "access", "private:read", 300) else { return 401 }
+    guard let request = accessRequest(credential.family, token) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }
     let status = authorizeSession(connection, request)
