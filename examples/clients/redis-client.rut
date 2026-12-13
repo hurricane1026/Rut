@@ -646,9 +646,7 @@ func redisReplayClaim(_ connection: TcpConnection, _ username: Bytes, _ password
 // fsync barrier form a finite pipeline, not a MULTI transaction. Four receives
 // preserve the existing sixteen-operation initialization/cleanup budget.
 func redisReplayAofReply(_ frame: Bytes, _ requireReplica: bool) -> RedisSessionResult {
-    guard let token = resp2Token(frame, 0) else { RedisSessionResult.replyFailure }
-    guard let barrier = frame.slice(token.next, frame.count) else { RedisSessionResult.replyFailure }
-    guard resp2AofAcknowledged(barrier, requireReplica) else { RedisSessionResult.replyFailure }
+    guard let token = resp2ConfirmedAofReply(frame, requireReplica) else { RedisSessionResult.replyFailure }
     redisReplayClaimReply(token)
 }
 func redisReplayAofSend(_ connection: TcpConnection, _ key: Bytes, _ requireReplica: bool) -> RedisSessionResult {
@@ -751,13 +749,15 @@ func redisDeleteKeys(_ connection: TcpConnection, _ keys: RedisKeys, _ mode: Red
     redisResultFinish(connection, redisExpectDeletedCount(result, keys.count))
 }
 
-func sessionRevokeReply(_ frame: Bytes) -> RedisSessionResult {
-    guard let reply = resp2Token(frame, 0) else { RedisSessionResult.replyFailure }
-    guard let barrier = frame.slice(reply.next, frame.count) else { RedisSessionResult.replyFailure }
-    guard resp2LocalAofAcknowledged(barrier) else { RedisSessionResult.replyFailure }
+func sessionRevokeAofReply(_ frame: Bytes, _ requireReplica: bool) -> RedisSessionResult {
+    guard let reply = resp2ConfirmedAofReply(frame, requireReplica) else { RedisSessionResult.replyFailure }
     if reply.kind == 2 { RedisSessionResult.serverError(reply.data) } else {
         if reply.kind == 1 && reply.data == b"OK" { RedisSessionResult.ok } else { RedisSessionResult.replyFailure }
     }
+}
+
+func sessionRevokeReply(_ frame: Bytes) -> RedisSessionResult {
+    sessionRevokeAofReply(frame, false)
 }
 
 func sessionRevokeExecute(_ connection: TcpConnection, _ request: Bytes) -> RedisSessionResult {

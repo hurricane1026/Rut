@@ -969,6 +969,9 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
 - [ ] Online signing-key refresh and replicated key coordination remain separate.
 - [x] Primary and one-replica AOF replay claims, with fail-closed loss of
   redundancy and controlled recovery/promotion of the acknowledging replica.
+- [x] [Replicated exact-token JWT logout](docs/jwt-sessions.md#replicated-exact-token-logout)
+  with primary and replica AOF confirmation, two-gateway visibility, controlled
+  promotion and namespace cutover for uncertain history (#1075).
 
 Contracts and executable coverage: `docs/consumer-registry.md`,
 `docs/auth-replay.md`, `docs/jwks-discovery.md`. These checkboxes describe the named

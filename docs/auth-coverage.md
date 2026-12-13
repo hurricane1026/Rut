@@ -36,7 +36,7 @@ whether a competing open-source edition includes them.
 | SAML / CAS | Pending | Full SP flow, signed assertions/tickets, audience/destination/time checks, XML entity restrictions, signature wrapping and replay protection |
 | Keycloak / Casdoor | Default access-token claim adapters implemented | Keycloak realm/client role gates, realm-or-client policy and exact authorized-party binding, plus Casdoor v4.27.1 DefaultJWT exact owner/tokenType, qualified-group alternatives and deny override compose with verified RS256; native two-backend HTTP/1 + HTTP/2 matrices and pinned Casdoor provider-issued DefaultJWT integration. See [Keycloak roles](keycloak-roles.md) and [Casdoor access-token policy](casdoor-access-token.md). Live-provider conformance, OIDC/browser login and provider management remain separate. |
 | Casbin / Wolf RBAC | Pending | This is a small Rut rule mapper, not a Casbin/Wolf integration. Named model adapters, broader policy updates and their compatibility semantics remain open |
-| Shared identity / sessions | Bounded online HS256 token permits: exact-token SHA-256 keys, mandatory authenticated Redis GET on every request, fail-closed missing/error/cleanup paths, trusted fixed-subject/scoped issuance with atomic NX/EXAT enrollment, online read/write scope authorization, current/previous HS256 verification with current-only signing, idempotent self-service exact-token logout, opt-in local-AOF durable revocation tombstones and verified service TLS tests | Distributed durable ownership and explicit replication/failover consistency. See [JWT sessions](jwt-sessions.md). |
+| Shared identity / sessions | Bounded online HS256 token permits: exact-token SHA-256 keys, mandatory authenticated Redis GET on every request, fail-closed missing/error/cleanup paths, trusted fixed-subject/scoped issuance with atomic NX/EXAT enrollment, online read/write scope authorization, current/previous HS256 verification with current-only signing, idempotent self-service exact-token logout, local and [replicated AOF logout](jwt-sessions.md#replicated-exact-token-logout), verified TLS and controlled promotion | Automatic writer fencing, arbitrary replica selection and distributed consensus. See [JWT sessions](jwt-sessions.md). |
 | Browser sessions | [Cookie exchange](../examples/browser-session-exchange.rut) for an enrolled bearer and [fixed-account password login](browser-session-login.md) with one-time enrollment, host-bound cookies, same-origin checks, paired renewal and family logout | Provider sessions, OIDC logout and account-wide revocation |
 | Refresh credentials | [Single-family rotation](refresh-family.md), absolute family expiry, atomic reuse revocation and explicit family logout. The browser profile manages both credentials in a single family record. | The standalone bearer profile requires external enrollment. |
 
@@ -1802,6 +1802,12 @@ Native protocol fault tests and pinned Redis SIGKILL/AOF recovery tests cover
 failure-closed behavior and TLS. The existing acknowledged-DEL logout remains
 available. See [the durability boundary](jwt-sessions.md#local-aof-durable-logout);
 replica/failover consensus and cancellation of admitted work remain outside it.
+
+The [replicated profile](jwt-sessions.md#replicated-exact-token-logout) adds
+a separate `POST /logout-replicated` route. Two gateways read one writer.
+Pinned Redis tests verify expiry and exact-token isolation after controlled
+promotion, 503 when replica confirmation is unavailable, and a fresh namespace
+after loss of a revocation. Automatic failover remains deployment-owned.
 
 The [browser session exchange](jwt-sessions.md#exchange-an-enrolled-bearer-session-for-a-browser-cookie)
 converts an already enrolled Bearer session into a host-bound HTTPS cookie.

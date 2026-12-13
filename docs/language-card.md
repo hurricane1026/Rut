@@ -4708,6 +4708,16 @@ Rut functions and bounded Redis parsing; it introduces no new builtin or syntax.
 The local-instance AOF contract excludes stale replicas, failover, snapshot
 rollback and in-flight cancellation. See [durable logout](jwt-sessions.md#local-aof-durable-logout).
 
+### Replicated JWT logout
+
+The separate [replicated permit example](../examples/jwt-session-replicated.rut)
+checks the online permit at `GET /private`. Its only logout route,
+`POST /logout-replicated`, requires the signed-expiry tombstone and
+same-connection `WAITAOF 1 1 1500` with both primary and replica confirmation.
+Cleanup must finish before 204. An uncertain write returns 503. The deployment
+must fence old writers and select a confirmed recovery point.
+See [replicated exact-token logout](jwt-sessions.md#replicated-exact-token-logout).
+
 ### Trusted JWT issuance with online enrollment
 
 The [online session example](../examples/jwt-session-auth.rut) also exposes

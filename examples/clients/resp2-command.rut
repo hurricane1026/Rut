@@ -264,13 +264,17 @@ func resp2AofBarrier(_ requireReplica: bool) -> Bytes {
 
 // Always write, including repeated logout and absent permits. A DEL returning
 // zero would not establish this connection's write offset for the AOF barrier.
-func sessionRevokeRequest(_ key: Bytes, _ expiry: Bytes) {
+func sessionRevokeAofRequest(_ key: Bytes, _ expiry: Bytes, _ requireReplica: bool) {
     guard let keyed = resp2BulkArgument(key, 8192) else { nil }
     guard let expiration = resp2BulkArgument(expiry, 8192) else { nil }
     guard let prefix = concatBytes(b"*5\r\n$3\r\nSET\r\n", keyed, 8192) else { nil }
     guard let arguments = concatBytes(prefix, b"$7\r\nrevoked\r\n$4\r\nEXAT\r\n", 8192) else { nil }
     guard let write = concatBytes(arguments, expiration, 8192) else { nil }
-    concatBytes(write, resp2AofBarrier(false), 8192)
+    concatBytes(write, resp2AofBarrier(requireReplica), 8192)
+}
+
+func sessionRevokeRequest(_ key: Bytes, _ expiry: Bytes) {
+    sessionRevokeAofRequest(key, expiry, false)
 }
 
 // Single-key family operations. Scripts are fixed by the importing program.

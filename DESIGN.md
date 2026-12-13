@@ -12152,6 +12152,18 @@ fixtures cover both backends and verified TLS. Local AOF recovery does not claim
 replica/failover linearizability, snapshot rollback prevention or cancellation
 of already-admitted work. See `docs/jwt-sessions.md` for deployment assumptions.
 
+### Replicated exact-token JWT revocation
+
+The [replicated permit profile](docs/jwt-sessions.md#replicated-exact-token-logout)
+uses the same exact-token key and signed expiry as single-instance logout.
+It keeps the unconditional SET and `WAITAOF 1 1 1500` on one authenticated
+lease, using the bounded replica reader shared with replay claims. Only
+SET OK, one local and at least one replica fsync, then successful cleanup
+publish 204. Failure returns 503 even if the write took effect. Every shard
+and gateway reads the same fenced writer without a positive permit cache.
+The deployment promotes a known acknowledging replica or starts a fresh
+namespace if history is uncertain. Already-admitted requests can finish.
+
 ### Keycloak access-token role authorization
 
 The free `keycloak` Rut module composes existing verified RS256 claims with
