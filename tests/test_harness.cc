@@ -1,4 +1,6 @@
 #include "rut/harness/core.h"
+#include "rut/harness/deterministic_environment.h"
+#include "rut/harness/scripted_environment.h"
 #include "test.h"
 #if RUT_ENABLE_JIT_TESTS
 #include "es256_fixture.h"
@@ -7,7 +9,6 @@
 #include "rut/harness/connection_execution.h"
 #include "rut/harness/handler_execution.h"
 #include "rut/harness/scenario_driver.h"
-#include "rut/harness/scripted_environment.h"
 #include "rut/harness/source_target.h"
 #include "rut/jit/runtime_helpers.h"
 #include "rut/runtime/cache_table.h"
@@ -1688,6 +1689,139 @@ TEST(harness_source_target, jit_memory_failure_is_reported_and_cleaned) {
     CHECK(!target.program.jit_inited);
 }
 #endif
+
+TEST(harness_environment, timer_checks_full_width_deadlines_before_publication) {
+    const u64 starts[] = {0, 123, u64{INT64_MAX}, UINT64_MAX};
+    const u64 limits[] = {0, 1, u64{INT64_MAX}, u64{INT64_MAX} + 1, UINT64_MAX - 1, UINT64_MAX};
+    const decltype(jit::HandlerResult{}.yield_payload_u32()) delays[] = {0, 1, UINT32_MAX};
+    for (auto start : starts) {
+        for (auto limit : limits) {
+            for (auto delay : delays) {
+                harness::DeterministicEnvironment environment{};
+                environment.now_us = start;
+                harness::DeterministicCompletion completion{};
+                completion.result = 77;
+                const __uint128_t wide_start = start;
+                const __uint128_t wide_delay = delay;
+                const __uint128_t expected = wide_start + wide_delay * 1000;
+                const bool fits = start <= limit && expected <= limit;
+                const auto status = environment.complete_timer(delay, limit, completion);
+                CHECK_EQ(
+                    status,
+                    fits ? harness::CompletionStatus::Ready : harness::CompletionStatus::TimeLimit);
+                if (fits) {
+                    CHECK_EQ(environment.now_us, expected);
+                    CHECK_EQ(completion.at_us, expected);
+                    CHECK_EQ(completion.kind, jit::YieldKind::Timer);
+                } else {
+                    CHECK_EQ(environment.now_us, start);
+                    CHECK_EQ(completion.result, 77);
+                }
+            }
+        }
+    }
+}
+
+TEST(harness_environment, synthetic_timer_limit_failure_keeps_clock_cursor_and_output) {
+    const harness::DeterministicCompletion scheduled[] = {{jit::YieldKind::Recv, 7, 100, 1}};
+    harness::DeterministicEnvironment environment{};
+    environment.reset(scheduled, 1);
+    harness::DeterministicCompletion completion{};
+    completion.result = 77;
+    CHECK_EQ(environment.next(jit::YieldKind::Any, 0, 50, 49, completion),
+             harness::CompletionStatus::TimeLimit);
+    CHECK_EQ(environment.cursor, 0u);
+    CHECK_EQ(environment.now_us, 0u);
+    CHECK_EQ(completion.result, 77);
+    CHECK_EQ(environment.next(jit::YieldKind::Any, 0, 50, 50, completion),
+             harness::CompletionStatus::Ready);
+    CHECK_EQ(environment.cursor, 0u);
+    CHECK_EQ(environment.now_us, 50u);
+    CHECK_EQ(completion.kind, jit::YieldKind::Timer);
+}
+
+TEST(harness_environment, scripted_capacity_fault_occurrences_and_reset_stay_bounded) {
+    harness::ScriptedEnvironment environment{};
+    u8 bytes[256]{};
+    for (range_int<0, 256> i;;) {
+        i.at(bytes) = i.to<u8>();
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    for (range_int<0, 256> i;;) {
+        REQUIRE(environment.add_upstream_recv(3, bytes, 256, i.to_u64()));
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK_EQ(environment.completion_count, 256u);
+    CHECK_EQ(environment.data_len, 65536u);
+    CHECK_EQ(environment.next_order, 257u);
+    CHECK_FALSE(environment.add_completion(jit::YieldKind::Timer, 0, 256));
+    CHECK(environment.has_upstream_steps());
+    for (range_int<0, 32> i;;) {
+        REQUIRE(environment.inject_fault(
+            jit::YieldKind::UpstreamRecv,
+            (i + range_constant<1>()).to<decltype(harness::LogicalFault::occurrence)>(),
+            -7,
+            3));
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK_EQ(environment.fault_count, 32u);
+    CHECK_FALSE(environment.inject_fault(jit::YieldKind::UpstreamRecv, 33, -7, 3));
+    REQUIRE(environment.prepare_run());
+    CHECK_EQ(environment.runtime.completion_count, 256u);
+    CHECK_EQ(environment.run_completions[31].result, -7);
+    CHECK(environment.run_completions[31].injected_fault);
+    CHECK(environment.run_completions[31].data == nullptr);
+    CHECK_EQ(environment.run_completions[32].result, 256);
+    CHECK_EQ(environment.base_completions[31].result, 256);
+    CHECK_EQ(environment.data[65535], 255);
+    environment.clear();
+    CHECK_EQ(environment.completion_count, 0u);
+    CHECK_EQ(environment.fault_count, 0u);
+    CHECK_EQ(environment.data_len, 0u);
+    CHECK_EQ(environment.next_order, 1u);
+    CHECK_EQ(environment.runtime.completion_count, 0u);
+    CHECK_EQ(environment.data[65535], 255);
+}
+
+TEST(harness_environment, scripted_recv_keeps_failed_copy_and_zero_length_end_view) {
+    harness::ScriptedEnvironment environment{};
+    REQUIRE(environment.add_completion(jit::YieldKind::Timer, 0, 10));
+    const u8 bytes[] = {11, 22, 33};
+    CHECK_FALSE(environment.add_upstream_recv(0, bytes, 3, 9));
+    CHECK_EQ(environment.completion_count, 1u);
+    CHECK_EQ(environment.data_len, 0u);
+    CHECK_EQ(environment.next_order, 2u);
+    CHECK_EQ(environment.data[0], 11);
+    CHECK_EQ(environment.data[2], 33);
+    environment.clear();
+    static const u8 full[harness::ScriptedEnvironment::kMaxDataBytes]{};
+    REQUIRE(environment.add_upstream_recv(0, full, sizeof(full), 0));
+    REQUIRE(environment.add_upstream_recv(0, nullptr, 0, 1));
+    CHECK_EQ(environment.data_len, 65536u);
+    CHECK_EQ(environment.completion_count, 2u);
+    CHECK(environment.base_completions[1].data == environment.data + sizeof(environment.data));
+    CHECK_EQ(environment.base_completions[1].data_len, 0u);
+    CHECK_FALSE(environment.add_upstream_recv(0, bytes, 1, 2));
+    CHECK_EQ(environment.completion_count, 2u);
+}
+
+TEST(harness_environment, completion_order_keeps_full_native_domain_and_explicit_exhaustion) {
+    harness::ScriptedEnvironment environment{};
+    REQUIRE(environment.next_order.try_set(UINT32_MAX - 1));
+    REQUIRE(environment.add_completion(jit::YieldKind::Timer, 0, 0));
+    REQUIRE(environment.add_completion(jit::YieldKind::Timer, 0, 1));
+    CHECK_EQ(environment.base_completions[0].order, UINT32_MAX - 1);
+    CHECK_EQ(environment.base_completions[1].order, UINT32_MAX);
+    CHECK_EQ(environment.next_order, u64{UINT32_MAX} + 1);
+    CHECK_FALSE(environment.add_completion(jit::YieldKind::Timer, 0, 2));
+    CHECK_EQ(environment.completion_count, 2u);
+    REQUIRE(environment.prepare_run());
+    environment.clear();
+    REQUIRE(environment.next_order.try_set(0));
+    REQUIRE(environment.add_completion(jit::YieldKind::Timer, 0, 0));
+    CHECK_EQ(environment.base_completions[0].order, 0u);
+    REQUIRE(environment.prepare_run());
+}
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);

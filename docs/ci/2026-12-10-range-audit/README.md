@@ -1,0 +1,76 @@
+# CI and integer-range audit evidence
+
+The whole-project audit remains active. The latest completed batch is
+[environment counters and timers](environment-range-counts.txt): 15 positions
+closed, leaving 3,600 arithmetic inventory entries (12 proof annotations and
+3,588 unannotated candidates). Counts are unique diagnostic source positions,
+not vulnerabilities or template instantiations.
+
+Historical member-step tracking now has 293 remaining positions (237 `++`,
+56 `--`); the historical verification/model purpose group is zero. Other
+harness metrics, handler counters and arithmetic still need review.
+
+Each report records its base commit, scope, validation and limits. Its archive
+contains reproducible commands, inventories and logs; the manifest records file
+sizes and SHA-256 hashes. Earlier reports retain their historical counts.
+
+## Migration reports
+
+| Report | Evidence archive | Hash manifest |
+| --- | --- | --- |
+| [automaton-range-walks](automaton-range-walks.txt) | [tar.gz](automaton-range-walks.tar.gz) | [JSON](automaton-range-walks-manifest.json) |
+| [binary-guard-inference](binary-guard-inference.txt) | [tar.gz](binary-guard-inference.tar.gz) | [JSON](binary-guard-inference-manifest.json) |
+| [bounded-format-counters](bounded-format-counters.txt) | [tar.gz](bounded-format-counters.tar.gz) | [JSON](bounded-format-counters-manifest.json) |
+| [bounded-pool-indices](bounded-pool-indices.txt) | [tar.gz](bounded-pool-indices.tar.gz) | [JSON](bounded-pool-indices-manifest.json) |
+| [connection-slot-counts](connection-slot-counts.txt) | [tar.gz](connection-slot-counts.tar.gz) | [JSON](connection-slot-counts-manifest.json) |
+| [division-shifts](division-shifts.txt) | [tar.gz](division-shifts.tar.gz) | [JSON](division-shifts-manifest.json) |
+| [environment-range-counts](environment-range-counts.txt) | [tar.gz](environment-range-counts.tar.gz) | [JSON](environment-range-counts-manifest.json) |
+| [errno-constants](errno-constants.txt) | [tar.gz](errno-constants.tar.gz) | [JSON](errno-constants-manifest.json) |
+| [error-representation](error-representation.txt) | [tar.gz](error-representation.tar.gz) | [JSON](error-representation-manifest.json) |
+| [explorer-range-counts](explorer-range-counts.txt) | [tar.gz](explorer-range-counts.tar.gz) | [JSON](explorer-range-counts-manifest.json) |
+| [fixedvec-counts](fixedvec-counts.txt) | [tar.gz](fixedvec-counts.tar.gz) | [JSON](fixedvec-counts-manifest.json) |
+| [for-range-progression](for-range-progression.txt) | [tar.gz](for-range-progression.tar.gz) | [JSON](for-range-progression-manifest.json) |
+| [function-range-walks](function-range-walks.txt) | [tar.gz](function-range-walks.tar.gz) | [JSON](function-range-walks-manifest.json) |
+| [guard-range-rollback](guard-range-rollback.txt) | [tar.gz](guard-range-rollback.tar.gz) | [JSON](guard-range-rollback-manifest.json) |
+| [guarded-negation](guarded-negation.txt) | [tar.gz](guarded-negation.tar.gz) | [JSON](guarded-negation-manifest.json) |
+| [health-range-counters](health-range-counters.txt) | [tar.gz](health-range-counters.tar.gz) | [JSON](health-range-counters-manifest.json) |
+| [json-range-cursors](json-range-cursors.txt) | [tar.gz](json-range-cursors.tar.gz) | [JSON](json-range-cursors-manifest.json) |
+| [lambda-range-counters](lambda-range-counters.txt) | [tar.gz](lambda-range-counters.tar.gz) | [JSON](lambda-range-counters-manifest.json) |
+| [member-range-fields](member-range-fields.txt) | [tar.gz](member-range-fields.tar.gz) | [JSON](member-range-fields-manifest.json) |
+| [node-regex-counts](node-regex-counts.txt) | [tar.gz](node-regex-counts.tar.gz) | [JSON](node-regex-counts-manifest.json) |
+| [parser-range-position](parser-range-position.txt) | [tar.gz](parser-range-position.tar.gz) | [JSON](parser-range-position-manifest.json) |
+| [policy-byte-plans](policy-byte-plans.txt) | [tar.gz](policy-byte-plans.tar.gz) | [JSON](policy-byte-plans-manifest.json) |
+| [protocol-builder-ranges](protocol-builder-ranges.txt) | [tar.gz](protocol-builder-ranges.tar.gz) | [JSON](protocol-builder-ranges-manifest.json) |
+| [range-intermediates-and-counts](range-intermediates-and-counts.txt) | [tar.gz](range-intermediates-and-counts.tar.gz) | [JSON](range-intermediates-and-counts-manifest.json) |
+| [range-loop-migration](range-loop-migration.txt) | [tar.gz](range-loop-migration.tar.gz) | [JSON](range-loop-migration-manifest.json) |
+| [rate-spec-counts](rate-spec-counts.txt) | [tar.gz](rate-spec-counts.tar.gz) | [JSON](rate-spec-counts-manifest.json) |
+| [remaining-operators](remaining-operators.txt) | [tar.gz](remaining-operators.tar.gz) | [JSON](remaining-operators-manifest.json) |
+| [remaining-step-categories](remaining-step-categories.txt) | [tar.gz](remaining-step-categories.tar.gz) | [JSON](remaining-step-categories-manifest.json) |
+| [resource-pool-counts](resource-pool-counts.txt) | [tar.gz](resource-pool-counts.tar.gz) | [JSON](resource-pool-counts-manifest.json) |
+| [response-policy-counts](response-policy-counts.txt) | [tar.gz](response-policy-counts.tar.gz) | [JSON](response-policy-counts-manifest.json) |
+| [rir-builder-counts](rir-builder-counts.txt) | [tar.gz](rir-builder-counts.tar.gz) | [JSON](rir-builder-counts-manifest.json) |
+| [route-byte-pools](route-byte-pools.txt) | [tar.gz](route-byte-pools.tar.gz) | [JSON](route-byte-pools-manifest.json) |
+| [route-descriptor-counts](route-descriptor-counts.txt) | [tar.gz](route-descriptor-counts.tar.gz) | [JSON](route-descriptor-counts-manifest.json) |
+| [route-registration-ranges](route-registration-ranges.txt) | [tar.gz](route-registration-ranges.tar.gz) | [JSON](route-registration-ranges-manifest.json) |
+| [route-table-final-counters](route-table-final-counters.txt) | [tar.gz](route-table-final-counters.tar.gz) | [JSON](route-table-final-counters-manifest.json) |
+| [selector-table-counts](selector-table-counts.txt) | [tar.gz](selector-table-counts.tar.gz) | [JSON](selector-table-counts-manifest.json) |
+| [signed-magnitude-range](signed-magnitude-range.txt) | [tar.gz](signed-magnitude-range.tar.gz) | [JSON](signed-magnitude-range-manifest.json) |
+| [unary-negation](unary-negation.txt) | [tar.gz](unary-negation.tar.gz) | [JSON](unary-negation-manifest.json) |
+| [unproved-arithmetic](unproved-arithmetic.txt) | [tar.gz](unproved-arithmetic.tar.gz) | [JSON](unproved-arithmetic-manifest.json) |
+
+## Classification and prior PR details
+
+The [historical PR description](pr-description-through-function-verification.md)
+preserves the full CI/gate review and per-stage explanations through function/
+module verification. The active PR now provides an overview and links here.
+
+Other classification and inspection artifacts:
+
+- [compound-step-gate.txt](compound-step-gate.txt)
+- [loop-step-gate.txt](loop-step-gate.txt)
+- [remaining-member-categories.csv](remaining-member-categories.csv)
+- [remaining-member-categories.md](remaining-member-categories.md)
+- [remaining-proof-patterns.txt](remaining-proof-patterns.txt)
+- [review.txt](review.txt)
+- [step-proof.txt](step-proof.txt)
+- [unary-negation-remaining.txt](unary-negation-remaining.txt)

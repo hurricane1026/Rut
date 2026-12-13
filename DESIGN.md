@@ -553,6 +553,18 @@ The timeout-return shape counter distinguishes zero, one, two and more than two,
 so saturate it at three. Module summary addition checks the full u32 destination
 range in a temporary record and publishes all fields together; an unrepresentable
 total returns TooManyBlocks with the preceding aggregate, never a wrapped proof.
+Deterministic schedules retain full u32 cursor/count domains and full u64 clocks.
+Timer deltas carry their u32-millisecond bounds through range_int scaling;
+checked u64 addition admits the result against the deadline before publishing.
+Reject an already-exceeded deadline and an over-budget synthetic timer without
+changing the clock, cursor or output. Scripted completion/fault/data counts are
+range_int members bounded by their physical 256/32/65536 capacities. Completion
+orders keep all u32 values plus an explicit one-past exhausted state; refuse the
+next append instead of wrapping. Retain partial unused-byte copies on failed
+recv publication and allow a zero-length one-past data view. Retry-After rounding
+uses bounded quotient/remainder witnesses across the full u64 duration domain.
+The pure environment implementations live in rut_harness_core so capacity,
+clock and fault tests run with JIT disabled and do not require LLVM linkage.
 Guard-prefix rollback is a shortening operation: use the smaller of the
 current checked count and the saved count, then convert to the existing
 container-length field. Keep guard snapshots and operand-guard endpoints in

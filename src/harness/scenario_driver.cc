@@ -433,8 +433,11 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         rate_limited = !decision.allowed;
         out.has_retry_after = rate_limited && decision.retry_known;
         if (out.has_retry_after) {
-            out.retry_after_seconds = decision.next_wait_us / 1'000'000ull;
-            if (decision.next_wait_us % 1'000'000ull != 0) out.retry_after_seconds++;
+            range_int<0, 2> round_up;
+            if (bounded_remainder<1'000'000>(decision.next_wait_us) != 0)
+                round_up = range_constant<1>();
+            const auto seconds = bounded_quotient<1'000'000>(decision.next_wait_us) + round_up;
+            out.retry_after_seconds = seconds.to_u64();
         }
     }
 

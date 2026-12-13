@@ -1,0 +1,153 @@
+Range-carrying deterministic environments (2026-12-13)
+====================================================
+
+Carry typed bounds through deterministic scheduling, scripted completion/fault/
+byte counters, detail copying and Retry-After rounding. Close 15 native
+arithmetic positions without a gate rule, proof annotation or baseline change.
+Keep every u32 schedule count/cursor value and full u64 clock/deadline/duration
+inputs. The whole-project audit remains active.
+
+Clocks, cursor and deadline safety
+---------------------------------
+reset() uses range_int indices and a typed predecessor for schedule ordering.
+next() admits the cursor against the full u32 domain before access, then derives
+its next native cursor through typed +1. It still permits the terminal cursor
+UINT32_MAX when that is the schedule count; that state returns Empty.
+
+complete_timer() previously subtracted now_us from max_virtual_time_us before
+checking their order. An already-exceeded deadline could underflow, admit the
+delay and advance or wrap the clock. Carry the u32-millisecond delay through
+range_int::scaled_by<1000>(), then use checked u64 addition into a local next
+time. Reject now>max, addition overflow and next>max before publishing the clock
+or output. Full u64 times, including UINT64_MAX with zero delay, remain usable;
+no artificial INT64_MAX cap is introduced.
+
+The synthetic timer path in next() now checks its chosen deadline against max
+before publishing. A timer above budget formerly bypassed the ordinary completion
+time check. New refusal leaves the clock, cursor and caller output unchanged.
+Kind/target/early-completion checks retain their order, and a winning synthetic
+timer still does not consume the later scripted event. complete_timer's existing
+independence from schedule_valid is retained.
+
+Scripted members and buffer publication
+--------------------------------------
+completion_count, fault_count and data_len are range_int members with their
+physical capacities 256, 32 and 65,536. Admit nonempty predecessor/index witnesses
+before accessing the arrays and retain bounds through append/copy/occurrence
+loops. Fault occurrence parameters retain the whole native u32 domain; an
+occurrence beyond available events simply matches none.
+
+next_order is a range_int carrying all u32 order values plus UINT32_MAX+1 as an
+explicit exhausted state. Starting at zero or a high native order remains
+possible. Publishing order UINT32_MAX succeeds; the next append refuses without
+wrapping to zero or invalidating an otherwise ordered schedule. clear() restores
+the original starting order one and resets published counts/runtime state.
+
+add_upstream_recv() admits length and the resulting total before copying. Keep
+forward byte-copy semantics for overlapping sources, observable unused data
+written before a later completion-append failure, commit timing, and the zero-
+length one-past buffer view at full capacity. The completion data view still
+borrows its owning ScriptedEnvironment buffer. Successful result/length values
+convert through their native completion ABI field types.
+
+The internal ScriptedEnvironment builder gains 16 bytes: 86,576 -> 86,592 on
+this platform, replacing four u32 state fields with four bounded i64 witnesses.
+Native method signatures and DeterministicCompletion/LogicalFault/clock record
+layouts stay unchanged. The builder has no wire/handler ABI role. This is the
+intentional member-type change requested by the range_int audit.
+
+Other arithmetic and build coverage
+-----------------------------------
+The core detail copier keeps its full u32 capacity domain and retains a typed
+terminator position, trapping with RUT_TRAP only on an impossible checked step.
+Retry-After rounds using bounded_quotient/remainder<1,000,000> and a typed 0/1
+carry. Even UINT64_MAX input produces a signed-representable seconds count;
+convert only the final result to the existing u64 output.
+
+Move deterministic_environment.cc and scripted_environment.cc from the JIT-only
+runtime adapter into the existing rut_harness_core target. They use only common
+and handler-ABI value types and introduce no runtime/compiler/LLVM library
+requirement or external dependency. The runtime adapter already links core, so
+the definitions remain available there without duplicates. Environment headers
+and five new tests are available in the existing test_harness target with JIT
+turned off. No new library target or test dependency is introduced. Core symbol
+logs retain both defined and undefined symbols; only C-library and intra-archive
+references remain, without LLVM/C++ runtime symbols.
+
+Validation
+----------
+Native Clang 22 Debug/JIT-disabled build: rut, test_harness and
+ test_concurrency_verifier. 38 tests / 4,920 checks pass:
+  harness 9 / 611; concurrency verifier 29 / 4,309.
+New tests cover full 256/32/65536 capacities, fault occurrences and base/run
+isolation, failed recv copies, zero-length end views, native order endpoints and
+exhaustion, full-width timer/deadline endpoints and untouched failure state.
+The native no-C++-runtime ELF dependency check passes.
+
+Each default-char/-funsigned-char ASan+UBSan+bounds probe (no recovery, leak
+checking enabled) passes:
+  4,396 scripted-state pairs; 16,385 deterministic-next pairs;
+  4,096 timer cases; 1,819 bounded-copy pairs; 10,008 retry rounding pairs;
+  two focused hardening scenarios; 4,776,308 checks.
+Compile exact before/after core and environment class/method bodies in separate
+namespaces, with shared native completion/fault records. Compare every initialized
+base/run record, fault slot, full 64-KiB byte buffer, published counts, runtime
+clock/cursor/validity and normalized owned data-view offsets after each paired
+operation. Include full-capacity runs, repeated fault preparation/clear, failed
+append mutation and forward-copy overlap. This is not an alternate environment
+implementation. An early probe setup prepared only one side in the order-endpoint
+scenario; preparing both sides corrected that test-only mismatch.
+
+Timer reference expectations use an independent unsigned-128 sum. Pair the old
+and new methods for their common valid deadline domain, and separately require
+new refusal/atomicity for old underflow/over-budget behavior. Preserve the final
+native order while testing new one-past exhaustion; old wrapped state is not an
+equivalence contract. The u32 cursor end state is tested without dereferencing;
+a physical UINT32_MAX-event schedule is not executed.
+
+Retry probes wrap the exact old/new rounding blocks from scenario_driver.cc with
+its real RateLimitDecision/ScenarioResult types, compare boundary/random full-u64
+inputs and an independent unsigned-128 ceil oracle. This does not execute or
+sanitize the whole scenario driver. Full policy compilation checks that whole
+translation unit; JIT-linked harness/scenario integration is not run in this
+JIT-disabled environment. No network/LLVM/TLC/whole-runtime sanitizer/TSAN claim.
+The existing range plugin and its 103,308 guard fixtures pass over 144 production /
+321 total commands, with 353 Linux files seen and the same three documented
+kqueue exclusions. Lexical type gate, changed-region clang-format 20.1.8 and
+git diff --check pass. Initial lexical checks rejected two new spelled i32/u32
+uses; derive those types from actual ABI fields, then rerun native tests, both
+probes and full policy. Earlier lexical/policy logs are explicitly archived as
+intermediate output. Sources remain stable throughout the final full scan.
+No numerical end-to-end CI speed claim is made; environment checks now run
+without JIT/LLVM linkage.
+
+Inventory and delivery
+----------------------
+Native arithmetic inventory: 3,615 -> 3,600; 15 removals, zero additions:
+  core.cc two; deterministic_environment.cc four;
+  scripted_environment.cc eight; scenario_driver.cc one (Retry-After).
+Removed operators: one addition, eight ++, five subtractions and one +=.
+The first three source files now have zero arithmetic inventory rows; scenario
+and the other harness adapters retain separately tracked calculations.
+Annotations stay 12; unannotated candidates: 3,603 -> 3,588.
+Remaining groups: binary +/- 1,967; +=/-= 259; ++ 1,005 / -- 89 (1,094 steps);
+ multiplication including *= 107; division 11; remainder 24;
+ left shift 111; right shift 13; unary negation two.
+Historical member steps: 298 -> 293 (237++ / 56--). Verification/model purpose
+ group four -> zero; generation/order group 21 -> 20. Other categories unchanged,
+resource/health member categories stay zero, captured-scalar steps stay 16.
+Map historical member positions through diffs to final diagnostics; no new
+whole-AST classification. These are source-position counts, not vulnerabilities.
+
+The evidence README indexes all migration reports, manifests, archives and
+classifications. Preserve the prior 61,816-character PR description through head
+4a0fee73776446a8f3898c43591cc51fb4f33679 as a historical document, adjusting its
+links for the new directory, so the active PR overview can remain reviewable.
+All previous reports stay available.
+
+Evidence base: 4a0fee73776446a8f3898c43591cc51fb4f33679. Fixed arithmetic-proof
+snapshot: ed90c2c7bc66fb0f50660e684bb81e6a14a593e5. Archive exact commands, old/new
+extractions, logs, final inventories/deltas, symbols and native test sources.
+The manifest records byte lengths and SHA-256 hashes for archived files, source/
+build inputs, report/archive and the unchanged getter-aware plugin. This batch
+makes concrete progress; the whole-project goal is not complete.

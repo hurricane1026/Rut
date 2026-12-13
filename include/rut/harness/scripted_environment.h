@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/harness/deterministic_environment.h"
 
 namespace rut::harness {
@@ -23,10 +24,11 @@ struct ScriptedEnvironment {
     DeterministicCompletion run_completions[kMaxCompletions]{};
     LogicalFault faults[kMaxFaults]{};
     u8 data[kMaxDataBytes]{};
-    u32 completion_count = 0;
-    u32 fault_count = 0;
-    u32 data_len = 0;
-    u32 next_order = 1;
+    range_int<0, kMaxCompletions + 1> completion_count;
+    range_int<0, kMaxFaults + 1> fault_count;
+    range_int<0, kMaxDataBytes + 1> data_len;
+    // Keep every native completion order, plus an exhausted one-past state.
+    range_int<0, __int128_t{UINT32_MAX} + 2> next_order = range_constant<1>();
     DeterministicEnvironment runtime{};
 
     bool add_completion(jit::YieldKind kind,

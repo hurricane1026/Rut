@@ -1,5 +1,8 @@
 #include "rut/harness/deterministic_environment.h"
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
+
 namespace rut::harness {
 
 void DeterministicEnvironment::reset(const DeterministicCompletion* scheduled, u32 count) {
@@ -10,9 +13,12 @@ void DeterministicEnvironment::reset(const DeterministicCompletion* scheduled, u
     schedule_valid = count == 0 || scheduled != nullptr;
     if (!schedule_valid) return;
 
-    for (u32 i = 1; i < count; i++) {
-        const auto& previous = scheduled[i - 1];
-        const auto& current = scheduled[i];
+    bool more_completions = true;
+    for (range_int<1, __int128_t{UINT32_MAX} + 1> i; more_completions && i < count;
+         more_completions = i.try_set((i + range_constant<1>()).value())) {
+        const auto previous_index = i - range_constant<1>();
+        const auto& previous = scheduled[previous_index.index()];
+        const auto& current = scheduled[i.index()];
         if (current.at_us < previous.at_us || current.order <= previous.order) {
             schedule_valid = false;
             return;
@@ -28,7 +34,9 @@ CompletionStatus DeterministicEnvironment::next(jit::YieldKind yielded,
     if (!schedule_valid) return CompletionStatus::InvalidSchedule;
     if (cursor >= completion_count) return CompletionStatus::Empty;
 
-    const DeterministicCompletion candidate = completions[cursor];
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(cursor)) return CompletionStatus::InvalidSchedule;
+    const DeterministicCompletion candidate = completions[index.index()];
     if (yielded != jit::YieldKind::Any && yielded != candidate.kind)
         return CompletionStatus::KindMismatch;
     if (yielded == jit::YieldKind::Any && candidate.kind != jit::YieldKind::Recv &&
@@ -42,6 +50,7 @@ CompletionStatus DeterministicEnvironment::next(jit::YieldKind yielded,
     // deadline, the timer wins without consuming the later event.
     if ((yielded == jit::YieldKind::Any || yielded == jit::YieldKind::Timer) &&
         earliest_timer_at_us > now_us && candidate.at_us > earliest_timer_at_us) {
+        if (earliest_timer_at_us > max_virtual_time_us) return CompletionStatus::TimeLimit;
         completion = {};
         completion.kind = jit::YieldKind::Timer;
         completion.at_us = earliest_timer_at_us;
@@ -59,17 +68,20 @@ CompletionStatus DeterministicEnvironment::next(jit::YieldKind yielded,
 
     completion = candidate;
     now_us = candidate.at_us;
-    cursor++;
+    cursor = (index + range_constant<1>()).to<decltype(cursor)>();
     return CompletionStatus::Ready;
 }
 
 CompletionStatus DeterministicEnvironment::complete_timer(u32 delay_ms,
                                                           u64 max_virtual_time_us,
                                                           DeterministicCompletion& completion) {
-    const u64 delta_us = u64{delay_ms} * 1000u;
-    if (delta_us > max_virtual_time_us - now_us) return CompletionStatus::TimeLimit;
+    const auto delta_us = range_int{delay_ms}.scaled_by<1000>();
+    u64 next_time = now_us;
+    if (now_us > max_virtual_time_us || !try_add_to(&next_time, delta_us.to_u64()) ||
+        next_time > max_virtual_time_us)
+        return CompletionStatus::TimeLimit;
 
-    now_us += delta_us;
+    now_us = next_time;
     completion = {};
     completion.kind = jit::YieldKind::Timer;
     completion.at_us = now_us;

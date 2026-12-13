@@ -1,19 +1,24 @@
 #include "rut/harness/core.h"
 
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 
 namespace rut::harness {
 namespace {
 
 void copy_detail(char* dst, u32 cap, const char* src) {
     if (cap == 0) return;
-    const i64 capacity = range_int{cap}.value();
-    i64 i = 0;
-    while (src[i] != '\0' && i + 1 < capacity) {
-        dst[i] = src[i];
-        i++;
+    range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
+    if (!capacity.try_set(cap)) return;
+    const auto last = capacity - range_constant<1>();
+    range_int<0, __int128_t{UINT32_MAX} + 1> count;
+    while (src[count.index()] != '\0' && count < last.value()) {
+        dst[count.index()] = src[count.index()];
+        // count < last <= UINT32_MAX-1 leaves room for the terminator.
+        if (!count.try_set((count + range_constant<1>()).value()))
+            RUT_TRAP("harness detail count exceeded admitted capacity");
     }
-    dst[i] = '\0';
+    dst[count.index()] = '\0';
 }
 
 bool limits_are_valid(const RunLimits& limits) {

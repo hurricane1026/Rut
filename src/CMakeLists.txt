@@ -266,10 +266,12 @@ if(RUT_ENABLE_WEBSOCKET)
 endif()
 
 # Shared project harness contracts. This layer intentionally has no compiler,
-# JIT, or runtime dependency beyond common value types; mode-specific adapters
-# link those libraries in one direction below/elsewhere.
+# JIT, or runtime dependency beyond common/handler ABI value types.
+# Mode-specific adapters link those libraries in one direction below/elsewhere.
 add_library(rut_harness_core STATIC
     harness/core.cc
+    harness/deterministic_environment.cc
+    harness/scripted_environment.cc
 )
 target_include_directories(rut_harness_core PUBLIC
     ${PROJECT_SOURCE_DIR}/include
@@ -573,10 +575,8 @@ if(RUT_ENABLE_JIT)
 
     add_library(rut_harness_runtime STATIC
         harness/connection_execution.cc
-        harness/deterministic_environment.cc
         harness/handler_execution.cc
         harness/scenario_driver.cc
-        harness/scripted_environment.cc
         harness/source_target.cc
         harness/state.cc
     )
