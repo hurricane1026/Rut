@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """SAML POST between two isolated Keycloak realms followed by OIDC to Rut."""
 import base64
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 import json
+import time
 import urllib.error
 import urllib.parse
+from xml.etree import ElementTree
 
 from test_keycloak_browser import LoginForm, PASSWORD, REDIRECT, main
 
+ASSERTION_TTL = 8
+ASSERTION_NS = '{urn:oasis:names:tc:SAML:2.0:assertion}'
+PROTOCOL_NS = '{urn:oasis:names:tc:SAML:2.0:protocol}'
 NAME_ID = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'
 EMAIL = 'alice@example.test'
 
@@ -29,6 +35,7 @@ def realms(directory, shop, base, testdata):
     client = dict(clientId=service, protocol='saml', enabled=True, redirectUris=[acs],
                   attributes={'saml.server.signature': 'true', 'saml.assertion.signature': 'true',
                               'saml.client.signature': 'false', 'saml.force.post.binding': 'true',
+                              'saml.assertion.lifespan': str(ASSERTION_TTL),
                               'saml.signature.algorithm': 'RSA_SHA256',
                               'saml_name_id_format': 'email', 'saml_force_name_id_format': 'true',
                               'saml_assertion_consumer_url_post': acs})
@@ -109,7 +116,7 @@ def page(opener, url, fields=None, parser=Page, redirect=None):
                               response.code, urllib.parse.urlsplit(response.headers.get('Location', '')).path)) from None
 
 
-def assertion(opener, location, issuer, alias, realm):
+def assertion(opener, location, issuer, alias, realm, *, wait_for_expiry=False):
     upstream = issuer.removesuffix('/shop') + '/' + realm
     provider = issuer + '/broker/' + alias
     acs = provider + '/endpoint'
@@ -128,6 +135,26 @@ def assertion(opener, location, issuer, alias, realm):
     assert reply.fields['RelayState'] == request.fields['RelayState']
     document = base64.b64decode(reply.fields['SAMLResponse'], validate=True)
     assert b'SignatureValue' in document and b'Assertion' in document
+    if wait_for_expiry:
+        # Inspect only fixture-generated documents. The broker verifies
+        # the untouched signed response with its original relay state.
+        authn = ElementTree.fromstring(base64.b64decode(request.fields['SAMLRequest'], validate=True))
+        response = ElementTree.fromstring(document)
+        assert authn.tag == PROTOCOL_NS + 'AuthnRequest'
+        assert response.tag == PROTOCOL_NS + 'Response'
+        assert response.attrib['InResponseTo'] == authn.attrib['ID']
+        assert response.attrib['Destination'] == acs
+        signed = response.find(ASSERTION_NS + 'Assertion')
+        assert signed.findtext(ASSERTION_NS + 'Issuer') == upstream
+        conditions = signed.find(ASSERTION_NS + 'Conditions')
+        assert conditions.findtext('.//' + ASSERTION_NS + 'Audience') == issuer
+        starts = datetime.fromisoformat(conditions.attrib['NotBefore'].replace('Z', '+00:00'))
+        expires = datetime.fromisoformat(conditions.attrib['NotOnOrAfter'].replace('Z', '+00:00'))
+        assert (expires - starts).total_seconds() == ASSERTION_TTL
+        remaining = (expires - datetime.now(timezone.utc)).total_seconds()
+        assert 0 < remaining <= ASSERTION_TTL + 1
+        time.sleep(remaining + 1)
+        assert datetime.now(timezone.utc) >= expires
     return acs, urllib.parse.urlencode(reply.fields).encode()
 
 
@@ -143,6 +170,11 @@ def rejected(opener, acs, data, restart=None):
             assert 'code' not in urllib.parse.parse_qs(urllib.parse.urlsplit(target).query)
             return
         assert response.code in (400, 401, 403) and target is None
+
+
+def expired_login(opener, location, issuer):
+    acs, data = assertion(opener, location, issuer, 'staff', 'employee', wait_for_expiry=True)
+    rejected(opener, acs, data)
 
 
 def saml_login(opener, location, issuer):
@@ -161,4 +193,5 @@ def saml_login(opener, location, issuer):
 
 
 if __name__ == '__main__':
-    raise SystemExit(main(broker=realms, login=saml_login, required_broker='staff'))
+    raise SystemExit(main(broker=realms, login=saml_login, required_broker='staff',
+                              before_login=expired_login))

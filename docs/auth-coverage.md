@@ -1836,7 +1836,7 @@ two replicated profiles. Each runs on epoll and io_uring.
 ### Delegated SAML SSO
 
 The [Keycloak broker fixture](keycloak-roles.md#delegated-saml-login) exercises
-real SAML POST, a mismatched signing certificate, a repeated response, and
+real SAML POST, expiry before first use, a mismatched signing certificate, a repeated response, and
 OIDC enrollment and renewal through the existing gateway. A second gateway
 requiring a different signed broker alias denies the same SSO subject.
 Keycloak processes

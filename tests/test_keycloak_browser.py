@@ -159,7 +159,7 @@ def password_login(opener, location, issuer):
         return reply.headers['Location']
 
 
-def exercise(args, store, idp, cert, port, *, login=None, required_broker=None):
+def exercise(args, store, idp, cert, port, *, login=None, required_broker=None, before_login=None):
     issuer, metadata, _, tls, _ = idp
 
     def start(port=port):
@@ -176,11 +176,16 @@ def exercise(args, store, idp, cert, port, *, login=None, required_broker=None):
         flow_jar = {FLOW: flow[0].split(';', 1)[0].split('=', 1)[1]}
         return location, query, flow_jar
 
+    def new_opener():
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                           urllib.request.HTTPSHandler(context=tls),
+                                           urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+                                           NoRedirect())
+
+    if before_login:
+        before_login(new_opener(), start()[0], issuer)
     location, query, flow_jar = start()
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                         urllib.request.HTTPSHandler(context=tls),
-                                         urllib.request.HTTPCookieProcessor(jar), NoRedirect())
+    opener = new_opener()
     callback = (login or password_login)(opener, location, issuer)
 
     def sso_callback(url):
@@ -247,6 +252,22 @@ def exercise(args, store, idp, cert, port, *, login=None, required_broker=None):
         session('/private', new_pair, expected=200)
 
     if required_broker:
+        # The local state claim is required even when broker login succeeded.
+        location, query, flow = start()
+        callback = sso_callback(location)
+        assert callback.startswith(REDIRECT + '?')
+        url = urllib.parse.urlsplit(callback)
+        returned = urllib.parse.parse_qs(url.query, strict_parsing=True)
+        assert returned['code'] and returned['state'] == query['state'] and returned['iss'] == [issuer]
+        assert store.command(b'ACL', b'SETUSER', b'gateway', b'-set') == b'OK'
+        try:
+            status, response, _ = exchange(port, tls, 'GET', url.path + '?' + url.query, cookie(flow))
+            assert status == 503 and not response.get('Set-Cookie') and not response.get('Location')
+        finally:
+            assert store.command(b'ACL', b'SETUSER', b'gateway', b'+set') == b'OK'
+        location, query, flow = start()
+        redeem(sso_callback(location), query, flow)
+
         # Same issuer, client, subject and live broker SSO, different source policy.
         with gateway(args, store, idp, cert, required_broker='other') as other:
             location, query, flow = start(other)
@@ -260,7 +281,7 @@ def exercise(args, store, idp, cert, port, *, login=None, required_broker=None):
             assert status == 401 and not response.get('Set-Cookie') and not response.get('Location')
 
 
-def main(*, broker=None, login=None, required_broker=None):
+def main(*, broker=None, login=None, required_broker=None, before_login=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--server', required=True)
     parser.add_argument('--source', type=Path, required=True)
@@ -281,7 +302,7 @@ def main(*, broker=None, login=None, required_broker=None):
                 with gateway(args, store, idp, args.testdata / 'localhost_cert.pem',
                              required_broker=required_broker) as port:
                     exercise(args, store, idp, args.testdata / 'localhost_cert.pem', port,
-                             login=login, required_broker=required_broker)
+                             login=login, required_broker=required_broker, before_login=before_login)
             finally:
                 store.close()
     print(f'PASS: Keycloak browser login and local session ({args.backend})')

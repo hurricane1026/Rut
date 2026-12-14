@@ -194,6 +194,17 @@ Rut requires an exact match in the verified ID token, including during SSO.
 This records the source of the broker session. It cannot prove fresh upstream
 authentication on each login.
 
+An isolated browser first obtains a signed response from the trusted fixture.
+The test checks its issuer, audience, destination and request identifier
+against the local flow. The fixture sets an eight-second assertion lifetime
+using the [Keycloak SAML client setting](https://github.com/keycloak/keycloak/blob/26.2.5/services/src/main/java/org/keycloak/protocol/saml/SamlConfigAttributes.java).
+It checks the interval from `NotBefore` to `NotOnOrAfter` and waits until
+the latter has passed before its first POST. The broker must reject the
+unchanged response without an OIDC authorization code. A fresh browser
+starts a separate flow for the positive case. These checks read only
+fixture-generated XML in the test process. They exercise broker expiry
+handling and leave general XML validation with the broker.
+
 The HTTP driver follows the selected provider link, posts the AuthnRequest,
 submits the upstream login form and posts the signed SAML response and relay
 state only to the configured broker endpoint. A separate `rotated` realm uses
@@ -202,8 +213,12 @@ This login must fail before any OIDC code reaches the application. Reposting a
 consumed response must produce an error or restart authentication at the broker
 without issuing a second code. The ordinary [OIDC login](oidc-login.md) tests
 then check the successful callback, one-time local enrollment, session rotation,
-logout and a new login using the broker's remaining SSO session. A second
-gateway requires a different alias and must refuse enrollment for the same
+logout and a new login using the broker's remaining SSO session. If the
+Redis writer refuses the OIDC state claim, the gateway returns 503 without
+issuing an enrollment cookie or redirect. Restoring write permission allows
+a fresh flow to succeed. This covers the gateway store. The broker's own
+database remains available throughout the test. A second gateway requires
+a different alias and must refuse enrollment for the same
 subject and SSO session, even when a request header supplies that alias.
 
 Run `ctest --test-dir build -R test_saml_broker --output-on-failure` with Docker.
