@@ -12579,3 +12579,13 @@ IdP watermark in one Redis MSET, followed by local AOF confirmation. Disabled
 state fails the existing browser checks closed; enable advances the cutoff.
 The external IdP owns registration, credentials, disable policy and event
 delivery. Clock alignment and persistence/fencing remain deployment obligations.
+
+### Shared account recovery requests
+
+The [fixed-account recovery profile](docs/account-recovery.md) isolates public
+requests from private dispatch. Two fixed Redis keys separate the matched
+account from nonmatches. Atomic creation establishes the cooldown. A pinned
+mTLS worker consumes pending state while preserving expiry. Public receipts
+are independent of the SMTP result. The worker and IdP own delivery and
+credential changes. Only an actual credential change triggers the separate
+account lifecycle event.

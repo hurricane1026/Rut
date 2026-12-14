@@ -1915,3 +1915,13 @@ writes cutoff and event watermark, confirms the local AOF and retains safe
 idempotent retries. Registration, passwords, authentication decisions, event
 delivery and recovery remain external IdP/operator responsibilities. This does
 not provide a local user directory or multi-account control plane.
+
+## Delegated account recovery
+
+The [fixed-account admission and dispatch profile](account-recovery.md)
+tests shared cooldown across two gateways, concurrent claims, lost AOF
+acknowledgement, Redis restart and delivery failure. A local Keycloak worker
+fixture verifies the password-change link and replay outcome. The public
+receipt does not expose delivery status. Timing equivalence, general directory
+lookup, production worker permissions and automatic credential-change event
+delivery remain open.

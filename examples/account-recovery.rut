@@ -1,0 +1,49 @@
+// Public listener. The caller never supplies a delivery address or IdP target.
+import Crypto
+import "clients/redis-client.rut"
+
+func recoveryConfigured() -> bool {
+    guard let endpoint = json.parse(env("REDIS_ENDPOINT")) else { false }
+    let secret = env("RECOVERY_MATCH_KEY")
+    let seconds = parseInt(env("RECOVERY_COOLDOWN")).or(-1)
+    json.bool(json.get(endpoint, "/tls").or(endpoint)).or(false) &&
+        env("RECOVERY_NAMESPACE").matches(re"^[A-Za-z0-9_-]{1,96}$") &&
+        seconds >= 5 && seconds <= 3600 &&
+        Bytes(secret).count >= 32 && Bytes(secret).count <= 4096 &&
+        secret != env("REDIS_PASSWORD") && Crypto.sha256HexValid(env("RECOVERY_ACCOUNT_MAC"))
+}
+
+// Both slots follow the same Redis protocol. Only the fixed inbox is ever
+// consumed. A nonmatching request cannot reserve the account's cooldown.
+func recoverySlot(_ mac: str) -> Bytes {
+    let base = "recovery:" + env("RECOVERY_NAMESPACE")
+    if Crypto.equal(mac, env("RECOVERY_ACCOUNT_MAC")) {
+        Bytes(base + ":inbox")
+    } else { Bytes(base + ":other") }
+}
+
+func recordRecovery(_ connection: TcpConnection, _ slot: Bytes) -> i32 {
+    let seconds = parseInt(env("RECOVERY_COOLDOWN")).or(-1)
+    guard let request = resp2SetOptionsRequest(slot, b"pending", RedisSetCondition.absent,
+        RedisSetExpiry.seconds(seconds)) else { -1 }
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    let result = redisLocalAofExecute(connection, request)
+    redisReplayAofFinish(connection, result)
+}
+
+route POST "/account/recovery" {
+    guard req.isTls && req.path == "/account/recovery" else { return 403 }
+    guard recoveryConfigured() else { return 503 }
+    guard req.body.matches(re"^[A-Za-z0-9._-]{1,64}$") else { return 400 }
+    guard let mac = Crypto.macSha256(env("RECOVERY_MATCH_KEY"), req.body) else { return 503 }
+    let slot = recoverySlot(mac)
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = recordRecovery(connection, slot)
+    guard status >= 0 else { return 503 }
+    return response(202, headers: {"Cache-Control": "no-store"})
+}
+
+route "/" { return 404 }
