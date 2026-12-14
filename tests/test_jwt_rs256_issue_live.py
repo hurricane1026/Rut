@@ -104,6 +104,18 @@ route GET "/reissue" {
         program.write_text(source)
         env = dict(os.environ, ISSUE_POLICY=json.dumps(target, separators=(',', ':')),
                    REISSUE_POLICY=json.dumps(dict(target, source=trust), separators=(',', ':')))
+        # Rejected trusted configuration must fail compilation, not turn into
+        # a permissive runtime fallback.
+        for changed in (dict(ISSUE_POLICY=json.dumps(dict(target, ttl=86401))),
+                        dict(REISSUE_POLICY=json.dumps(dict(target, source={
+                            k: v for k, v in trust.items() if k != 'requiredType'})))):
+            rejected = subprocess.run([args.server, '0', str(program), '--backend', args.backend,
+                                       '--shards', '1', '--no-pin', '--drain', '0'],
+                                      env=dict(env, **changed), stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, timeout=30)
+            if args.backend == 'io_uring' and b'io_uring is unavailable' in rejected.stdout:
+                return 77
+            assert rejected.returncode != 0 and b'failed' in rejected.stdout.lower(), rejected.stdout
         log = root / 'gateway.log'
         command = [args.server, '0', str(program), '--backend', args.backend, '--shards', '2',
                    '--no-pin', '--drain', '0', '--h2', '--tls-cert',
