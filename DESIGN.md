@@ -802,6 +802,16 @@ checks also scan the suffix starting at the second one. A 101 response skips
 upstream nomination suppression to preserve the upgrade handshake.
 
 Connection options are comma-separated with outer spaces and tabs trimmed.
+For a draining HTTP/1 proxy without other header rewrites, the first
+Connection field is located with the same bounded wire cursor. When the
+value has at least five bytes after leading spaces, the proxy writes
+`close` in place and pads the rest with spaces up to the CRLF. Otherwise
+it inserts a close field before the final blank line if the complete send
+fits in scratch. With insufficient space it retains the direct send path.
+Both paths use the same initial body extent, excluding bytes beyond the
+declared Content-Length or the parsed chunk terminator. A bodyless
+response contributes zero body bytes.
+
 Unchanged lines retain their original bytes. A rewritten list omits stale
 nominations, and a nomination of a framing field preserves the field and
 forces downstream close. Local header replacement compacts matching entries

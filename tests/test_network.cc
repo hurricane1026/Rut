@@ -30369,6 +30369,69 @@ TEST(drain, proxy_response_sent_closes) {
     CHECK_EQ(loop.conns[cid].fd, -1);  // closed during drain
 }
 
+TEST(drain, final_connection_field_rewrites_every_byte) {
+    constexpr char original[] = "HTTP/1.1 200 OK\r\ncOnNeCtIoN: keep-alive\r\n\r\nbody";
+    constexpr char expected[] = "HTTP/1.1 200 OK\r\ncOnNeCtIoN: close     \r\n\r\nbody";
+    u8 bytes[sizeof(original)]{}, unused[1]{};
+    SliceBuffer upstream(bytes, sizeof(bytes)), send(unused, sizeof(unused));
+    REQUIRE_EQ(upstream.write(original, sizeof(original) - 1), sizeof(original) - 1);
+    CHECK_FALSE(detail::stage_drain_close(
+        upstream, send, range_constant<sizeof(original) - sizeof("body")>(), range_constant<4>()));
+    CHECK_EQ(__builtin_memcmp(bytes, expected, sizeof(expected)), 0);
+    CHECK_EQ(send.len(), 0u);
+    constexpr char exact[] = "HTTP/1.1 200 OK\r\nConnection: other\r\n\r\n";
+    constexpr char closed[] = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+    upstream.reset();
+    REQUIRE_EQ(upstream.write(exact, sizeof(exact) - 1), sizeof(exact) - 1);
+    CHECK_FALSE(detail::stage_drain_close(upstream, send, range_constant<sizeof(exact) - 1>(), {}));
+    CHECK_EQ(__builtin_memcmp(bytes, closed, sizeof(closed) - 1), 0);
+}
+
+TEST(drain, staged_close_checks_capacity_and_preserves_body_boundary) {
+    constexpr char original[] = "HTTP/1.1 200 OK\r\nConnection: x\r\n\r\nabcNEXT";
+    constexpr char expected[] = "HTTP/1.1 200 OK\r\nConnection: x\r\nConnection: close\r\n\r\nabc";
+    constexpr auto header = range_constant<sizeof(original) - sizeof("abcNEXT")>();
+    u8 bytes[sizeof(original)]{}, output[sizeof(expected)]{};
+    SliceBuffer upstream(bytes, sizeof(bytes)), send(output, sizeof(expected) - 2);
+    REQUIRE_EQ(upstream.write(original, sizeof(original) - 1), sizeof(original) - 1);
+    REQUIRE_EQ(send.write("!", 1), 1u);
+    CHECK_FALSE(detail::stage_drain_close(upstream, send, header, range_constant<3>()));
+    CHECK_EQ(send.len(), 1u);
+    CHECK_EQ(output[0], '!');
+    send.bind(output, sizeof(expected) - 1);
+    CHECK_FALSE(detail::stage_drain_close(upstream, send, header - range_constant<1>(), {}));
+    CHECK_FALSE(detail::stage_drain_close(upstream, send, header, range_constant<UINT32_MAX>()));
+    REQUIRE(detail::stage_drain_close(upstream, send, header, range_constant<3>()));
+    CHECK_EQ(send.len(), sizeof(expected) - 1);
+    CHECK_EQ(__builtin_memcmp(output, expected, sizeof(expected)), 0);
+    CHECK_EQ(__builtin_memcmp(bytes, original, sizeof(original)), 0);
+}
+
+TEST(drain, injected_close_excludes_bytes_after_chunk_terminator) {
+    SmallLoop loop;
+    loop.setup();
+    loop.draining = true;
+    loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+    auto* c = loop.find_fd(42);
+    REQUIRE(c != nullptr);
+    loop.inject_and_dispatch(make_ev(c->id, IoEventType::Recv, 100));
+    c->upstream_fd = 100;
+    c->on_upstream_send = &on_upstream_connected<SmallLoop>;
+    loop.inject_and_dispatch(make_ev(c->id, IoEventType::UpstreamConnect, 0));
+    loop.inject_and_dispatch(make_ev(c->id, IoEventType::UpstreamSend, 100));
+    constexpr char response[] =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\nNEXT";
+    constexpr char expected[] =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: "
+        "close\r\n\r\n1\r\nx\r\n0\r\n\r\n";
+    c->upstream_recv_buf.reset();
+    REQUIRE_EQ(c->upstream_recv_buf.write(response, sizeof(response) - 1), sizeof(response) - 1);
+    loop.inject_and_dispatch(make_ev(c->id, IoEventType::UpstreamRecv, sizeof(response) - 1));
+    REQUIRE_EQ(c->send_buf.len(), sizeof(expected) - 1);
+    CHECK_EQ(__builtin_memcmp(c->send_buf.data(), expected, sizeof(expected) - 1), 0);
+    CHECK_FALSE(c->upstream_keep_alive);
+}
+
 TEST(drain, response_header_rewrite_keepalive) {
     SmallLoop loop;
     loop.setup();
@@ -85778,6 +85841,33 @@ TEST(request_body_overflow, iouring_connect_owner_requires_exact_bodyless_bounda
                            c->req_initial_send_len) == 0);
     close(downstream[1]);
     close(upstream[1]);
+}
+
+TEST(request_body_overflow, partial_connect_matches_wide_declared_body_by_difference) {
+    Connection conn{};
+    u8 recv[32]{};
+    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    conn.recv_buf.commit(sizeof(recv));
+    conn.state = ConnState::Proxying;
+    conn.upstream_connect_armed = true;
+    conn.upstream_fd = 100;
+    conn.on_upstream_send = &on_upstream_connected<SmallLoop>;
+    conn.protocol = ConnProtocol::Http11;
+    conn.req_strict_h1_complete = true;
+    conn.req_header_end = 24;
+    conn.req_initial_send_len = 32;
+    conn.req_body_mode = BodyMode::ContentLength;
+    conn.req_client_has_content_length = true;
+    conn.req_content_length = INT64_MAX;
+    conn.req_body_remaining = INT64_MAX - 8;
+    CHECK(tls_partial_initial_connect_request_owner<SmallLoop>(conn));
+    conn.req_body_remaining = INT64_MAX - 7;
+    CHECK_FALSE(tls_partial_initial_connect_request_owner<SmallLoop>(conn));
+    conn.req_body_remaining = 1;
+    CHECK_FALSE(tls_partial_initial_connect_request_owner<SmallLoop>(conn));
+    conn.req_content_length = 1;
+    conn.req_body_remaining = 2;
+    CHECK_FALSE(tls_partial_initial_connect_request_owner<SmallLoop>(conn));
 }
 
 TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_rejects) {

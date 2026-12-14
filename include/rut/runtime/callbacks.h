@@ -35,12 +35,6 @@ static constexpr u16 kStatusBadGateway = 502;
 // Minimum bytes for a valid HTTP response status line ("HTTP/1.x NNN").
 static constexpr u32 kMinResponseLen = 12;
 
-// Length of "Connection: close\r\n".
-static constexpr u32 kConnCloseLen = 19;
-
-// Length of the header terminator "\r\n\r\n".
-static constexpr u32 kHeaderEndLen = 4;
-
 // Result of attempting to admit one successor in the HTTP/1 pipeline.  The
 // limit case must remain distinct from an ordinary response with no leftover
 // bytes: callers close through the normal connection ledger on LimitExceeded.
@@ -218,15 +212,14 @@ inline bool tls_partial_initial_connect_request_owner(const Connection& conn) {
         conn.req_initial_send_len > conn.recv_buf.len() || !conn.request_body_incomplete())
         return false;
     if (conn.req_body_mode == BodyMode::ContentLength) {
+        range_int<1> declared, remaining, initial;
         if (!conn.req_client_has_content_length || conn.req_client_has_transfer_encoding ||
-            conn.req_content_length <= 0 || conn.req_body_remaining <= 0 ||
-            conn.req_body_remaining > conn.req_content_length)
+            !declared.try_set(conn.req_content_length) ||
+            !remaining.try_set(conn.req_body_remaining) || remaining > declared.value() ||
+            !initial.try_set(conn.req_initial_send_len))
             return false;
-        const i64 body_received = conn.req_content_length - conn.req_body_remaining;
-        // The sum of the header and body can exceed u32. Compare the full i64 result.
-        if (body_received > INT64_MAX - range_int{conn.req_header_end}.to<i64>()) return false;
-        return range_int{conn.req_initial_send_len}.to<i64>() ==
-               range_int{conn.req_header_end}.to<i64>() + body_received;
+        // Compare body spans directly, even when the declared length reaches INT64_MAX.
+        return declared - remaining == (initial - range_int{conn.req_header_end}).value();
     }
     // Chunked partial-send ownership needs a fresh parse of the exact captured
     // body prefix. Until that proof is available, leave it on the conservative 413 path.
