@@ -153,12 +153,31 @@ TEST(bytes_concat, guarded_binary_views_are_copied_and_limits_fail_closed) {
     CHECK(concat_bytes(&arena, {}, {}, 0) == nullptr);
     CHECK(concat_bytes(&arena, {}, {}, 8193) == nullptr);
     CHECK(concat_bytes(&arena, {}, {}, 8192) != nullptr);
+    char almost_maximum[8191]{};
+    CHECK(concat_bytes(&arena, {almost_maximum, sizeof(almost_maximum)}, {"x", 1}, 8192) !=
+          nullptr);
+    CHECK(concat_bytes(&arena, {almost_maximum, sizeof(almost_maximum)}, {"xy", 2}, 8192) ==
+          nullptr);
     char maximum[8192]{};
     CHECK(concat_bytes(&arena, {maximum, sizeof(maximum)}, {}, 8192) != nullptr);
     CHECK(concat_bytes(&arena, {maximum, sizeof(maximum)}, {"x", 1}, 8192) == nullptr);
     arena.destroy();
     pool.destroy();
     CHECK_EQ(munmap(memory, page * 2), 0);
+
+    SlicePool budget_pool;
+    REQUIRE(budget_pool.init(32));
+    SliceArena budget_arena;
+    REQUIRE(budget_arena.init(&budget_pool));
+    REQUIRE(concat_bytes(&budget_arena, {}, {maximum, sizeof(maximum)}, 8192));
+    for (u32 i = 1; i < 31; ++i)
+        REQUIRE(concat_bytes(&budget_arena, {maximum, sizeof(maximum)}, {}, 8192));
+    CHECK_EQ(budget_arena.space_used(), 31u * 8192u);
+    REQUIRE(concat_bytes(&budget_arena, {maximum, sizeof(maximum)}, {}, 8192));
+    CHECK_EQ(budget_arena.space_used(), 32u * 8192u);
+    CHECK(concat_bytes(&budget_arena, {}, {}, 8192) == nullptr);
+    budget_arena.destroy();
+    budget_pool.destroy();
 }
 
 int main(int argc, char** argv) {
