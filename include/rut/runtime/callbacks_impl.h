@@ -4793,7 +4793,8 @@ struct ForwardHeaderCursor {
     const auto* data = upstream.data();
     auto* bytes = const_cast<u8*>(data);
     if (header < 4 || header + body > upstream.len() ||
-        __builtin_memcmp(data + (header - range_constant<4>()).max(zero).index(), "\r\n\r\n", 4))
+        __builtin_memcmp(data + (header - range_constant<4>()).max(zero).index(), "\r\n\r\n", 4) !=
+            0)
         return false;
     const auto blank = (header - two).max(zero);
     ForwardHeaderCursor cursor{header};
@@ -10728,7 +10729,8 @@ void h2_proxy_finish(Loop* loop,
         http_cache_complete(conn, conn.upstream_recv_buf.data(), total_len);
     }
     constexpr i64 kMaxForwardHeaders =
-        __int128_t{kMaxHeaders} + Connection::kMaxRespHeaderMutations;
+        (range_constant<kMaxHeaders>() + range_constant<Connection::kMaxRespHeaderMutations>())
+            .value();
     hpack::Header hdrs[kMaxForwardHeaders];
     range_int<0, kMaxForwardHeaders + 1> nhdrs;
     auto append = [&](Str name, Str value) {
@@ -10738,29 +10740,36 @@ void h2_proxy_finish(Loop* loop,
         nhdrs = slot + range_constant<1>();
         return true;
     };
-    for (i64 i = 0; i < range_int{resp.header_count}.value(); i++) {
-        const Str kName = resp.headers[i].name;
+    range_int<0, __int128_t{kMaxHeaders} + 1> resp_count;
+    if (!resp_count.try_set(resp.header_count)) {
+        h2_proxy_fail(loop, conn, 502);
+        return;
+    }
+    for (range_int<0, kMaxHeaders> i; i.value() < resp_count.value();) {
+        const auto& header = i.at(resp.headers);
+        const Str kName = header.name;
         // content-length is normally dropped (http2_write_response re-derives it
         // from the DATA body), but a HEAD response carries no DATA, so keep the
         // upstream's so the client learns the corresponding GET body size.
-        if (http_header_name_eq_ci(kName.ptr, kName.len.value(), "content-length", 14)) {
-            if (!is_head) continue;
-        } else if (h2_drop_response_header(kName)) {
-            continue;
+        const bool is_content_length =
+            http_header_name_eq_ci(kName.ptr, kName.len.value(), "content-length", 14);
+        if (is_content_length ? is_head : !h2_drop_response_header(kName)) {
+            // Fields named by ANY upstream Connection header are hop-by-hop (RFC 7230
+            // §6.1) — scan every Connection field, not just the first.
+            bool nominated = false;
+            for (range_int<0, kMaxHeaders> j; j.value() < resp_count.value() && !nominated;) {
+                const auto& conn_field = j.at(resp.headers);
+                if (http_header_name_eq_ci(
+                        conn_field.name.ptr, conn_field.name.len.value(), "connection", 10))
+                    nominated = h2_name_in_connection_tokens(conn_field.value, kName);
+                if (!j.try_set((j + range_constant<1>()).value())) break;
+            }
+            if (!nominated && !append(kName, header.value)) {
+                h2_proxy_fail(loop, conn, 500);
+                return;
+            }
         }
-        // Fields named by ANY upstream Connection header are hop-by-hop (RFC 7230
-        // §6.1) — scan every Connection field, not just the first.
-        bool nominated = false;
-        for (u32 j = 0; j < resp.header_count && !nominated; j++) {
-            if (http_header_name_eq_ci(
-                    resp.headers[j].name.ptr, resp.headers[j].name.len.value(), "connection", 10))
-                nominated = h2_name_in_connection_tokens(resp.headers[j].value, kName);
-        }
-        if (nominated) continue;
-        if (!append(kName, resp.headers[i].value)) {
-            h2_proxy_fail(loop, conn, 500);
-            return;
-        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     if (conn.resp_header_mutation_overflow ||
         conn.resp_header_mutation_count > Connection::kMaxRespHeaderMutations) {
@@ -10787,16 +10796,17 @@ void h2_proxy_finish(Loop* loop,
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
             const auto previous = nhdrs;
             nhdrs = {};
-            for (i64 i = 0; i < previous.value(); ++i) {
-                const auto& field = hdrs[i];
-                if (!http_header_name_eq_ci(field.name.ptr,
-                                            field.name.len.value(),
-                                            mutation.name.ptr,
-                                            mutation.name.len.value()) &&
-                    !append(field.name, field.value)) {
+            for (range_int<0, kMaxForwardHeaders> i; i.value() < previous.value();) {
+                const auto& field = i.at(hdrs);
+                const bool matched = http_header_name_eq_ci(field.name.ptr,
+                                                            field.name.len.value(),
+                                                            mutation.name.ptr,
+                                                            mutation.name.len.value());
+                if (!matched && !append(field.name, field.value)) {
                     h2_proxy_fail(loop, conn, 500);
                     return;
                 }
+                if (!i.try_set((i + range_constant<1>()).value())) break;
             }
         }
         if (!remove && !h2_drop_response_header(mutation.name) &&

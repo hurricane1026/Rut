@@ -8,7 +8,6 @@
 namespace rut::harness {
 namespace {
 
-
 bool publish(
     const HarnessSpec& spec, ObservationKind kind, Phase phase, u64 value0 = 0, Str label = {}) {
     Observation event{};

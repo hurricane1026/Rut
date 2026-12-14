@@ -9,7 +9,6 @@
 namespace rut::harness {
 namespace {
 
-
 bool declared(CapabilitySet declared_set, Capability capability) {
     return declared_set.has(capability);
 }

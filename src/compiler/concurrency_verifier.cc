@@ -36,7 +36,10 @@ struct Explorer {
     static constexpr i64 kMaxEdges = 1LL << 24;
     static constexpr i64 kMaxActions = 1LL << 20;
     static constexpr i64 kMaxInvariants = 1024;
-    static constexpr i64 kMaxLocations = kMaxActors * UINT16_MAX;
+    static constexpr i64 kMaxActorCount = kMaxActors;
+    static constexpr i64 kMaxLocationsPerActor = UINT16_MAX;
+    static constexpr i64 kMaxLocations = kMaxActorCount * kMaxLocationsPerActor;
+    static constexpr i64 kMaxTableSize = kMaxStates * 2;
     // Each state visits each invariant and at most each action once.
     static constexpr i64 kMaxWork = kMaxStates * (kMaxActions + kMaxInvariants);
     using StateCount = range_int<0, kMaxStates + 1>;
@@ -180,7 +183,7 @@ struct Explorer {
                 return fail(Issue::InvalidModel);
         }
         if (!arena.init(4096)) return fail(Issue::OutOfMemory);
-        range_int<1, kMaxStates * 2 + 1> table_capacity;
+        range_int<1, kMaxTableSize + 1> table_capacity;
         const auto requested_table = state_limit.scaled_by<2>();
         while (table_capacity < requested_table.value()) {
             if (!table_capacity.try_set(table_capacity.scaled_by<2>().value()))
@@ -237,11 +240,11 @@ struct Explorer {
     }
 
     u32 intern(const State& state, u32 parent, u32 action) {
-        range_int<1, kMaxStates * 2 + 1> capacity;
+        range_int<1, kMaxTableSize + 1> capacity;
         if (!capacity.try_set(table_size)) return kNoIndex;
         const auto mask = (capacity - range_constant<1>()).to<decltype(table_size)>();
-        range_int<0, kMaxStates * 2> bucket;
-        const auto low_hash = bounded_remainder<kMaxStates * 2>(hash(state));
+        range_int<0, kMaxTableSize> bucket;
+        const auto low_hash = bounded_remainder<kMaxTableSize>(hash(state));
         if (!bucket.try_set(low_hash.to<decltype(table_size)>() & mask)) return kNoIndex;
         while (table[bucket.index()]) {
             range_int<1, kMaxStates + 1> encoded;

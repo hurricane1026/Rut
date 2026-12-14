@@ -7,7 +7,6 @@
 namespace rut::harness {
 namespace {
 
-
 struct EventPublisher {
     const HarnessSpec& spec;
     HarnessResult& result;

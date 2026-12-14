@@ -5,7 +5,6 @@
 namespace rut::harness {
 namespace {
 
-
 bool limits_are_valid(const RunLimits& limits) {
     return limits.max_source_bytes != 0 && limits.max_input_bytes != 0 &&
            limits.max_output_bytes != 0 && limits.max_artifact_bytes != 0 &&
