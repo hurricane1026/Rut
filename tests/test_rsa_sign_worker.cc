@@ -3,6 +3,7 @@
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_rs256.h"
 #include "rut/runtime/jwt_rs256_issue.h"
+#include "rut/runtime/jwt_sign_gateway.h"
 #include "rut/runtime/public_key.h"
 #include "rut/runtime/rs256_policy.h"
 #include "rut/runtime/rsa_sign_worker.h"
@@ -408,4 +409,60 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     CHECK_EQ(length, 0u);
     policy.scope = lit_str("read  write");
     CHECK(!request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
+}
+
+TEST(jwt_sign_gateway, owns_independent_streams_and_cancels) {
+    Fixture fixture;
+    REQUIRE(fixture.ready);
+    JwtSignGateway gateway;
+    REQUIRE(gateway.start(fixture.path, lit_str("key-1")));
+    JwtRs256IssuePolicy policy{
+        lit_str("issuer"), lit_str("gateway"), lit_str("wrong"), lit_str("read"), 60};
+    char output[JwtRs256IssueRequest::kMaxTokenBytes];
+    u32 length = 0;
+    CHECK(gateway.issue(5,
+                        1,
+                        policy,
+                        lit_str("alice"),
+                        1700000000,
+                        100,
+                        1000,
+                        output,
+                        sizeof(output),
+                        length) == JwtRs256IssueStatus::Failed);
+    policy.kid = lit_str("key-1");
+    auto first = gateway.issue(
+        5, 1, policy, lit_str("alice"), 1700000000, 100, 1000, output, sizeof(output), length);
+    CHECK(first == JwtRs256IssueStatus::Pending || first == JwtRs256IssueStatus::Issued);
+    auto second = gateway.issue(
+        5, 2, policy, lit_str("bob"), 1700000000, 100, 1000, output, sizeof(output), length);
+    gateway.cancel(5, 1);
+    for (int i = 0; i < 5000 && second == JwtRs256IssueStatus::Pending; ++i) {
+        const timespec wait{0, 1000000};
+        nanosleep(&wait, nullptr);
+        second = gateway.issue(5,
+                               2,
+                               policy,
+                               lit_str("ignored"),
+                               1700000000,
+                               100,
+                               1000,
+                               output,
+                               sizeof(output),
+                               length);
+    }
+    CHECK(second == JwtRs256IssueStatus::Issued);
+    CHECK(length > 0);
+    gateway.cancel(5);
+    gateway.stop();
+    CHECK(gateway.issue(5,
+                        3,
+                        policy,
+                        lit_str("alice"),
+                        1700000000,
+                        100,
+                        1000,
+                        output,
+                        sizeof(output),
+                        length) == JwtRs256IssueStatus::Invalid);
 }
