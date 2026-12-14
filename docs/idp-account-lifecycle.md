@@ -122,13 +122,42 @@ including handling the interval before an event commits.
 
 A separate fixture exercises Keycloak's standard self-service password reset
 using an in-memory SMTP mailbox restricted to the test container and synthetic
-recipient. An SMTP connection closed before the greeting leaves the existing password valid; after
+recipient. An SMTP connection closed before the greeting leaves the existing
+password valid; after
 delivery is restored, the delivered link changes the password, the old password
 fails, and a later replay cannot open the password form. In one concurrent test,
 two submissions of the same form produced one successful redirect and only one
 of the two proposed passwords authenticated. These are observations of the
 pinned, single-node test configuration, not a guarantee of atomic consumption
 under every schedule, Keycloak deployment or failure. Mail delivery is simulated
-locally; no external notification, expiry, distributed failure, or production
-event delivery is tested. A completed self-service reset is not automatically
-connected to the receiver in this fixture.
+locally; no external notification, distributed failure, or production event
+delivery is tested. A completed self-service reset is not automatically
+connected to the receiver in this fixture. The fixture also configures the
+user-initiated action lifetime to eight seconds, checks that a link cannot open
+the password form after ten seconds and the current password remains valid,
+then restores a longer lifetime and successfully resets using a fresh link.
+The eight-second lifetime is a test setting, not a production recommendation.
+
+With working SMTP, one known synthetic account and one fixed nonexistent test
+identity received the same HTTP status and visible feedback. This does not
+establish timing or general enumeration resistance. With SMTP unavailable,
+the pinned Keycloak returned HTTP 500 for the existing account and HTTP 200
+for the nonexistent identity. Its [reset email authenticator](https://github.com/keycloak/keycloak/blob/26.2.5/services/src/main/java/org/keycloak/authentication/authenticators/resetcred/ResetCredentialEmail.java)
+also has distinct paths for these cases. Therefore the tested IdP deployment
+does not meet a uniform public recovery-receipt contract during delivery
+failure; a production integration must address that behavior and verify status,
+body and timing across failure modes without hiding operational failures from
+operators.
+
+The receiver is not on Keycloak's reset route and does not rate-limit account
+recovery. In the default test realm, two successive valid requests for the
+synthetic account produced two messages; this establishes no immediate
+one-request cooldown, not the absence of every possible limit. Keycloak's
+[brute-force protection](https://www.keycloak.org/docs/26.2.5/server_admin/#brute-force-attacks)
+concerns failed login attempts and is disabled by default; it is not evidence
+of an account-level limit on password-reset requests. A deployment needs an
+independently verified, shared account-level recovery abuse control, including
+its keying, denial response, availability, recovery and multi-node semantics.
+Neither that control nor its interaction with generic receipts is implemented
+or tested by these fixtures. Rut's general route limits are not automatically
+an account-level limit for the IdP's form body.

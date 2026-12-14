@@ -16,6 +16,7 @@ import socketserver
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -107,10 +108,16 @@ class Page(HTMLParser):
         self.forms = {}
         self.links = {}
         self.current = None
+        self.feedback = []
+        self.feedback_depth = 0
         self.feed(content.decode('utf-8'))
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if self.feedback_depth:
+            self.feedback_depth += 1
+        elif 'kc-feedback-text' in attrs.get('class', '').split():
+            self.feedback_depth = 1
         if tag == 'form':
             self.current = attrs.get('id')
             if self.current:
@@ -123,8 +130,14 @@ class Page(HTMLParser):
             self.links['reset-credentials'] = html.unescape(attrs['href'])
 
     def handle_endtag(self, tag):
+        if self.feedback_depth:
+            self.feedback_depth -= 1
         if tag == 'form':
             self.current = None
+
+    def handle_data(self, data):
+        if self.feedback_depth:
+            self.feedback.append(data)
 
 
 class Browser:
@@ -159,14 +172,14 @@ class Browser:
         defaults.update(fields)
         return self.open(url, defaults)
 
-    def reset_request(self):
+    def reset_request(self, username=USER):
         query = urllib.parse.urlencode(dict(client_id=CLIENT, response_type='code',
                                            redirect_uri='https://localhost/callback', scope='openid',
                                            state='fixture'))
         page = self.open(self.base + '/realms/lifecycle/protocol/openid-connect/auth?' + query)
         assert 'reset-credentials' in page.links, ('reset link ids', sorted(page.links))
         page = self.open(page.links['reset-credentials'])
-        return self.submit(page, 'kc-reset-password-form', {'username': USER})
+        return self.submit(page, 'kc-reset-password-form', {'username': username})
 
 
 class CallbackRedirect(urllib.request.HTTPRedirectHandler):
@@ -209,13 +222,19 @@ def run(request, server):
         return 'access_token' in result
 
     server.reject = True
-    Browser(request).reset_request()
+    failed = Browser(request).reset_request()
+    absent_during_failure = Browser(request).reset_request('fixture-absent')
+    # Keycloak 26.2.5 exposes a 500 for delivery failure only for the existing user.
+    assert failed.status == 500 and absent_during_failure.status == 200
     assert server.connections >= 1 and server.recipients == 0 and not server.messages
     grant(OLD_PASSWORD, 200)
     grant(RESET_PASSWORD, 401)
     server.reject = False
     browser = Browser(request)
-    browser.reset_request()
+    present_receipt = browser.reset_request()
+    absent_receipt = Browser(request).reset_request('fixture-absent')
+    assert present_receipt.status == absent_receipt.status == 200
+    assert present_receipt.feedback and present_receipt.feedback == absent_receipt.feedback
     assert server.recipients == 1
     link = reset_link(server, request.base)
     page = browser.open(link)
@@ -247,8 +266,45 @@ def run(request, server):
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = list(pool.map(submit, range(2)))
     assert sum(status == 302 for status in statuses) == 1, ('concurrent reset statuses', statuses)
-    assert sum(grant(password, (200, 401)) for password in RACE_PASSWORDS) == 1
+    accepted = [grant(password, (200, 401)) for password in RACE_PASSWORDS]
+    assert sum(accepted) == 1
+    current = RACE_PASSWORDS[accepted.index(True)]
     grant(RESET_PASSWORD, 401)
+    # Two ordinary requests already produce two messages in this default realm;
+    # this is not a test of a threshold or an exhaustive rate-limit probe.
+    first_receipt = Browser(request).reset_request()
+    second_receipt = Browser(request).reset_request()
+    assert first_receipt.status == second_receipt.status == 200
+    with server.lock:
+        assert len(server.messages) == 2
+        server.messages.clear()
+    grant(current, 200)
+    # Configure a short user-initiated action lifetime in this test realm only.
+    def lifetime(seconds):
+        _, admin = request('/realms/master/protocol/openid-connect/token', method='POST', form=True,
+                           data=dict(grant_type='password', client_id='admin-cli',
+                                     username='fixture-admin', password=ADMIN_PASSWORD))
+        request('/admin/realms/lifecycle', method='PUT', token=admin['access_token'], expected=204,
+                data=dict(actionTokenGeneratedByUserLifespan=seconds))
+        _, settings = request('/admin/realms/lifecycle', token=admin['access_token'])
+        assert settings['actionTokenGeneratedByUserLifespan'] == seconds
+
+    lifetime(8)
+    expiring = Browser(request)
+    expiring.reset_request()
+    expired_link = reset_link(server, request.base)
+    time.sleep(10)
+    assert 'kc-passwd-update-form' not in expiring.open(expired_link).forms
+    grant(current, 200)
+    lifetime(300)
+    renewed = Browser(request)
+    renewed.reset_request()
+    fresh_link = reset_link(server, request.base)
+    form = renewed.open(fresh_link)
+    renewed.submit(form, 'kc-passwd-update-form',
+                   {'password-new': RESET_PASSWORD, 'password-confirm': RESET_PASSWORD})
+    grant(current, 401)
+    grant(RESET_PASSWORD, 200)
 
 
 def main():
