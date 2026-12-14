@@ -3735,7 +3735,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 }
                 break;
             }
-            if (kJsonOp == json::Op::HttpCall) {
+            if (kJsonOp == json::Op::HttpCall || kJsonOp == json::Op::JwtIssueRs256Async ||
+                kJsonOp == json::Op::JwtReissueRs256Async) {
                 auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
                 auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.call.poll");
                 auto pending =
@@ -3762,8 +3763,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                         c.ptr_ty,
                                         c.ptr_ty};
                 auto type = LLVMFunctionType(c.i64_ty, params, 10, 0);
-                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_call");
-                if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_call", type);
+                const char* helper_name = kJsonOp == json::Op::JwtIssueRs256Async
+                                              ? "rut_helper_jwt_issue_rs256_async"
+                                              : (kJsonOp == json::Op::JwtReissueRs256Async
+                                                     ? "rut_helper_jwt_reissue_rs256_async"
+                                                     : "rut_helper_http_call");
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, helper_name);
+                if (!helper) helper = LLVMAddFunction(c.llvm_mod, helper_name, type);
                 LLVMValueRef args[] = {
                     c.param_conn,
                     LLVMBuildExtractValue(c.builder, policy, 0, "call.policy.ptr"),

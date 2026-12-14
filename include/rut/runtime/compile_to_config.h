@@ -3,6 +3,7 @@
 #include "rut/compiler/password_profile.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/timer_wheel.h"
 
 // Bridge header: copy the RIR module's declarative content (upstreams
@@ -886,24 +887,38 @@ inline bool populate_rs256_configurations(RouteConfig& cfg, const rir::Module& m
             const auto& block = fn.blocks[bi];
             for (u32 ii = 0; ok && ii < block.inst_count; ++ii) {
                 const auto& inst = block.insts[ii];
-                if (inst.op != rir::Opcode::JsonOp ||
-                    inst.imm.i32_val != static_cast<i32>(json::Op::JwtVerifyRs256))
+                if (inst.op != rir::Opcode::JsonOp) continue;
+                const bool reissue =
+                    inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async);
+                if (!reissue &&
+                    inst.imm.i32_val != decltype(inst.imm.i32_val)(json::Op::JwtVerifyRs256))
                     continue;
-                if (inst.operand_count != 2 || !fn.values ||
-                    inst.operands[1].id >= fn.value_count) {
+                const i64 index = reissue ? 0 : 1;
+                if (inst.operand_count != (reissue ? 3u : 2u) || !fn.values ||
+                    inst.operands[index].id >= fn.value_count) {
                     ok = false;
                     break;
                 }
-                const auto& value = fn.values[inst.operands[1].id];
+                const auto& value = fn.values[inst.operands[index].id];
                 if (value.def_block.id >= fn.block_count ||
                     value.def_inst >= fn.blocks[value.def_block.id].inst_count) {
                     ok = false;
                     break;
                 }
                 const auto& policy = fn.blocks[value.def_block.id].insts[value.def_inst];
-                Rs256Policy trust;
-                ok = policy.op == rir::Opcode::ConstStr && trust.load(policy.imm.str_val) &&
-                     cfg.add_rs256_configuration(policy.imm.str_val);
+                if (policy.op != rir::Opcode::ConstStr) {
+                    ok = false;
+                    break;
+                }
+                if (reissue) {
+                    JwtSignConfig config;
+                    ok = config.parse(policy.imm.str_val, true, true) &&
+                         cfg.add_rs256_configuration(config.source_policy());
+                } else {
+                    Rs256Policy trust;
+                    ok = trust.load(policy.imm.str_val) &&
+                         cfg.add_rs256_configuration(policy.imm.str_val);
+                }
             }
         }
     }

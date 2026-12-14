@@ -35,6 +35,7 @@
 #include "rut/runtime/http_tokens.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_hs256.h"
+#include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/oauth_introspection.h"
@@ -56,6 +57,7 @@
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_terminate.h"
 
+#include <openssl/crypto.h>
 #include <sys/mman.h>
 
 #if defined(__linux__) || defined(__APPLE__)
@@ -722,6 +724,118 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
     *out = storage;
     *length = result.len.value();
     return 0;
+}
+
+struct JwtTokenScratch {
+    char bytes[JwtRs256IssueRequest::kMaxTokenBytes];
+    ~JwtTokenScratch() { OPENSSL_cleanse(bytes, sizeof(bytes)); }
+};
+[[nodiscard]] static u64 pack_jwt_sign_pending_retry(i64 retry_ms) {
+    range_int<1, JwtRs256IssueRequest::kMaxTimeoutMs + 1> bounded;
+    if (!bounded.try_set(retry_ms)) bounded = range_constant<1>();
+    return bounded.scaled_by<(1LL << 32)>().to_u64() | 0x80000000u;
+}
+[[nodiscard]] static u64 jwt_sign_call(bool reissue,
+                                       ConnectionBase* connection,
+                                       const char* policy,
+                                       i64 policy_len,
+                                       const char* value,
+                                       i64 value_len,
+                                       JitHttpCallTimeoutMs timeout,
+                                       HttpCallFrameHeader* frame,
+                                       u8* has,
+                                       const char** out,
+                                       i64* length) {
+    *has = 0;
+    *out = nullptr;
+    *length = 0;
+    if (!connection || !frame || !policy || policy_len <= 0 || !value || value_len <= 0) return 0;
+    const bool first_call = !frame->http_call_active;
+    if (first_call) {
+        if (frame->http_calls_started >= 16) return 0;
+        ++frame->http_calls_started;
+        frame->http_call_active = 1;
+    }
+    JwtSignConfig config;
+    // The gateway snapshots all trusted fields on submission. A resume only
+    // polls that request and must not parse the same fixed policy again.
+    if (first_call && !config.parse({policy, policy_len}, reissue, false)) {
+        frame->http_call_active = 0;
+        return 0;
+    }
+    JwtTokenScratch result;
+    i64 result_len = 0;
+    i64 retry_ms = 0;
+    JwtRs256IssueStatus status;
+    if (reissue) {
+        const auto* cfg = connection->request_config;
+        if (!cfg || !cfg->rs256) {
+            frame->http_call_active = 0;
+            return 0;
+        }
+        status = jwt_reissue_for_request(connection,
+                                         *cfg->rs256,
+                                         connection->shard_id,
+                                         {value, value_len},
+                                         config.source_policy(),
+                                         config.policy(),
+                                         timeout,
+                                         result.bytes,
+                                         sizeof(result.bytes),
+                                         &result_len,
+                                         &retry_ms);
+    } else {
+        status = jwt_issue_for_request(connection,
+                                       config.policy(),
+                                       {value, value_len},
+                                       timeout,
+                                       result.bytes,
+                                       sizeof(result.bytes),
+                                       &result_len,
+                                       &retry_ms);
+    }
+    if (status == JwtRs256IssueStatus::Pending) return pack_jwt_sign_pending_retry(retry_ms);
+    frame->http_call_active = 0;
+    if (status != JwtRs256IssueStatus::Issued) return 0;
+    auto& arena = connection->json_arena;
+    range_int<0, 262145> result_size;
+    if (!result_size.try_set(result_len) || !arena.backend.pool ||
+        (!arena.current && !arena.init(arena.backend.pool)) ||
+        arena.space_used() > (range_int<262144, 262145>{} - result_size).to_u64())
+        return 0;
+    auto* storage = reinterpret_cast<char*>(arena.alloc(result_size));
+    if (!storage) return 0;
+    __builtin_memcpy(storage, result.bytes, result_size.to_u64());
+    *has = 1;
+    *out = storage;
+    *length = result_len;
+    return 0;
+}
+extern "C" u64 rut_helper_jwt_issue_rs256_async(ConnectionBase* conn,
+                                                const char* policy,
+                                                i64 policy_len,
+                                                const char* value,
+                                                i64 value_len,
+                                                JitHttpCallTimeoutMs timeout,
+                                                HttpCallFrameHeader* frame,
+                                                u8* has,
+                                                const char** out,
+                                                i64* length) {
+    return jwt_sign_call(
+        false, conn, policy, policy_len, value, value_len, timeout, frame, has, out, length);
+}
+extern "C" u64 rut_helper_jwt_reissue_rs256_async(ConnectionBase* conn,
+                                                  const char* policy,
+                                                  i64 policy_len,
+                                                  const char* value,
+                                                  i64 value_len,
+                                                  JitHttpCallTimeoutMs timeout,
+                                                  HttpCallFrameHeader* frame,
+                                                  u8* has,
+                                                  const char** out,
+                                                  i64* length) {
+    return jwt_sign_call(
+        true, conn, policy, policy_len, value, value_len, timeout, frame, has, out, length);
 }
 
 static void copy_http_reply_to_arena(ConnectionBase* connection,

@@ -93,6 +93,26 @@ rut::i32 rut_helper_net_error(void* connection);
                                             rut::u8* has,
                                             const char** out,
                                             rut::i64* length);
+[[nodiscard]] rut::u64 rut_helper_jwt_issue_rs256_async(rut::ConnectionBase*,
+                                                        const char*,
+                                                        rut::i64,
+                                                        const char*,
+                                                        rut::i64,
+                                                        rut::JitHttpCallTimeoutMs,
+                                                        rut::HttpCallFrameHeader*,
+                                                        rut::u8*,
+                                                        const char**,
+                                                        rut::i64*);
+[[nodiscard]] rut::u64 rut_helper_jwt_reissue_rs256_async(rut::ConnectionBase*,
+                                                          const char*,
+                                                          rut::i64,
+                                                          const char*,
+                                                          rut::i64,
+                                                          rut::JitHttpCallTimeoutMs,
+                                                          rut::HttpCallFrameHeader*,
+                                                          rut::u8*,
+                                                          const char**,
+                                                          rut::i64*);
 using JitHttpRaceScalar = rut::i32;  // RUT_32BIT: ABI HttpRaceResult i32 field.
 [[nodiscard]] rut::u64 rut_helper_http_race_two(rut::ConnectionBase* conn,
                                                 const char* policy0,

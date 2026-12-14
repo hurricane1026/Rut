@@ -12,6 +12,11 @@
 #include "rut/runtime/password_request.h"
 #include "rut/runtime/password_worker.h"
 
+#include <errno.h>
+#include <openssl/crypto.h>
+#include <sys/mman.h>
+#include <time.h>
+
 namespace rut {
 namespace {
 constexpr i64 kMaxPasswordH2ScopeDepth = 16;
@@ -54,9 +59,11 @@ PasswordHandlerScope::~PasswordHandlerScope() {
     if (!engaged) return;
     if (!current_pending && current_gateway && current_connection) {
         const auto generation = auth_request_generation(current_connection);
-        if (generation)
-            current_gateway->net_clients.cancel(
-                static_cast<ConnectionBase*>(current_connection)->id, generation);
+        if (generation) {
+            const auto id = reinterpret_cast<ConnectionBase*>(current_connection)->id;
+            current_gateway->net_clients.cancel(id, generation);
+            if (auto* signing = current_gateway->signing_gateway()) signing->cancel(id, generation);
+        }
     }
     current_pending = previous_pending;
     current_net_error = previous_net_error;
@@ -93,9 +100,43 @@ core::Expected<void, Error> PasswordGateway::start() {
         forward_auth.stop();
         worker.stop();
     }
+    if (!net) return net;
+    if (signer_key) {
+        void* memory = mmap(nullptr,
+                            sizeof(JwtSignGateway),
+                            PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS,
+                            -1,
+                            0);
+        if (memory == MAP_FAILED) {
+            const auto error = Error::from_errno(Error::Source::Mmap);
+            net_clients.stop();
+            http_calls.stop();
+            forward_auth.stop();
+            worker.stop();
+            return core::make_unexpected(error);
+        }
+        signer = ::new (memory) JwtSignGateway();
+        if (!signer->start(*signer_key, signer_id)) {
+            signer->~JwtSignGateway();
+            munmap(memory, sizeof(JwtSignGateway));
+            signer = nullptr;
+            net_clients.stop();
+            http_calls.stop();
+            forward_auth.stop();
+            worker.stop();
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
+        }
+    }
     return net;
 }
 void PasswordGateway::stop() {
+    if (signer) {
+        signer->stop();
+        signer->~JwtSignGateway();
+        munmap(signer, sizeof(JwtSignGateway));
+        signer = nullptr;
+    }
     net_clients.stop();
     http_calls.stop();
     forward_auth.stop();
@@ -105,7 +146,8 @@ void PasswordGateway::stop() {
     }
     worker.stop();
 }
-void PasswordGateway::cancel(u32 connection) {
+void PasswordGateway::cancel(ConnectionId connection) {
+    if (signer) signer->cancel(connection);
     net_clients.cancel(connection);
     HttpCallWorker::ConnectionId connection_id;
     if (connection_id.try_set(connection)) http_calls.cancel(connection_id);
@@ -116,7 +158,8 @@ void PasswordGateway::cancel(u32 connection) {
         entry.active = false;
     }
 }
-void PasswordGateway::cancel_request(u32 connection, u64 generation) {
+void PasswordGateway::cancel_request(ConnectionId connection, u64 generation) {
+    if (signer) signer->cancel(connection, generation);
     net_clients.cancel(connection, generation);
     HttpCallWorker::ConnectionId connection_id;
     if (connection_id.try_set(connection)) http_calls.cancel(connection_id, generation);
@@ -200,6 +243,103 @@ static u64 auth_request_generation(void* connection) {
     } else
         return 0;
     return generation;
+}
+[[nodiscard]] static JwtRs256IssueStatus finish_jwt_sign(JwtRs256IssueStatus status,
+                                                         JwtSignGateway& signing,
+                                                         char* output,
+                                                         i64* length) {
+    if (status != JwtRs256IssueStatus::Issued) return status;
+    timespec published{};
+    const u64 published_ms = monotonic_us() / 1000;
+    if (clock_gettime(CLOCK_REALTIME, &published) == 0 && published.tv_nsec >= 0 &&
+        published.tv_nsec < 1000000000 &&
+        jwt_sign_publication_valid(signing.last_issued(),
+                                   signing.last_expiry(),
+                                   signing.last_started(),
+                                   signing.last_deadline(),
+                                   published.tv_sec,
+                                   published_ms))
+        return status;
+    range_int<0, JwtRs256IssueRequest::kMaxTokenBytes + 1> size;
+    if (output && size.try_set(*length)) OPENSSL_cleanse(output, size.to_u64());
+    *length = 0;
+    return JwtRs256IssueStatus::Failed;
+}
+JwtRs256IssueStatus jwt_issue_for_request(void* connection,
+                                          const JwtRs256IssuePolicy& policy,
+                                          Str subject,
+                                          i64 timeout_ms,
+                                          char* output,
+                                          i64 capacity,
+                                          i64* length,
+                                          i64* retry_ms) {
+    if (retry_ms) *retry_ms = 0;
+    if (!length) return JwtRs256IssueStatus::Invalid;
+    *length = 0;
+    const u64 generation = auth_request_generation(connection);
+    const u64 now_ms = monotonic_us() / 1000;
+    timespec realtime{};
+    if (!generation || !now_ms || !current_gateway->signing_gateway() ||
+        clock_gettime(CLOCK_REALTIME, &realtime) != 0 || realtime.tv_sec <= 0 ||
+        realtime.tv_nsec < 0 || realtime.tv_nsec >= 1000000000)
+        return JwtRs256IssueStatus::Failed;
+    auto& conn = *reinterpret_cast<ConnectionBase*>(connection);
+    const auto status = current_gateway->signing_gateway()->issue(conn.id,
+                                                                  generation,
+                                                                  policy,
+                                                                  subject,
+                                                                  realtime.tv_sec,
+                                                                  now_ms,
+                                                                  timeout_ms,
+                                                                  output,
+                                                                  capacity,
+                                                                  length);
+    if (status == JwtRs256IssueStatus::Pending) {
+        current_pending = true;
+        if (retry_ms) *retry_ms = current_gateway->signing_gateway()->last_retry_ms();
+    }
+    return finish_jwt_sign(status, *current_gateway->signing_gateway(), output, length);
+}
+JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
+                                            Rs256Policies& sources,
+                                            u8 shard,
+                                            Str token,
+                                            Str source_configuration,
+                                            const JwtRs256IssuePolicy& policy,
+                                            i64 timeout_ms,
+                                            char* output,
+                                            i64 capacity,
+                                            i64* length,
+                                            i64* retry_ms) {
+    if (retry_ms) *retry_ms = 0;
+    if (!length) return JwtRs256IssueStatus::Invalid;
+    *length = 0;
+    const u64 generation = auth_request_generation(connection);
+    const u64 now_ms = monotonic_us() / 1000;
+    timespec realtime{};
+    if (!generation || !now_ms || !current_gateway->signing_gateway() ||
+        clock_gettime(CLOCK_REALTIME, &realtime) != 0 || realtime.tv_sec <= 0 ||
+        realtime.tv_nsec < 0 || realtime.tv_nsec >= 1000000000)
+        return JwtRs256IssueStatus::Failed;
+    auto& conn = *reinterpret_cast<ConnectionBase*>(connection);
+    const auto status = current_gateway->signing_gateway()->reissue(conn.id,
+                                                                    generation,
+                                                                    sources,
+                                                                    shard,
+                                                                    token,
+                                                                    source_configuration,
+                                                                    policy,
+                                                                    realtime.tv_sec,
+                                                                    now_ms,
+                                                                    timeout_ms,
+                                                                    output,
+                                                                    capacity,
+                                                                    length);
+    if (status == JwtRs256IssueStatus::Pending) {
+        current_pending = true;
+        if (retry_ms) *retry_ms = current_gateway->signing_gateway()->last_retry_ms();
+    }
+    return finish_jwt_sign(status, *current_gateway->signing_gateway(), output, length);
 }
 ForwardAuthReply forward_auth_for_request(void* connection,
                                           Str header,

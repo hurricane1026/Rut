@@ -5535,10 +5535,13 @@ template <typename Predicate>
 
 [[nodiscard]] static bool mir_has_http_call(const MirValue& value) {
     return mir_has_operation(value, [](const MirValue& node) {
-        return node.kind == MirValueKind::JsonOp && (node.int_value == u8(json::Op::HttpCall) ||
-                                                     (node.int_value >= u8(json::Op::NetTcp) &&
-                                                      node.int_value <= u8(json::Op::NetClose)) ||
-                                                     node.int_value == u8(json::Op::NetRelease));
+        return node.kind == MirValueKind::JsonOp &&
+               ((node.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
+                 node.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
+                 node.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
+                (node.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
+                 node.int_value <= range_int{u8(json::Op::NetClose)}.value()) ||
+                node.int_value == range_int{u8(json::Op::NetRelease)}.value());
     });
 }
 

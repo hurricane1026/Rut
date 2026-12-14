@@ -66,6 +66,13 @@ DnsQuery live_dns_query;
 bool live_dns_pending = false;
 LiveDnsMessage live_dns_pending_message{};
 const RouteConfig* live_dns_config = nullptr;
+// Read only during shard setup on the main thread. The owner and this snapshot
+// remain alive until run_shards has joined every shard.
+struct SigningStartupConfig {
+    const RsaSigningKey* key;
+    Str id;
+};
+const SigningStartupConfig* signing_startup_config = nullptr;
 u64 live_dns_next[RouteConfig::kMaxUpstreams]{};
 u64 live_dns_started = 0;
 u64 live_dns_stale_ms = 0;
@@ -588,6 +595,9 @@ template <typename EventLoopType>
         auto rc =
             shards[i].init(i, lfd, pool_prealloc, connection_capacity, upstream_pool_capacity);
         if (rc) {
+            if (signing_startup_config)
+                shards[i].automatic_password_gateway.configure_signer(signing_startup_config->key,
+                                                                      signing_startup_config->id);
             shards[i].upstream->idle_timeout_configured = upstream_idle_timeout_set;
             shards[i].upstream->idle_timeout_sec = upstream_idle_timeout;
             shards[i].upstream->max_requests = upstream_max_requests;
@@ -1192,6 +1202,8 @@ int main(int argc, char** argv) {
     bool upstream_pool_capacity_specified = false;
     i32 upstream_max_requests = 0;
     bool upstream_max_requests_specified = false;
+    const char* jwt_signing_key_file = nullptr;
+    const char* jwt_signing_key_id = nullptr;
     const char* tls_cert_path = nullptr;
     const char* tls_key_path = nullptr;
     const char* tls_client_ca_path = nullptr;
@@ -1523,6 +1535,18 @@ int main(int argc, char** argv) {
                     write_str("--access-log-syslog-format requires rfc3164 or rfc5424\n");
                     return 1;
                 }
+            } else if (str_eq(argv[i], "--jwt-signing-key-file")) {
+                if (jwt_signing_key_file || i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                    write_str("--jwt-signing-key-file requires one path\n");
+                    return 1;
+                }
+                jwt_signing_key_file = argv[++i];
+            } else if (str_eq(argv[i], "--jwt-signing-key-id")) {
+                if (jwt_signing_key_id || i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                    write_str("--jwt-signing-key-id requires one ID\n");
+                    return 1;
+                }
+                jwt_signing_key_id = argv[++i];
             } else if (str_eq(argv[i], "--tls-cert")) {
                 if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
                     write_str("--tls-cert requires a path argument\n");
@@ -1591,9 +1615,10 @@ int main(int argc, char** argv) {
             if (str_eq(argv[i], "--compile") || str_eq(argv[i], "--shards") ||
                 str_eq(argv[i], "--drain") || str_eq(argv[i], "--pool-prealloc") ||
                 str_eq(argv[i], "--tls-cert") || str_eq(argv[i], "--tls-key") ||
-                str_eq(argv[i], "--tls-client-ca") || str_eq(argv[i], "--tls-client-crl") ||
-                str_eq(argv[i], "--access-log") || str_eq(argv[i], "--access-log-level") ||
-                str_eq(argv[i], "--access-log-syslog") ||
+                str_eq(argv[i], "--jwt-signing-key-file") ||
+                str_eq(argv[i], "--jwt-signing-key-id") || str_eq(argv[i], "--tls-client-ca") ||
+                str_eq(argv[i], "--tls-client-crl") || str_eq(argv[i], "--access-log") ||
+                str_eq(argv[i], "--access-log-level") || str_eq(argv[i], "--access-log-syslog") ||
                 str_eq(argv[i], "--access-log-syslog-format") || str_eq(argv[i], "--opt") ||
                 str_eq(argv[i], "--consumer-registry-file") ||
                 str_eq(argv[i], "--max-connections-per-shard") ||
@@ -1610,6 +1635,10 @@ int main(int argc, char** argv) {
     }
 
     if (ebpf_plan_requested) {
+        if (jwt_signing_key_file || jwt_signing_key_id) {
+            write_str("eBPF plan diagnostics do not accept JWT signing key options\n");
+            return 1;
+        }
 #if !RUT_ENABLE_EBPF
         write_str("eBPF plans require Linux, RUT_ENABLE_JIT=ON and RUT_ENABLE_EBPF=ON\n");
         return 1;
@@ -1673,6 +1702,30 @@ int main(int argc, char** argv) {
     if (shard_count == 0) shard_count = detect_cpu_count();
 #endif
     if (shard_count > kMaxShards) shard_count = kMaxShards;
+
+    if ((jwt_signing_key_file && !jwt_signing_key_id) ||
+        (!jwt_signing_key_file && jwt_signing_key_id)) {
+        write_str("--jwt-signing-key-file and --jwt-signing-key-id must be provided together\n");
+        return 1;
+    }
+    RsaSigningKey signing_key;
+    Str signing_id{};
+    if (jwt_signing_key_file) {
+        i64 size = 0;
+        while (jwt_signing_key_id[size] && size <= 128) {
+            const char c = jwt_signing_key_id[size];
+            if (c < 0x21 || c > 0x7e) {
+                write_str("invalid JWT signing key ID\n");
+                return 1;
+            }
+            ++size;
+        }
+        if (!size || size > 128 || !signing_key.load(jwt_signing_key_file)) {
+            write_str("invalid JWT signing key configuration\n");
+            return 1;
+        }
+        signing_id = {jwt_signing_key_id, size};
+    }
 
     if ((tls_cert_path && !tls_key_path) || (!tls_cert_path && tls_key_path)) {
         write_str("--tls-cert and --tls-key must be provided together\n");
@@ -1976,6 +2029,9 @@ int main(int argc, char** argv) {
         }
     }
 
+    const SigningStartupConfig signing_startup{jwt_signing_key_file ? &signing_key : nullptr,
+                                               signing_id};
+    signing_startup_config = &signing_startup;
     RunShardsOutcome outcome{};
     const bool access_log_path_only =
         resolved_access_log->legacy_path_only || (access_log_syslog && cli_access_log_path_only);
@@ -2103,6 +2159,7 @@ int main(int argc, char** argv) {
                                              relay_stats_enabled);
     }
 #endif
+    signing_startup_config = nullptr;
     destroy_tls_server_context(tls_server);
 #ifdef RUT_ENABLE_JIT
     // Shards have joined inside run_shards; safe to release native code

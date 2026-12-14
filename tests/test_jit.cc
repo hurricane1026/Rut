@@ -40160,3 +40160,77 @@ route POST "/mod-nonwrap" {
     }
     rir.destroy();
 }
+
+TEST(jit, rs256_signing_suspends_and_resumes_in_request_scope) {
+    const char source[] = R"rut(route GET "/issue" {
+        let pending = jwtIssueRs256("{\"issuer\":\"issuer\",\"audience\":\"gateway\",\"kid\":\"key-1\",\"scope\":\"read\",\"ttl\":60}", "alice", 1000)
+        guard let token = pending else { return 503 }
+        guard !token.isEmpty else { return 500 }
+        return 204
+    })rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(handler);
+    const auto fixture =
+        std::filesystem::path(__FILE__).parent_path() / "fixtures/localhost_key.pem";
+    const auto keyfile =
+        std::filesystem::temp_directory_path() / ("rut-jit-rsa-" + std::to_string(getpid()));
+    std::filesystem::copy_file(fixture, keyfile, std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::permissions(
+        keyfile,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace);
+    RsaSigningKey key;
+    REQUIRE(key.load(keyfile.c_str()));
+    std::filesystem::remove(keyfile);
+    PasswordGateway gateway;
+    gateway.configure_signer(&key, lit_str("key-1"));
+    REQUIRE(gateway.start());
+    SlicePool pool;
+    REQUIRE(pool.init(32));
+    auto conn = std::make_unique<Connection>();
+    conn->reset();
+    conn->fd = 42;
+    conn->id = 1;
+    conn->handler_gen = 1;
+    conn->transition_to_exec_handler_wait();
+    conn->json_arena.backend.pool = &pool;
+    auto* ctx = conn->reset_jit_ctx();
+    const auto request = lit_str("GET /issue HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    u16 status = 0;
+    for (i64 attempt = 0; attempt < 1000; ++attempt) {
+        PasswordHandlerScope scope(&gateway, conn.get());
+        const auto result = HandlerResult::unpack(handler(conn.get(),
+                                                          ctx,
+                                                          reinterpret_cast<const u8*>(request.ptr),
+                                                          request.len.value(),
+                                                          nullptr));
+        if (result.action != HandlerAction::Yield) {
+            status = result.status_code;
+            break;
+        }
+        CHECK(result.yield_kind == YieldKind::Timer);
+        usleep(1000);
+    }
+    CHECK_EQ(status, 204u);
+    conn->json_arena.destroy();
+    gateway.stop();
+    engine.shutdown();
+    rir.destroy();
+    pool.destroy();
+}
