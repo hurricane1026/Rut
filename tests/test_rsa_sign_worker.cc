@@ -555,3 +555,96 @@ TEST(jwt_sign_gateway, publication_rejects_clock_rollback_and_expiry) {
     CHECK(!jwt_sign_publication_valid(100, 200, 1000, 2000, 150, 2000));
     CHECK(!jwt_sign_publication_valid(100, 200, 1000, 2000, 150, 0));
 }
+
+TEST(jwt_sign_gateway, polls_within_short_and_remaining_deadlines) {
+    Fixture fixture;
+    REQUIRE(fixture.ready);
+    RsaSignWorker worker;
+    REQUIRE(worker.start(fixture.path));
+    JwtRs256IssuePolicy policy{
+        lit_str("issuer"), lit_str("gateway"), lit_str("key-1"), lit_str("read"), 60};
+    JwtRs256IssueRequest request;
+    CHECK_EQ(request.retry_delay_ms(100), 0);
+    REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 5));
+    CHECK_EQ(request.retry_delay_ms(99), 0);
+    CHECK_EQ(request.retry_delay_ms(100), 1);
+    CHECK_EQ(request.retry_delay_ms(103), 1);
+    CHECK_EQ(request.retry_delay_ms(104), 1);
+    CHECK_EQ(request.retry_delay_ms(105), 0);
+    CHECK_EQ(request.retry_delay_ms(106), 0);
+    char token[JwtRs256IssueRequest::kMaxTokenBytes];
+    i64 length = 0;
+    JwtRs256IssueStatus status = JwtRs256IssueStatus::Pending;
+    for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+        const u64 sample_ms = i == 0 ? 100 : 101;
+        status = request.poll(1700000000, sample_ms, token, sizeof(token), &length);
+        if (status == JwtRs256IssueStatus::Pending) {
+            CHECK_EQ(request.retry_delay_ms(sample_ms), 1);
+            const timespec wait{0, 1000000};
+            nanosleep(&wait, nullptr);
+        }
+    }
+    REQUIRE(status == JwtRs256IssueStatus::Issued);
+    CHECK(length > 0);
+    CHECK_EQ(request.retry_delay_ms(101), 0);
+
+    REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1));
+    CHECK_EQ(request.retry_delay_ms(100), 1);
+    CHECK_EQ(request.retry_delay_ms(101), 0);
+    request.cancel();
+    CHECK_EQ(request.retry_delay_ms(100), 0);
+    worker.stop();
+
+    JwtSignGateway gateway;
+    REQUIRE(gateway.start(fixture.path, lit_str("key-1")));
+    status = gateway.issue(
+        7, 1, policy, lit_str("alice"), 1700000000, 100, 5, token, sizeof(token), &length);
+    if (status == JwtRs256IssueStatus::Pending) {
+        CHECK_EQ(gateway.last_retry_ms(), 1);
+        for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+            const timespec wait{0, 1000000};
+            nanosleep(&wait, nullptr);
+            status = gateway.issue(7,
+                                   1,
+                                   policy,
+                                   lit_str("ignored"),
+                                   1700000000,
+                                   101,
+                                   5,
+                                   token,
+                                   sizeof(token),
+                                   &length);
+            if (status == JwtRs256IssueStatus::Pending) CHECK_EQ(gateway.last_retry_ms(), 1);
+        }
+    }
+    REQUIRE(status == JwtRs256IssueStatus::Issued);
+    CHECK(length > 0);
+    CHECK_EQ(gateway.last_retry_ms(), 0);
+
+    // Near-deadline poll on a longer timeout stays strictly within the remaining budget.
+    status = gateway.issue(
+        7, 2, policy, lit_str("bob"), 1700000000, 100, 15, token, sizeof(token), &length);
+    if (status == JwtRs256IssueStatus::Pending) {
+        CHECK_EQ(gateway.last_retry_ms(), 1);
+        for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+            const u64 sample_ms = i == 0 ? 113 : 114;
+            const timespec wait{0, 1000000};
+            nanosleep(&wait, nullptr);
+            status = gateway.issue(7,
+                                   2,
+                                   policy,
+                                   lit_str("ignored"),
+                                   1700000000,
+                                   sample_ms,
+                                   15,
+                                   token,
+                                   sizeof(token),
+                                   &length);
+            if (status == JwtRs256IssueStatus::Pending) CHECK_EQ(gateway.last_retry_ms(), 1);
+        }
+    }
+    REQUIRE(status == JwtRs256IssueStatus::Issued);
+    CHECK(length > 0);
+    CHECK_EQ(gateway.last_retry_ms(), 0);
+    gateway.stop();
+}

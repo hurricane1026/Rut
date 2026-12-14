@@ -68,6 +68,7 @@ JwtRs256IssueStatus JwtSignGateway::issue(i64 connection,
                                           i64* length) {
     if (!length) return JwtRs256IssueStatus::Invalid;
     *length = 0;
+    pending_retry_ms = 0;
     if (!id_len || !generation) return JwtRs256IssueStatus::Invalid;
     Entry* entry = find(connection, generation);
     if (entry && entry->is_reissue) return JwtRs256IssueStatus::Invalid;
@@ -82,16 +83,23 @@ JwtRs256IssueStatus JwtSignGateway::issue(i64 connection,
         entry->is_reissue = false;
     }
     auto status = entry->request.poll(now_seconds, now_ms, output, capacity, length);
+    if (status == JwtRs256IssueStatus::Pending) {
+        pending_retry_ms = entry->request.retry_delay_ms(now_ms);
+        if (pending_retry_ms <= 0) {
+            entry->request.cancel();
+            entry->active = false;
+            return JwtRs256IssueStatus::Failed;
+        }
+        return status;
+    }
     if (status == JwtRs256IssueStatus::Issued) {
         completed_issued = entry->request.last_issued();
         completed_started = entry->request.last_started();
         completed_expiry = entry->request.last_expiry();
         completed_deadline = entry->request.last_deadline();
     }
-    if (status != JwtRs256IssueStatus::Pending) {
-        entry->request.cancel();
-        entry->active = false;
-    }
+    entry->request.cancel();
+    entry->active = false;
     return status;
 }
 JwtRs256IssueStatus JwtSignGateway::reissue(i64 connection,
@@ -109,6 +117,7 @@ JwtRs256IssueStatus JwtSignGateway::reissue(i64 connection,
                                             i64* length) {
     if (!length) return JwtRs256IssueStatus::Invalid;
     *length = 0;
+    pending_retry_ms = 0;
     if (!id_len || !generation) return JwtRs256IssueStatus::Invalid;
     Entry* entry = find(connection, generation);
     if (entry && !entry->is_reissue) return JwtRs256IssueStatus::Invalid;
@@ -131,16 +140,23 @@ JwtRs256IssueStatus JwtSignGateway::reissue(i64 connection,
         entry->is_reissue = true;
     }
     auto status = entry->request.poll(now_seconds, now_ms, output, capacity, length);
+    if (status == JwtRs256IssueStatus::Pending) {
+        pending_retry_ms = entry->request.retry_delay_ms(now_ms);
+        if (pending_retry_ms <= 0) {
+            entry->request.cancel();
+            entry->active = false;
+            return JwtRs256IssueStatus::Failed;
+        }
+        return status;
+    }
     if (status == JwtRs256IssueStatus::Issued) {
         completed_issued = entry->request.last_issued();
         completed_started = entry->request.last_started();
         completed_expiry = entry->request.last_expiry();
         completed_deadline = entry->request.last_deadline();
     }
-    if (status != JwtRs256IssueStatus::Pending) {
-        entry->request.cancel();
-        entry->active = false;
-    }
+    entry->request.cancel();
+    entry->active = false;
     return status;
 }
 }  // namespace rut

@@ -120,6 +120,11 @@ def main():
     guard let token = result else { return 503 }
     return response(200, body: token)
 }
+route GET "/issue-short" {
+    let result = jwtIssueRs256(env("ISSUE_POLICY"), "alice", 8)
+    guard let token = result else { return 503 }
+    return response(200, body: token)
+}
 route GET "/call-sign-call" {
     guard let firstRequest = json.value({method: "POST", body: "before"}) else { return 503 }
     let firstPending = httpCall(env("CALLOUT_FIRST"), firstRequest, 1000)
@@ -137,6 +142,13 @@ route GET "/reissue" {
     let auth = req.uniqueHeader("Authorization").or("")
     let source = bearerToken(auth).or("")
     let result = jwtReissueRs256(env("REISSUE_POLICY"), source, 1000)
+    guard let token = result else { return 503 }
+    return response(200, body: token)
+}
+route GET "/reissue-short" {
+    let auth = req.uniqueHeader("Authorization").or("")
+    let source = bearerToken(auth).or("")
+    let result = jwtReissueRs256(env("REISSUE_POLICY"), source, 8)
     guard let token = result else { return 503 }
     return response(200, body: token)
 }
@@ -244,6 +256,20 @@ route GET "/reissue" {
                 claims = verified(token, modulus, exponent)
                 assert (claims['sub'], claims['scope']) == ('alice', 'read')
                 assert claims['exp'] <= base['exp'] and claims['jti'] != base['jti']
+                # Short timeouts (<10ms) must poll before the deadline expires.
+                for path, source_token, use_h2 in (
+                    ('/issue-short', None, False),
+                    ('/reissue-short', incoming, True),
+                ):
+                    short_ok = False
+                    for _ in range(5):
+                        short_status, short_token = request(path, source_token, http2=use_h2)
+                        if short_status == 200:
+                            short_claims = verified(short_token, modulus, exponent)
+                            assert (short_claims['sub'], short_claims['scope']) == ('alice', 'read')
+                            short_ok = True
+                            break
+                    assert short_ok, f'{path} failed to complete within 8ms timeout'
                 status, example_token = request('/token/reissue', incoming, http2=True, method='POST')
                 assert status == 200 and verified(example_token, modulus, exponent)['sub'] == 'alice'
                 conn = http.client.HTTPSConnection('localhost', port, context=tls, timeout=10)

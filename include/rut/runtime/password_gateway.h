@@ -144,7 +144,8 @@ void net_set_error_for_request(void* connection, i32 status);
                                                         i64 timeout_ms,
                                                         char* output,
                                                         i64 capacity,
-                                                        i64* length);
+                                                        i64* length,
+                                                        i64* retry_ms = nullptr);
 [[nodiscard]] JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
                                                           Rs256Policies& sources,
                                                           u8 shard,
@@ -154,7 +155,8 @@ void net_set_error_for_request(void* connection, i32 status);
                                                           i64 timeout_ms,
                                                           char* output,
                                                           i64 capacity,
-                                                          i64* length);
+                                                          i64* length,
+                                                          i64* retry_ms = nullptr);
 
 // Native HandlerFn API, also used by the bounded Rut/JIT header helper.
 // First call copies credentials; subsequent calls for this request only poll the

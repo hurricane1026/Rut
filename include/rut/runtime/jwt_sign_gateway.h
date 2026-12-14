@@ -26,6 +26,7 @@ public:
     [[nodiscard]] u64 last_started() const { return completed_started; }
     [[nodiscard]] i64 last_expiry() const { return completed_expiry; }
     [[nodiscard]] u64 last_deadline() const { return completed_deadline; }
+    [[nodiscard]] i64 last_retry_ms() const { return pending_retry_ms; }
     void cancel(i64 connection, u64 generation);
     void cancel(i64 connection);
     // A first call snapshots policy/subject; repeated calls for the same owner
@@ -70,6 +71,7 @@ private:
     u64 completed_started = 0;
     i64 completed_expiry = 0;
     u64 completed_deadline = 0;
+    i64 pending_retry_ms = 0;
     [[nodiscard]] Entry* find(i64 connection, u64 generation);
     [[nodiscard]] Entry* vacant();
 };

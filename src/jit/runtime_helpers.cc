@@ -730,6 +730,11 @@ struct JwtTokenScratch {
     char bytes[JwtRs256IssueRequest::kMaxTokenBytes];
     ~JwtTokenScratch() { OPENSSL_cleanse(bytes, sizeof(bytes)); }
 };
+[[nodiscard]] static u64 pack_jwt_sign_pending_retry(i64 retry_ms) {
+    range_int<1, JwtRs256IssueRequest::kMaxTimeoutMs + 1> bounded;
+    if (!bounded.try_set(retry_ms)) bounded = range_constant<1>();
+    return bounded.scaled_by<(1LL << 32)>().to_u64() | 0x80000000u;
+}
 [[nodiscard]] static u64 jwt_sign_call(bool reissue,
                                        ConnectionBase* connection,
                                        const char* policy,
@@ -760,6 +765,7 @@ struct JwtTokenScratch {
     }
     JwtTokenScratch result;
     i64 result_len = 0;
+    i64 retry_ms = 0;
     JwtRs256IssueStatus status;
     if (reissue) {
         const auto* cfg = connection->request_config;
@@ -776,7 +782,8 @@ struct JwtTokenScratch {
                                          timeout,
                                          result.bytes,
                                          sizeof(result.bytes),
-                                         &result_len);
+                                         &result_len,
+                                         &retry_ms);
     } else {
         status = jwt_issue_for_request(connection,
                                        config.policy(),
@@ -784,9 +791,10 @@ struct JwtTokenScratch {
                                        timeout,
                                        result.bytes,
                                        sizeof(result.bytes),
-                                       &result_len);
+                                       &result_len,
+                                       &retry_ms);
     }
-    if (status == JwtRs256IssueStatus::Pending) return (u64{10} << 32) | 0x80000000u;
+    if (status == JwtRs256IssueStatus::Pending) return pack_jwt_sign_pending_retry(retry_ms);
     frame->http_call_active = 0;
     if (status != JwtRs256IssueStatus::Issued) return 0;
     auto& arena = connection->json_arena;

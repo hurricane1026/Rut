@@ -271,7 +271,9 @@ JwtRs256IssueStatus jwt_issue_for_request(void* connection,
                                           i64 timeout_ms,
                                           char* output,
                                           i64 capacity,
-                                          i64* length) {
+                                          i64* length,
+                                          i64* retry_ms) {
+    if (retry_ms) *retry_ms = 0;
     if (!length) return JwtRs256IssueStatus::Invalid;
     *length = 0;
     const u64 generation = auth_request_generation(connection);
@@ -292,7 +294,10 @@ JwtRs256IssueStatus jwt_issue_for_request(void* connection,
                                                                   output,
                                                                   capacity,
                                                                   length);
-    if (status == JwtRs256IssueStatus::Pending) current_pending = true;
+    if (status == JwtRs256IssueStatus::Pending) {
+        current_pending = true;
+        if (retry_ms) *retry_ms = current_gateway->signing_gateway()->last_retry_ms();
+    }
     return finish_jwt_sign(status, *current_gateway->signing_gateway(), output, length);
 }
 JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
@@ -304,7 +309,9 @@ JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
                                             i64 timeout_ms,
                                             char* output,
                                             i64 capacity,
-                                            i64* length) {
+                                            i64* length,
+                                            i64* retry_ms) {
+    if (retry_ms) *retry_ms = 0;
     if (!length) return JwtRs256IssueStatus::Invalid;
     *length = 0;
     const u64 generation = auth_request_generation(connection);
@@ -328,7 +335,10 @@ JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
                                                                     output,
                                                                     capacity,
                                                                     length);
-    if (status == JwtRs256IssueStatus::Pending) current_pending = true;
+    if (status == JwtRs256IssueStatus::Pending) {
+        current_pending = true;
+        if (retry_ms) *retry_ms = current_gateway->signing_gateway()->last_retry_ms();
+    }
     return finish_jwt_sign(status, *current_gateway->signing_gateway(), output, length);
 }
 ForwardAuthReply forward_auth_for_request(void* connection,

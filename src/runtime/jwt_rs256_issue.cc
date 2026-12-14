@@ -1,6 +1,7 @@
 #include "rut/runtime/jwt_rs256_issue.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/json.h"
@@ -70,7 +71,7 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
         policy.ttl_seconds > 86400 || now_seconds <= 0 ||
         now_seconds > INT64_MAX - policy.ttl_seconds)
         return false;
-    range_int<1, 60001> timeout;
+    range_int<1, kMaxTimeoutMs + 1> timeout;
     if (!timeout.try_set(timeout_ms) || add_overflow(now_ms, timeout.to_u64(), &deadline))
         return false;
     char id[kUuidTextLength];
@@ -223,6 +224,14 @@ JwtRs256IssueStatus JwtRs256IssueRequest::poll(
     completed_deadline = deadline;
     cancel();
     return JwtRs256IssueStatus::Issued;
+}
+i64 JwtRs256IssueRequest::retry_delay_ms(u64 now_ms) const {
+    if (!worker || now_ms < started || now_ms >= deadline) return 0;
+    u64 remaining = 0;
+    if (sub_overflow(deadline, now_ms, &remaining)) return 0;
+    range_int<1, kMaxTimeoutMs + 1> bounded;
+    if (!bounded.try_set(remaining)) return kMaxPollDelayMs;
+    return bounded.min(range_constant<kMaxPollDelayMs>()).value();
 }
 void JwtRs256IssueRequest::cancel() {
     if (worker) {

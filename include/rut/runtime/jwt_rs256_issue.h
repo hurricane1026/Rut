@@ -21,6 +21,8 @@ enum class JwtRs256IssueStatus : u8 { Invalid, Pending, Issued, Failed };
 class JwtRs256IssueRequest {
 public:
     static constexpr i64 kMaxTokenBytes = 14000;
+    static constexpr i64 kMaxTimeoutMs = 60000;
+    static constexpr i64 kMaxPollDelayMs = 1;
     JwtRs256IssueRequest() = default;
     ~JwtRs256IssueRequest() { cancel(); }
     JwtRs256IssueRequest(const JwtRs256IssueRequest&) = delete;
@@ -46,6 +48,7 @@ public:
                                     i64 timeout_ms);
     [[nodiscard]] JwtRs256IssueStatus poll(
         i64 now_seconds, u64 now_ms, char* output, i64 capacity, i64* output_len);
+    [[nodiscard]] i64 retry_delay_ms(u64 now_ms) const;
     void cancel();
     [[nodiscard]] i64 last_issued() const { return completed_issued; }
     [[nodiscard]] u64 last_started() const { return completed_started; }
