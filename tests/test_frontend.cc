@@ -13573,6 +13573,66 @@ TEST(frontend, analyze_records_multiple_waits_in_order) {
     CHECK_EQ(hir->routes[0].waits[2].ms, 300);
 }
 
+TEST(frontend, build_mir_collects_max_route_guards_and_waits) {
+    const char* src =
+        "route GET \"/x\" { guard true else { return 400 } wait(1) "
+        "guard true else { return 401 } wait(2) guard true else { return 402 } wait(3) "
+        "guard true else { return 403 } wait(4) guard true else { return 404 } "
+        "guard true else { return 405 } guard true else { return 406 } "
+        "guard true else { return 407 } return 200 }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].guards.len, 8u);
+    REQUIRE_EQ(hir->routes[0].waits.len, 4u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->functions[0].waits.len, 4u);
+    REQUIRE(mir->functions[0].blocks.len >= 13u);
+    u32 yield_count = 0;
+    u16 next_state = 1;
+    i64 previous_span = -1;
+    for (u32 i = 0; i < 12; ++i) {
+        const auto& term = mir->functions[0].blocks[i].term;
+        CHECK(term.span.start > previous_span);
+        previous_span = term.span.start;
+        if (term.kind == MirTerminatorKind::YieldTimer) {
+            ++yield_count;
+            CHECK_EQ(term.yield_ms, next_state);
+            CHECK_EQ(term.yield_next_state, next_state);
+            ++next_state;
+        } else {
+            CHECK_EQ(static_cast<u8>(term.kind), static_cast<u8>(MirTerminatorKind::Branch));
+            CHECK_EQ(term.then_block, i + 1);
+            CHECK(term.else_block < mir->functions[0].blocks.len);
+        }
+    }
+    CHECK_EQ(yield_count, 4u);
+    CHECK_EQ(static_cast<u8>(mir->functions[0].blocks[12].term.kind),
+             static_cast<u8>(MirTerminatorKind::ReturnStatus));
+    CHECK_EQ(mir->functions[0].blocks[12].term.status_code, 200);
+}
+
+TEST(frontend, build_mir_nonwait_max_route_guards_keeps_legacy_path) {
+    const char* src =
+        "route GET \"/x\" { guard true else { return 400 } guard true else { return 401 } "
+        "guard true else { return 402 } guard true else { return 403 } "
+        "guard true else { return 404 } guard true else { return 405 } "
+        "guard true else { return 406 } guard true else { return 407 } return 200 }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].guards.len, 8u);
+    CHECK_EQ(hir->routes[0].waits.len, 0u);
+    REQUIRE(build_mir_heap(hir.value()));
+}
+
 TEST(frontend, analyze_accepts_wait_larger_than_u16_max) {
     // After the u32 payload widening, any non-negative ms value is legal.
     // Carry 100000ms (~100s) through HIR — well past the old 65535 cap.
