@@ -949,7 +949,7 @@ expiry and unconditional address-change/failover. Discovery can independently
 revalidate authenticated metadata using a strong ETag, reuse it within a shorter
 same-address lifetime, or bound DNS and discovery stage timeouts beneath the
 shared attempt deadline. These options preserve key acquisition and hard key
-age. #1077 remains open for remaining acceptance work.
+age. Full OIDC workflows remain separate under #1066.
 
 The reusable bounded HTTPS state machine and existing HTTP/chunk parsers accept
 200 JSON bodies with strict framing, byte limits and authenticated transport.
@@ -967,11 +967,16 @@ fetch from a local certificate-authenticated HTTPS origin and verify idle-shard
 rotation, empty-set removal, outage/malformed-response expiry, recovery and
 shutdown while a fetch is waiting on the origin. Control-plane tests verify
 config adoption cancels only the retiring shard's fetch and activates only its
-new verifier row. See the language card for exact supported scope.
+new verifier row. A running-shard test additionally exercises held TLS refresh,
+HTTP verification traffic, `Shard::reload_config`, cold new endpoint/key
+activation and retirement after shard stop/join for RS256 and ES256 on both
+backends. It does not prove online reclamation of arbitrary in-flight requests,
+expose a route-reload operation on the gateway CLI, or cover an in-flight DNS
+lookup during adoption. See the language card for exact supported scope.
 
-This closes the fixed-endpoint/approved-kid and opt-in new-kid admission slices,
-not remote discovery, conditional revalidation, HTTP/2/compression,
-cross-node synchronization, online Token revocation, signing or JWE.
+This includes the documented bounded remote discovery and conditional
+revalidation profiles. Compressed JWKS responses, cross-node synchronization,
+online token revocation, other signing profiles and JWE remain separate.
 
 ## Native password-storage primitive
 
@@ -1322,9 +1327,9 @@ Allocation hooks check the first request and adversarial signatures after shard
 activation. JWT tests use the library's independent signer for authenticated
 header/claims rejection. Frontend and relocated native tests cover static policy,
 compiler exit/source removal, shard activation, scope/group denial and revocation.
-ES256 also supports the bounded remote JWKS refresh described above. Signing,
-discovery, online revocation and durable sessions remain open; no full JWT/OIDC
-milestone completion is claimed.
+ES256 also supports bounded remote JWKS refresh and the discovery profiles
+described above. Other signing profiles, online revocation and durable sessions
+remain open; full OIDC workflows are tracked separately under #1066.
 
 
 

@@ -340,8 +340,18 @@ missing TLS trust file prevents remote activation.
 The DNS-over-HTTPS fixtures cover binary POST, resolver hostname and CA checks,
 chunked and fixed-length bodies, HTTP and DNS rejection, cache expiry and
 recovery with rotated keys for both algorithms. Full OIDC workflows remain open
-under #1077.
+under #1066.
 New-kid admission is opt-in and limited to algorithm-matching
 entries from the authenticated set; it does not expand the destination or
 algorithm trust boundary. A discovery origin with a rotating DNS name is not part
 of the separately configured fixed-address profile.
+
+The running-shard control test uses a native test handler to verify tokens,
+holds a fixed-address TLS key refresh during `Shard::reload_config`, sends
+simultaneous unknown-kid HTTP requests, and
+checks cancellation of the old connection, cold activation of a separate
+endpoint and replacement key, and retirement after the shard is stopped and
+joined. It covers RS256 and ES256 on epoll and io_uring. This is a shard API
+test, not an operator-facing gateway route-reload facility, and does not
+combine an in-flight DNS lookup with the reload or prove online RCU reclamation
+for arbitrary outstanding asynchronous requests.
