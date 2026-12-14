@@ -1122,7 +1122,7 @@ template <typename EventLoopType>
         if (reload_client_crl_path && sig == SIGHUP) crl_reload_requested = true;
         if (crl_adopting) {
             bool pending_adoption = false;
-            for (u32 i = 0; i < shard_count; ++i) {
+            for (i64 i = 0; i < shard_count; ++i) {
                 if (shards[i].control.pending_tls_client_store.load(std::memory_order_acquire))
                     pending_adoption = true;
             }
@@ -1140,7 +1140,7 @@ template <typename EventLoopType>
             if (candidate) {
                 crl_stores.retired = crl_stores.active;
                 crl_stores.active = candidate;
-                for (u32 i = 0; i < shard_count; ++i)
+                for (i64 i = 0; i < shard_count; ++i)
                     shards[i].control.pending_tls_client_store.store(candidate,
                                                                      std::memory_order_release);
                 crl_adopting = true;
