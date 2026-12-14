@@ -273,10 +273,11 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
     const Str values[] = {lit_str("api_key=custom-key"),
                           lit_str("a=one+two&api%5Fkey=custom%2Dkey&b=%2F"),
                           lit_str("api_key=custom-key&a="),
-                          lit_str("a=one&api_key=custom-key")};
+                          lit_str("a=one&api_key=custom-key"),
+                          lit_str("x=%20&api_key=custom-key")};
     const Str expected[] = {
-        lit_str(""), lit_str("a=one+two&b=%2F"), lit_str("a="), lit_str("a=one")};
-    for (u32 i = 0; i < 4; ++i) {
+        lit_str(""), lit_str("a=one+two&b=%2F"), lit_str("a="), lit_str("a=one"), lit_str("x=%20")};
+    for (u32 i = 0; i < 5; ++i) {
         json::Writer output{bytes};
         REQUIRE(consumer_registry_authenticate_fields(
             document, registry, lit_str("api_key"), values[i], false, output));
@@ -306,6 +307,8 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
                            lit_str("api_key=custom-key&x=%00"),
                            lit_str("api_key=custom-key&x=%GG"),
                            lit_str("api_key=custom-key&x=%"),
+                           lit_str("api_key=custom-key&x=%A"),
+                           lit_str("api_key=custom-key&x=%7f"),
                            lit_str("api_key=custom-key&x=%0a"),
                            lit_str("api_key=custom-key&x=%ff"),
                            lit_str("api_key=custom-key&%2561=1"),
@@ -326,6 +329,28 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
         CHECK(!consumer_registry_authenticate_fields(
             document, registry, lit_str("api_key"), target, true, output));
     }
+    char field_input[96];
+    __builtin_memset(field_input, 'a', 64);
+    const char suffix[] = "=x&api_key=custom-key";
+    __builtin_memcpy(field_input + 64, suffix, sizeof(suffix) - 1);
+    output = json::Writer{bytes};
+    CHECK(consumer_registry_authenticate_fields(
+        document,
+        registry,
+        lit_str("api_key"),
+        {field_input, static_cast<i64>(64 + sizeof(suffix) - 1)},
+        false,
+        output));
+    __builtin_memset(field_input, 'a', 65);
+    __builtin_memcpy(field_input + 65, suffix, sizeof(suffix) - 1);
+    output = json::Writer{bytes};
+    CHECK(!consumer_registry_authenticate_fields(
+        document,
+        registry,
+        lit_str("api_key"),
+        {field_input, static_cast<i64>(65 + sizeof(suffix) - 1)},
+        false,
+        output));
     CHECK(!consumer_credential_name_valid(lit_str("")));
     CHECK(!consumer_credential_name_valid(lit_str("api key")));
     CHECK(!consumer_credential_name_valid(lit_str("api%5fkey")));
@@ -349,6 +374,65 @@ TEST(consumer_registry, encoded_source_capacity_and_output_fail_closed) {
     json::Writer output{bytes};
     CHECK(!consumer_registry_authenticate_fields(
         document, registry, lit_str("api_key"), {input, 4097}, false, output));
+    char maximum_query[4097];
+    const char query_prefix[] = "/submit?api_key=key&x=";
+    __builtin_memcpy(maximum_query, query_prefix, sizeof(query_prefix) - 1);
+    __builtin_memset(maximum_query + sizeof(query_prefix) - 1,
+                     'a',
+                     sizeof(maximum_query) - (sizeof(query_prefix) - 1));
+    output = json::Writer{bytes};
+    CHECK(consumer_registry_authenticate_fields(document,
+                                                registry,
+                                                lit_str("api_key"),
+                                                {maximum_query, sizeof(maximum_query) - 1},
+                                                true,
+                                                output));
+    maximum_query[4096] = 'a';
+    output = json::Writer{bytes};
+    CHECK(!consumer_registry_authenticate_fields(document,
+                                                 registry,
+                                                 lit_str("api_key"),
+                                                 {maximum_query, sizeof(maximum_query)},
+                                                 true,
+                                                 output));
+    char long_registry[2048];
+    char long_secret[514];
+    char long_field[1024];
+    __builtin_memset(long_secret, 'a', 512);
+    long_secret[512] = 0;
+    const int registry_length = snprintf(
+        long_registry,
+        sizeof(long_registry),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"%s","enabled":true}]})",
+        long_secret);
+    REQUIRE(document.parse({long_registry, static_cast<u32>(registry_length)}));
+    REQUIRE(consumer_registry_valid(document, {long_registry, registry_length}));
+    const int field_length = snprintf(long_field, sizeof(long_field), "k=%s", long_secret);
+    output = json::Writer{bytes};
+    CHECK(consumer_registry_authenticate_fields(document,
+                                                {long_registry, registry_length},
+                                                lit_str("k"),
+                                                {long_field, field_length},
+                                                false,
+                                                output));
+    long_secret[512] = 'a';
+    long_secret[513] = 0;
+    const int oversized_registry_length = snprintf(
+        long_registry,
+        sizeof(long_registry),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"%s","enabled":true}]})",
+        long_secret);
+    REQUIRE(document.parse({long_registry, static_cast<u32>(oversized_registry_length)}));
+    REQUIRE(consumer_registry_valid(document, {long_registry, oversized_registry_length}));
+    const int oversized_field_length =
+        snprintf(long_field, sizeof(long_field), "k=%s", long_secret);
+    output = json::Writer{bytes};
+    CHECK(!consumer_registry_authenticate_fields(document,
+                                                 {long_registry, oversized_registry_length},
+                                                 lit_str("k"),
+                                                 {long_field, oversized_field_length},
+                                                 false,
+                                                 output));
     output = json::Writer{bytes, 8};
     CHECK(!consumer_registry_authenticate_fields(
         document, registry, lit_str("api_key"), lit_str("api_key=key"), false, output));

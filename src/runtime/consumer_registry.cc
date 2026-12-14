@@ -416,38 +416,68 @@ i32 field_hex(char byte) {
     if (byte >= 'A' && byte <= 'F') return byte - 'A' + 10;
     return -1;
 }
-[[nodiscard]] bool decode_field(Str raw, char* bytes, i64 capacity, i64* length) {
+template <size_t Capacity>
+[[nodiscard]] bool decode_field(Str raw, char (&bytes)[Capacity], i64* length) {
+    static_assert(Capacity > 0 && Capacity <= 4096);
     if (!length) return false;
     *length = 0;
-    if (capacity < 0 || (capacity && !bytes) || (raw.len.value() && !raw.ptr)) return false;
-    for (i64 i = 0; i < raw.len.value(); ++i) {
-        u32 byte = byte_value(raw.ptr[i]);
+    if (raw.len.value() > 4096 || (raw.len.value() && !raw.ptr)) return false;
+    range_int<0, 4097> raw_length;
+    if (!raw_length.try_set(raw.len.value())) return false;
+    range_int<0, 4097> input;
+    range_int<0, Capacity + 1> output;
+    constexpr auto kOne = range_constant<1>();
+    while (input < raw_length.value()) {
+        range_int<0, 4096> body;
+        if (!body.try_set(input.value())) return false;
+        u32 byte = byte_value(raw.ptr[body.index()]);
+        bool encoded = false;
         if (byte == '%') {
-            if (raw.len.value() - i < 3) return false;
-            const i32 high = field_hex(raw.ptr[i + 1]), low = field_hex(raw.ptr[i + 2]);
+            encoded = true;
+            if ((raw_length - input).value() < 3) return false;
+            using Triplet = range_int<0, 4094>;
+            Triplet triplet;
+            if (!triplet.try_set(body.value())) return false;
+            const auto high_index = triplet + kOne;
+            const auto low_index = high_index + kOne;
+            const i32 high = field_hex(raw.ptr[high_index.index()]);
+            const i32 low = field_hex(raw.ptr[low_index.index()]);
             range_int<0, 16> high_nibble, low_nibble;
             if (!high_nibble.try_set(high) || !low_nibble.try_set(low)) return false;
             byte = (high_nibble.scaled_by<16>() + low_nibble).to<u8>();
-            i += 2;
+            if (!input.try_set((low_index + kOne).value())) return false;
         } else if (byte == '+')
             byte = ' ';
         // ASCII profile rejects controls, NUL and alternate raw delimiters.
         else if (byte == ';' || byte == '#')
             return false;
         range_int<32, 127> printable;
-        if (!printable.try_set(byte) || *length == capacity) return false;
-        bytes[(*length)++] = printable.to<char>();
+        if (!printable.try_set(byte)) return false;
+        range_int<0, Capacity> slot;
+        if (!slot.try_set(output.value())) return false;
+        bytes[slot.index()] = printable.to<char>();
+        if (!output.try_set((slot + kOne).value())) return false;
+        if (!encoded) {
+            if (!input.try_set((body + kOne).value())) return false;
+        }
     }
+    *length = output.value();
     return true;
 }
 }  // namespace
 bool consumer_credential_name_valid(Str name) {
     if (!name.ptr || name.len.value() <= 0 || name.len.value() > 64) return false;
-    for (i64 i = 0; i < name.len.value(); ++i) {
-        const char byte = name.ptr[i];
+    range_int<0, 65> length;
+    if (!length.try_set(name.len.value())) return false;
+    range_int<0, 65> cursor;
+    while (cursor < length.value()) {
+        range_int<0, 64> body;
+        if (!body.try_set(cursor.value())) return false;
+        const char byte = name.ptr[body.index()];
         if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
               (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' || byte == '.'))
             return false;
+        if (!cursor.try_set((body + range_constant<1>()).value())) return false;
     }
     return true;
 }
@@ -462,41 +492,80 @@ static bool authenticate_fields(json::Document& document,
     if (!consumer_credential_name_valid(name) || !input.ptr || input.len.value() <= 0 ||
         input.len.value() > 4096)
         return false;
+    using Cursor = range_int<0, 4097>;
+    using BodyCursor = range_int<0, 4096>;
+    constexpr auto kOne = range_constant<1>();
+    Cursor input_length;
+    if (!input_length.try_set(input.len.value())) return false;
     if (query) {
         if (input.ptr[0] != '/') return false;
-        i64 separator = input.len.value();
-        for (i64 i = 0; i < input.len.value(); ++i) {
-            const auto byte = byte_value(input.ptr[i]);
+        Cursor separator = input_length;
+        Cursor cursor;
+        while (cursor.value() < input_length.value()) {
+            BodyCursor body;
+            if (!body.try_set(cursor.value())) return false;
+            const auto byte = byte_value(input.ptr[body.index()]);
             if (byte <= 32 || byte >= 127 || byte == '#') return false;
-            if (byte == '?' && separator == input.len.value()) separator = i;
+            if (byte == '?' && separator.value() == input_length.value()) separator = body;
+            const auto next_cursor = body + kOne;
+            if (next_cursor.value() == input_length.value()) break;
+            if (!cursor.try_set(next_cursor.value())) return false;
         }
-        if (separator == input.len.value()) return false;
-        input = {input.ptr + separator + 1, input.len.value() - separator - 1};
+        if (separator.value() == input_length.value()) return false;
+        BodyCursor separator_body;
+        if (!separator_body.try_set(separator.value())) return false;
+        const auto query_start = separator_body + kOne;
+        Cursor query_length;
+        if (!query_length.try_set((input_length - query_start).value())) return false;
+        input = {input.ptr + query_start.index(), query_length.value()};
+        input_length = query_length;
     }
     char names[64][64]{};
     i64 lengths[64]{};
-    i64 count = 0;
+    using FieldCount = range_int<0, 65>;
+    using FieldSlot = range_int<0, 64>;
+    FieldCount count;
     char credential[512]{};
     i64 credential_length = 0;
     char remaining[4096]{};
     i64 remaining_length = 0;
-    for (i64 begin = 0; begin < input.len.value();) {
-        if (count == 64) return false;
-        i64 end = begin, equals = input.len.value();
-        while (end < input.len.value() && input.ptr[end] != '&') {
-            if (input.ptr[end] == '=' && equals == input.len.value()) equals = end;
-            ++end;
+    Cursor begin;
+    while (begin.value() < input_length.value()) {
+        if (count.value() == 64) return false;
+        FieldSlot count_index;
+        if (!count_index.try_set(count.value())) return false;
+        Cursor end = begin;
+        Cursor equals = input_length;
+        while (end.value() < input_length.value()) {
+            BodyCursor body;
+            if (!body.try_set(end.value())) return false;
+            if (input.ptr[body.index()] == '&') break;
+            if (input.ptr[body.index()] == '=' && equals.value() == input_length.value())
+                equals = end;
+            if (!end.try_set((body + kOne).value())) return false;
         }
-        if (equals >= end || equals == begin || end == begin ||
-            !decode_field(input.slice(begin, equals), names[count], 64, &lengths[count]) ||
-            !consumer_credential_name_valid({names[count], lengths[count]}))
+        if (equals.value() >= end.value() || equals.value() == begin.value() ||
+            end.value() == begin.value() ||
+            !decode_field(input.slice(begin.value(), equals.value()),
+                          names[count_index.index()],
+                          &lengths[count_index.index()]) ||
+            !consumer_credential_name_valid(
+                {names[count_index.index()], lengths[count_index.index()]}))
             return false;
-        const Str current{names[count], lengths[count]};
-        for (i64 n = 0; n < count; ++n)
-            if (current.eq({names[n], lengths[n]})) return false;
+        const Str current{names[count_index.index()], lengths[count_index.index()]};
+        range_int<0, 64> previous;
+        while (previous.value() < count.value()) {
+            const auto previous_index = previous;
+            if (current.eq({names[previous_index.index()], lengths[previous_index.index()]}))
+                return false;
+            if (!previous.try_set((previous + kOne).value())) return false;
+        }
         char decoded[4096];
         i64 decoded_length = 0;
-        if (!decode_field(input.slice(equals + 1, end), decoded, sizeof(decoded), &decoded_length))
+        BodyCursor equals_body;
+        if (!equals_body.try_set(equals.value())) return false;
+        const auto value_start = equals_body + kOne;
+        if (!decode_field(input.slice(value_start.value(), end.value()), decoded, &decoded_length))
             return false;
         if (current.eq(name)) {
             range_int<1, __int128_t{sizeof(credential)} + 1> physical_length;
@@ -505,19 +574,27 @@ static bool authenticate_fields(json::Document& document,
             credential_length = decoded_length;
         } else {
             range_int<0, 4097> part_length, used, next;
-            if (!part_length.try_set(end - begin) || !used.try_set(remaining_length)) return false;
+            if (!part_length.try_set((end - begin).value()) || !used.try_set(remaining_length))
+                return false;
             if (remaining_length) {
                 if (!next.try_set((used + range_int<1, 2>{}).value())) return false;
-                remaining[used.index()] = '&';
+                BodyCursor used_body;
+                if (!used_body.try_set(used.value())) return false;
+                remaining[used_body.index()] = '&';
                 used = next;
             }
             if (!next.try_set((used + part_length).value())) return false;
-            __builtin_memcpy(remaining + used.index(), input.ptr + begin, part_length.to_u64());
+            __builtin_memcpy(
+                remaining + used.index(), input.ptr + begin.index(), part_length.to_u64());
             remaining_length = next.value();
         }
-        ++count;
-        if (end + 1 == input.len.value()) return false;
-        begin = end + 1;
+        if (!count.try_set((count + kOne).value())) return false;
+        if (end.value() == input_length.value()) break;
+        BodyCursor end_body;
+        if (!end_body.try_set(end.value())) return false;
+        const auto next_begin = end_body + kOne;
+        if (next_begin.value() == input_length.value() || !begin.try_set(next_begin.value()))
+            return false;
     }
     if (!credential_length || !authenticate(document,
                                             configuration,
@@ -529,7 +606,10 @@ static bool authenticate_fields(json::Document& document,
                                             injected_seconds))
         return false;
     // Authentication wrote one complete identity object. Extend only on success.
-    --output.len;
+    range_int<1, kI64ExclusiveEnd> output_length;
+    if (!output_length.try_set(output.len)) return false;
+    const auto shortened = output_length - kOne;
+    output.len = shortened.value();
     output.text(lit_str(",\"remaining\":"));
     if (!json::quote({remaining, remaining_length}, output)) return false;
     output.put('}');
