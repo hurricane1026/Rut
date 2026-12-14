@@ -59,12 +59,14 @@ UAF_SLICE_PTR_MESSAGE = (
 UAF_VOID_PTR_MESSAGE = (
     'persistent runtime field stores raw void* pointer; use typed handle or ownership slot'
 )
-UAF_POINTER_MESSAGES = (
+UAF_ORIGIN_MESSAGE = 'type source introduces a raw UAF-prone pointer field'
+UAF_FIELD_MESSAGES = (
     UAF_POOLED_PTR_MESSAGE,
     UAF_RCU_PTR_MESSAGE,
     UAF_SLICE_PTR_MESSAGE,
     UAF_VOID_PTR_MESSAGE,
 )
+UAF_POINTER_MESSAGES = (*UAF_FIELD_MESSAGES, UAF_ORIGIN_MESSAGE)
 STRICT_SIGNED_BUFFER_MESSAGE = 'narrow buffer extent in strict signed function'
 STRICT_SIGNED_BUFFER_OBSERVED = 'strict signed function definition observed'
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
@@ -230,6 +232,7 @@ def audit_kqueue_parameters(args, plugin_args):
     sources = {ROOT / 'src/runtime/kqueue_backend.cc', ROOT / 'src/runtime/callbacks.cc'}
     changes = changed_source_lines(args.u32_parameter_base)
     field_changes = changed_source_lines(args.integer_field_base) if args.integer_field_base else {}
+    uaf_changes = changed_source_lines(args.uaf_pointer_base or args.u32_parameter_base)
     commands = set()
     for entry in json.loads((args.build / 'compile_commands.json').read_text()):
         cwd = Path(entry['directory'])
@@ -244,6 +247,7 @@ def audit_kqueue_parameters(args, plugin_args):
 
     covered = set()
     findings = set()
+    kqueue_messages = (*PARAMETER_MESSAGES, *FIELD_MESSAGES, *UAF_POINTER_MESSAGES)
     for cwd, path, flags in sorted(commands):
         run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error',
                               '-fno-color-diagnostics', '-fno-caret-diagnostics',
@@ -253,13 +257,15 @@ def audit_kqueue_parameters(args, plugin_args):
             raise RuntimeError(f'native kqueue parameter audit failed\n{run.stderr}')
         covered.update(included_parameter_files(cwd, path, run.stderr, paths, names))
         diagnostics = [item for item in DIAGNOSTIC.findall(run.stderr)
-                       if item[-2] in (*PARAMETER_MESSAGES, *FIELD_MESSAGES)]
+                       if item[-2] in kqueue_messages]
         if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
-                                   for message in (*PARAMETER_MESSAGES, *FIELD_MESSAGES)):
+                                   for message in kqueue_messages):
             raise RuntimeError(f'could not read native kqueue parameter diagnostics\n{run.stderr}')
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             reported = (cwd / filename).resolve()
-            if reported in paths:
+            if (reported in paths or
+                    (message in UAF_FIELD_MESSAGES and reported in sources) or
+                    (message == UAF_ORIGIN_MESSAGE and first_party(reported))):
                 span = tuple(map(int, (first, start, last, end))) if first else ()
                 findings.add((reported, int(line), int(column), span, message, identity))
 
@@ -268,10 +274,16 @@ def audit_kqueue_parameters(args, plugin_args):
         print(f'{path.relative_to(ROOT)}: missing native kqueue parameter coverage')
     inventory = []
     field_inventory = []
+    uaf_inventory = []
     rejected = 0
     for path, line, column, span, message, identity in sorted(findings):
         first, last = (span[0], span[2]) if span else (line, line)
-        comparison = field_changes if message in FIELD_MESSAGES else changes
+        if message in UAF_POINTER_MESSAGES:
+            comparison = uaf_changes
+        elif message in FIELD_MESSAGES:
+            comparison = field_changes
+        else:
+            comparison = changes
         changed = any(interval and interval.start <= last and first < interval.stop
                       for interval in comparison.get(path, ()))
         if changed:
@@ -288,12 +300,19 @@ def audit_kqueue_parameters(args, plugin_args):
         if message in FIELD_MESSAGES and args.integer_field_inventory:
             field_inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
                                         message=message, rejected=changed))
+        if message in UAF_POINTER_MESSAGES and args.uaf_pointer_inventory:
+            kind = 'origin' if message == UAF_ORIGIN_MESSAGE else 'field'
+            uaf_inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
+                                      kind=kind, message=message, rejected=changed))
     if args.u32_parameter_inventory:
         args.u32_parameter_inventory.write_text(
             ''.join(json.dumps(row) + '\n' for row in inventory))
     if args.integer_field_inventory:
         args.integer_field_inventory.write_text(
             ''.join(json.dumps(row) + '\n' for row in field_inventory))
+    if args.uaf_pointer_inventory:
+        args.uaf_pointer_inventory.write_text(
+            ''.join(json.dumps(row) + '\n' for row in uaf_inventory))
     print(f'{len(covered)}/{len(paths)} native kqueue sources covered, '
           f'{len(inventory)} unmarked parameters, {rejected} changed sites rejected')
     return bool(uncovered or rejected)
@@ -385,10 +404,14 @@ def main():
     load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
     parameter_width_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-u32-parameters',
                              '-Xclang', '-plugin-arg-rut-u32-parameters', '-Xclang', str(ROOT)]
+    uaf_pointer_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-pointer-gate',
+                         '-Xclang', '-plugin-arg-rut-uaf-pointer-gate', '-Xclang', str(ROOT)]
     if args.audit_kqueue_parameters:
         if not args.u32_parameter_base:
             parser.error('the native kqueue audit requires a parameter comparison base')
-        return audit_kqueue_parameters(args, [*load_plugin, *parameter_width_check])
+        return audit_kqueue_parameters(
+            args, [*load_plugin, *parameter_width_check, *uaf_pointer_check]
+        )
     if (args.u32_parameter_baseline and args.write_u32_parameter_baseline and
             args.u32_parameter_baseline.resolve() == args.write_u32_parameter_baseline.resolve()):
         parser.error('write the updated unsigned parameter baseline to a separate file')
@@ -516,11 +539,11 @@ def main():
                     str(args.plugin.resolve()), *mixed_sign_compare_check, '-Xclang', '-verify',
                     '-I', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/mixed_sign_compare_cases.cc'], check=True)
-    uaf_pointer_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-pointer-gate']
+    uaf_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-pointer-gate']
     for char_flags in ((), ('-funsigned-char',)):
         subprocess.run([args.clang, *char_flags, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
-                        str(args.plugin.resolve()), *uaf_pointer_check, '-Xclang', '-verify',
-                        '-I', ROOT / 'include', '-std=c++23',
+                        str(args.plugin.resolve()), *uaf_verify_check, '-Xclang', '-verify',
+                        '-isystem', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/uaf_pointer_gate_cases.cc'], check=True)
     cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
@@ -535,6 +558,8 @@ def main():
                                   if args.mixed_sign_compare_base else {})
     uaf_pointer_changed = (changed_source_lines(args.uaf_pointer_base, path_filter=in_runtime_scope)
                            if args.uaf_pointer_base else {})
+    uaf_origin_changed = (changed_source_lines(args.uaf_pointer_base, path_filter=first_party)
+                          if args.uaf_pointer_base else {})
     narrowing_changed = (changed_source_lines(args.arithmetic_narrowing_base)
                          if args.arithmetic_narrowing_base else {})
     parameter_changed = (changed_source_lines(args.u32_parameter_base)
@@ -654,7 +679,7 @@ def main():
             if message in CAST_MESSAGES:
                 if not in_cast_scope(path):
                     continue
-            elif message in UAF_POINTER_MESSAGES:
+            elif message in UAF_FIELD_MESSAGES:
                 if not in_runtime_scope(path):
                     continue
             elif not first_party(path):
@@ -840,22 +865,29 @@ def main():
     uaf_rows = []
     for path, line, column, span, message in uaf_pointers:
         first, last = (span[0], span[2]) if span else (line, line)
+        changed_map = uaf_origin_changed if message == UAF_ORIGIN_MESSAGE else uaf_pointer_changed
         rejected = path in strict_uaf_files or (
             bool(args.uaf_pointer_base) and any(
                 interval and interval.start <= last and first < interval.stop
-                for interval in uaf_pointer_changed.get(path, ())
+                for interval in changed_map.get(path, ())
             )
         )
         if rejected:
             failures.append((path, line, column, span, message))
         if args.uaf_pointer_inventory:
+            kind = 'origin' if message == UAF_ORIGIN_MESSAGE else 'field'
             uaf_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
-                                            column=column, message=message, rejected=rejected)))
+                                            column=column, kind=kind, message=message,
+                                            rejected=rejected)))
     if args.uaf_pointer_inventory:
         args.uaf_pointer_inventory.write_text(''.join(row + '\n' for row in uaf_rows))
-    enforced_uaf = sum(site[-1] in UAF_POINTER_MESSAGES for site in failures)
-    print(f'{enforced_uaf} rejected UAF-prone raw pointer fields '
-          f'({len(uaf_pointers)} in runtime)')
+    rejected_uaf_fields = sum(site[-1] in UAF_FIELD_MESSAGES for site in failures)
+    rejected_uaf_origins = sum(site[-1] == UAF_ORIGIN_MESSAGE for site in failures)
+    uaf_field_count = sum(site[-1] in UAF_FIELD_MESSAGES for site in uaf_pointers)
+    uaf_origin_count = sum(site[-1] == UAF_ORIGIN_MESSAGE for site in uaf_pointers)
+    print(f'{rejected_uaf_fields} rejected UAF-prone raw pointer fields and '
+          f'{rejected_uaf_origins} changed type sources rejected '
+          f'({uaf_field_count} fields in runtime, {uaf_origin_count} type sources)')
     casts = [site for site in sites if site[-1] in CAST_MESSAGES]
     if args.cast_inventory:
         args.cast_inventory.write_text(''.join(

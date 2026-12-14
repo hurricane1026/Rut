@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise --uaf-pointer-base and --strict-uaf-pointers-in through the real driver."""
+"""Exercise --uaf-pointer-base, type-origin tracking, strict headers, and kqueue audit."""
 import argparse
 import json
 from pathlib import Path
@@ -22,10 +22,165 @@ SLICE_MESSAGE = (
 VOID_MESSAGE = (
     'persistent runtime field stores raw void* pointer; use typed handle or ownership slot'
 )
+ORIGIN_MESSAGE = 'type source introduces a raw UAF-prone pointer field'
 
 
 def run(command, *, cwd):
     return subprocess.run(command, cwd=cwd, text=True, capture_output=True)
+
+
+def symlink_children(src_dir, dst_dir):
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for entry in src_dir.iterdir():
+        (dst_dir / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+
+def test_kqueue_uaf_gate(plugin, clang):
+    with tempfile.TemporaryDirectory(prefix='rut-kqueue-uaf-gate-') as tmp:
+        root = Path(tmp)
+        (root / 'src' / 'runtime').mkdir(parents=True)
+        (root / 'include' / 'rut' / 'runtime').mkdir(parents=True)
+        (root / 'build').mkdir()
+        (root / 'scripts').mkdir()
+        (root / 'include' / 'core').symlink_to(
+            ROOT / 'include' / 'core', target_is_directory=True
+        )
+        (root / 'include' / 'rut' / 'common').symlink_to(
+            ROOT / 'include' / 'rut' / 'common', target_is_directory=True
+        )
+        shutil.copy2(ROOT / 'scripts' / 'check_u64_to_i64.py', root / 'scripts')
+
+        backend_h = root / 'include' / 'rut' / 'runtime' / 'kqueue_backend.h'
+        loop_h = root / 'include' / 'rut' / 'runtime' / 'kqueue_event_loop.h'
+        backend_cc = root / 'src' / 'runtime' / 'kqueue_backend.cc'
+        callbacks_cc = root / 'src' / 'runtime' / 'callbacks.cc'
+
+        backend_h_baseline = (
+            '#pragma once\n'
+            '#include "rut/common/types.h"\n'
+            'namespace rut {\n'
+            'struct Connection {};\n'
+            'using KqueueContext = i64;\n'
+            'using KqueueTarget = i64;\n'
+            'template <typename T> struct KqueueHolder { T* held; };\n'
+            'struct KqueueBackend { void* legacy_ctx = nullptr; };\n'
+            '}  // namespace rut\n'
+        )
+        loop_h_baseline = (
+            '#pragma once\n'
+            '#include "rut/runtime/kqueue_backend.h"\n'
+            'namespace rut {\n'
+            'struct KqueueEventLoop {\n'
+            '    KqueueContext ctx{};\n'
+            '    KqueueHolder<KqueueTarget> holder{};\n'
+            '};\n'
+            '}  // namespace rut\n'
+        )
+        backend_h.write_text(backend_h_baseline)
+        loop_h.write_text(loop_h_baseline)
+        backend_cc.write_text('#include "rut/runtime/kqueue_backend.h"\n')
+        callbacks_cc.write_text('#include "rut/runtime/kqueue_event_loop.h"\n')
+
+        commands = [
+            {
+                'directory': str(root),
+                'file': str(backend_cc),
+                'arguments': [clang, '-std=c++23', '-I' + str(root / 'include'),
+                              '-c', str(backend_cc), '-o', str(root / 'build' / 'kb.o')],
+            },
+            {
+                'directory': str(root),
+                'file': str(callbacks_cc),
+                'arguments': [clang, '-std=c++23', '-I' + str(root / 'include'),
+                              '-c', str(callbacks_cc), '-o', str(root / 'build' / 'cb.o')],
+            },
+        ]
+        (root / 'build' / 'compile_commands.json').write_text(json.dumps(commands))
+        for command in (
+            ['git', 'init', '-q'],
+            ['git', 'add', 'src', 'include', 'scripts'],
+            ['git', '-c', 'user.name=Gate Probe', '-c', 'user.email=gate@invalid',
+             'commit', '-qm', 'kqueue baseline'],
+        ):
+            result = run(command, cwd=root)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+
+        inventory = root / 'kqueue-uaf.jsonl'
+        driver = [
+            sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
+            str(root / 'build'), str(plugin), '--clang', clang,
+            '--audit-kqueue-parameters',
+            '--u32-parameter-base', 'HEAD',
+            '--32bit-field-base', 'HEAD',
+            '--uaf-pointer-base', 'HEAD',
+            '--uaf-pointer-inventory', str(inventory),
+        ]
+        baseline = run(driver, cwd=root)
+        baseline_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (baseline.returncode != 0 or
+                '3/3 native kqueue sources covered' not in baseline.stdout or
+                '0 changed sites rejected' not in baseline.stdout or
+                len(baseline_rows) != 1 or
+                baseline_rows[0]['kind'] != 'field' or
+                baseline_rows[0]['rejected'] is not False):
+            raise RuntimeError('kqueue UAF baseline failed:\n' +
+                               baseline.stdout + baseline.stderr)
+
+        # Adding a new Connection* field in KqueueEventLoop must fail.
+        loop_h.write_text(
+            loop_h_baseline.replace('};\n}  // namespace rut',
+                                    '    Connection* raw_conn = nullptr;\n};\n}  // namespace rut')
+        )
+        added = run(driver, cwd=root)
+        if added.returncode != 1 or POOLED_MESSAGE not in added.stdout:
+            raise RuntimeError('kqueue new Connection* field did not fail:\n' +
+                               added.stdout + added.stderr)
+
+        # Omitting --uaf-pointer-base in --audit-kqueue-parameters must fail closed.
+        no_uaf_base_driver = [
+            sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
+            str(root / 'build'), str(plugin), '--clang', clang,
+            '--audit-kqueue-parameters',
+            '--u32-parameter-base', 'HEAD',
+            '--32bit-field-base', 'HEAD',
+        ]
+        fail_closed = run(no_uaf_base_driver, cwd=root)
+        if fail_closed.returncode != 1 or POOLED_MESSAGE not in fail_closed.stdout:
+            raise RuntimeError('kqueue audit without --uaf-pointer-base did not fail closed:\n' +
+                               fail_closed.stdout + fail_closed.stderr)
+
+        # Adding a new void* field in kqueue_backend.cc must fail.
+        loop_h.write_text(loop_h_baseline)
+        backend_cc.write_text(
+            '#include "rut/runtime/kqueue_backend.h"\n'
+            'namespace rut { struct KqueueScratch { void* raw_ptr = nullptr; }; }\n'
+        )
+        backend_cc_fail = run(driver, cwd=root)
+        if backend_cc_fail.returncode != 1 or VOID_MESSAGE not in backend_cc_fail.stdout:
+            raise RuntimeError('kqueue_backend.cc new void* field did not fail:\n' +
+                               backend_cc_fail.stdout + backend_cc_fail.stderr)
+        backend_cc.write_text('#include "rut/runtime/kqueue_backend.h"\n')
+
+        # Mutating ONLY the alias KqueueContext -> void* must fail with origin kind.
+        backend_h.write_text(
+            backend_h_baseline.replace('using KqueueContext = i64;', 'using KqueueContext = void*;')
+        )
+        alias_fail = run(driver, cwd=root)
+        alias_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (alias_fail.returncode != 1 or ORIGIN_MESSAGE not in alias_fail.stdout or
+                not any(row['kind'] == 'origin' and row['rejected'] for row in alias_rows)):
+            raise RuntimeError('kqueue alias-only mutation did not fail:\n' +
+                               alias_fail.stdout + alias_fail.stderr)
+
+        # Mutating ONLY the template-argument alias KqueueTarget -> Connection must fail.
+        backend_h.write_text(
+            backend_h_baseline.replace('using KqueueTarget = i64;', 'using KqueueTarget = Connection;')
+        )
+        tpl_alias_fail = run(driver, cwd=root)
+        if tpl_alias_fail.returncode != 1 or ORIGIN_MESSAGE not in tpl_alias_fail.stdout:
+            raise RuntimeError('kqueue template-argument alias-only mutation did not fail:\n' +
+                               tpl_alias_fail.stdout + tpl_alias_fail.stderr)
 
 
 def main():
@@ -45,15 +200,13 @@ def main():
             ROOT / 'include' / 'core', target_is_directory=True
         )
         for entry in (ROOT / 'include' / 'rut').iterdir():
-            if entry.name == 'runtime':
+            if entry.name in ('runtime', 'common'):
                 continue
             (root / 'include' / 'rut' / entry.name).symlink_to(
                 entry, target_is_directory=entry.is_dir()
             )
-        for entry in (ROOT / 'include' / 'rut' / 'runtime').iterdir():
-            (root / 'include' / 'rut' / 'runtime' / entry.name).symlink_to(
-                entry, target_is_directory=entry.is_dir()
-            )
+        symlink_children(ROOT / 'include' / 'rut' / 'common', root / 'include' / 'rut' / 'common')
+        symlink_children(ROOT / 'include' / 'rut' / 'runtime', root / 'include' / 'rut' / 'runtime')
         shutil.copy2(ROOT / 'scripts' / 'check_u64_to_i64.py', root / 'scripts')
         for pattern in ('*_cases.cc', '*.h'):
             for fixture in (ROOT / 'scripts' / 'clang').glob(pattern):
@@ -61,9 +214,18 @@ def main():
 
         runtime_src = root / 'src' / 'runtime' / 'probe.cc'
         compiler_src = root / 'src' / 'compiler' / 'probe_compiler.cc'
+        common_alias_hdr = root / 'include' / 'rut' / 'common' / 'probe_alias.h'
         strict_hdr = root / 'include' / 'rut' / 'runtime' / 'hardened.h'
         uncovered_hdr = root / 'include' / 'rut' / 'runtime' / 'uncovered.h'
 
+        common_alias_baseline = (
+            '#pragma once\n'
+            '#include "rut/common/types.h"\n'
+            'namespace rut {\n'
+            'using CommonContext = i64;\n'
+            '}  // namespace rut\n'
+        )
+        common_alias_hdr.write_text(common_alias_baseline)
         strict_hdr.write_text(
             '#pragma once\n'
             '#include "rut/common/types.h"\n'
@@ -77,12 +239,38 @@ def main():
         uncovered_hdr.write_text('#pragma once\nnamespace rut { struct Unused {}; }\n')
         baseline_prefix = (
             '#include "rut/common/types.h"\n'
+            '#include "rut/common/probe_alias.h"\n'
             '#include "rut/runtime/hardened.h"\n'
+            '#include <atomic>\n'
+            '#define SESSION_MACRO_CTX rut::i64\n'
+            '#define QUAL_MACRO_CTX rut::i64\n'
+            '#define MACRO_BOX_TARGET rut::i64\n'
             'namespace rut {\n'
             'struct Connection {};\n'
             'struct RouteConfig {};\n'
+            'using SessionContext = i64;\n'
+            'using WrapperTarget = i64;\n'
+            'using HolderTarget = i64;\n'
+            'using AtomicTarget = i64;\n'
+            'using ChainedTarget = i64;\n'
+            'using TraitTarget = i64;\n'
+            'template <typename T> struct Wrapper { T value{}; };\n'
+            'template <typename T> struct GenericHolder { T* held = nullptr; };\n'
+            'template <typename T> using BoxAlias = GenericHolder<T>;\n'
+            'template <typename T> using ChainedBoxAlias = BoxAlias<T>;\n'
+            'template <typename T> struct Traits { using Ptr = T*; };\n'
             'struct LegacySession {\n'
             '    Connection* legacy_conn = nullptr;\n'
+            '    SessionContext ctx = 0;\n'
+            '    CommonContext common_ctx = 0;\n'
+            '    SESSION_MACRO_CTX macro_ctx = 0;\n'
+            '    const QUAL_MACRO_CTX qual_macro_ctx = 0;\n'
+            '    Wrapper<WrapperTarget> wrapped{};\n'
+            '    GenericHolder<HolderTarget> held_target{};\n'
+            '    ChainedBoxAlias<ChainedTarget> chained_box{};\n'
+            '    BoxAlias<MACRO_BOX_TARGET> macro_box{};\n'
+            '    Traits<TraitTarget>::Ptr trait_ptr = nullptr;\n'
+            '    std::atomic<AtomicTarget> atomic_ctx{0};\n'
             '};\n'
         )
         runtime_src.write_text(baseline_prefix + '}  // namespace rut\n')
@@ -121,6 +309,7 @@ def main():
             if result.returncode:
                 raise RuntimeError(result.stderr)
 
+        inventory = root / 'uaf-inventory.jsonl'
         driver = [
             sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
             str(root / 'build'), str(plugin), '--clang', args.clang, '--jobs', '1',
@@ -128,13 +317,90 @@ def main():
             '--signed-buffer-base', 'HEAD', '--u32-parameter-base', 'HEAD',
             '--32bit-field-base', 'HEAD', '--mixed-sign-compare-base', 'HEAD',
             '--uaf-pointer-base', 'HEAD',
+            '--uaf-pointer-inventory', str(inventory),
             '--strict-uaf-pointers-in', 'include/rut/runtime/hardened.h',
         ]
         baseline = run(driver, cwd=root)
+        baseline_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
         if (baseline.returncode != 0 or
-                '0 rejected UAF-prone raw pointer fields (1 in runtime)' not in baseline.stdout):
+                '0 rejected UAF-prone raw pointer fields and 0 changed type sources rejected '
+                '(1 fields in runtime, 0 type sources)' not in baseline.stdout or
+                len(baseline_rows) != 1 or
+                baseline_rows[0]['kind'] != 'field' or
+                baseline_rows[0]['rejected'] is not False):
             raise RuntimeError('legacy UAF pointer baseline did not pass as expected:\n' +
                                baseline.stdout + baseline.stderr)
+
+        # Changing ONLY the direct type alias used by an unchanged runtime field must fail.
+        runtime_src.write_text(
+            baseline_prefix.replace('using SessionContext = i64;', 'using SessionContext = void*;')
+            + '}  // namespace rut\n'
+        )
+        alias_changed = run(driver, cwd=root)
+        alias_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (alias_changed.returncode != 1 or
+                '0 rejected UAF-prone raw pointer fields and 1 changed type sources rejected '
+                '(2 fields in runtime, 1 type sources)' not in alias_changed.stdout or
+                not any(line.startswith('src/runtime/probe.cc:') and line.endswith(ORIGIN_MESSAGE)
+                        for line in alias_changed.stdout.splitlines()) or
+                sum(r['kind'] == 'origin' and r['rejected'] for r in alias_rows) != 1 or
+                sum(r['kind'] == 'field' and r['rejected'] for r in alias_rows) != 0):
+            raise RuntimeError('alias-only UAF pointer mutation did not fail:\n' +
+                               alias_changed.stdout + alias_changed.stderr)
+
+        # Changing ONLY a non-runtime first-party header alias used by an unchanged runtime field must fail.
+        runtime_src.write_text(baseline_prefix + '}  // namespace rut\n')
+        common_alias_hdr.write_text(
+            common_alias_baseline.replace('using CommonContext = i64;', 'using CommonContext = void*;')
+        )
+        common_alias_changed = run(driver, cwd=root)
+        if (common_alias_changed.returncode != 1 or
+                '0 rejected UAF-prone raw pointer fields and 1 changed type sources rejected '
+                '(2 fields in runtime, 1 type sources)' not in common_alias_changed.stdout or
+                not any(line.startswith('include/rut/common/probe_alias.h:') and
+                        line.endswith(ORIGIN_MESSAGE)
+                        for line in common_alias_changed.stdout.splitlines())):
+            raise RuntimeError('cross-file first-party alias mutation did not fail:\n' +
+                               common_alias_changed.stdout + common_alias_changed.stderr)
+        common_alias_hdr.write_text(common_alias_baseline)
+
+        # Changing ONLY an unqualified or qualified macro used by an unchanged runtime field must fail.
+        for macro_old, macro_new in (
+            ('#define SESSION_MACRO_CTX rut::i64', '#define SESSION_MACRO_CTX void*'),
+            ('#define QUAL_MACRO_CTX rut::i64', '#define QUAL_MACRO_CTX void*'),
+        ):
+            runtime_src.write_text(
+                baseline_prefix.replace(macro_old, macro_new) + '}  // namespace rut\n'
+            )
+            macro_changed = run(driver, cwd=root)
+            if (macro_changed.returncode != 1 or
+                    '0 rejected UAF-prone raw pointer fields and 1 changed type sources rejected '
+                    '(2 fields in runtime, 1 type sources)' not in macro_changed.stdout or
+                    not any(line.startswith('src/runtime/probe.cc:') and line.endswith(ORIGIN_MESSAGE)
+                            for line in macro_changed.stdout.splitlines())):
+                raise RuntimeError('macro-only UAF pointer mutation did not fail:\n' +
+                                   macro_changed.stdout + macro_changed.stderr)
+
+        # Changing ONLY a class-template, chained alias template, member alias, or std::atomic
+        # argument alias/macro must fail.
+        for alias_old, alias_new in (
+            ('using WrapperTarget = i64;', 'using WrapperTarget = void*;'),
+            ('using HolderTarget = i64;', 'using HolderTarget = Connection;'),
+            ('using ChainedTarget = i64;', 'using ChainedTarget = Connection;'),
+            ('#define MACRO_BOX_TARGET rut::i64', '#define MACRO_BOX_TARGET rut::Connection'),
+            ('using TraitTarget = i64;', 'using TraitTarget = Connection;'),
+            ('using AtomicTarget = i64;', 'using AtomicTarget = void*;'),
+        ):
+            runtime_src.write_text(
+                baseline_prefix.replace(alias_old, alias_new) + '}  // namespace rut\n'
+            )
+            tpl_changed = run(driver, cwd=root)
+            if (tpl_changed.returncode != 1 or
+                    '1 changed type sources rejected' not in tpl_changed.stdout or
+                    not any(line.startswith('src/runtime/probe.cc:') and line.endswith(ORIGIN_MESSAGE)
+                            for line in tpl_changed.stdout.splitlines())):
+                raise RuntimeError('template-argument alias mutation did not fail:\n' +
+                                   tpl_changed.stdout + tpl_changed.stderr)
 
         # Adding all four forbidden raw pointer categories on changed lines must fail.
         runtime_src.write_text(
@@ -152,7 +418,8 @@ def main():
                          if line.startswith('src/runtime/probe.cc:')]
         expected_messages = (POOLED_MESSAGE, RCU_MESSAGE, SLICE_MESSAGE, VOID_MESSAGE)
         if (added.returncode != 1 or
-                '4 rejected UAF-prone raw pointer fields (5 in runtime)' not in added.stdout or
+                '4 rejected UAF-prone raw pointer fields and 0 changed type sources rejected '
+                '(5 fields in runtime, 0 type sources)' not in added.stdout or
                 len(failure_lines) != 4 or
                 not all(any(re.fullmatch(rf'src/runtime/probe\.cc:\d+:\d+: {re.escape(msg)}', line)
                             for line in failure_lines)
@@ -175,7 +442,8 @@ def main():
         )
         safe = run(driver, cwd=root)
         if (safe.returncode != 0 or
-                '0 rejected UAF-prone raw pointer fields (1 in runtime)' not in safe.stdout):
+                '0 rejected UAF-prone raw pointer fields and 0 changed type sources rejected '
+                '(1 fields in runtime, 0 type sources)' not in safe.stdout):
             raise RuntimeError('safe handle/TCB replacement failed:\n' +
                                safe.stdout + safe.stderr)
 
@@ -199,7 +467,8 @@ def main():
                 raise RuntimeError(result.stderr)
         strict_fail = run(driver, cwd=root)
         if (strict_fail.returncode != 1 or
-                '1 rejected UAF-prone raw pointer fields (2 in runtime)' not in strict_fail.stdout or
+                '1 rejected UAF-prone raw pointer fields and 0 changed type sources rejected '
+                '(2 fields in runtime, 0 type sources)' not in strict_fail.stdout or
                 not any(line.startswith('include/rut/runtime/hardened.h:') and
                         line.endswith(VOID_MESSAGE)
                         for line in strict_fail.stdout.splitlines())):
@@ -217,7 +486,8 @@ def main():
             raise RuntimeError('uncovered strict UAF header was not rejected:\n' +
                                missing_cov.stdout + missing_cov.stderr)
 
-    print('Driver selftest passed: UAF raw pointer gate enforced on changed lines and strict headers')
+    test_kqueue_uaf_gate(plugin, args.clang)
+    print('Driver selftest passed: UAF raw pointer gate enforced on fields, origins, strict headers, and kqueue')
 
 
 if __name__ == '__main__':
