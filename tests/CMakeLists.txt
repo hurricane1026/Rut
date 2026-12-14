@@ -4560,6 +4560,28 @@ if(RUT_ENABLE_JIT)
                         --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${auth_free_backend} --tls --replicated)
                 set_tests_properties(test_auth_replicated_replay_live_${auth_free_backend}_tls PROPERTIES
                     LABELS "integration;auth;docker" TIMEOUT 180 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+                foreach(replay_signer webhook signed-request)
+                    set(replay_test test_${replay_signer}_replicated_rotation_${auth_free_backend})
+                    set(replay_flags --server $<TARGET_FILE:rut>
+                        --source ${PROJECT_SOURCE_DIR}/examples/${replay_signer}-replicated-rotation-replay-auth.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${auth_free_backend} --tls --replicated)
+                    set(replay_wire_flags --rotation)
+                    set(replay_live_flags --rotation)
+                    if(replay_signer STREQUAL "signed-request")
+                        list(APPEND replay_wire_flags --signed)
+                        set(replay_live_flags --signed-rotation)
+                    endif()
+                    add_test(NAME ${replay_test}_wire
+                        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_auth_replay.py
+                            ${replay_flags} ${replay_wire_flags})
+                    set_tests_properties(${replay_test}_wire PROPERTIES
+                        LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+                    add_test(NAME ${replay_test}_live
+                        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_auth_replay_durable.py
+                            ${replay_flags} ${replay_live_flags})
+                    set_tests_properties(${replay_test}_live PROPERTIES
+                        LABELS "integration;auth;docker" TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+                endforeach()
                 foreach(durable_replay_opt 0 2)
                     add_test(NAME test_auth_durable_replay_${auth_free_backend}_opt${durable_replay_opt}
                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_auth_replay.py
@@ -4625,6 +4647,12 @@ if(RUT_ENABLE_JIT)
                     set_tests_properties(test_consumer_query_forward_${auth_free_backend}_O${consumer_query_opt} PROPERTIES
                         LABELS "integration;auth" TIMEOUT 90 SKIP_RETURN_CODE 77)
                 endforeach()
+                add_test(NAME test_consumer_registry_live_${auth_free_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_registry.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/consumer-registry-auth.rut
+                        --backend ${auth_free_backend} --live)
+                set_tests_properties(test_consumer_registry_live_${auth_free_backend} PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
                 add_test(NAME test_consumer_registry_${auth_free_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_registry.py
                         --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/consumer-registry-auth.rut
@@ -4714,6 +4742,12 @@ if(RUT_ENABLE_JIT)
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
             endforeach()
             foreach(browser_exchange_backend epoll io_uring)
+                add_test(NAME test_oidc_login_${browser_exchange_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_oidc_login.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/oidc-login.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${browser_exchange_backend})
+                set_tests_properties(test_oidc_login_${browser_exchange_backend} PROPERTIES
+                    LABELS "integration;auth;docker" TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
                 foreach(browser_profile local replicated)
                     set(browser_login_prefix test_browser_login)
                     set(browser_login_flags "")
@@ -4729,6 +4763,12 @@ if(RUT_ENABLE_JIT)
                         COMMAND ${browser_login_command})
                     set_tests_properties(${browser_login_prefix}_wire_${browser_exchange_backend} PROPERTIES
                         LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+                    if(browser_profile STREQUAL "local")
+                        add_test(NAME test_browser_login_rotation_${browser_exchange_backend}
+                            COMMAND ${browser_login_command} --live --rotation)
+                        set_tests_properties(test_browser_login_rotation_${browser_exchange_backend} PROPERTIES
+                            LABELS "integration;auth;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+                    endif()
                     add_test(NAME ${browser_login_prefix}_live_${browser_exchange_backend}
                         COMMAND ${browser_login_command} --live)
                     set_tests_properties(${browser_login_prefix}_live_${browser_exchange_backend} PROPERTIES

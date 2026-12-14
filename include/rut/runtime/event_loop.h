@@ -1567,12 +1567,11 @@ public:
     bool is_running() const { return running_.load(std::memory_order_acquire); }
     bool is_draining() const { return draining_.load(std::memory_order_acquire); }
 
-    // Poll the per-shard control block. Independent config + JIT slots.
-    // Zero-cost when neither flag is set (two atomic loads, both predicted
-    // not-taken).
+    // Poll the per-shard control block between dispatch batches.
     void poll_command() {
         if (config_ptr && *config_ptr) (*config_ptr)->refresh_jwks(shard_id);
         if (!control) return;
+        control->adopt_consumers();
         // Single atomic exchange per slot: read + clear in one op.
         // nullptr = no update; non-null = apply.
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);

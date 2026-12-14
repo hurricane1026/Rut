@@ -23,6 +23,32 @@ EXPIRETIME, TIME, WAITAOF and RESET. Keep the Redis and gateway clocks aligned.
 Protect compiled artifacts, which contain the configured secrets. Keep
 passwords, cookies and token values out of logs.
 
+### Rotate signing keys
+
+By default each purpose has one key. For a planned rollover, replace the
+empty return value of `previousAccessKey()` with `env("JWT_PREVIOUS_SECRET")`
+or that of `previousRefreshKey()` with `env("REFRESH_PREVIOUS_SECRET")`,
+or enable both. Supply the selected variables at compile or load time.
+A secondary key is verification-only and follows the same length bounds.
+Never share keys across purposes, including between generations. Invalid
+configuration returns 503 before issuing credentials or changing Redis.
+
+1. Keep the account, Redis namespace and cutoff unchanged. Deploy the next
+   keys as secondary verifiers on every gateway while still signing with the
+   original keys.
+2. Swap primary and secondary keys. New tickets and pairs use the new
+   primary keys. A refresh with an old key still checks the exact digest,
+   replaces both tokens and preserves the original family deadline. Reuse
+   during overlap still revokes the family.
+3. After the last old issuer stops, allow up to 300 seconds for access
+   credentials and 3600 seconds for refresh credentials (including the
+   60-second ticket window), plus deployment clock uncertainty. Then remove
+   the old verifiers. Early retirement rejects old tokens even on live families.
+
+If a signing key is compromised, remove it immediately on every gateway.
+For uncertain history, follow [recovery](#persistence-and-recovery) with
+fresh keys, no secondary keys and a new namespace.
+
 ### Provision the account cutoff
 
 Reserve one namespace per fixed account. Before serving a **new** namespace,

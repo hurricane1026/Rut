@@ -9962,11 +9962,22 @@ query/body target, or invalidate other tokens with the same subject/jti. See
 
 ### Fixed-account browser session families
 
+[Fixed-provider OIDC](docs/oidc-login.md) binds the callback to a signed
+browser flow. A durable state claim precedes the code exchange. The same
+route closes its Redis connection before the HTTPS call to stay within
+the I/O budget. Discovery checks configured endpoints and the static RS256
+policy owns signing trust. A verified subject receives a fresh local
+enrollment ticket. The IdP and gateway own independent sessions.
+`oauthPkceS256` and `oauthFormComponent` are optional string operations
+using bounded scratch space and the request arena.
+
 [Browser login and renewal](docs/browser-session-login.md) composes the
 password worker and Redis client in separate routes. A 60-second signed
 ticket selects a fresh login family. Atomic SET NX EXAT enrolls the pair once.
 The family stores the exact access and refresh digests under one Redis key.
 Rotation replaces both in one script and keeps the original expiration.
+Each purpose can accept a second verification key during a rolling deployment.
+Only the current keys sign, and Redis keeps a single pair across generations.
 Authenticated refresh reuse and family logout revoke both.
 
 `POST /logout-all` checks the current refresh digest before advancing the
@@ -11930,6 +11941,16 @@ loading a new program; no per-request key loading, network refresh or new
 keyword is introduced. Online key refresh and distributed coordination remain
 separate. See [the registry example](examples/signing-key-registry.rut).
 
+The standalone gateway accepts a trusted `@live` reference in a Consumer
+configuration slot. The control thread validates a bounded private file
+before serving and on SIGHUP. It owns two snapshots and publishes immutable
+pointers through the shard control blocks. Each shard switches at a dispatch
+boundary and acknowledges only after synchronous readers have finished.
+Authentication returns request-owned JSON. Once every shard has acknowledged,
+the control thread clears the retired buffer before reuse. Failed candidates
+leave the previous generation active. The [publication contract](docs/consumer-registry.md#live-file-publication)
+describes mixed generations during adoption and signal coalescing.
+
 Offline `rut-consumers check-policy` evaluates a bounded private policy object
 against a validated private registry snapshot. An explicit Unix-second argument
 makes preflight decisions reproducible. Checks consume metadata and emit only
@@ -12078,7 +12099,12 @@ fencing. See [the recovery boundary](docs/auth-replay.md#confirmed-local-aof-pro
 confirmation before acknowledged cleanup. A controlled test stops the old
 primary, recovers the single acknowledging replica from AOF and promotes it
 explicitly, preserving the original replay claim TTL. Configuration chooses the
-new authority, and the deployment owns promotion and fencing. See
+new authority, and the deployment owns promotion and fencing. During a
+signer rotation, old and new gateway generations derive the same claim from
+the signed event ID or fixed POST target, Date and Digest. Neither the key
+ID nor the matched slot participates. The overlap and retirement tests use
+two gateways against one writer and verify claim retention after promotion.
+See
 [the replicated profile](docs/auth-replay.md#confirmed-primary-and-replica-aof-profile).
 
 The durable Standard Webhooks rotation example composes the static two-key verifier

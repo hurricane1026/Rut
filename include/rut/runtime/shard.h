@@ -187,6 +187,7 @@ struct Shard {
         loop->metrics = &shard_metrics;
 
         // Init per-shard control block and epoch.
+        control.pending_consumers.store(nullptr, std::memory_order_relaxed);
         control.pending_config.store(nullptr, std::memory_order_relaxed);
         control.pending_jit.store(nullptr, std::memory_order_relaxed);
         control.pending_capture.store(nullptr, std::memory_order_relaxed);
@@ -655,7 +656,9 @@ private:
             (void)sched_setaffinity(0, sizeof(cpuset), &cpuset);
         }
 #endif
+        self->control.adopt_consumers();
         self->loop->run();
+        set_shard_consumers(nullptr);
         return nullptr;
     }
 

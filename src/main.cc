@@ -5,6 +5,8 @@
 #include "rut/platform/write.h"
 #include "rut/runtime/access_log_startup.h"
 #include "rut/runtime/connection_capacity.h"
+#include "rut/runtime/consumer_file.h"
+#include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/format_integer.h"
 #ifdef __linux__
 #include "rut/runtime/epoll_event_loop.h"
@@ -47,6 +49,16 @@
 using namespace rut;
 
 namespace {
+const char* consumer_file_path = nullptr;
+
+[[nodiscard]] bool read_consumers(ConsumerFile& target) {
+    if (!read_private(consumer_file_path, target)) return false;
+    json::Document scratch;
+    const bool valid = consumer_registry_valid(scratch, target.view());
+    rut_crypto_clear_v1(&scratch, sizeof(scratch));
+    return valid;
+}
+
 LiveDnsControl live_dns_control;
 LiveDnsDispatch* live_dns_dispatch = nullptr;
 DnsResolver live_dns_resolver;
@@ -502,6 +514,14 @@ template <typename EventLoopType>
                                                  bool relay_stats_enabled) {
     u16 port = listener.port;
     ListenerContext bound_listener_context{};
+    // The control thread owns both generations until all shard threads join.
+    ConsumerFile consumer_files[2];
+    ConsumerFile* active_consumers = &consumer_files[0];
+    ConsumerFile* spare_consumers = &consumer_files[1];
+    if (consumer_file_path && !read_consumers(*active_consumers)) {
+        write_str("Cannot load private Consumer registry\n");
+        return {RunShardsOutcomeKind::Failure};
+    }
     Shard<EventLoopType> shards[kMaxShards];
     BackgroundTimerDispatch timer_dispatch{};
     timer_dispatch.shard_count = shard_count;
@@ -769,6 +789,7 @@ template <typename EventLoopType>
     sigemptyset(&wait_set);
     sigaddset(&wait_set, SIGINT);
     sigaddset(&wait_set, SIGTERM);
+    if (consumer_file_path) sigaddset(&wait_set, SIGHUP);
     pthread_sigmask(SIG_BLOCK, &wait_set, nullptr);
 
     if (source_live_fd != nullptr) {
@@ -964,6 +985,15 @@ template <typename EventLoopType>
         return success;
     };
 
+    const i64 kConsumerShardCount = shard_count;
+    auto publish_consumers = [&]() {
+        for (i64 i = 0; i < kConsumerShardCount; ++i)
+            shards[i].control.pending_consumers.store(active_consumers, std::memory_order_release);
+    };
+    bool adopting = consumer_file_path != nullptr;
+    bool reload_requested = false;
+    if (adopting) publish_consumers();
+
     // Spawn shard threads
     for (u32 i = 0; i < shard_count; i++) {
         i32 pin = pin_cpus ? static_cast<i32>(i) : -1;
@@ -1052,7 +1082,8 @@ template <typename EventLoopType>
         sigset_t pending;
         sig = -1;
         if (sigpending(&pending) == 0 &&
-            (sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM))) {
+            (sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM) ||
+             (consumer_file_path && sigismember(&pending, SIGHUP)))) {
             const int error = sigwait(&wait_set, &sig);
             if (error != 0) {
                 sig = -1;
@@ -1076,6 +1107,32 @@ template <typename EventLoopType>
             live_dns_query.close();
             if (!stop_all_shards()) write_str("Shutdown cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
+        }
+        if (consumer_file_path && sig == SIGHUP) reload_requested = true;
+        if (adopting) {
+            bool pending_adoption = false;
+            for (i64 i = 0; i < kConsumerShardCount; ++i) {
+                if (shards[i].control.pending_consumers.load(std::memory_order_acquire))
+                    pending_adoption = true;
+            }
+            if (!pending_adoption) {
+                adopting = false;
+                rut_crypto_clear_v1(spare_consumers->data, sizeof(spare_consumers->data));
+                write_str("Consumer registry active on all shards\n");
+            }
+        }
+        if (reload_requested && !adopting) {
+            reload_requested = false;
+            if (read_consumers(*spare_consumers)) {
+                ConsumerFile* previous = active_consumers;
+                active_consumers = spare_consumers;
+                spare_consumers = previous;
+                publish_consumers();
+                adopting = true;
+            } else {
+                rut_crypto_clear_v1(spare_consumers->data, sizeof(spare_consumers->data));
+                write_str("Consumer registry reload rejected\n");
+            }
         }
         live_dns_tick();
     }
@@ -1176,6 +1233,7 @@ int main(int argc, char** argv) {
     //                      [--max-connections-per-shard N] [--upstream-keepalive-pool-size N]
     //                      [--tls-cert PATH] [--tls-key PATH] [--tls-client-ca PATH]
     //                      [--tls-client-crl PATH] [--tls-client-crl-verify-issuer]
+    //                      [--consumer-registry-file PATH]
     //                      [--access-log PATH | --access-log-syslog ENDPOINT]
     //                      [--access-log-syslog-format rfc3164|rfc5424]
     //                      [--access-log-compress] [--access-log-path-only]
@@ -1327,6 +1385,13 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 config_path = argv[++i];
+                continue;
+            } else if (str_eq(argv[i], "--consumer-registry-file")) {
+                if (consumer_file_path || !argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+                    write_str("--consumer-registry-file requires one private snapshot path\n");
+                    return 1;
+                }
+                consumer_file_path = argv[++i];
                 continue;
             } else if (str_eq(argv[i], "--shards")) {
                 if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
@@ -1528,6 +1593,7 @@ int main(int argc, char** argv) {
                 str_eq(argv[i], "--access-log") || str_eq(argv[i], "--access-log-level") ||
                 str_eq(argv[i], "--access-log-syslog") ||
                 str_eq(argv[i], "--access-log-syslog-format") || str_eq(argv[i], "--opt") ||
+                str_eq(argv[i], "--consumer-registry-file") ||
                 str_eq(argv[i], "--max-connections-per-shard") ||
                 str_eq(argv[i], "--upstream-keepalive-pool-size")) {
                 if (str_eq(argv[i], "--max-connections-per-shard"))
@@ -1558,6 +1624,17 @@ int main(int argc, char** argv) {
             return 1;
         }
 #endif
+    }
+
+    if (consumer_file_path) {
+        // All later workers inherit the mask. Only the control thread consumes SIGHUP.
+        sigset_t reload_set;
+        sigemptyset(&reload_set);
+        sigaddset(&reload_set, SIGHUP);
+        if (!config_path || pthread_sigmask(SIG_BLOCK, &reload_set, nullptr) != 0) {
+            write_str("Consumer registry requires a program and a reload signal\n");
+            return 1;
+        }
     }
 
     // Environment variable override: RUE_ACCESS_LOG_COMPRESS=1

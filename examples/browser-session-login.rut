@@ -13,12 +13,24 @@ chain browserMutation {
         req.uniqueHeader("Sec-Fetch-Site").or(""), env("BROWSER_ORIGIN")) else 403
 }
 
+// Opt in independently by replacing the empty string with the corresponding
+// env("JWT_PREVIOUS_SECRET") or env("REFRESH_PREVIOUS_SECRET") at load time.
+func previousAccessKey() -> str { "" }
+func previousRefreshKey() -> str { "" }
+
+func validSigningKey(_ key: str) -> bool {
+    Bytes(key).count >= 32 && Bytes(key).count <= 4096
+}
+
 func browserConfigured() -> bool {
     let access = env("JWT_SECRET")
     let refresh = env("REFRESH_SECRET")
     let namespace = env("JWT_SESSION_NAMESPACE")
-    access != refresh && Bytes(access).count >= 32 && Bytes(access).count <= 4096 &&
-        Bytes(refresh).count >= 32 && Bytes(refresh).count <= 4096 &&
+    let oldAccess = previousAccessKey()
+    let oldRefresh = previousRefreshKey()
+    access != refresh && validSigningKey(access) && validSigningKey(refresh) &&
+        (oldAccess == "" || (validSigningKey(oldAccess) && oldAccess != refresh && oldAccess != oldRefresh)) &&
+        (oldRefresh == "" || (validSigningKey(oldRefresh) && oldRefresh != access)) &&
         Bytes(namespace).count > 0 && Bytes(namespace).count <= 128 &&
         Bytes(env("PASSWORD_SUBJECT")).count > 0 && Bytes(env("PASSWORD_SUBJECT")).count <= 128
 }
@@ -37,8 +49,8 @@ func issuePair(_ subject: str, _ family: str, _ nonce: str) -> BrowserPair {
 }
 
 struct BrowserCredential { family: str claims: Json }
-func sessionCredential(_ token: str, _ secret: str, _ audience: str, _ scope: str, _ ttl: i32) -> BrowserCredential {
-    guard let claims = jwtDecode(token, secret, "HS256") else { nil }
+func sessionCredential(_ token: str, _ secret: str, _ previous: str, _ audience: str, _ scope: str, _ ttl: i32) -> BrowserCredential {
+    guard let claims = jwt_session.rotatingClaimsHs256(token, secret, previous) else { nil }
     guard jwtClaimsValidWithLifetime(claims, "rut-browser", audience, i64(ttl), i64(ttl)) &&
         json.string(json.get(claims, "/scope").or(claims)).or("") == scope &&
         json.string(json.get(claims, "/sub").or(claims)).or("") == env("PASSWORD_SUBJECT") else { nil }
@@ -129,7 +141,7 @@ route POST "/login" {
 route POST "/session" use chain browserMutation {
     let token = req.uniqueCookie("__Host-rut_enroll").or("")
     guard browserConfigured() else { return 503 }
-    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), "enroll", "enroll", 60) else { return 401 }
+    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), previousRefreshKey(), "enroll", "enroll", 60) else { return 401 }
     let pending = uuid()
     guard let pair = issuePair(env("PASSWORD_SUBJECT"), credential.family, pending.or("")) else { return 503 }
     guard let request = enrollRequest(credential, pair) else { return 503 }
@@ -156,7 +168,7 @@ func rotateRequest(_ family: str, _ token: str, _ pair: BrowserPair) {
 route POST "/refresh" use chain browserMutation {
     let token = req.uniqueCookie("__Host-rut_refresh").or("")
     guard browserConfigured() else { return 503 }
-    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
+    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), previousRefreshKey(), "refresh", "refresh", 3600) else { return 401 }
     let pending = uuid()
     guard let pair = issuePair(env("PASSWORD_SUBJECT"), credential.family, pending.or("")) else { return 503 }
     guard let request = rotateRequest(credential.family, token, pair) else { return 503 }
@@ -184,7 +196,7 @@ func clearedSession() -> Response {
 route POST "/logout" use chain browserMutation {
     let token = req.uniqueCookie("__Host-rut_refresh").or("")
     guard browserConfigured() else { return 503 }
-    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
+    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), previousRefreshKey(), "refresh", "refresh", 3600) else { return 401 }
     guard let key = jwt_session.key(credential.family, env("JWT_SESSION_NAMESPACE")) else { return 503 }
     guard let request = redisFamilyLogoutCommand(logoutScript(), key) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
@@ -203,7 +215,7 @@ func logoutAllRequest(_ family: str, _ token: str) {
 route POST "/logout-all" use chain browserMutation {
     let token = req.uniqueCookie("__Host-rut_refresh").or("")
     guard browserConfigured() else { return 503 }
-    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), "refresh", "refresh", 3600) else { return 401 }
+    guard let credential = sessionCredential(token, env("REFRESH_SECRET"), previousRefreshKey(), "refresh", "refresh", 3600) else { return 401 }
     guard let request = logoutAllRequest(credential.family, token) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }
@@ -232,7 +244,7 @@ route GET "/private" {
     guard req.isTls else { return 403 }
     let token = req.uniqueCookie("__Host-rut_access").or("")
     guard browserConfigured() else { return 503 }
-    guard let credential = sessionCredential(token, env("JWT_SECRET"), "access", "private:read", 300) else { return 401 }
+    guard let credential = sessionCredential(token, env("JWT_SECRET"), previousAccessKey(), "access", "private:read", 300) else { return 401 }
     guard let request = accessRequest(credential.family, token) else { return 503 }
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }

@@ -97,6 +97,8 @@ enum class Op : u8 {
     ConsumerAuthenticateForm,
     ConsumerAuthenticateMtls,
     OauthClientBasicAuthorization,
+    OauthPkceS256,
+    OauthFormComponent,
 
 };
 

@@ -4130,6 +4130,22 @@ are ordinary library functions, not new syntax or implicit authentication. See
 accommodate the existing eight route guards plus continuations and match arms.
 
 
+### OAuth components and OIDC code flow
+
+`oauthPkceS256(verifier: str) -> str?` accepts 43–128 unreserved ASCII
+characters (letters, digits, `-`, `.`, `_`, `~`). It returns the 43-character
+unpadded Base64URL encoding of the binary SHA-256 digest.
+`oauthFormComponent(value: str) -> str?` percent-encodes 1–512 bytes,
+leaving only unreserved bytes literal and using uppercase hex and `%20`.
+Both require an unwrapped string, return nil on invalid input or allocation
+failure, and can be shadowed by ordinary declarations. Each result uses
+request-owned storage.
+
+The [fixed-provider login](oidc-login.md) combines these functions with
+verified HTTPS discovery, a signed callback cookie, a single-use Redis
+claim and RS256 ID-token verification. Its enrollment ticket feeds the
+[local session routes](browser-session-login.md).
+
 ### OAuth2 introspection composition
 
 Import `middleware/introspection.rut` and follow
@@ -4660,6 +4676,7 @@ advances a [permanent account cutoff](browser-session-login.md#provision-the-acc
 in the same Redis script that checks the family. In `commitSession`, use
 `redisLocalAofExecute` for writer confirmation or `redisReplicatedAofExecute`
 to require a replica as well. See the
+[signing key rollout](browser-session-login.md#rotate-signing-keys) and
 [persistence and recovery rules](browser-session-login.md#persistence-and-recovery).
 
 ## Online HS256 JWT session permits
@@ -4784,7 +4801,10 @@ not rewrite their claims or permits. See [the full policy](jwt-sessions.md#scope
 `bearer`, `basic` and exact custom `header` credentials in a version-1 bounded
 registry. Registry and method must resolve to trusted compile-time `str` configuration;
 invalid JSON/schema or request-derived configuration rejects compilation/loading.
-It returns only request-owned `consumerId`, `credentialId`, `method` and `groups`.
+The exact configuration string `@live` selects the standalone gateway's
+[private registry](consumer-registry.md#live-file-publication). The control thread
+validates that file at startup and on SIGHUP. An unbound reference denies access.
+The helper returns only request-owned `consumerId`, `credentialId`, `method` and `groups`.
 Authentication failure is nil; group authorization stays explicit. Pass singleton
 request header accessors; duplicates do not become guest access. No query/body
 credential source is implicitly enabled by this profile. See [Consumer registry](consumer-registry.md)
@@ -4920,6 +4940,9 @@ operations and leaves uncertain claims in place. See the
 uses `WAITAOF 1 1 1500` and requires one local AOF confirmation plus at least
 one replica confirmation. It uses the same 1/0/-1 statuses and waits for the
 same acknowledged cleanup. The endpoint is the configured writable primary.
+The [signed-request](../examples/signed-request-replicated-rotation-replay-auth.rut)
+and [Standard Webhooks](../examples/webhook-replicated-rotation-replay-auth.rut)
+examples share one claim identity across current and previous keys.
 See [primary and replica AOF replay claims](auth-replay.md#confirmed-primary-and-replica-aof-profile).
 
 

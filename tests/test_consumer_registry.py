@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Snapshot lifecycle and strict header authentication through relocated artifacts."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from auth_h2_fixture import request as h2_request
 import http.client
@@ -8,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import tempfile
@@ -26,17 +28,19 @@ def credential(name,owner,method,secret,enabled=True,groups=None):
 
 
 @contextmanager
-def gateway(args,config,root,invalid=False,sensitive=()):
+def gateway(args,config,root,invalid=False,sensitive=(), *, live_file=None):
     root.mkdir()
     with socket.socket() as probe:
         probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
     source=root/'registry.rut'
     source.write_text(Path(args.source).read_text().replace('listen :8080',f'listen :{port}'))
     log=root/'gateway.log'
+    flags = ['--consumer-registry-file', str(live_file)] if live_file else []
+    registry = '@live' if config is None else json.dumps(config)
     with log.open('w') as output:
         process=subprocess.Popen([args.server,str(source),'--backend',args.backend,'--opt',args.opt,'--no-pin',
-                                  '--shards','2','--drain','0','--max-connections-per-shard','128'],
-                                 env=dict(os.environ,AUTH_REGISTRY=json.dumps(config)),
+                                  '--shards','2','--drain','0','--max-connections-per-shard','128',*flags],
+                                 env=dict(os.environ,AUTH_REGISTRY=registry),
                                  stdout=output,stderr=subprocess.STDOUT)
     try:
         deadline=time.monotonic()+30
@@ -44,7 +48,8 @@ def gateway(args,config,root,invalid=False,sensitive=()):
             if process.poll() is not None:
                 data=log.read_text()
                 if invalid:
-                    assert 'invalid Consumer registry snapshot' in data,data
+                    expected = 'Cannot load private Consumer registry' if live_file else 'invalid Consumer registry snapshot'
+                    assert expected in data,data
                     yield None
                     return
                 if args.backend=='io_uring' and 'io_uring is unavailable' in data:
@@ -57,7 +62,7 @@ def gateway(args,config,root,invalid=False,sensitive=()):
                 time.sleep(.025)
         assert not invalid,'bad snapshot was accepted'
         source.unlink()
-        yield port
+        yield (port, process, log) if live_file else port
     finally:
         process.terminate()
         try:process.wait(5)
@@ -205,6 +210,91 @@ def targeted_lifecycle(args, root):
         check(pinned, '/staff', 'Bearer state-inherit-key', 204)
 
 
+def live_registry(args, root, initial):
+    snapshot = root / 'active.json'
+    candidate = root / 'candidate.json'
+    active = 'Consumer registry active on all shards'
+    rejected = 'Consumer registry reload rejected'
+
+    def stage(config):
+        candidate.write_text(json.dumps(config))
+        candidate.chmod(0o600)
+        candidate.replace(snapshot)
+
+    def wait(message, count):
+        deadline = time.monotonic() + 6
+        while log.read_text().count(message) < count:
+            assert process.poll() is None and time.monotonic() < deadline, log.read_text()
+            time.sleep(.025)
+
+    def reload(message=active):
+        count = log.read_text().count(message)
+        process.send_signal(signal.SIGHUP)
+        wait(message, count + 1)
+
+    stage(initial)
+    snapshot.chmod(0o644)
+    with gateway(args, None, root / 'unsafe', invalid=True, live_file=snapshot):
+        pass
+    token = 'Authorization: Bearer alice-current\r\n'
+    with gateway(args, None, root / 'unbound') as port:
+        assert request(port, '/private', token)[0] == 401
+    stage(initial)
+    with gateway(args, None, root / 'live', live_file=snapshot) as (port, process, log):
+        wait(active, 1)
+        assert request(port, '/staff', token)[0] == 204
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+        def held_request():
+            connection.request('GET', '/private', headers={'Authorization': 'Bearer alice-current'})
+            reply = connection.getresponse()
+            return reply.status, reply.read()
+
+        assert held_request() == (200, b'alice')
+        original = connection.sock
+        changed = dict(initial, consumers=[consumer('alice', groups=['readers', 'writers'])])
+        stage(changed)
+        reload()
+        assert request(port, '/staff', token)[0] == 403
+        assert request(port, '/read', token) == (200, b'alice')
+        # Invalid schema, unsafe permissions, symlink and missing path all retain the active file.
+        stage(dict(initial, credentials=initial['credentials'] * 2))
+        reload(rejected)
+        stage(initial)
+        snapshot.chmod(0o644)
+        reload(rejected)
+        snapshot.rename(candidate)
+        snapshot.symlink_to(candidate)
+        reload(rejected)
+        snapshot.unlink()
+        reload(rejected)
+        assert request(port, '/staff', token)[0] == 403
+        assert held_request() == (200, b'alice')
+        assert connection.sock is original and original is not None
+        disabled = dict(changed, consumers=[dict(changed['consumers'][0], enabled=False)])
+        stage(disabled)
+        reload()
+        assert held_request()[0] == 401
+        assert connection.sock is original
+        connection.close()
+        assert h2_request(port, '/private', [('authorization', 'Bearer alice-current')])[0] == 401
+        # Exercise both buffers while independent clients authenticate.
+        def read_batch():
+            for _ in range(30):
+                status, body = request(port, '/private', token)
+                assert status == 401 or (status, body) == (200, b'alice')
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            readers = [pool.submit(read_batch) for _ in range(4)]
+            for config in (initial, disabled, initial):
+                stage(config)
+                reload()
+            for reader in readers:
+                reader.result()
+        stage(dict(initial, credentials=[item for item in initial['credentials'] if item['id'] != 'current']))
+        reload()
+        assert request(port, '/private', token)[0] == 401
+        assert h2_request(port, '/private', [('authorization', 'Bearer alice-old')]) == (200, b'alice')
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--server',required=True)
@@ -212,6 +302,7 @@ def main():
     parser.add_argument('--backend',required=True)
     parser.add_argument('--opt',choices=('0','2'),default='2')
     parser.add_argument('--admin')
+    parser.add_argument('--live', action='store_true')
     args=parser.parse_args()
     initial=dict(version=1,consumers=[consumer('alice',groups=['staff','readers','writers'])],credentials=[
         credential('old','alice','bearer','alice-old'),
@@ -222,6 +313,9 @@ def main():
         credential('key','alice','header','custom-key')])
     with tempfile.TemporaryDirectory(prefix='rut-consumers-') as tmp:
         root=Path(tmp)
+        if args.live:
+            live_registry(args, root, initial)
+            return 0
         initial=administer(args,root,'initial-snapshot',initial)
         generated = {}
         if args.admin:

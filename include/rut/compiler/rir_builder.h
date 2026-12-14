@@ -1534,6 +1534,10 @@ struct Builder {
             (count != 1 || !args || !val_has_type(args[0], TypeKind::Str) || !optional ||
              result != (parse_int64 ? TypeKind::I64 : TypeKind::I32)))
             return err(RirError::InvalidState);
+        if ((op == u8(json::Op::OauthPkceS256) || op == u8(json::Op::OauthFormComponent)) &&
+            (count != 1 || !args || !val_has_type(args[0], TypeKind::Str) || !optional ||
+             result != TypeKind::Str))
+            return err(RirError::InvalidState);
         const bool kResource =
             op == static_cast<u32>(json::Op::OauthClientCredentialsResourceRequest) ||
             op == static_cast<u32>(json::Op::OauthTokenExchangeRequest);

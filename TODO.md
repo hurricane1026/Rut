@@ -914,9 +914,14 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
   bounded lifetime/scope, no-store token response and protected-route validation.
 - [x] Offline rut-password hash/verify CLI with hidden terminal input, exact
   redirected bytes, cleansed scratch and private atomic no-replace record files.
+- [x] [Fixed-provider OIDC code login](docs/oidc-login.md) with PKCE S256,
+  durable state consumption and local session enrollment.
+- [ ] Multi-provider onboarding, IdP token refresh and federated logout.
 - [x] [Fixed-account browser sessions](docs/browser-session-login.md) with
   one-time enrollment, paired access and refresh rotation, reuse revocation,
   absolute family expiry and local-AOF logout on both Linux backends.
+- [x] [Browser signing key rollover](docs/browser-session-login.md#rotate-signing-keys)
+  with separate access and refresh verification slots and stable family deadlines.
 - [x] [Fixed-account sign-out across devices](docs/browser-session-login.md#sign-out-all-devices)
   with an atomic account cutoff for families and outstanding enrollment tickets.
 - [ ] Durable user/credential lifecycle, registration, password change/reset,
@@ -965,12 +970,17 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
   stable key and credential IDs, duplicate rejection and per-key identity.
 - [x] Opt-in legacy access logging without query fields, including denied
   requests and admitted HTTP/2 gRPC targets.
-- [ ] Remaining #1072 interfaces include online administrative management and
-  online scheduling/revocation publication.
+- [x] [Live Consumer registry publication](docs/consumer-registry.md#live-file-publication)
+  via private file and SIGHUP with per-shard adoption and invalid-update rejection.
+- [ ] Remaining #1072 interfaces include administrative APIs and coordinated
+  scheduling across gateways.
 - [ ] Replay-store failover and fencing beyond verified persistence profiles.
 - [ ] Online signing-key refresh and replicated key coordination remain separate.
 - [x] Primary and one-replica AOF replay claims, with fail-closed loss of
   redundancy and controlled recovery/promotion of the acknowledging replica.
+- [x] [Replicated replay during key rotation](docs/auth-replay.md#key-rotation-across-gateways)
+  for fixed POST signed requests and Standard Webhooks, with two-gateway
+  arbitration, key retirement and controlled promotion (#1076).
 - [x] [Replicated exact-token JWT logout](docs/jwt-sessions.md#replicated-exact-token-logout)
   with primary and replica AOF confirmation, two-gateway visibility, controlled
   promotion and namespace cutover for uncertain history (#1075).

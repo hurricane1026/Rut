@@ -1,4 +1,5 @@
-// AUTH_REGISTRY is trusted version-1 JSON, validated while compiling/loading.
+// AUTH_REGISTRY is trusted version-1 JSON or "@live" with --consumer-registry-file.
+// For live updates, publish a private file atomically and send SIGHUP.
 // New snapshots create/update/disable credentials and group membership; keep
 // the old native program alive until its in-flight RCU readers have retired.
 listen :8080

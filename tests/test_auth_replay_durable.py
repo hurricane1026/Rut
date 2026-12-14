@@ -5,6 +5,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from email.utils import formatdate
+from functools import partial
 import hashlib
 from pathlib import Path
 import socket
@@ -15,7 +16,7 @@ import time
 import uuid
 
 import test_auth_replay
-from test_auth_replay import KEY, exchange, gateway
+from test_auth_replay import KEY, NEXT_ID, NEXT_KEY, configure_rotation, exchange, gateway
 from test_redis_commands import REDIS_IMAGE, packet, read_value
 
 
@@ -105,6 +106,13 @@ def key(message):
     return b'replay:billing:' + hashlib.sha256(message.encode()).hexdigest().encode()
 
 
+def signed_key(message, timestamp):
+    target = '/signed?event=' + message
+    digest = base64.b64encode(hashlib.sha256(b'event').digest()).decode()
+    claim_input = f'{target}\n{formatdate(timestamp, usegmt=True)}\nSHA-256={digest}'
+    return b'replay:billing:signed-post:' + hashlib.sha256(claim_input.encode()).hexdigest().encode()
+
+
 def wait_replication(store, expected_line):
     deadline = time.monotonic() + 15
     while True:
@@ -150,6 +158,13 @@ def replicated_stores(args, store_type=DurableStore):
 
 
 def replicated_recovery(args, source, root):
+    rotating = args.rotation or args.signed_rotation
+    claim_key = partial(signed_key, timestamp=test_auth_replay.SIGNED_TIME) if args.signed_rotation else key
+    current = partial(exchange, key=NEXT_KEY, key_id=NEXT_ID) if rotating else exchange
+    if rotating:
+        args.current_key, args.previous_key = KEY, ''
+        if args.signed_rotation:
+            args.current_key_id, args.previous_key_id = 'billing-key', ''
     with replicated_stores(args) as node:
         primary = node()
         replica = node(primary)
@@ -158,31 +173,49 @@ def replicated_recovery(args, source, root):
         with gateway(args, source, primary, root) as port:
             assert exchange(port, admitted) == 204
             assert exchange(port, admitted, h2=True) == 409
-            assert replica.command(b'GET', key(admitted)) == b'claimed'
-            original_ttl = replica.command(b'PTTL', key(admitted))
+            assert replica.command(b'GET', claim_key(admitted)) == b'claimed'
+            original_ttl = replica.command(b'PTTL', claim_key(admitted))
             assert 590000 < original_ttl <= 601000
+            if rotating:
+                # A second gateway rolls forward while the old one is still serving.
+                configure_rotation(args, True)
+                with gateway(args, source, primary, root) as rolling:
+                    assert current(rolling, admitted, h2=True) == 409
+                    assert exchange(rolling, 'overlap-old') == 204
+                    assert current(rolling, 'overlap-old') == 409
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        old = pool.submit(exchange, port, 'same-event')
+                        new = pool.submit(current, rolling, 'same-event', h2=True)
+                        assert sorted([old.result(), new.result()]) == [204, 409]
+                    assert replica.command(b'GET', claim_key('same-event')) == b'claimed'
+                configure_rotation(args, False)
             replica.kill()
             wait_replication(primary, b'connected_slaves:0')
             assert exchange(port, uncertain, h2=True) == 503
-            assert primary.command(b'GET', key(uncertain)) == b'claimed'
+            assert primary.command(b'GET', claim_key(uncertain)) == b'claimed'
             assert exchange(port, admitted) == 503
 
         # Keep the old writer stopped throughout promotion and verification.
         primary.kill()
         replica.start()
         assert replica.command(b'REPLICAOF', b'NO', b'ONE') == b'OK'
-        assert replica.command(b'GET', key(admitted)) == b'claimed'
-        assert replica.command(b'GET', key(uncertain)) is None
-        recovered_ttl = replica.command(b'PTTL', key(admitted))
+        assert replica.command(b'GET', claim_key(admitted)) == b'claimed'
+        assert replica.command(b'GET', claim_key(uncertain)) is None
+        recovered_ttl = replica.command(b'PTTL', claim_key(admitted))
         assert 0 < recovered_ttl < original_ttl
 
         with gateway(args, source, replica, root) as port:
-            assert exchange(port, admitted, h2=True) == 503
+            assert current(port, admitted, h2=True) == 503
+            if rotating:
+                assert exchange(port, 'retired') == 401
             standby = node(replica)
-            assert exchange(port, admitted, h2=True) == 409
-            assert 0 < replica.command(b'PTTL', key(admitted)) <= recovered_ttl
-            assert exchange(port, 'after-promotion') == 204
-            assert standby.command(b'GET', key('after-promotion')) == b'claimed'
+            if rotating:
+                assert current(port, 'same-event') == 409
+                assert current(port, 'overlap-old', h2=True) == 409
+            assert current(port, admitted, h2=True) == 409
+            assert 0 < replica.command(b'PTTL', claim_key(admitted)) <= recovered_ttl
+            assert current(port, 'after-promotion') == 204
+            assert standby.command(b'GET', claim_key('after-promotion')) == b'claimed'
     print('PASS: replica fsync, crash recovery, fenced promotion and restored redundancy')
 
 
@@ -215,10 +248,7 @@ def signed_rotation_recovery(args, store, root):
     timestamp = int(time.time())
     next_key = 'signed-request-next-fixture-9876543210'
     next_id = 'billing-key-next'
-    target = '/signed?event=rotation-persisted'
-    digest = base64.b64encode(hashlib.sha256(b'event').digest()).decode()
-    claim_input = f'{target}\n{formatdate(timestamp, usegmt=True)}\nSHA-256={digest}'
-    claim = b'replay:billing:signed-post:' + hashlib.sha256(claim_input.encode()).hexdigest().encode()
+    claim = signed_key('rotation-persisted', timestamp)
 
     with gateway(args, original, store, root) as port:
         assert exchange(port, 'rotation-persisted', timestamp=timestamp) == 204
@@ -261,9 +291,10 @@ def main():
     rotation = parser.add_mutually_exclusive_group()
     rotation.add_argument('--rotation', action='store_true')
     rotation.add_argument('--signed-rotation', action='store_true')
-    rotation.add_argument('--replicated', action='store_true')
+    parser.add_argument('--replicated', action='store_true')
     parser.add_argument('--opt', type=int, choices=(0, 2), default=2)
     args = parser.parse_args()
+    test_auth_replay.SIGNED = args.signed_rotation
     if args.replicated:
         if not args.tls:
             parser.error('--replicated requires --tls')
@@ -273,7 +304,6 @@ def main():
     if args.signed_rotation:
         if not args.tls:
             parser.error('--signed-rotation requires --tls')
-        test_auth_replay.SIGNED = True
     store = DurableStore(args)
     try:
         assert store.command(b'CONFIG', b'GET', b'appendonly') == [b'appendonly', b'yes']

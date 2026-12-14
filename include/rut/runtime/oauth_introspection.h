@@ -8,6 +8,11 @@ struct Writer;
 }  // namespace rut::json
 
 namespace rut {
+// RFC 7636 S256 and RFC 3986 component encoding for OAuth requests.
+// Borrow inputs synchronously. Consume output only on success.
+[[nodiscard]] bool oauth_pkce_s256(Str verifier, json::Writer& output);
+[[nodiscard]] bool oauth_form_component(Str value, json::Writer& output);
+
 // RFC 6749 client Basic: form-encode each trusted ASCII component before Base64.
 // Inputs are 1..256 bytes each; combined encoded userinfo is at most 1530 bytes.
 // Caller-owned raw header output, published only on success. No retained views.

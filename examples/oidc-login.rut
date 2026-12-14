@@ -1,0 +1,161 @@
+// Fixed-provider OIDC code flow. Serve /oidc/* on the same dedicated HTTPS
+// origin as browser-session-login.rut. Expose no password route for SSO-only use.
+import "clients/redis-client.rut"
+import "middleware/browser_origin.rut"
+import "middleware/introspection.rut"
+
+func field(_ doc: Json, _ path: str) -> str {
+    json.string(json.get(doc, path).or(doc)).or("")
+}
+
+func endpointMatches(_ config: str, _ path: str) -> bool {
+    guard let doc = json.parse(config) else { false }
+    guard let port = json.int(json.get(doc, "/port").or(doc)) else { false }
+    guard let number = formatInt(port) else { false }
+    let base = "https://" + field(doc, "/serverName")
+    field(doc, "/path") == path && (base + ":" + number == env("OIDC_ISSUER") ||
+        (port == 443 && base == env("OIDC_ISSUER")))
+}
+
+func configured() -> bool {
+    guard let policy = json.parse(env("OIDC_ID_POLICY")) else { false }
+    let key = env("OIDC_FLOW_SECRET")
+    let origin = env("BROWSER_ORIGIN")
+    let issuer = env("OIDC_ISSUER")
+    browser_origin.validOrigin(origin) && origin.hasPrefix("https://") &&
+        browser_origin.validOrigin(issuer) && issuer.hasPrefix("https://") && origin != issuer &&
+        endpointMatches(env("OIDC_DISCOVERY"), "/.well-known/openid-configuration") &&
+        endpointMatches(env("OIDC_TOKEN"), "/token") &&
+        field(policy, "/issuer") == issuer && field(policy, "/audience") == env("OIDC_CLIENT") &&
+        field(policy, "/requiredType") == "JWT" && json.get(policy, "/jwks/keys/0") != nil &&
+        Bytes(key).count >= 32 && Bytes(key).count <= 4096 && key != env("REFRESH_SECRET") &&
+        key != env("JWT_SECRET") && env("JWT_SECRET") != env("REFRESH_SECRET") &&
+        Bytes(env("JWT_SECRET")).count >= 32 && Bytes(env("JWT_SECRET")).count <= 4096 &&
+        Bytes(env("REFRESH_SECRET")).count >= 32 && Bytes(env("REFRESH_SECRET")).count <= 4096 &&
+        env("OIDC_SUBJECT") != "" && env("PASSWORD_SUBJECT") != "" &&
+        Bytes(env("PASSWORD_SUBJECT")).count <= 128 && env("JWT_SESSION_NAMESPACE") != "" &&
+        Bytes(env("JWT_SESSION_NAMESPACE")).count <= 128
+}
+
+func discovered(_ doc: Json) -> bool {
+    let issuer = env("OIDC_ISSUER")
+    field(doc, "/issuer") == issuer && field(doc, "/authorization_endpoint") == issuer + "/authorize" &&
+        field(doc, "/token_endpoint") == issuer + "/token" && field(doc, "/jwks_uri") == issuer + "/jwks"
+}
+
+func redirectParam() -> str {
+    oauthFormComponent(env("BROWSER_ORIGIN") + "/oidc/callback")
+}
+
+func authorizationUrl(_ state: str, _ flow: str) -> str {
+    guard let verifier = sha256("verifier:" + flow) else { nil }
+    guard let challenge = oauthPkceS256(verifier) else { nil }
+    guard let nonce = sha256("nonce:" + flow) else { nil }
+    guard let client = oauthFormComponent(env("OIDC_CLIENT")) else { nil }
+    guard let redirect = redirectParam() else { nil }
+    env("OIDC_ISSUER") + "/authorize?response_type=code&scope=openid&client_id=" + client +
+        "&redirect_uri=" + redirect + "&state=" + state + "&nonce=" + nonce +
+        "&code_challenge_method=S256&code_challenge=" + challenge
+}
+
+func discoveryMatches(_ reply: Json) -> bool {
+    guard let doc = introspection.replyDocument(reply) else { false }
+    discovered(doc)
+}
+
+route POST "/oidc/login" {
+    guard req.isTls && req.path == "/oidc/login" &&
+        req.uniqueHeader("Origin").or("") == env("BROWSER_ORIGIN") &&
+        req.uniqueHeader("Sec-Fetch-Site").or("") == "same-origin" else { return 403 }
+    guard configured() else { return 503 }
+    guard let message = json.value({method: "GET"}) else { return 503 }
+    let discovery = httpCall(env("OIDC_DISCOVERY"), message, 1000)
+    guard let reply = discovery else { return 503 }
+    guard discoveryMatches(reply) else { return 503 }
+    let pending = uuid()
+    guard let state = pending else { return 503 }
+    guard let flow = jwtIssueHs256WithIdAndScope(env("PASSWORD_SUBJECT"), "rut-oidc", "callback",
+        state, "code", env("OIDC_FLOW_SECRET"), 300) else { return 503 }
+    guard let location = authorizationUrl(state, flow) else { return 503 }
+    let redirect = response(303)
+    redirect.set("Cache-Control", "no-store")
+    redirect.set("Referrer-Policy", "no-referrer")
+    redirect.set("Location", location)
+    redirect.add("Set-Cookie", "__Host-rut_oidc=" + flow + "; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax")
+    return redirect
+}
+
+func validFlow(_ flow: str, _ state: str) -> bool {
+    guard let claims = jwtDecode(flow, env("OIDC_FLOW_SECRET"), "HS256") else { false }
+    jwtClaimsValidWithLifetime(claims, "rut-oidc", "callback", i64(300), i64(300)) &&
+        field(claims, "/scope") == "code" && field(claims, "/sub") == env("PASSWORD_SUBJECT") &&
+        state != "" && constantTimeEqual(field(claims, "/jti"), state)
+}
+
+func exchangeMessage(_ code: str, _ flow: str) -> Json {
+    guard let auth = oauthClientBasicAuthorization(env("OIDC_CLIENT"), env("OIDC_SECRET")) else { nil }
+    guard let quoted = json.encode(auth) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/x-www-form-urlencoded\",\"Accept\":\"application/json\",\"Authorization\":" + quoted + "}") else { nil }
+    guard let redirect = redirectParam() else { nil }
+    guard let verifier = sha256("verifier:" + flow) else { nil }
+    let form = "grant_type=authorization_code&code=" + code + "&redirect_uri=" + redirect + "&code_verifier=" + verifier
+    json.value({method: "POST", headers: headers, body: form})
+}
+
+func validIdentity(_ doc: Json, _ flow: str) -> bool {
+    let token = field(doc, "/id_token")
+    let access = field(doc, "/access_token")
+    guard json.get(doc, "/error") == nil && token != "" && access != "" &&
+        access != token && field(doc, "/token_type") == "Bearer" else { false }
+    guard let claims = jwtVerifyRs256(token, env("OIDC_ID_POLICY")) else { false }
+    guard let nonce = sha256("nonce:" + flow) else { false }
+    jwtClaimsValidWithLifetime(claims, env("OIDC_ISSUER"), env("OIDC_CLIENT"), i64(300), i64(600)) &&
+        field(claims, "/aud") == env("OIDC_CLIENT") &&
+        (json.get(claims, "/azp") == nil || field(claims, "/azp") == env("OIDC_CLIENT")) &&
+        field(claims, "/sub") == env("OIDC_SUBJECT") && constantTimeEqual(field(claims, "/nonce"), nonce)
+}
+
+func claimResult(_ closed: bool, _ result: RedisSessionResult) -> i32 {
+    match closed { true => redisReplayResultStatus(result) _ => -1 }
+}
+
+func claimState(_ state: str) -> i32 {
+    guard let digest = sha256(state) else { -1 }
+    let key = Bytes(env("JWT_SESSION_NAMESPACE") + ":oidc:" + digest)
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { -1 }
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    // Close instead of resetting and pooling to leave room for the token exchange.
+    let result = redisLocalAofExecute(connection, redisReplayClaimRequest(key).or(b""))
+    let closed = connection.close()
+    claimResult(closed, result)
+}
+
+route GET "/oidc/callback" {
+    let state = req.query("state").or("")
+    let code = req.query("code").or("")
+    guard req.isTls && configured() && Bytes(code).count <= 512 && code.matches(re"^[A-Za-z0-9._~-]+$") &&
+        (req.path == "/oidc/callback?code=" + code + "&state=" + state ||
+         req.path == "/oidc/callback?state=" + state + "&code=" + code) &&
+        validFlow(req.uniqueCookie("__Host-rut_oidc").or(""), state) else { return 401 }
+    let status = claimState(state)
+    guard status >= 0 else { return 503 }
+    guard status == 1 else { return 401 }
+    guard let message = exchangeMessage(code, req.uniqueCookie("__Host-rut_oidc").or("")) else { return 503 }
+    let exchange = httpCall(env("OIDC_TOKEN"), message, 1000)
+    guard let reply = exchange else { return 503 }
+    guard let document = introspection.replyDocument(reply) else { return 503 }
+    guard validIdentity(document, req.uniqueCookie("__Host-rut_oidc").or("")) else { return 401 }
+    let pending = uuid()
+    guard let ticket = jwtIssueHs256WithIdAndScope(env("PASSWORD_SUBJECT"), "rut-browser", "enroll",
+        pending.or(""), "enroll", env("REFRESH_SECRET"), 60) else { return 503 }
+    let result = response(303)
+    result.set("Cache-Control", "no-store")
+    result.set("Referrer-Policy", "no-referrer")
+    result.set("Location", env("BROWSER_ORIGIN") + "/")
+    result.add("Set-Cookie", "__Host-rut_oidc=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax")
+    result.add("Set-Cookie", "__Host-rut_enroll=" + ticket + "; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict")
+    return result
+}
