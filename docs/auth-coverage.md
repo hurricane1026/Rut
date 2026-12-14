@@ -30,7 +30,7 @@ whether a competing open-source edition includes them.
 | OIDC login / session | [Fixed-provider code flow](oidc-login.md) with pinned discovery, PKCE S256, one-time Redis state, nonce, RS256 ID token, fixed subject and local browser enrollment, refresh and logout | Provider token refresh, federated logout, multi-provider and multi-account onboarding |
 | Gateway OAuth2 endpoints | Pending | Authorization/token grants, client authentication, consent/redirect binding, code single use, token expiry/revocation and persistent state |
 | Upstream OAuth token | **Per-request client credentials and access-token exchange profiles implemented** | Fixed verified HTTPS token endpoint, configured Basic service credentials, default AS scope or explicit bounded configured scopes, a single configured HTTPS resource indicator, strict Bearer/expiry/scope response policy, full configured scope enforcement for exchange and explicit upstream Authorization replacement; two-backend native HTTP/1 + HTTP/2 evidence. See [the contract](upstream-oauth.md). Other URI schemes/multiple resources, provider-specific audience parameters, actor tokens/other token types, caching and refresh coordination remain outside these profiles. See [token exchange](oauth-token-exchange.md) for fixed access-token types and strict issued-token validation. |
-| mTLS identity | Inbound mandatory client certificate verification with startup CA bundle and optional bounded direct-issuer leaf CRL with opt-in SIGHUP replacement; verified SHA-256 fingerprint exposed to Rut/JIT/native requests; static pinned identity, two-pin credential rotation and two-Consumer certificate mapping helpers; epoll and io_uring HTTP/1 and HTTP/2 loopback tests; TLS 1.2/1.3 valid, absent, wrong-CA and expired certificate cases; ordinary TLS and cleartext spoof-header rejection; keepalive/reset, pin RCU update, bounded HTTP/2 refusal/retry, and source-unlinked native artifact evidence | Dynamic identity mapping, automatic CRL fetching/OCSP and distributed revocation |
+| mTLS identity | Mandatory client certificate verification with startup CA trust and optional [single-client OCSP snapshots](mtls-client-ocsp.md) or bounded direct-issuer leaf CRLs with opt-in SIGHUP replacement; verified SHA-256 fingerprint exposed to Rut/JIT/native requests; static pinned identity, two-pin credential rotation and two-Consumer certificate mapping helpers; epoll and io_uring HTTP/1 and HTTP/2 loopback tests; TLS 1.2/1.3 valid, absent, wrong-CA and expired certificate cases; ordinary TLS and cleartext spoof-header rejection; keepalive/reset, pin RCU update, bounded HTTP/2 refusal/retry, and source-unlinked native artifact evidence | Dynamic identity mapping, automatic CRL/OCSP fetching and distributed revocation |
 | Certificate-bound JWT | **Bounded RFC 8705 resource policy implemented** | Exact signed `cnf.x5t#S256` binding to the verified TLS client certificate, strict canonical encoding, native/JIT and two-backend HTTP/1 + HTTP/2 tests; composed RS256/ES256 access-token policies with client/scope checks and distinct-DER same-key certificate replay cases. See [the contract](mtls-bound-jwt.md) and [access-token profile](jwt-access-profile.md). AS issuance, OAuth mTLS client authentication, refresh binding, DPoP and proxy certificate assertions remain outside this profile. |
 | LDAP | Pending | Direct LDAP protocol, TLS, bind/search escaping, limits/timeouts, credential hygiene; an HTTP bridge does not satisfy this row |
 | SAML / CAS | Pending | Full SP flow, signed assertions/tickets, audience/destination/time checks, XML entity restrictions, signature wrapping and replay protection |
@@ -1883,8 +1883,12 @@ backends, TLS1.2/1.3, HTTP1/2, malformed input, revocation and snapshot/keep-ali
 boundaries, plus a held TLS handshake across all-shard adoption and an already
 authorized Consumer callout across pin removal, followed by denial on the same
 HTTP/1.1 or HTTP/2 connection. See [the exact contract](mtls-client-crl.md).
-Automatic fetching, OCSP,
-intermediate revocation and cancellation of established connections remain open.
+
+The alternative [client OCSP mode](mtls-client-ocsp.md) loads a bounded
+direct-issuer DER status for one serial. Invalid replacements leave the prior
+expiry unchanged. Signed REVOKED and UNKNOWN decisions deny new handshakes.
+Automatic fetching, delegated responders, intermediate revocation and
+cancellation of established connections remain open.
 
 ### Optional upstream grant lifetime ceiling
 

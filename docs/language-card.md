@@ -1409,7 +1409,10 @@ tickets and renegotiation are disabled for this profile. Optional
 with mandatory current lastUpdate/nextUpdate, bounded input and fail-closed new
 handshakes. Add `--tls-client-crl-reload` to adopt a newer signed, numbered
 CRL from the same path on SIGHUP. Existing TLS connections retain their identity.
-See [the CRL contract](mtls-client-crl.md). Automatic fetching, OCSP,
+See [the CRL contract](mtls-client-crl.md). Alternatively,
+[`--tls-client-ocsp PATH`](mtls-client-ocsp.md) checks one directly issued
+client against an external signed status at startup and on SIGHUP. A current
+GOOD status is required at verification. Automatic fetching, server stapling,
 SAN mapping and immediate established-connection revocation remain separate. See
 [`mtls-pinned-auth.rut`](../examples/mtls-pinned-auth.rut).
 
