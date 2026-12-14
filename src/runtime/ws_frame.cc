@@ -76,7 +76,10 @@ namespace rut {
         header_length = kMaskedLength.to<u32>();
         __builtin_memmove(out->mask_key, buf + range_int{offset}.index(), sizeof(out->mask_key));
     } else {
-        for (i64 i = 0; i < 4; ++i) out->mask_key[i] = 0;
+        for (range_int<0, 4> i;;) {
+            i.at(out->mask_key) = 0;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
     }
 
     out->fin = fin;

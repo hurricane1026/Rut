@@ -638,8 +638,10 @@ using ProbeHostLength = range_int<0, kProbeHostBytes + 1>;
         return true;
     };
     const auto* bytes = reinterpret_cast<const u8*>(&addr.sin_addr.s_addr);
-    for (i64 i = 0; i < 4; ++i)
-        if (!append(bytes[i], i == 3 ? ':' : '.')) return {};
+    for (range_int<0, 4> i;;) {
+        if (!append(bytes[i.index()], i == 3 ? ':' : '.')) return {};
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
     if (!append(ntohs(addr.sin_port), 0)) return {};
     return written;
 }
@@ -13765,40 +13767,45 @@ struct RedirectAuthorityView {
 [[nodiscard]] inline bool redirect_authority_syntax_valid(Str value, RedirectAuthorityView* out) {
     if (out == nullptr || value.ptr == nullptr || value.len.value() == 0 || value.len.value() > 255)
         return false;
-    range_int<0, 256> colon;
-    if (!colon.try_set(value.len.value())) return false;
-    for (i64 i = 0; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    range_int<0, 256> value_len;
+    if (!value_len.try_set(value.len.value())) return false;
+    auto colon = value_len;
+    for (range_int<0, 255> i; i.value() < value_len.value();) {
+        const u8 c = byte_value(value.ptr[i.index()]);
         if (c <= 0x20 || c == 0x7f || c == '/' || c == '?' || c == '#' || c == '@' || c == '[' ||
             c == ']' || c == ',' || c == '\\')
             return false;
         if (c == ':') {
-            if (colon != value.len.value()) return false;
-            if (!colon.try_set(i)) return false;
+            if (colon != value_len.value()) return false;
+            if (!colon.try_set(i.value())) return false;
         }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     if (colon == 0) return false;
-    const bool has_port = colon != value.len.value();
+    const bool has_port = colon != value_len.value();
     range_int<0, 65536> parsed_port;
     if (has_port) {
         const auto first = colon + range_constant<1>();
-        if (first == value.len.value()) return false;
-        for (i64 i = first.value(); i < value.len.value(); i++) {
-            const u8 c = byte_value(value.ptr[i]);
+        if (first == value_len.value()) return false;
+        range_int<0, 255> i;
+        if (!i.try_set(first.value())) return false;
+        while (i.value() < value_len.value()) {
+            const u8 c = byte_value(value.ptr[i.index()]);
             if (c < '0' || c > '9') return false;
             range_int<0, 10> digit;
             if (!digit.try_set(range_int{c}.value() - '0') ||
                 !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
                 return false;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
         }
         if (parsed_port.value() == 0) return false;
     }
-    const i64 host_len = colon.value();
-    for (i64 i = 0; i < host_len; i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    for (range_int<0, 255> i; i.value() < colon.value();) {
+        const u8 c = byte_value(value.ptr[i.index()]);
         const bool alpha_num =
             (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
         if (!alpha_num && c != '.' && c != '-' && c != '_') return false;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     out->value = value;
     out->has_port = has_port;

@@ -22,19 +22,27 @@ MUTATIONS = {
                          "&slots[slot_after(1)]"),
     "heap_scan_sifts_before_compacting": (
         "rut/runtime/yield_heap.h",
-        """    i64 kept = 0;
-    i64 removed = 0;
-    for (i64 i = 0; i < *size; ++i) {
-        if (entries[i].conn_id != conn_id)
-            entries[kept++] = entries[i];
-        else
-            ++removed;
+        """    const auto limit = checked_count(*size);
+    Count kept;
+    Count removed;
+    for (Count i; i < limit.value(); i = advance_count(i, limit)) {
+        if (range_int{entries[i.index()].conn_id} != conn_id) {
+            entries[kept.index()] = entries[i.index()];
+            kept = advance_count(kept, limit);
+        } else {
+            removed = advance_count(removed, limit);
+        }
     }
-    *size = kept;
+    *size = kept.value();
     if (removed > 0) {
-        for (i64 i = kept / 2; i > 0; --i) sift_down(entries, kept, i - 1);
+        Count remaining = kept.divided_by<2>();
+        while (remaining > 0) {
+            const auto index = remaining.max(range_constant<1>()) - range_constant<1>();
+            sift_down(entries, kept.value(), index.value());
+            remaining = index;
+        }
     }
-    return removed;""",
+    return removed.value();""",
         """    i64 kRemoved = 0;
     i64 i = 0;
     while (i < *size) {

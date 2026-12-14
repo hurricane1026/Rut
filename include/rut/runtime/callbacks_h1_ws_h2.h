@@ -401,12 +401,13 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                 return true;
             }
             char* const name = names + start.index();
-            for (i64 j = 0; j < name_len.value(); ++j) {
-                char ch = h.name.ptr[j];
+            for (range_int<0, Http2Conn::kHeaderScratchCap> j; j.value() < name_len.value();) {
+                char ch = h.name.ptr[j.index()];
                 range_int<'A', 'Z' + 1> upper;
                 if (upper.try_set(range_int{ch}.value()))
                     ch = (upper + range_constant<'a' - 'A'>()).to<char>();
-                name[j] = ch;
+                name[j.index()] = ch;
+                if (!j.try_set((j + range_constant<1>()).value())) break;
             }
             hs[slot.index()] = {{name, name_len.value()}, h.value};
         }
