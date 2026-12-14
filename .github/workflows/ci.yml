@@ -129,6 +129,11 @@ jobs:
       - name: Configure
         run: cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm -DRUT_ENABLE_GEOIP=ON
 
+      # A configure-only build leaves the OpenSSL include directory empty.
+      # Analyze the same API as the runtime, including X509_STORE_get1_objects.
+      - name: Prepare pinned OpenSSL for clang-tidy
+        run: cmake --build build --target rut_openssl
+
       - name: Lint
         run: |
           # Exclude all arch-specific SIMD backends — only lint scalar
