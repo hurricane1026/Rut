@@ -60,6 +60,29 @@ bool get_valid(Str method = lit_str("GET"),
         method, target, auth, date, digest, body, kid, secret, now);
 }
 
+bool get_date_vector(Str date, Str signature, i64 now) {
+    char auth[512];
+    u32 auth_length = 0;
+    if (!append(
+            auth,
+            sizeof(auth),
+            auth_length,
+            lit_str("Signature keyId=\"key-1\",algorithm=\"hmac-sha256\",headers=\"@request-target "
+                    "date digest\",signature=\"")) ||
+        !append(auth, sizeof(auth), auth_length, signature) ||
+        !append(auth, sizeof(auth), auth_length, lit_str("\"")))
+        return false;
+    return get_valid(lit_str("GET"),
+                     lit_str("/v1/items?x=a%2Fb"),
+                     {auth, auth_length},
+                     date,
+                     kGetDigest,
+                     {},
+                     lit_str("key-1"),
+                     lit_str("fixed-secret-0123456789"),
+                     now);
+}
+
 }  // namespace
 
 TEST(signed_request, independent_python_vectors_cover_empty_and_binary_body) {
@@ -80,6 +103,30 @@ TEST(signed_request, independent_python_vectors_cover_empty_and_binary_body) {
         "signature=\"aXAPP5PHaRkQ03BHoTSPxmnTK/DmwBPY8WnLziletmQ=\",algorithm=\"hmac-sha256\"");
     CHECK(get_valid(lit_str("GET"), lit_str("/v1/items?x=a%2Fb"), reordered));
     CHECK(get_valid());  // Repeated verification is permitted; this profile does not deduplicate.
+}
+
+TEST(signed_request, signed_date_vectors_cover_calendar_extremes_and_weekdays) {
+    CHECK(get_date_vector(lit_str("Thu, 01 Jan 1970 00:00:00 GMT"),
+                          lit_str("ETkD3addmI77dtVg2YtCXSmzNGh+XiCDiMBXFXYnA9A="),
+                          1));
+    CHECK(get_date_vector(lit_str("Tue, 29 Feb 2000 00:00:00 GMT"),
+                          lit_str("Gb5aBSE+8YU7CQnEDTnp1bRY+qkFf5kB4Hg46fkgNjM="),
+                          951782400));
+    CHECK(get_date_vector(lit_str("Sun, 28 Feb 2100 00:00:00 GMT"),
+                          lit_str("L4Bw2h4j3jDUDYvzVEoQGhgX9evBW0i+bfwQY9G5rHk="),
+                          4107456000));
+    CHECK(get_date_vector(lit_str("Sun, 31 Dec 2000 23:59:59 GMT"),
+                          lit_str("o3RWBe7JSOwW/RD2h9LzNZzJxrkrdeu+S4rkPInWPQ4="),
+                          978307199));
+    CHECK(get_date_vector(lit_str("Fri, 31 Dec 9999 23:59:59 GMT"),
+                          lit_str("JdxrW/e8mDp6syv9dVzmXgV45rf7xvpL3rA/8Tmkjsc="),
+                          253402300799));
+    CHECK_FALSE(get_date_vector(lit_str("Mon, 29 Feb 2100 00:00:00 GMT"),
+                                lit_str("9O3yEEX5xtKrW6GTeC8wElyRneOsspu/0s/Y0DVgniA="),
+                                4107542400));
+    CHECK_FALSE(get_date_vector(lit_str("Thu, 31 Dec 9999 23:59:59 GMT"),
+                                lit_str("4+864+q1B8SPd/KdDbS2Ca6eCuoU1eN+JpvDolae8SQ="),
+                                253402300799));
 }
 
 TEST(signed_request, rejects_changes_to_every_signed_input) {

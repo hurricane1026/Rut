@@ -125,15 +125,31 @@ bool parse_http_date(Str value, u64& seconds) {
         return false;
     const char* p = value.ptr;
     auto number = [&](u32 start, u32 count, u32& result) {
+        using DatePosition = range_int<0, 30>;
+        DatePosition kStart;
+        DatePosition kCount;
+        DatePosition kEnd;
+        if (!kStart.try_set(start) || !kCount.try_set(count) ||
+            !kEnd.try_set((kStart + kCount).value())) {
+            return false;
+        }
         range_int<0, 10000> parsed;
-        for (u32 i = 0; i < count; ++i) {
-            const char kC =
-                p[range_int{start}.template to<i64>() + range_int{i}.template to<i64>()];
+        DatePosition cursor;
+        if (!cursor.try_set(kStart.value())) return false;
+        while (cursor.value() < kEnd.value()) {
+            range_int<0, 29> body_cursor;
+            if (!body_cursor.try_set(cursor.value())) return false;
+            const char kC = p[body_cursor.index()];
             if (kC < '0' || kC > '9') return false;
-            range_int<0, 256> digit;
-            if (!digit.try_set(kC - '0')) return false;
+            using AsciiDigit = range_int<'0', '9' + 1>;
+            AsciiDigit ascii_digit;
+            if (!ascii_digit.try_set(byte_value(kC))) return false;
+            const auto digit = ascii_digit - range_constant<'0'>();
             const auto kNext = parsed.scaled_by<10>() + digit;
             if (!parsed.try_set(kNext.value())) return false;
+            const auto kCursor = cursor + range_constant<1>();
+            if (kCursor.value() == kEnd.value()) break;
+            if (!cursor.try_set(kCursor.value())) return false;
         }
         result = parsed.to<u32>();
         return true;
@@ -145,33 +161,85 @@ bool parse_http_date(Str value, u64& seconds) {
         return false;
     constexpr char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     constexpr u32 kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    u32 month = 0;
-    while (month < 12 && !equal({p + 8, 3}, kMonths + range_int{month}.template to<i64>() * 3, 3))
-        ++month;
-    if (month == 12) return false;
-    const bool kLeap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    if (day == 0 || range_int{day}.template to<i64>() >
-                        range_int{kDays[month]}.template to<i64>() + (month == 1 && kLeap ? 1 : 0))
+    using Year = range_int<1970, 10000>;
+    using MonthCursor = range_int<0, 13>;
+    using Month = range_int<0, 12>;
+    Year bounded_year;
+    MonthCursor month_cursor;
+    while (month_cursor.value() < 12) {
+        Month month_body;
+        if (!month_body.try_set(month_cursor.value())) return false;
+        const auto kMonthOffset = month_body * range_constant<3>();
+        if (equal({p + 8, 3}, kMonths + kMonthOffset.index(), 3)) break;
+        const auto kNext = month_cursor + range_constant<1>();
+        if (!month_cursor.try_set(kNext.value())) return false;
+    }
+    if (!bounded_year.try_set(year) || month_cursor.value() == 12) return false;
+    Month month;
+    if (!month.try_set(month_cursor.value())) return false;
+    range_int<1, 32> bounded_day;
+    range_int<0, 24> bounded_hour;
+    range_int<0, 60> bounded_minute;
+    range_int<0, 60> bounded_second;
+    if (!bounded_day.try_set(day) || !bounded_hour.try_set(hour) ||
+        !bounded_minute.try_set(minute) || !bounded_second.try_set(second))
         return false;
-    auto leap_years = [](auto y) -> i64 {
-        return (y.template divided_by<4>() - y.template divided_by<100>() +
-                y.template divided_by<400>())
-            .value();
+    const bool kLeap = bounded_remainder<4>(bounded_year.to_u64()).value() == 0 &&
+                       (bounded_remainder<100>(bounded_year.to_u64()).value() != 0 ||
+                        bounded_remainder<400>(bounded_year.to_u64()).value() == 0);
+    range_int<28, 32> base_month_days;
+    if (!base_month_days.try_set(kDays[month.index()])) return false;
+    range_int<0, 2> leap_extra;
+    if (!leap_extra.try_set(kLeap ? 1 : 0)) return false;
+    const auto kMonthDaysWide = base_month_days + leap_extra;
+    range_int<1, 32> month_days;
+    if (!month_days.try_set((month.value() == 1 ? kMonthDaysWide : base_month_days).value()) ||
+        bounded_day.value() > month_days.value())
+        return false;
+    auto leap_years = [](auto y) {
+        return y.template divided_by<4>() - y.template divided_by<100>() +
+               y.template divided_by<400>();
     };
-    range_int<1970, __int128_t{UINT32_MAX} + 1> bounded_year;
-    if (!bounded_year.try_set(year)) return false;
-    i64 days = (bounded_year - range_constant<1970>()).scaled_by<365>().value() +
-               leap_years(bounded_year - range_constant<1>()) - leap_years(range_constant<1969>());
-    for (u32 i = 0; i < month; ++i)
-        days += range_int{kDays[i]}.template to<i64>() + (i == 1 && kLeap ? 1 : 0);
-    days += range_int{day}.template to<i64>() - 1;
-    constexpr char kWeekdays[] = "SunMonTueWedThuFriSat";
-    if (!equal({p, 3}, kWeekdays + range_int{(days + 4) % 7}.template to<i64>() * 3, 3))
+    range_int<0, 2932897> days;
+    const auto kYearDays = (bounded_year - range_constant<1970>()).scaled_by<365>();
+    range_int<0, 2930586> year_days;
+    if (!year_days.try_set(kYearDays.value()) || !days.try_set(year_days.value())) return false;
+    const auto kLeapDifference =
+        leap_years(bounded_year - range_constant<1>()) - leap_years(range_constant<1969>());
+    range_int<0, 1948> leap_days;
+    if (!leap_days.try_set(kLeapDifference.value()) || !days.try_set((days + leap_days).value()))
         return false;
-    const i64 seconds_wide = days * 86400 + range_int{hour}.template to<i64>() * 3600 +
-                             range_int{minute}.template to<i64>() * 60 +
-                             range_int{second}.template to<i64>();
-    seconds = static_cast<u64>(seconds_wide);
+    range_int<0, 336> month_days_before;
+    for (MonthCursor cursor; cursor.value() < month.value();) {
+        Month month_index;
+        if (!month_index.try_set(cursor.value())) return false;
+        range_int<28, 32> base_days_in_month;
+        if (!base_days_in_month.try_set(kDays[month_index.index()])) return false;
+        const auto kDaysInMonthWide =
+            base_days_in_month + (month_index.value() == 1 ? leap_extra : range_constant<0>());
+        range_int<0, 32> kDaysInMonth;
+        if (!kDaysInMonth.try_set(kDaysInMonthWide.value()) ||
+            !month_days_before.try_set((month_days_before + kDaysInMonth).value()))
+            return false;
+        const auto kNext = cursor + range_constant<1>();
+        if (kNext.value() == month.value()) break;
+        if (!cursor.try_set(kNext.value())) return false;
+    }
+    if (!days.try_set((days + month_days_before).value())) return false;
+    range_int<0, 32> day_offset;
+    if (!day_offset.try_set((bounded_day - range_constant<1>()).value()) ||
+        !days.try_set((days + day_offset).value()))
+        return false;
+    constexpr char kWeekdays[] = "SunMonTueWedThuFriSat";
+    const auto kWeekday = bounded_remainder<7>((days + range_constant<4>()).to_u64());
+    const auto kWeekdayOffset = kWeekday * range_constant<3>();
+    if (!equal({p, 3}, kWeekdays + kWeekdayOffset.index(), 3)) return false;
+    using Seconds = range_int<0, 253402300800LL>;
+    const auto kSecondsWide = days.scaled_by<86400>() + bounded_hour.scaled_by<3600>() +
+                              bounded_minute.scaled_by<60>() + bounded_second;
+    Seconds bounded_seconds;
+    if (!bounded_seconds.try_set(kSecondsWide.value())) return false;
+    seconds = bounded_seconds.to_u64();
     return true;
 }
 
