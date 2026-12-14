@@ -6,20 +6,23 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import partial
 import json
+import http.client
 import os
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import time
 
+from auth_h2_fixture import frame, status, string
 from test_auth_replay_durable import DurableStore, replicated_stores, wait_replication
 from test_jwt_sessions import ISSUE_KEY, KEY, NAMESPACE, Peer, exchange, permit_key, signed
 
 
 @contextmanager
-def gateway(args, store, directory, namespace=NAMESPACE):
+def gateway(args, store, directory, namespace=NAMESPACE, downstream_tls=False):
     source = Path(args.source).resolve()
     root = directory / str(time.monotonic_ns())
     root.mkdir()
@@ -29,7 +32,8 @@ def gateway(args, store, directory, namespace=NAMESPACE):
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
     path = root / 'auth.rut'
-    path.write_text(source.read_text().replace('listen :8080', f'listen :{port}'))
+    listener = '' if downstream_tls else f'listen :{port}'
+    path.write_text(source.read_text().replace('listen :8080', listener))
     endpoint = dict(address='127.0.0.1', port=store.port, poolIdleMs=5000)
     if args.tls:
         endpoint.update(tls=True, caFile=str(Path(args.testdata) / 'localhost_cert.pem'),
@@ -42,10 +46,14 @@ def gateway(args, store, directory, namespace=NAMESPACE):
     log = root / 'gateway.log'
     shards = '2' if args.replicated else '1'
     with log.open('w') as output:
-        process = subprocess.Popen([args.server, str(path), '--backend', args.backend,
-                                    '--opt', str(args.opt), '--no-pin', '--shards', shards,
-                                    '--drain', '0', '--max-connections-per-shard', '128'],
-                                   env=env, stdout=output, stderr=subprocess.STDOUT)
+        command = [args.server, *([str(port)] if downstream_tls else []), str(path),
+                   '--backend', args.backend,
+                   '--opt', str(args.opt), '--no-pin', '--shards', shards,
+                   '--drain', '0', '--max-connections-per-shard', '128']
+        if downstream_tls:
+            command += ['--h2', '--tls-cert', str(Path(args.testdata) / 'localhost_cert.pem'),
+                        '--tls-key', str(Path(args.testdata) / 'localhost_key.pem')]
+        process = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 60
         while True:
@@ -87,6 +95,110 @@ def revoke(port, value, expected=204, version='HTTP/1.1', *, path='/logout-durab
         assert body == b'' and cache == ['no-store']
     if expected == 503:
         assert challenges == []
+
+
+class H2Connection:
+    def __init__(self, port, context):
+        self.socket = context.wrap_socket(socket.create_connection(('127.0.0.1', port), timeout=5),
+                                          server_hostname='localhost')
+        assert self.socket.selected_alpn_protocol() == 'h2'
+        self.socket.sendall(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + frame(4, 0, 0))
+        self.next_stream = 1
+
+    def start(self, value):
+        stream = self.next_stream
+        self.next_stream += 2
+        fields = (b'\x82\x87\x04' + string('/private') + b'\x01' + string('localhost') +
+                  b'\x00' + string('authorization') + string('Bearer ' + value))
+        self.socket.sendall(frame(1, 5, stream, fields))
+        return stream
+
+    def finish(self, target):
+        def exact(length):
+            data = b''
+            while len(data) < length:
+                part = self.socket.recv(length - len(data))
+                assert part, 'HTTP/2 connection closed'
+                data += part
+            return data
+        code, body = None, b''
+        for _ in range(80):
+            header = exact(9)
+            payload = exact(int.from_bytes(header[:3], 'big'))
+            kind, flags = header[3:5]
+            stream = int.from_bytes(header[5:], 'big') & 0x7fffffff
+            assert kind not in (3, 7), (kind, stream)
+            if kind == 4 and not flags & 1:
+                self.socket.sendall(frame(4, 1, 0))
+            if stream == target and kind == 1:
+                code = status(payload)
+            if stream == target and kind == 0:
+                body += payload
+            if stream == target and kind in (0, 1) and flags & 1:
+                assert code is not None
+                return code, body
+        raise AssertionError('HTTP/2 response did not finish')
+
+    def close(self):
+        self.socket.close()
+
+
+def same_connection_boundary(args, peer, root, writer, other):
+    cert = str(Path(args.testdata) / 'localhost_cert.pem')
+    with gateway(args, peer, root, downstream_tls=True) as reader:
+        for protocol in ('http/1.1', 'h2'):
+            value = token(nonce='held-' + protocol)
+            with peer.lock:
+                peer.store[permit_key(value)] = b'active'
+                peer.mode = 'hold-permit'
+            peer.permit_read.clear()
+            peer.release_permit.clear()
+            context = ssl.create_default_context(cafile=cert)
+            context.set_alpn_protocols([protocol])
+            if protocol == 'h2':
+                connection = H2Connection(reader, context)
+                stream = connection.start(value)
+                transport = connection.socket
+            else:
+                connection = http.client.HTTPSConnection('localhost', reader, timeout=5, context=context)
+                connection.request('GET', '/private', headers={'Authorization': 'Bearer ' + value})
+                transport = connection.sock
+                assert transport is not None
+            try:
+                assert peer.permit_read.wait(3), 'GETEX did not read active permit'
+                with peer.lock:
+                    peer.mode = 'normal'
+                revoke(writer, value, path='/logout-replicated')
+                with peer.lock:
+                    assert peer.store[permit_key(value)] == b'revoked'
+                peer.release_permit.set()
+                if protocol == 'h2':
+                    assert connection.finish(stream) == (200, b'alice')
+                else:
+                    response = connection.getresponse()
+                    assert (response.status, response.read()) == (200, b'alice')
+                    assert connection.sock is transport
+                for credential, expected in ((value, 401), (other, 200)):
+                    with peer.lock:
+                        before = len(peer.commands)
+                    if protocol == 'h2':
+                        result = connection.finish(connection.start(credential))
+                        assert result[0] == expected
+                        assert connection.socket is transport
+                    else:
+                        connection.request('GET', '/private', headers={'Authorization': 'Bearer ' + credential})
+                        response = connection.getresponse()
+                        assert response.status == expected
+                        response.read()
+                        assert connection.sock is transport
+                    with peer.lock:
+                        lookups = [command for command in peer.commands[before:] if command[0] == b'GETEX']
+                        assert lookups == [(b'GETEX', permit_key(credential))], lookups
+            finally:
+                with peer.lock:
+                    peer.mode = 'normal'
+                peer.release_permit.set()
+                connection.close()
 
 
 def wire(args, root):
@@ -146,6 +258,7 @@ def wire(args, root):
                         peer.release_permit.set()
                     assert pending.result(timeout=3)[0] == 200
                 assert exchange(port, 'HTTP/1.1', inflight)[0] == 401
+                same_connection_boundary(args, peer, root, port, other)
             failures = ('auth-error', 'select-error', 'set-error', 'set-bulk', 'set-integer',
                         'set-trailing', 'set-eof', 'set-timeout', 'aof-error', 'aof-timeout',
                         'aof-type', 'aof-local', 'aof-negative', 'aof-overflow', 'aof-arity',
