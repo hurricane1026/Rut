@@ -299,7 +299,7 @@ void set_shard_consumers(const ConsumerFile* file) {
     return shard_consumers ? shard_consumers->view() : Str{};
 }
 
-bool consumer_registry_counts(Str configuration, ConsumerCounts& counts) {
+[[nodiscard]] bool consumer_registry_counts(Str configuration, ConsumerCounts& counts) {
     json::Document scratch;
     Registry registry;
     const bool ok = load(scratch, configuration, registry);

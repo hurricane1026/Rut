@@ -49,7 +49,7 @@ struct ConsumerCounts {
     i64 consumers = 0;
     i64 credentials = 0;
 };
-bool consumer_registry_counts(Str configuration, ConsumerCounts& counts);
+[[nodiscard]] bool consumer_registry_counts(Str configuration, ConsumerCounts& counts);
 bool consumer_registry_valid(json::Document& document, Str configuration);
 bool consumer_registry_authenticate(
     json::Document& document, Str configuration, Str method, Str presented, json::Writer& output);

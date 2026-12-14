@@ -13,7 +13,8 @@ namespace rut {
 // The supervisor delegates a single connected socket at startup. No listener,
 // path selection or registry content is exposed by the control protocol.
 class ConsumerAdmin {
-    int fd_ = -1;
+    using SocketFd = int;  // RUT_32BIT: ABI POSIX socket descriptors are int.
+    SocketFd fd_ = -1;
     i64 generation_ = 0;
     bool awaiting_ = false;
     ConsumerCounts counts_{};
@@ -66,10 +67,10 @@ class ConsumerAdmin {
 public:
     ConsumerAdmin() = default;
     ConsumerAdmin(const ConsumerAdmin&) = delete;
-    ConsumerAdmin& operator=(const ConsumerAdmin&) = delete;
+    [[nodiscard]] ConsumerAdmin& operator=(const ConsumerAdmin&) = delete;
     ~ConsumerAdmin() { disconnect(); }
 
-    bool attach(int fd) {
+    [[nodiscard]] bool attach(SocketFd fd) {
 #ifdef __linux__
         sockaddr_storage peer{};
         socklen_t len = sizeof(peer);
@@ -92,7 +93,7 @@ public:
 
     // One bounded packet per tick. A reload receives its response only after
     // validation fails or all shards acknowledge the new generation.
-    bool request(bool busy) {
+    [[nodiscard]] bool request(bool busy) {
 #ifdef __linux__
         if (!attached() || awaiting_) return false;
         if (pending_) {
@@ -106,7 +107,7 @@ public:
             return false;
         }
         Str command;
-        if (n > i64{sizeof(packet)} || !Str::try_make(packet, n, &command)) {
+        if (n > range_constant<sizeof(packet)>().value() || !Str::try_make(packet, n, &command)) {
             reply(lit_str("invalid"));
             return false;
         }
@@ -118,8 +119,9 @@ public:
             return false;
         }
         constexpr Str kPrefix = lit_str("RELOAD ");
-        const i64 offset = kPrefix.len.value();
-        if (n <= offset || !Str{packet, offset}.eq(kPrefix) || packet[offset] == '0') {
+        constexpr auto kOffset = range_constant<kPrefix.len.value()>();
+        constexpr i64 offset = kOffset.value();
+        if (n <= offset || !Str{packet, offset}.eq(kPrefix) || packet[kOffset.index()] == '0') {
             reply(lit_str("invalid"));
             return false;
         }
@@ -132,7 +134,7 @@ public:
         char digits[kFormatIntegerBufferSize];
         if (busy)
             reply(lit_str("busy"));
-        else if (!Str{packet + offset, n - offset}.eq(format_integer(generation_, digits)))
+        else if (!Str{packet + kOffset.index(), n - offset}.eq(format_integer(generation_, digits)))
             reply(lit_str("stale"));
         else {
             awaiting_ = true;
