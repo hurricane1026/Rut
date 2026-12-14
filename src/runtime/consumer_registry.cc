@@ -313,14 +313,15 @@ ConsumerSigningIndex::~ConsumerSigningIndex() {
     clear();
 }
 
-bool prepare_consumer_signers(json::Document& document,
-                              Str configuration,
-                              ConsumerSigningIndex& index) {
+[[nodiscard]] bool prepare_consumer_signers(json::Document& document,
+                                            Str configuration,
+                                            ConsumerSigningIndex& index) {
     index.clear();
     Registry registry;
     if (!load(document, configuration, registry)) return false;
     json::Writer bytes{index.decoded, sizeof(index.decoded)};
-    for (i64 i = 0; i < registry.credential_count; ++i) {
+    const i64 kCredentialCount = registry.credential_count;
+    for (i64 i = 0; i < kCredentialCount; ++i) {
         const auto& item = registry.credentials[i];
         if (!item.signing) continue;
         if (index.count >= ConsumerSigningIndex::kLimit) return false;
@@ -344,9 +345,9 @@ bool prepare_consumer_signers(json::Document& document,
     return true;
 }
 
-static bool verify_signed_post(const ConsumerSigningIndex& keys,
-                               const ConsumerSignedPost& request,
-                               json::Writer& output) {
+[[nodiscard]] static bool verify_signed_post(const ConsumerSigningIndex& keys,
+                                             const ConsumerSignedPost& request,
+                                             json::Writer& output) {
     timespec clock{};
     if (clock_gettime(CLOCK_REALTIME, &clock) != 0 || clock.tv_sec <= 0 || clock.tv_nsec < 0 ||
         clock.tv_nsec >= 1000000000)
@@ -393,10 +394,10 @@ static bool verify_signed_post(const ConsumerSigningIndex& keys,
     return output.ok;
 }
 
-bool consumer_authenticate_signed_post(json::Document& document,
-                                       Str configuration,
-                                       const ConsumerSignedPost& request,
-                                       json::Writer& output) {
+[[nodiscard]] bool consumer_authenticate_signed_post(json::Document& document,
+                                                     Str configuration,
+                                                     const ConsumerSignedPost& request,
+                                                     json::Writer& output) {
     if (consumer_live_reference(configuration))
         return shard_consumers && shard_consumers->signers &&
                verify_signed_post(*shard_consumers->signers, request, output);

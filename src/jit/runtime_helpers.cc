@@ -4139,7 +4139,10 @@ extern "C" [[nodiscard]] u8 rut_helper_ws_json_count_compare_at_path(const char*
 }
 
 namespace {
-bool consumer_signed_request(Str wire, Str body, bool webhook, ConsumerSignedPost& request) {
+[[nodiscard]] bool consumer_signed_request(Str wire,
+                                           Str body,
+                                           bool webhook,
+                                           ConsumerSignedPost& request) {
     const auto* data = reinterpret_cast<const u8*>(wire.ptr);
     JitRequestLength length = 0;
     if (!data || !wire.len.to(&length)) return false;
@@ -4246,8 +4249,7 @@ extern "C" void rut_helper_json(void* conn,
         op != static_cast<u32>(json::Op::ConsumerAuthenticate) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateQuery) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateForm) &&
-        op != static_cast<u8>(json::Op::ConsumerSignedRequest) &&
-        op != static_cast<u8>(json::Op::ConsumerWebhook) &&
+        op != u8(json::Op::ConsumerSignedRequest) && op != u8(json::Op::ConsumerWebhook) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateMtls))
         return;
     const json::Limits limits = json::global_limits();

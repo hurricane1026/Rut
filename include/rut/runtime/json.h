@@ -104,7 +104,7 @@ enum class Op : u8 {
 
 };
 
-inline constexpr bool consumer_signature(Op op) {
+[[nodiscard]] inline constexpr bool consumer_signature(Op op) {
     return op == Op::ConsumerSignedRequest || op == Op::ConsumerWebhook;
 }
 

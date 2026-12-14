@@ -193,7 +193,7 @@ bool fresh_enough(u64 timestamp, i64 now) {
 
 }  // namespace
 
-bool signed_request_key_id_valid(Str id) {
+[[nodiscard]] bool signed_request_key_id_valid(Str id) {
     if (!id.ptr || id.len.value() <= 0 || id.len.value() > 128) return false;
     for (i64 i = 0; i < id.len.value(); ++i) {
         const u8 kC = byte_value(id.ptr[i]);

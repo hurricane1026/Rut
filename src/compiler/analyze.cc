@@ -6080,7 +6080,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                                                         const HirLocal* locals,
                                                         u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp) return {};
-    const auto kOp = static_cast<json::Op>(expression.int_value);
+    const auto kOp = json::Op(expression.int_value);
     const bool kSigned = json::consumer_signature(kOp);
     const bool kImplicit = kOp == json::Op::ConsumerAuthenticateMtls || kSigned;
     if (!kImplicit && kOp != json::Op::ConsumerAuthenticate &&
@@ -18605,7 +18605,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         const bool kSigned = expr.name.eq(lit_str("consumerAuthenticateSignedRequest"));
         const bool kWebhook = expr.name.eq(lit_str("consumerAuthenticateWebhook"));
         const i64 kArguments = (kMtls || kSigned || kWebhook) ? 1u : 3u;
-        if (expr.args.len != kArguments)
+        const i64 kProvided = expr.args.len;
+        if (kProvided != kArguments)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         HirExpr values[3]{};
         for (i64 i = 0; i < kArguments; ++i) {

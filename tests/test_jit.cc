@@ -29411,11 +29411,13 @@ route POST "/registry" {
             "POST / HTTP/1.1\r\nHost: localhost\r\nwebhook-id: " + std::string(tc.id) +
             "\r\nwebhook-timestamp: " + tc.timestamp + "\r\nwebhook-signature: " + tc.signature +
             "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+        range_int<0, 65536> wire_length;
+        CHECK(wire_length.try_set(request.size()));
         const auto result =
             HandlerResult::unpack(handler(nullptr,
                                           nullptr,
                                           reinterpret_cast<const u8*>(request.data()),
-                                          static_cast<u32>(request.size()),
+                                          wire_length.to<JitRequestLength>(),
                                           nullptr));
         CHECK(result.action == HandlerAction::ReturnStatus);
         CHECK(result.status_code == tc.status);
@@ -29424,7 +29426,7 @@ route POST "/registry" {
             HandlerResult::unpack(registry(nullptr,
                                            nullptr,
                                            reinterpret_cast<const u8*>(request.data()),
-                                           static_cast<JitRequestLength>(request.size()),
+                                           wire_length.to<JitRequestLength>(),
                                            &arena));
         CHECK(kMapped.status_code == tc.status);
     }

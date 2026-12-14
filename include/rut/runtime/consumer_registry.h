@@ -25,7 +25,7 @@ struct ConsumerSigningIndex {
     char decoded[json::kMaxBytes]{};
     ConsumerSigningIndex() = default;
     ConsumerSigningIndex(const ConsumerSigningIndex&) = delete;
-    ConsumerSigningIndex& operator=(const ConsumerSigningIndex&) = delete;
+    [[nodiscard]] ConsumerSigningIndex& operator=(const ConsumerSigningIndex&) = delete;
     ~ConsumerSigningIndex();
     void clear();
 };
@@ -35,13 +35,13 @@ struct ConsumerSignedPost {
     Str webhook_id, webhook_timestamp, webhook_signature;
     bool webhook = false;
 };
-bool prepare_consumer_signers(json::Document& document,
-                              Str configuration,
-                              ConsumerSigningIndex& index);
-bool consumer_authenticate_signed_post(json::Document& document,
-                                       Str configuration,
-                                       const ConsumerSignedPost& request,
-                                       json::Writer& output);
+[[nodiscard]] bool prepare_consumer_signers(json::Document& document,
+                                            Str configuration,
+                                            ConsumerSigningIndex& index);
+[[nodiscard]] bool consumer_authenticate_signed_post(json::Document& document,
+                                                     Str configuration,
+                                                     const ConsumerSignedPost& request,
+                                                     json::Writer& output);
 
 // Configuration-owned, bounded registry snapshot. Parsing retains no input views
 // outside this call. Output contains only identity and groups, never secrets.

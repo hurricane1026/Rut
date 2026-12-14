@@ -1539,8 +1539,7 @@ struct Builder {
             (count != 1 || !args || !val_has_type(args[0], TypeKind::Str) || !optional ||
              result != TypeKind::Str))
             return err(RirError::InvalidState);
-        if ((op == static_cast<u8>(json::Op::ConsumerSignedRequest) ||
-             op == static_cast<u8>(json::Op::ConsumerWebhook)) &&
+        if ((op == u8(json::Op::ConsumerSignedRequest) || op == u8(json::Op::ConsumerWebhook)) &&
             (count != 2 || !args || !val_has_type(args[0], TypeKind::Str) ||
              !val_has_type(args[1], TypeKind::Str) || !optional || result != TypeKind::Str))
             return err(RirError::InvalidState);
