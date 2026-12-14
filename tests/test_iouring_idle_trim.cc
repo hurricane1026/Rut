@@ -1272,7 +1272,10 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // TlsEngine's four ciphertext lengths/cursors widened from u32 to i64,
     // increasing its size from 56 to 72 bytes and the connection slot by 16.
     // The relay segment length and progress add another 8 bytes.
-    CHECK_EQ(sizeof(Connection), 6720u);
+    // Replacing the raw H1 TLS upstream/transport and jit_ready prev/next
+    // pointers with three 16-byte ConnHandles and one 16-byte SliceSlot adds
+    // 32 bytes in either build without adding alignment padding.
+    CHECK_EQ(sizeof(Connection), 6752u);
 }
 
 TEST(iouring_idle_trim,
