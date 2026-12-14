@@ -83,6 +83,45 @@ bool get_date_vector(Str date, Str signature, i64 now) {
                      now);
 }
 
+bool get_shape_vector(Str target, Str kid, Str signature) {
+    char auth[512];
+    u32 auth_length = 0;
+    if (!append(auth, sizeof(auth), auth_length, lit_str("Signature keyId=\"")) ||
+        !append(auth, sizeof(auth), auth_length, kid) ||
+        !append(auth,
+                sizeof(auth),
+                auth_length,
+                lit_str("\",algorithm=\"hmac-sha256\",headers=\"@request-target date "
+                        "digest\",signature=\"")) ||
+        !append(auth, sizeof(auth), auth_length, signature) ||
+        !append(auth, sizeof(auth), auth_length, lit_str("\"")))
+        return false;
+    return get_valid(lit_str("GET"),
+                     target,
+                     {auth, auth_length},
+                     kGetDate,
+                     kGetDigest,
+                     {},
+                     kid,
+                     lit_str("fixed-secret-0123456789"));
+}
+
+u32 make_ows_auth(char* output, u32 capacity, u32 desired_length) {
+    const u32 base_length = kGetAuth.len.value();
+    if (!output || desired_length < base_length || desired_length > capacity) return 0;
+    const u32 extra = desired_length - base_length;
+    u32 length = 0;
+    bool inserted = false;
+    for (u32 i = 0; i < base_length; ++i) {
+        output[length++] = kGetAuth.ptr[i];
+        if (!inserted && kGetAuth.ptr[i] == ',') {
+            for (u32 j = 0; j < extra; ++j) output[length++] = ' ';
+            inserted = true;
+        }
+    }
+    return length;
+}
+
 }  // namespace
 
 TEST(signed_request, independent_python_vectors_cover_empty_and_binary_body) {
@@ -196,6 +235,68 @@ TEST(signed_request, authorization_shape_is_closed_and_exact) {
     };
     for (Str auth : cases)
         CHECK_FALSE(get_valid(lit_str("GET"), lit_str("/v1/items?x=a%2Fb"), auth));
+}
+
+TEST(signed_request, independently_verified_key_and_target_boundaries) {
+    char key128[128];
+    char key129[129];
+    char first_space[128];
+    char last_space[128];
+    char target8192[8192];
+    char target8193[8193];
+    char second_space[8192];
+    char last_fragment[8192];
+    __builtin_memset(key128, 'k', sizeof(key128));
+    __builtin_memset(key129, 'k', sizeof(key129));
+    __builtin_memcpy(first_space, key128, sizeof(first_space));
+    __builtin_memcpy(last_space, key128, sizeof(last_space));
+    first_space[0] = ' ';
+    last_space[sizeof(last_space) - 1] = ' ';
+    __builtin_memset(target8192, 'a', sizeof(target8192));
+    __builtin_memset(target8193, 'a', sizeof(target8193));
+    target8192[0] = '/';
+    target8193[0] = '/';
+    __builtin_memcpy(second_space, target8192, sizeof(second_space));
+    __builtin_memcpy(last_fragment, target8192, sizeof(last_fragment));
+    second_space[1] = ' ';
+    last_fragment[sizeof(last_fragment) - 1] = '#';
+
+    CHECK(get_shape_vector({target8192, sizeof(target8192)},
+                           lit_str("key-1"),
+                           lit_str("RpqqTXXl7tLgvf5Pm+mbsSxzQmIKHANRtbKVBoHGKik=")));
+    CHECK_FALSE(get_shape_vector({target8193, sizeof(target8193)},
+                                 lit_str("key-1"),
+                                 lit_str("YV+wxOL42+h2S2U+RXnq9DhtP7DIACQ3S2/FgJLpYk8=")));
+    CHECK(get_shape_vector(lit_str("/v1/items?x=a%2Fb"),
+                           {key128, sizeof(key128)},
+                           lit_str("RIgDqHXi7oGp6M49tESIeWVI18tYIlMxAfSE15I0er0=")));
+    CHECK_FALSE(get_shape_vector(lit_str("/v1/items?x=a%2Fb"),
+                                 {key129, sizeof(key129)},
+                                 lit_str("f3r+S2kwty5yLsnuiMKQAR5cJtZfQXlAYyh9G7Vkfl0=")));
+    CHECK_FALSE(get_shape_vector(lit_str("/v1/items?x=a%2Fb"),
+                                 {first_space, sizeof(first_space)},
+                                 lit_str("Tb/ERsTDjraL2gD5RnM1SKGkdNfbz98G1o8GheYbAGc=")));
+    CHECK_FALSE(get_shape_vector(lit_str("/v1/items?x=a%2Fb"),
+                                 {last_space, sizeof(last_space)},
+                                 lit_str("se7G3p79k+6BzAKOdLj+SepPUqTIxJR6m+zCunpWqQg=")));
+    CHECK_FALSE(get_shape_vector({second_space, sizeof(second_space)},
+                                 lit_str("key-1"),
+                                 lit_str("t8Vai8ChTNcy9NQnSVfRjcLT0sA1BXAT0llhYR7Pzto=")));
+    CHECK_FALSE(get_shape_vector({last_fragment, sizeof(last_fragment)},
+                                 lit_str("key-1"),
+                                 lit_str("SAezd0YBTGx4RkB9M20irWMv6RTjHzrqNP3snTKH1nM=")));
+}
+
+TEST(signed_request, authorization_ows_accepts_4096_but_rejects_4097) {
+    static char auth4096[4096];
+    static char auth4097[4097];
+    const u32 base_length = kGetAuth.len.value();
+    REQUIRE(base_length < sizeof(auth4096));
+    REQUIRE(make_ows_auth(auth4096, sizeof(auth4096), sizeof(auth4096)) == sizeof(auth4096));
+    REQUIRE(make_ows_auth(auth4097, sizeof(auth4097), sizeof(auth4097)) == sizeof(auth4097));
+    CHECK(get_valid(lit_str("GET"), lit_str("/v1/items?x=a%2Fb"), {auth4096, sizeof(auth4096)}));
+    CHECK_FALSE(
+        get_valid(lit_str("GET"), lit_str("/v1/items?x=a%2Fb"), {auth4097, sizeof(auth4097)}));
 }
 
 TEST(signed_request, validates_date_target_key_and_body_bounds) {

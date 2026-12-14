@@ -20,10 +20,17 @@ constexpr u32 kBase64Size = 44;
 }
 
 bool valid_key_id(Str id) {
-    if (!id.ptr || id.len.value() <= 0 || id.len.value() > 128) return false;
-    for (i64 i = 0; i < id.len.value(); ++i) {
-        const u8 kC = byte_value(id.ptr[i]);
+    range_int<1, 129> length;
+    if (!id.ptr || !length.try_set(id.len.value())) return false;
+    range_int<0, 129> cursor;
+    while (cursor.value() < length.value()) {
+        range_int<0, 128> body;
+        if (!body.try_set(cursor.value())) return false;
+        const u8 kC = byte_value(id.ptr[body.index()]);
         if (kC < 0x21 || kC > 0x7e || kC == '"' || kC == '\\' || kC == ',') return false;
+        const auto next = body + range_constant<1>();
+        if (next.value() == length.value()) break;
+        if (!cursor.try_set(next.value())) return false;
     }
     return true;
 }
@@ -35,12 +42,18 @@ bool supported_method(Str method) {
 }
 
 bool valid_target(Str target) {
-    if (!target.ptr || target.len.value() <= 0 || target.len.value() > kMaxTarget ||
-        target.ptr[0] != '/')
-        return false;
-    for (i64 i = 0; i < target.len.value(); ++i) {
-        const u8 kC = byte_value(target.ptr[i]);
+    using TargetLength = range_int<1, kMaxTarget + 1>;
+    TargetLength length;
+    if (!target.ptr || !length.try_set(target.len.value()) || target.ptr[0] != '/') return false;
+    range_int<0, kMaxTarget + 1> cursor;
+    while (cursor.value() < length.value()) {
+        range_int<0, kMaxTarget> body;
+        if (!body.try_set(cursor.value())) return false;
+        const u8 kC = byte_value(target.ptr[body.index()]);
         if (kC <= 0x20 || kC == 0x7f || kC == '#') return false;
+        const auto next = body + range_constant<1>();
+        if (next.value() == length.value()) break;
+        if (!cursor.try_set(next.value())) return false;
     }
     return true;
 }
@@ -54,38 +67,69 @@ struct AuthFields {
 };
 
 bool parse_authorization(Str auth, AuthFields& out) {
-    if (!auth.ptr || auth.len.value() <= 0 || auth.len.value() > kMaxAuth ||
-        auth.len.value() < 10 || !equal({auth.ptr, 10}, "Signature ", 10))
+    using AuthLength = range_int<1, kMaxAuth + 1>;
+    using Cursor = range_int<0, kMaxAuth + 1>;
+    AuthLength length;
+    if (!auth.ptr || !length.try_set(auth.len.value()) || length.value() < 10 ||
+        !equal({auth.ptr, 10}, "Signature ", 10))
         return false;
-    for (i64 i = 0; i < auth.len.value(); ++i) {
-        const u8 kC = byte_value(auth.ptr[i]);
+    Cursor cursor;
+    while (cursor.value() < length.value()) {
+        range_int<0, kMaxAuth> body;
+        if (!body.try_set(cursor.value())) return false;
+        const u8 kC = byte_value(auth.ptr[body.index()]);
         if (kC == '\r' || kC == '\n' || kC == 0) return false;
+        const auto next = body + range_constant<1>();
+        if (next.value() == length.value()) break;
+        if (!cursor.try_set(next.value())) return false;
     }
 
-    i64 pos = 10;
-    i64 count = 0;
-    while (pos < auth.len.value()) {
-        if (count != 0) {
-            while (pos < auth.len.value() && (auth.ptr[pos] == ' ' || auth.ptr[pos] == '\t')) ++pos;
+    if (!cursor.try_set(10)) return false;
+    range_int<0, 5> count;
+    auto advance = [&](Cursor& position) {
+        range_int<0, kMaxAuth> body;
+        if (!body.try_set(position.value())) return false;
+        const auto next = body + range_constant<1>();
+        return position.try_set(next.value());
+    };
+    while (cursor.value() < length.value()) {
+        if (count.value() != 0) {
+            while (cursor.value() < length.value()) {
+                range_int<0, kMaxAuth> body;
+                if (!body.try_set(cursor.value())) return false;
+                if (auth.ptr[body.index()] != ' ' && auth.ptr[body.index()] != '\t') break;
+                if (!advance(cursor)) return false;
+            }
         }
-        const i64 kNameBegin = pos;
-        while (pos < auth.len.value() && ((auth.ptr[pos] >= 'a' && auth.ptr[pos] <= 'z') ||
-                                          (auth.ptr[pos] >= 'A' && auth.ptr[pos] <= 'Z')))
-            ++pos;
-        if (kNameBegin == pos || pos >= auth.len.value() || auth.ptr[pos] != '=') return false;
-        ++pos;
-        if (pos >= auth.len.value() || auth.ptr[pos] != '"') return false;
-        ++pos;
-        const Str kName = auth.slice(kNameBegin, pos - 2);
-        const i64 kValueBegin = pos;
-        while (pos < auth.len.value() && auth.ptr[pos] != '"') {
-            const u8 kC = byte_value(auth.ptr[pos]);
+        const Cursor kNameBegin = cursor;
+        while (cursor.value() < length.value()) {
+            range_int<0, kMaxAuth> body;
+            if (!body.try_set(cursor.value())) return false;
+            const u8 kC = byte_value(auth.ptr[body.index()]);
+            if (!((kC >= 'a' && kC <= 'z') || (kC >= 'A' && kC <= 'Z'))) break;
+            if (!advance(cursor)) return false;
+        }
+        if (kNameBegin.value() == cursor.value() || cursor.value() >= length.value()) return false;
+        range_int<0, kMaxAuth> name_end;
+        if (!name_end.try_set(cursor.value())) return false;
+        if (auth.ptr[name_end.index()] != '=') return false;
+        if (!advance(cursor) || cursor.value() >= length.value()) return false;
+        range_int<0, kMaxAuth> quote;
+        if (!quote.try_set(cursor.value()) || auth.ptr[quote.index()] != '"') return false;
+        if (!advance(cursor)) return false;
+        const Str kName = auth.slice(kNameBegin.value(), name_end.value());
+        const Cursor kValueBegin = cursor;
+        while (cursor.value() < length.value()) {
+            range_int<0, kMaxAuth> body;
+            if (!body.try_set(cursor.value())) return false;
+            if (auth.ptr[body.index()] == '"') break;
+            const u8 kC = byte_value(auth.ptr[body.index()]);
             if (kC < 0x20 || kC > 0x7e || kC == '\\' || kC == ',') return false;
-            ++pos;
+            if (!advance(cursor)) return false;
         }
-        if (pos >= auth.len.value()) return false;
-        const Str kValue = auth.slice(kValueBegin, pos);
-        ++pos;
+        if (cursor.value() >= length.value()) return false;
+        const Str kValue = auth.slice(kValueBegin.value(), cursor.value());
+        if (!advance(cursor)) return false;
 
         u8 bit = 0;
         Str* target = nullptr;
@@ -107,14 +151,15 @@ bool parse_authorization(Str auth, AuthFields& out) {
         if ((out.seen & bit) != 0) return false;
         out.seen |= bit;
         *target = kValue;
-        ++count;
+        const auto next_count = count + range_constant<1>();
+        if (!count.try_set(next_count.value())) return false;
 
-        if (pos == auth.len.value()) break;
-        if (auth.ptr[pos] != ',') return false;
-        ++pos;
-        if (pos == auth.len.value()) return false;
+        if (cursor.value() == length.value()) break;
+        range_int<0, kMaxAuth> separator;
+        if (!separator.try_set(cursor.value()) || auth.ptr[separator.index()] != ',') return false;
+        if (!advance(cursor) || cursor.value() == length.value()) return false;
     }
-    return count == 4 && out.seen == 15;
+    return count.value() == 4 && out.seen == 15;
 }
 
 bool parse_http_date(Str value, u64& seconds) {
