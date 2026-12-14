@@ -134,23 +134,32 @@ def main():
                   source=source)
             probe.unlink()
         for before, after in [
-            ("received < 0 || declared < 0 || result <= 0", "received <= 0 || declared < 0 || result <= 0"),
-            ("result <= 0", "result < 0"),
-            ("received <= kLimit", "received <= kLimit && declared <= kLimit"),
-            ("declared < kMaxBodyI64 ? declared : kMaxBodyI64", "declared"),
-            ("declared < kMaxBodyI64 ? declared : kMaxBodyI64", "kMaxBodyI64"),
-            ("kPositiveResult <= kLimit - received", "kPositiveResult < kLimit - received"),
+            ("if (bounded_received.value() > limit.value()) return false;",
+             "if (bounded_received.value() > limit.value() || bounded_received.value() == 0) return false;"),
+            ("using PositiveResult = range_int<1, __int128_t{INT32_MAX} + 1>;",
+             "using PositiveResult = range_int<0, __int128_t{INT32_MAX} + 1>;"),
+            ("const auto limit = bounded_declared.min(range_constant<kMaxBody>());",
+             "const auto limit = bounded_declared;"),
+            ("const auto limit = bounded_declared.min(range_constant<kMaxBody>());",
+             "const auto limit = range_constant<kMaxBody>();"),
+            ("if (bounded_received.value() > limit.value()) return false;",
+             "if (bounded_received.value() > limit.value() || bounded_declared.value() > limit.value()) return false;"),
+            ("return bounded_result.value() <= remaining.value();",
+             "return bounded_result.value() < remaining.value();"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Direct receive violates logical body bounds", source=source)
             probe.unlink()
         for before, after in [
-            ("if (received < 0 || received > kMaxBodyI64) return 0;",
-             "if (received <= 0 || received > kMaxBodyI64) return 0;"),
-            ("received > kMaxBodyI64", "received >= kMaxBodyI64"),
-            ("kMaxBodyI64 - received + 1", "kMaxBodyI64 - received"),
-            ("kMaxBodyI64 - received + 1", "kMaxBodyI64 - received + 2"),
-            ("if (!kRoom.try_set", "if (kRoom.try_set"),
+            ("if (!bounded_received.try_set(received)) return 0;",
+             "if (!bounded_received.try_set(received) || received <= 0) return 0;"),
+            ("if (!bounded_received.try_set(received)) return 0;",
+             "if (!bounded_received.try_set(received) || received == kMaxBody) return 0;"),
+            ("if (!bounded_received.try_set(received)) return 0;",
+             "if (bounded_received.try_set(received)) return 0;"),
+            ("remaining + range_constant<1>()", "remaining + range_constant<2>()"),
+            ("return (remaining + range_constant<1>()).template to<u32>();",
+             "return remaining.template to<u32>();"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Direct receive reservation violates body limit", source=source)

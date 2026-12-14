@@ -1654,6 +1654,92 @@ TEST(response_body_chain, exhausted_reservation_is_atomic_and_reusable) {
     pool.destroy();
 }
 
+TEST(response_body_chain, append_rejects_invalid_sizes_without_mutation) {
+    SlicePool pool;
+    REQUIRE(pool.init(8).has_value());
+    ResponseBodyChain chain;
+    const u8 byte = 0x5a;
+    REQUIRE(chain.append(pool, &byte, 1));
+    auto* const head = chain.head;
+    auto* const tail = chain.tail;
+    const auto available = pool.available();
+    auto* const owner = chain.owner;
+    const u32 tail_len = tail->len;
+    const u32 tail_dirty = tail->dirty_end;
+    const u32 chain_tail_dirty = chain.tail_dirty_end;
+    const u8 first_byte = chain.data()[0];
+    const auto check_unchanged = [&] {
+        CHECK_EQ(chain.owner, owner);
+        CHECK_EQ(chain.head, head);
+        CHECK_EQ(chain.tail, tail);
+        CHECK_EQ(chain.tail->len, tail_len);
+        CHECK_EQ(chain.tail->dirty_end, tail_dirty);
+        CHECK_EQ(chain.tail_dirty_end, chain_tail_dirty);
+        CHECK_EQ(pool.available(), available);
+        CHECK_EQ(chain.data()[0], first_byte);
+    };
+    CHECK(chain.append(pool, nullptr, 0));
+    CHECK_FALSE(chain.append(pool, nullptr, 1));
+    CHECK_FALSE(chain.append(pool, &byte, -1));
+    CHECK_FALSE(chain.append(pool, &byte, INT64_MAX));
+    chain.size = -1;
+    CHECK_FALSE(chain.append(pool, &byte, 1));
+    CHECK_EQ(chain.size, -1);
+    check_unchanged();
+    chain.size = INT64_MAX;
+    CHECK_FALSE(chain.append(pool, &byte, 1));
+    CHECK_EQ(chain.size, INT64_MAX);
+    check_unchanged();
+    chain.size = 1;
+    CHECK_EQ(chain.head, head);
+    CHECK_EQ(chain.tail, tail);
+    CHECK_EQ(chain.size, 1);
+    CHECK_EQ(chain.data()[0], byte);
+    CHECK_EQ(pool.available(), available);
+    chain.release();
+    pool.destroy();
+}
+
+TEST(response_body_chain, append_exact_remaining_and_one_over_is_atomic) {
+    SlicePool pool;
+    REQUIRE(pool.init(80, 0, SlicePool::kMaxCachedSlices, 8).has_value());
+    static u8 body[ResponseBodyChain::kMaxBody];
+    __builtin_memset(body, 0x4c, sizeof(body));
+    ResponseBodyChain chain;
+    REQUIRE(chain.append(pool, body, ResponseBodyChain::kMaxBody - 1));
+    REQUIRE(chain.append(pool, body, 1));
+    auto* const head = chain.head;
+    auto* const tail = chain.tail;
+    const auto available = pool.available();
+    CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
+    CHECK_FALSE(chain.append(pool, body, 1));
+    CHECK_EQ(chain.head, head);
+    CHECK_EQ(chain.tail, tail);
+    CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
+    CHECK_EQ(pool.available(), available);
+    chain.release();
+    pool.destroy();
+}
+
+TEST(response_body_chain, append_full_tail_advances_to_reserved_node) {
+    SlicePool pool;
+    REQUIRE(pool.init(4).has_value());
+    static u8 body[ResponseBodyChain::kPayload];
+    __builtin_memset(body, 0x27, sizeof(body));
+    ResponseBodyChain chain;
+    REQUIRE(chain.append(pool, body, sizeof(body)));
+    auto* const first = chain.tail;
+    const u8 suffix[] = {0x31, 0x32};
+    REQUIRE(chain.append(pool, suffix, sizeof(suffix)));
+    REQUIRE(first != chain.tail);
+    CHECK_EQ(first->len, ResponseBodyChain::kPayload);
+    CHECK_EQ(chain.tail->len, sizeof(suffix));
+    CHECK_EQ(ResponseBodyChain::payload(chain.tail)[0], suffix[0]);
+    CHECK_EQ(ResponseBodyChain::payload(chain.tail)[1], suffix[1]);
+    chain.release();
+    pool.destroy();
+}
+
 TEST(response_body_chain, direct_dirty_extent_is_zeroed_without_logical_commit) {
     SlicePool pool;
     constexpr u32 kTestBulk = 1;

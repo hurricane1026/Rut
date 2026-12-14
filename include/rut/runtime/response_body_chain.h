@@ -49,10 +49,9 @@ struct ResponseBodyChain {
         u32 offset;
         // Physical high-water mark survives private reuse within one response.
         u32 dirty_end;
-        u8 bytes[range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
-                     .template to<i64>() -
-                 range_int<(sizeof(Node*)), __int128_t{(sizeof(Node*))} + 1>{}.template to<i64>() -
-                 3 * range_int<(sizeof(u32)), __int128_t{(sizeof(u32))} + 1>{}.template to<i64>()];
+        u8 bytes[(range_constant<SlicePool::kSliceSize>() - range_constant<sizeof(Node*)>() -
+                  range_constant<sizeof(u32)>().scaled_by<3>())
+                     .template to<i64>()];
     };
     static_assert(sizeof(Node) == SlicePool::kSliceSize);
     static constexpr u32 kPayload = sizeof(Node::bytes);
@@ -111,15 +110,31 @@ struct ResponseBodyChain {
                               const u8* src,
                               i64 len,
                               i64 bulk_after = kBulkAfterPlaintext) {
-        if (len < 0 || size < 0 || len > range_int{kMaxBody}.value() - size ||
-            (owner && owner != &pool))
+        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
+        BodySize incoming;
+        BodySize current;
+        if (!incoming.try_set(len) || !current.try_set(size) || (owner && owner != &pool) ||
+            (incoming.value() != 0 && !src))
             return false;
-        if (len == 0) return true;
+        const auto total = current + incoming;
+        if (total.value() > kMaxBody) return false;
+        if (incoming.value() == 0) return true;
         const i64 spare = write_avail(pool);
         if (spare < 0) return false;
-        i64 missing = len > spare ? len - spare : 0;
+        BodySize available;
+        if (!available.try_set(spare)) return false;
+        BodySize missing;
+        if (!missing.try_set((incoming - available).max(range_constant<0>()).value())) return false;
         Node* first = nullptr;
         Node* last = nullptr;
+        auto rollback = [&] {
+            while (first) {
+                Node* next = first->next;
+                const i64 extent = (range_int{header_size()} + range_int{first->dirty_end}).value();
+                pool.free_response_body_written(reinterpret_cast<u8*>(first), extent);
+                first = next;
+            }
+        };
         while (missing != 0) {
             // Appends arrive one receive at a time, so judge by what the body
             // has proven: once it outgrew `bulk_after` (or this append alone
@@ -134,13 +149,7 @@ struct ResponseBodyChain {
             };
             SliceLease node_lease = alloc_node();
             if (!node_lease) {
-                while (first) {
-                    Node* next = first->next;
-                    const i64 extent =
-                        (range_int{header_size()} + range_int{first->dirty_end}).value();
-                    pool.free_response_body_written(reinterpret_cast<u8*>(first), extent);
-                    first = next;
-                }
+                rollback();
                 return false;
             }
             Node* node = node_lease.release_ownership_as<Node>();
@@ -154,8 +163,12 @@ struct ResponseBodyChain {
             else
                 first = node;
             last = node;
-            const i64 cap = payload_capacity(pool, node);
-            missing = missing > cap ? missing - cap : 0;
+            BodySize capacity;
+            if (!capacity.try_set(payload_capacity(pool, node)) || capacity.value() == 0) {
+                rollback();
+                return false;
+            }
+            missing = (missing - capacity).max(range_constant<0>());
         }
         Node* write = tail ? tail : first;
         if (tail)
@@ -167,21 +180,22 @@ struct ResponseBodyChain {
             tail_dirty_end = 0;
         }
         owner = &pool;
-        size += len;
-        while (len != 0) {
+        BodySize remaining = incoming;
+        while (remaining != 0) {
             const auto capacity = range_int{payload_capacity(pool, write)};
-            const i64 kUsed = write->len;
-            const i64 room = capacity.value() - kUsed;
-            const i64 n = len < room ? len : room;
-            const auto count = range_int{n}.max(range_constant<0>()).min(capacity);
-            __builtin_memcpy(payload(write) + kUsed, src, count.to_u64());
+            const auto used = range_int{write->len};
+            const auto room = capacity - used;
+            const auto count = remaining.min(room).max(range_constant<0>());
+            const auto new_len = (used + count).min(capacity);
+            __builtin_memcpy(payload(write) + used.index(), src, count.to_u64());
             // n fits the reserved part of this node. Publish its packed length.
-            write->len = range_int{kUsed + n}.max(range_constant<0>()).min(capacity).to<u32>();
+            write->len = new_len.to<u32>();
             if (write->dirty_end < write->len) write->dirty_end = write->len;
-            src += n;
-            len -= n;
+            src += count.to_u64();
+            remaining = (remaining - count).max(range_constant<0>());
             write = write->next;
         }
+        size = total.value();
         return true;
     }
 
@@ -268,17 +282,21 @@ struct ResponseBodyChain {
     }
     [[nodiscard]] i64 write_avail(const SlicePool& pool) const {
         if (!tail) return 0;
-        return (range_int{payload_capacity(pool, tail)} - range_int{tail->len}).value();
+        const auto capacity = range_int{payload_capacity(pool, tail)};
+        const auto used = range_int{tail->len};
+        if (used.value() > capacity.value()) return -1;
+        return (capacity - used).value();
     }
 
     // Allow one extra byte so a completion can report a body overrun. Once
     // already over the limit, there is no valid receive to arm.
     [[nodiscard]] static constexpr u32 direct_receive_room(i64 received) {
-        constexpr i64 kMaxBodyI64 = range_int{kMaxBody}.template to<i64>();
-        if (received < 0 || received > kMaxBodyI64) return 0;
-        range_int<0, __int128_t{kMaxBodyI64} + 2> kRoom;
-        if (!kRoom.try_set(kMaxBodyI64 - received + 1)) return 0;
-        return kRoom.template to<u32>();
+        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
+        BodySize bounded_received;
+        if (!bounded_received.try_set(received)) return 0;
+        const auto remaining =
+            (range_constant<kMaxBody>() - bounded_received).max(range_constant<0>());
+        return (remaining + range_constant<1>()).template to<u32>();
     }
 
     // Origin byte counts include bytes already sent. The live chain size alone
@@ -286,11 +304,19 @@ struct ResponseBodyChain {
     [[nodiscard]] static constexpr bool direct_receive_fits_body(i64 received,
                                                                  i64 declared,
                                                                  i32 result) {
-        if (received < 0 || declared < 0 || result <= 0) return false;
-        constexpr i64 kMaxBodyI64 = range_int{kMaxBody}.template to<i64>();
-        const i64 kLimit = declared < kMaxBodyI64 ? declared : kMaxBodyI64;
-        const i64 kPositiveResult = result;
-        return received <= kLimit && kPositiveResult <= kLimit - received;
+        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
+        using FullSize = range_int<0, kI64ExclusiveEnd>;
+        using PositiveResult = range_int<1, __int128_t{INT32_MAX} + 1>;
+        BodySize bounded_received;
+        FullSize bounded_declared;
+        PositiveResult bounded_result;
+        if (!bounded_received.try_set(received) || !bounded_declared.try_set(declared) ||
+            !bounded_result.try_set(result))
+            return false;
+        const auto limit = bounded_declared.min(range_constant<kMaxBody>());
+        if (bounded_received.value() > limit.value()) return false;
+        const auto remaining = (limit - bounded_received).max(range_constant<0>());
+        return bounded_result.value() <= remaining.value();
     }
 
     // The retained header and this batch's newly copied bytes are both in the
