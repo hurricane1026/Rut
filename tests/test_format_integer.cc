@@ -8,6 +8,9 @@
 
 using namespace rut;
 namespace {
+static_assert(kFormatIntegerBufferSize == 20);
+static_assert(kWideFormatIntegerBufferSize == 40);
+
 void compare(rut::test::TestCase* _tc, i64 value) {
     char scratch[20];
     memset(scratch, 0x5a, sizeof(scratch));
@@ -56,6 +59,66 @@ TEST(format_integer, canonical_decimal_and_signed_limits) {
         memcpy(&value, &state, sizeof(value));
         compare(_tc, value);
     }
+    for (i64 value = 0; value < 100; ++value) compare(_tc, value);
+    for (i64 value = 100; value < 200; ++value) compare(_tc, value);
+    for (i64 value = -100; value > -200; --value) compare(_tc, value);
+}
+
+TEST(format_integer, wide_signed_limits_and_member_canaries) {
+    const __uint128_t kMaxBits = (__uint128_t{1} << 127) - 1;
+    const __int128 kMax = static_cast<__int128>(kMaxBits);
+    const __int128 kMin = -kMax - 1;
+    const char kMaxText[] = "170141183460469231731687303715884105727";
+    const char kMinText[] = "-170141183460469231731687303715884105728";
+    struct Holder {
+        char before;
+        char buffer[kWideFormatIntegerBufferSize];
+        char after;
+    } holder{};
+    holder.before = 'L';
+    holder.after = 'R';
+    auto check = [&](const __int128 value, const char* expected) {
+        memset(holder.buffer, 0x5a, sizeof(holder.buffer));
+        const Str actual = format_integer_wide(value, holder.buffer);
+        const auto expected_len = strlen(expected);
+        CHECK_EQ(actual.len.value(), static_cast<i64>(expected_len));
+        CHECK_EQ(__builtin_memcmp(actual.ptr, expected, actual.len.value()), 0);
+        CHECK(actual.ptr + actual.len.value() == holder.buffer + sizeof(holder.buffer));
+        for (const char* p = holder.buffer; p != actual.ptr; ++p) CHECK_EQ(*p, 0x5a);
+        CHECK_EQ(holder.before, 'L');
+        CHECK_EQ(holder.after, 'R');
+    };
+    check(kMax, kMaxText);
+    check(kMin, kMinText);
+    check(0, "0");
+    check(1, "1");
+    check(-1, "-1");
+    check(9, "9");
+    check(-9, "-9");
+    check(10, "10");
+    check(-10, "-10");
+    check(99, "99");
+    check(-99, "-99");
+    check(100, "100");
+    check(-100, "-100");
+}
+
+TEST(format_integer, member_canaries_and_pair_boundaries) {
+    struct Holder {
+        char before;
+        char buffer[kFormatIntegerBufferSize];
+        char after;
+    } holder{};
+    holder.before = 'L';
+    holder.after = 'R';
+    for (i64 value = 0; value < 100; ++value) {
+        __builtin_memset(holder.buffer, 0x5a, sizeof(holder.buffer));
+        const Str actual = format_integer(value, holder.buffer);
+        CHECK_EQ(actual.len.value(), value < 10 ? 1 : 2);
+        CHECK(actual.ptr + actual.len.value() == holder.buffer + sizeof(holder.buffer));
+        CHECK_EQ(holder.before, 'L');
+        CHECK_EQ(holder.after, 'R');
+    }
 }
 
 TEST(format_integer, scratch_can_end_at_an_unreadable_page) {
@@ -65,6 +128,7 @@ TEST(format_integer, scratch_can_end_at_an_unreadable_page) {
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + kPage, kPage, PROT_NONE), 0);
     auto& scratch = *reinterpret_cast<char (*)[20]>(memory + kPage - 20);
+    auto& wide_scratch = *reinterpret_cast<char (*)[40]>(memory + kPage - 40);
     const i64 kValues[] = {0, 123, -123, 9223372036854775807LL, -9223372036854775807LL - 1};
     for (i64 value : kValues) {
         memset(memory, 0x5a, kPage);
@@ -75,6 +139,16 @@ TEST(format_integer, scratch_can_end_at_an_unreadable_page) {
         CHECK_EQ(kActual.len.value(), kLength);
         CHECK_EQ(memcmp(kActual.ptr, expected, kActual.len.value()), 0);
         CHECK_EQ(memory[kPage - 21], 0x5a);
+    }
+    const __uint128_t kWideMaxBits = (__uint128_t{1} << 127) - 1;
+    const __int128 kWideMax = static_cast<__int128>(kWideMaxBits);
+    const __int128 kWideMin = -kWideMax - 1;
+    const __int128 kWideValues[] = {0, 123, -123, kWideMax, kWideMin};
+    for (const __int128 value : kWideValues) {
+        memset(memory, 0x5a, kPage);
+        const Str actual = format_integer_wide(value, wide_scratch);
+        CHECK(actual.ptr + actual.len.value() == wide_scratch + sizeof(wide_scratch));
+        CHECK_EQ(memory[kPage - 41], 0x5a);
     }
     CHECK_EQ(munmap(memory, kPage * 2), 0);
 }

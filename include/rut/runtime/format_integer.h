@@ -12,9 +12,13 @@ namespace rut {
 }
 
 inline constexpr u32 kFormatIntegerBufferSize = [] {
-    u32 size = 1;  // Minus sign.
-    for (i64 value = INT64_MIN; value != 0; value /= 10) ++size;
-    return size;
+    range_int<1, 21> size;
+    for (i64 value = INT64_MIN; value != 0;) {
+        const auto next_size = size + range_constant<1>();
+        if (!size.try_set(next_size.value())) return u32{0};
+        value /= 10;
+    }
+    return size.to<u32>();
 }();
 
 inline constexpr i64 kWideFormatIntegerBufferSize = 40;
@@ -27,15 +31,33 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
         magnitude = -(value + 1);
         if (add_overflow(magnitude, __uint128_t{1}, &magnitude)) return {};
     }
-    char* cursor = buffer + sizeof(buffer);
+    range_int<0, kWideFormatIntegerBufferSize + 1> cursor;
+    if (!cursor.try_set(sizeof(buffer))) return {};
     do {
-        *--cursor = "0123456789"[magnitude % 10];
+        range_int<0, 10> digit;
+        if (!digit.try_set(static_cast<u64>(magnitude % 10))) return {};
+        range_int<1, kWideFormatIntegerBufferSize + 1> body;
+        if (!body.try_set(cursor.value())) return {};
+        const auto next = body - range_constant<1>();
+        range_int<0, kWideFormatIntegerBufferSize + 1> next_cursor;
+        if (!next_cursor.try_set(next.value())) return {};
+        next.at(buffer) = "0123456789"[digit.index()];
+        cursor = next_cursor;
         magnitude /= 10;
     } while (magnitude != 0);
-    if (negative) *--cursor = '-';
+    if (negative) {
+        range_int<1, kWideFormatIntegerBufferSize + 1> body;
+        if (!body.try_set(cursor.value())) return {};
+        const auto next = body - range_constant<1>();
+        range_int<0, kWideFormatIntegerBufferSize + 1> next_cursor;
+        if (!next_cursor.try_set(next.value())) return {};
+        next.at(buffer) = '-';
+        cursor = next_cursor;
+    }
     StrLength length;
-    if (!length.try_set(buffer + sizeof(buffer) - cursor)) return {};
-    return {cursor, length};
+    range_int<0, kWideFormatIntegerBufferSize + 1> end;
+    if (!end.try_set(sizeof(buffer)) || !length.try_set((end - cursor).value())) return {};
+    return {buffer + cursor.index(), length};
 }
 
 // Canonical signed decimal into caller-owned scratch: no allocation, NUL or
@@ -46,9 +68,14 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     };
     static constexpr auto kPairs = [] {
         DecimalPairs pairs{};
-        for (u32 i = 0; i < 100; ++i) {
-            pairs.digits[i][0] = last_decimal_digit(i / 10);
-            pairs.digits[i][1] = last_decimal_digit(i);
+        range_int<0, 100> i;
+        while (i.value() < 100) {
+            const auto tens = i.divided_by<10>();
+            pairs.digits[i.index()][0] = last_decimal_digit(tens.to_u64());
+            pairs.digits[i.index()][1] = last_decimal_digit(i.to_u64());
+            const auto next = i + range_constant<1>();
+            if (next.value() == 100) break;
+            if (!i.try_set(next.value())) return pairs;
         }
         return pairs;
     }();
@@ -56,24 +83,47 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     // Unsigned negation also gives the exact magnitude of INT64_MIN.
     const u64 bits = value;  // Conversion to unsigned is modulo 2^64.
     u64 magnitude = kNegative ? wrapping_sub(u64{0}, bits) : bits;
-    char* cursor = buffer + sizeof(buffer);
+    range_int<0, kFormatIntegerBufferSize + 1> cursor;
+    if (!cursor.try_set(sizeof(buffer))) return {};
     auto append_pair = [&] {
         const auto& pair = bounded_remainder<100>(magnitude).at(kPairs.digits);
-        cursor -= sizeof(pair);
-        __builtin_memcpy(cursor, pair, sizeof(pair));
+        range_int<2, kFormatIntegerBufferSize + 1> body;
+        if (!body.try_set(cursor.value())) return false;
+        const auto next = body - range_constant<2>();
+        range_int<0, kFormatIntegerBufferSize + 1> next_cursor;
+        if (!next_cursor.try_set(next.value())) return false;
+        __builtin_memcpy(&next.at(buffer), pair, sizeof(pair));
+        cursor = next_cursor;
+        return true;
     };
     while (magnitude >= 100) {
-        append_pair();
+        if (!append_pair()) return {};
         magnitude /= 100;
     }
-    if (magnitude >= 10)
-        append_pair();
-    else
-        *--cursor = last_decimal_digit(magnitude);
-    if (kNegative) *--cursor = '-';
+    if (magnitude >= 10) {
+        if (!append_pair()) return {};
+    } else {
+        range_int<1, kFormatIntegerBufferSize + 1> body;
+        if (!body.try_set(cursor.value())) return {};
+        const auto next = body - range_constant<1>();
+        range_int<0, kFormatIntegerBufferSize + 1> next_cursor;
+        if (!next_cursor.try_set(next.value())) return {};
+        next.at(buffer) = last_decimal_digit(magnitude);
+        cursor = next_cursor;
+    }
+    if (kNegative) {
+        range_int<1, kFormatIntegerBufferSize + 1> body;
+        if (!body.try_set(cursor.value())) return {};
+        const auto next = body - range_constant<1>();
+        range_int<0, kFormatIntegerBufferSize + 1> next_cursor;
+        if (!next_cursor.try_set(next.value())) return {};
+        next.at(buffer) = '-';
+        cursor = next_cursor;
+    }
     StrLength length;
-    if (!length.try_set(buffer + sizeof(buffer) - cursor)) return {};
-    return {cursor, length};
+    range_int<0, kFormatIntegerBufferSize + 1> end;
+    if (!end.try_set(sizeof(buffer)) || !length.try_set((end - cursor).value())) return {};
+    return {buffer + cursor.index(), length};
 }
 
 }  // namespace rut
