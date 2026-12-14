@@ -796,7 +796,8 @@ TEST(harness_scenario, jwe_nested_identity_runs_on_activated_shard) {
         R"({"keyFile":"%s","signing":{"issuer":"issuer","audience":"gateway","kids":["current"],"jwks":%s,"requiredType":"JWT"}})",
         key_path,
         kJweJwks);
-    REQUIRE(policy_len > 0 && policy_len < static_cast<int>(sizeof(policy_bytes)));
+    REQUIRE(policy_len > 0 &&
+            range_int{policy_len}.value() < range_constant<sizeof(policy_bytes)>().value());
     char source_text[8192]{};
     json::Writer writer{source_text, sizeof(source_text) - 1};
     writer.text(lit_str(R"rut(route GET "/auth" {
@@ -822,7 +823,8 @@ TEST(harness_scenario, jwe_nested_identity_runs_on_activated_shard) {
                    sizeof(request),
                    "GET /auth HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer %s\r\n\r\n",
                    kJwe_e2e);
-    REQUIRE(request_len > 0 && request_len < static_cast<int>(sizeof(request)));
+    REQUIRE(request_len > 0 &&
+            range_int{request_len}.value() < range_constant<sizeof(request)>().value());
     harness::ScenarioSpec scenario{};
     scenario.target = &target;
     scenario.path = {"/auth", 5};

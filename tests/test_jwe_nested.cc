@@ -30,8 +30,8 @@ TEST(jwe_nested, verified_identity_only_and_rejection_matrix) {
     REQUIRE(source.load(lit_str(kJweJwks), approved, 1));
     Rs256VerifierSet keys;
     REQUIRE(keys.init(source));
-    unsigned char material[32];
-    for (i64 i = 0; i < 32; ++i) material[i] = static_cast<unsigned char>(i);
+    unsigned char material[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+                                  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
     JweGcmDecryptor cipher;
     REQUIRE(cipher.init({reinterpret_cast<const char*>(material), sizeof(material)}));
     char output[256];
@@ -145,8 +145,8 @@ TEST(jwe_nested, cold_file_load_and_shard_owned_generations) {
     char path[] = "/tmp/rut-jwe-policy-XXXXXX";
     const int fd = mkstemp(path);
     REQUIRE(fd >= 0);
-    unsigned char key[32];
-    for (i64 i = 0; i < 32; ++i) key[i] = static_cast<unsigned char>(i);
+    const unsigned char key[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+                                   16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
     REQUIRE(write(fd, key, sizeof(key)) == sizeof(key));
     REQUIRE(close(fd) == 0);
     char configuration[4096];
@@ -156,7 +156,8 @@ TEST(jwe_nested, cold_file_load_and_shard_owned_generations) {
         R"({"keyFile":"%s","signing":{"issuer":"issuer","audience":"gateway","kids":["current"],"jwks":%s,"requiredType":"JWT"}})",
         path,
         kJweJwks);
-    REQUIRE(count > 0 && count < static_cast<int>(sizeof(configuration)));
+    REQUIRE(count > 0 &&
+            range_int{count}.value() < range_constant<sizeof(configuration)>().value());
     JwePolicy parsed;
     REQUIRE(parsed.parse({configuration, count}));
     JwePolicies policies;
