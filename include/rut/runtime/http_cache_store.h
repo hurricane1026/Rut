@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/buffer.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -25,8 +26,7 @@ struct HttpCacheStorage {
         i64 ttl;
     };
     struct Record {
-        const u8* response;
-        u32 response_len;
+        View response;
         u64 stored_us;
         u64 expires_us;
         u64 initial_age_us;

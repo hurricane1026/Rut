@@ -279,7 +279,7 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
     c1->reset();
     c2->reset();
 
-    // Case 1: Normal scope exit clears dangling stack cb_ctx and callbacks.
+    // Case 1: Normal scope exit clears callbacks.
     {
         auto lease = loop.h2_pool.alloc_lease();
         if (!lease) REQUIRE(false);
@@ -288,39 +288,26 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
     Http2Conn* h2_1 = c1->h2.resolve(loop.h2_pool);
     REQUIRE(h2_1 != nullptr);
     h2_1->init();
-    int stack_ctx = 123;
-    void* const expected_ctx = &stack_ctx;
     {
-        ScopedH2Dispatch<MockH2Loop, Connection> guard(&loop,
-                                                       *c1,
-                                                       &stack_ctx,
-                                                       &dummy_on_headers,
-                                                       &dummy_on_headers,
-                                                       &dummy_on_data,
-                                                       &dummy_on_reset);
-        CHECK_EQ(h2_1->cb_ctx, expected_ctx);
+        ScopedH2Dispatch<MockH2Loop, Connection> guard(
+            &loop, *c1, &dummy_on_headers, &dummy_on_headers, &dummy_on_data, &dummy_on_reset);
         CHECK_EQ(h2_1->on_headers, &dummy_on_headers);
+        CHECK_EQ(h2_1->on_trailers, &dummy_on_headers);
+        CHECK_EQ(h2_1->on_data, &dummy_on_data);
+        CHECK_EQ(h2_1->on_reset, &dummy_on_reset);
     }
-    CHECK_EQ(h2_1->cb_ctx, nullptr);
     CHECK_EQ(h2_1->on_headers, nullptr);
     CHECK_EQ(h2_1->on_trailers, nullptr);
     CHECK_EQ(h2_1->on_data, nullptr);
     CHECK_EQ(h2_1->on_reset, nullptr);
 
     // Case 2: Connection closes inside scope, its Http2Conn slot is freed and
-    // immediately reused by c2 with a new cb_ctx. The outer guard's destructor
-    // sees a stale H2Handle and MUST NOT clobber c2's callbacks.
-    int c2_live_ctx = 999;
-    void* const expected_c2_ctx = &c2_live_ctx;
+    // immediately reused by c2. The outer guard's destructor sees a stale
+    // H2Handle and MUST NOT clobber c2's callbacks.
     Http2Conn* h2_2 = nullptr;
     {
-        ScopedH2Dispatch<MockH2Loop, Connection> guard(&loop,
-                                                       *c1,
-                                                       &stack_ctx,
-                                                       &dummy_on_headers,
-                                                       &dummy_on_headers,
-                                                       &dummy_on_data,
-                                                       &dummy_on_reset);
+        ScopedH2Dispatch<MockH2Loop, Connection> guard(
+            &loop, *c1, &dummy_on_headers, &dummy_on_headers, &dummy_on_data, &dummy_on_reset);
         c1->h2.release(loop.h2_pool);
 
         auto lease2 = loop.h2_pool.alloc_lease();
@@ -328,11 +315,11 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
         c2->h2.store(loop.h2_pool, lease2.transfer());
         h2_2 = c2->h2.resolve(loop.h2_pool);
         REQUIRE(h2_2 != nullptr);
-        h2_2->cb_ctx = &c2_live_ctx;
         h2_2->on_headers = &dummy_on_headers;
+        h2_2->on_data = &dummy_on_data;
     }
-    CHECK_EQ(h2_2->cb_ctx, expected_c2_ctx);
     CHECK_EQ(h2_2->on_headers, &dummy_on_headers);
+    CHECK_EQ(h2_2->on_data, &dummy_on_data);
 
     c2->h2.release(loop.h2_pool);
     conns.destroy();

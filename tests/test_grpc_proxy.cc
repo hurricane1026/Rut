@@ -2698,9 +2698,9 @@ TEST(grpc_proxy, grpc_pump_is_not_blocked_by_ordinary_outbound_window) {
     ordinary->state = Http2StreamState::Open;
     ordinary->send_window = 0;
     h2.outbound_stream = 1;
-    static const u8 body[] = {'x'};
-    h2.outbound_body = body;
-    h2.outbound_body_len = sizeof(body);
+    h2.jit_outbound_body[0] = 'x';
+    h2.outbound_source = H2OutboundBodySource::JitDynamic;
+    h2.outbound_body_len = 1;
     h2.outbound_body_offset = 0;
     h2.conn_send_window = 65535;
     auto* x = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
@@ -4260,7 +4260,6 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         REQUIRE(grpc_attach(h, &x));
 
         GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
-        h.cb_ctx = &dispatch;
         h.on_headers = &grpc_response_headers<GrpcDriveFixture>;
         h.on_data = &grpc_response_data<GrpcDriveFixture>;
         const hpack::Header headers[] = {
@@ -4274,19 +4273,22 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         const i64 kInitialWindow = h.conn_recv_window;
         const i64 kHeaderLength = http2_write_headers(input, sizeof(input), 1, headers, 3, false);
         REQUIRE_GT(kHeaderLength, 0u);
-        REQUIRE_FALSE(h.process(input, kHeaderLength, output, sizeof(output), &written).close);
+        REQUIRE_FALSE(
+            h.process(input, kHeaderLength, output, sizeof(output), &written, &dispatch).close);
         REQUIRE(x.has_response_length);
 
         const u8 byte = 'x';
         const i64 kFrameLength = http2_write_data(input, sizeof(input), 1, &byte, 1, false);
         if (buffered) {
-            REQUIRE_FALSE(h.process(input, kFrameLength, output, sizeof(output), &written).close);
+            REQUIRE_FALSE(
+                h.process(input, kFrameLength, output, sizeof(output), &written, &dispatch).close);
             REQUIRE_EQ(x.download_len, buffered);
             REQUIRE_EQ(stream->recv_unconsumed, buffered);
         }
 
         if (corrupt_accounting) stream->recv_unconsumed = 0;
-        const auto kResult = h.process(input, kFrameLength, output, sizeof(output), &written);
+        const auto kResult =
+            h.process(input, kFrameLength, output, sizeof(output), &written, &dispatch);
         CHECK_EQ(kResult.close, corrupt_accounting);
         CHECK_EQ(x.failure, 13u);
         CHECK(x.response_end);

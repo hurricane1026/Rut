@@ -416,7 +416,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         }
         RateLimitKeyInput key_input{};
         key_input.peer_addr = scenario.peer_addr;
-        key_input.req_buf = scenario.request_data;
+        key_input.req_buf = reinterpret_cast<const char*>(scenario.request_data);
         key_input.req_header_end = request_header_end(scenario.request_data, scenario.request_len);
         key_input.path = connection.connection.req_path;
         key_input.path_len = routing_path.len.value();

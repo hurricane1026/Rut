@@ -4,11 +4,23 @@
 
 namespace rut {
 
+struct TimerControlContext {};
+
 struct TimerControl {
-    void* context = nullptr;
-    bool (*cancel)(void*, const char*, i64) = nullptr;
-    i64 (*schedule)(void*, const char*, i64, i64) = nullptr;
-    bool (*change)(void*, i64, i64, bool) = nullptr;
+    TimerControlContext* context = nullptr;
+    bool (*cancel)(TimerControlContext*, const char*, i64) = nullptr;
+    i64 (*schedule)(TimerControlContext*, const char*, i64, i64) = nullptr;
+    bool (*change)(TimerControlContext*, i64, i64, bool) = nullptr;
+
+    template <typename Target>
+    [[nodiscard]] static Target& target(TimerControlContext* ctx) {
+        return *reinterpret_cast<Target*>(ctx);
+    }
+
+    template <typename Target>
+    [[nodiscard]] static TimerControlContext* encode(Target* ptr) {
+        return reinterpret_cast<TimerControlContext*>(ptr);
+    }
 };
 
 inline thread_local TimerControl active_timer_control;

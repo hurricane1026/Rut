@@ -366,7 +366,7 @@ TEST_F(RealLoopF, poll_command_header_case_rate_limit_preserves_history) {
     self.loop->control = &cb;
     RateLimitKeyInput input{};
     static constexpr char raw[] = "GET /limited HTTP/1.1\r\nX-Key: same\r\n\r\n";
-    input.req_buf = reinterpret_cast<const u8*>(raw);
+    input.req_buf = raw;
     input.req_header_end = sizeof(raw) - 1;
     CHECK(!rate_limit_exceeded(
         self.loop, initial.routes[0].rate_limit, initial.routes[0].rate_limit_ids, input, 1000));

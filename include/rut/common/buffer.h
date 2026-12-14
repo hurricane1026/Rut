@@ -59,6 +59,15 @@ struct BasicView {
     [[nodiscard]] Size len() const noexcept { return len_.template to<Size>(); }
     bool valid() const noexcept { return ptr_ != nullptr; }
 
+    // Construct a non-owning borrowed view over [ptr, ptr + len). No owning
+    // BasicBuffer is locked or restored on destruction; caller guarantees the
+    // backing storage outlives this view.
+    [[nodiscard]] static BasicView borrowed(const u8* ptr, i64 len) noexcept {
+        BufferLength<Size> checked_len;
+        if (ptr == nullptr || !checked_len.try_set(len)) return BasicView();
+        return BasicView(ptr, checked_len, nullptr);
+    }
+
 private:
     const u8* ptr_;
     BufferLength<Size> len_;

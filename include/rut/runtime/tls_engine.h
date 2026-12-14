@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/buffer.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
@@ -43,13 +44,10 @@ using TlsCiphertextSize = range_int<0, kI64ExclusiveEnd>;
 struct TlsEngine {
     SSL* ssl = nullptr;
     // Network ciphertext fed to SSL via the read BIO (set_input).
-    const u8* in = nullptr;
-    TlsCiphertextSize in_len;
+    View in;
     TlsCiphertextSize in_off;
     // Ciphertext produced by SSL via the write BIO (set_output), to be sent.
-    u8* out = nullptr;
-    TlsCiphertextSize out_cap;
-    TlsCiphertextSize out_len;
+    Buffer out;
     bool handshake_done = false;
     // Queue TLS 1.3 tickets with the first application write, so a ticket-only
     // flight cannot park request decryption behind an asynchronous raw send.
@@ -66,20 +64,21 @@ void tls_engine_free(TlsEngine& eng);
 
 // Point the engine at the current ciphertext regions for the next crypto op.
 inline void tls_engine_set_input(TlsEngine& eng, const u8* p, i64 n) {
-    if (!eng.in_len.try_set(n)) RUT_TRAP("TLS input length is negative");
-    eng.in = p;
+    TlsCiphertextSize checked_len;
+    if (!checked_len.try_set(n)) RUT_TRAP("TLS input length is negative");
+    eng.in = View::borrowed(p, checked_len.value());
     eng.in_off = {};
 }
 inline void tls_engine_set_output(TlsEngine& eng, u8* p, i64 cap) {
-    if (!eng.out_cap.try_set(cap)) RUT_TRAP("TLS output capacity is negative");
-    eng.out = p;
-    eng.out_len = {};
+    TlsCiphertextSize checked_cap;
+    if (!checked_cap.try_set(cap)) RUT_TRAP("TLS output capacity is negative");
+    eng.out.bind(p, checked_cap.value());
 }
 [[nodiscard]] inline i64 tls_engine_input_consumed(const TlsEngine& eng) {
     return eng.in_off.value();
 }
 [[nodiscard]] inline i64 tls_engine_output_len(const TlsEngine& eng) {
-    return eng.out_len.value();
+    return eng.out.len();
 }
 
 // Advance the handshake. On TlsOp::Ok the handshake is complete and

@@ -230,7 +230,7 @@ inline void record_passive_response_status(Loop* loop,
 template <typename Loop>
 inline void record_passive_timeout(Loop* loop, Connection& conn) {
     const Http2Conn* h2 = resolve_h2(loop, conn);
-    const RouteConfig* health_config = h2 ? h2->async_cfg : conn.request_config;
+    const RouteConfig* health_config = h2 ? h2->async_cfg.config_ptr() : conn.request_config;
     const auto* passive = passive_health_policy(health_config, conn.upstream_idx);
     if (passive && passive->enabled && conn.upstream_fd >= 0 && !conn.proxy_resp_started &&
         conn.passive_timeout_episode != conn.upstream_episode &&
@@ -3814,7 +3814,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         while (path_len < kMaxPath && conn.req_path[path_len] != '\0') path_len++;
         RateLimitKeyInput key_in;
         key_in.peer_addr = conn.peer_addr;
-        key_in.req_buf = conn.recv_buf.data();
+        key_in.req_buf = reinterpret_cast<const char*>(conn.recv_buf.data());
         key_in.req_header_end = range_int{conn.req_header_end}.template to<i64>();
         key_in.path = conn.req_path;
         key_in.path_len = path_len;
@@ -11004,7 +11004,10 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
     const Http2Conn* passive_h2 = resolve_h2(loop, conn);
     record_passive_response_status(
-        loop, passive_h2 ? passive_h2->async_cfg : conn.request_config, conn, resp.status_code);
+        loop,
+        passive_h2 ? passive_h2->async_cfg.config_ptr() : conn.request_config,
+        conn,
+        resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
     // Headers complete.
     const u32 kHdrEnd = parser.header_end;
@@ -11192,13 +11195,14 @@ template <typename Loop>
 void h2_on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
     Http2Conn* h2 = resolve_h2(loop, conn);
+    const RouteConfig* const async_cfg = h2 ? h2->async_cfg.config_ptr() : nullptr;
     if (ev.result < 0) {
-        record_passive_connect_result(loop, h2 ? h2->async_cfg : nullptr, conn, ev.result);
+        record_passive_connect_result(loop, async_cfg, conn, ev.result);
         // Retry only this stream's connect completion, before any request send.
         // A reload may retire async_cfg while its epoch remains pinned: finish
         // that stream with an error instead of opening I/O for a retired config.
         const bool kCurrentConfig =
-            h2 && h2->async_cfg && (!loop->config_ptr || *loop->config_ptr == h2->async_cfg);
+            h2 && async_cfg && (!loop->config_ptr || *loop->config_ptr == async_cfg);
         if (kCurrentConfig && ev.type == IoEventType::UpstreamConnect && ev.result != -ECANCELED &&
             ev.aux != kLocalSubmitFailureAux && h2->async_stream != 0 &&
             h2->async_kind == H2AsyncKind::Proxy &&
@@ -11206,12 +11210,12 @@ void h2_on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
             !h2->async_proxy_response_seen && !conn.upstream_send_armed &&
             !conn.upstream_recv_armed &&
             try_connect_next_backend_impl(
-                loop, conn, h2->async_cfg, h2->async_load_balance, &h2_on_upstream_connected<Loop>))
+                loop, conn, async_cfg, h2->async_load_balance, &h2_on_upstream_connected<Loop>))
             return;
         h2_proxy_fail(loop, conn, 502, /*connect_failure=*/true);
         return;
     }
-    record_passive_connect_result(loop, h2 ? h2->async_cfg : nullptr, conn, 0);
+    record_passive_connect_result(loop, async_cfg, conn, 0);
     if (!loop->alloc_upstream_buf(conn)) {
         h2_proxy_fail(loop, conn, 502);
         return;
@@ -11248,7 +11252,7 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
     }
     h2->async_proxy_response_seen = false;
     h2->async_synth_sent = 0;
-    const RouteConfig* cfg = h2->async_cfg;
+    const RouteConfig* cfg = h2->async_cfg.config_ptr();
     const u16 upstream_id = h2->async_upstream_id;
     if (cfg == nullptr || upstream_id >= cfg->upstream_count ||
         !forward_load_balance_valid(h2->async_load_balance)) {
@@ -17061,7 +17065,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     const Http2Conn* passive_h2 = resolve_h2(loop, conn);
     record_passive_response_status(
-        loop, passive_h2 ? passive_h2->async_cfg : conn.request_config, conn, resp.status_code);
+        loop,
+        passive_h2 ? passive_h2->async_cfg.config_ptr() : conn.request_config,
+        conn,
+        resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
     if (conn.http_cache_token.generation) {
         i64 total = 0;

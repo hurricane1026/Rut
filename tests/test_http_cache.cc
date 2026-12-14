@@ -237,7 +237,7 @@ struct SnapshotStore : UnavailableStore {
             view.len != expected.len || std::memcmp(view.bytes, expected.bytes, view.len) != 0)
             return false;
         static constexpr u8 kWire[] = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
-        record = {kWire, sizeof(kWire) - 1, 1000000, 6000000, 2000000};
+        record = {View::borrowed(kWire, sizeof(kWire) - 1), 1000000, 6000000, 2000000};
         return true;
     }
 };
@@ -289,14 +289,14 @@ TEST(http_cache, invalid_storage_records_cannot_read_past_the_payload) {
     const u8 truncated[] = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhello";
     u8 output[HttpCache::kMaxResponse];
     i64 written;
-    HttpCacheStorage::Record record{truncated, sizeof(truncated) - 1, 1, 10000000, 0};
+    HttpCacheStorage::Record record{
+        View::borrowed(truncated, sizeof(truncated) - 1), 1, 10000000, 0};
     CHECK(!HttpCachePolicy::read_response(
         key(), record, 100, true, output, sizeof(output), &written));
-    record.response = nullptr;
+    record.response = View{};
     CHECK(!HttpCachePolicy::read_response(
         key(), record, 100, true, output, sizeof(output), &written));
-    record.response = truncated;
-    record.response_len = HttpCache::kMaxResponse + 1;
+    record.response = View::borrowed(truncated, HttpCache::kMaxResponse + 1);
     CHECK(!HttpCachePolicy::read_response(
         key(), record, 100, true, output, sizeof(output), &written));
 }
@@ -317,13 +317,13 @@ TEST(http_cache, storage_owns_bytes_and_rejects_stale_operations) {
     CHECK(fill.ttl == 30 && fill.started_us == 100);
     bytes[0] = 'x';
     u8 payload[] = {1, 2, 3};
-    const HttpCacheStorage::Record record{payload, 3, 200, 300, 0};
+    const HttpCacheStorage::Record record{View::borrowed(payload, 3), 200, 300, 0};
     REQUIRE(storage->publish(token, record));
     payload[0] = 9;
     view.bytes = "key";  // Lookup remains valid after the caller reuses its key buffer.
     HttpCacheStorage::Record found;
     REQUIRE(storage->find(view, found));
-    CHECK(found.response[0] == 1 && found.response_len == 3);
+    CHECK(found.response.valid() && found.response.data()[0] == 1 && found.response.len() == 3);
     CHECK(!storage->inspect(token, fill));
     CHECK(!storage->publish(token, record));
     const auto replacement = storage->reserve(view, 30, 400);

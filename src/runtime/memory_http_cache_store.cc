@@ -17,8 +17,7 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     for (u32 i = kStart; i < kEnd; ++i) {
         const auto& entry = entries_[i];
         if (entry.ready && matches(entry, key)) {
-            record = {entry.response,
-                      entry.response_len,
+            record = {View::borrowed(entry.response, entry.response_len),
                       entry.stored_us,
                       entry.expires_us,
                       entry.initial_age_us};
@@ -67,11 +66,13 @@ bool MemoryHttpCacheStore::inspect(Token token, Fill& fill) const {
 }
 bool MemoryHttpCacheStore::publish(Token token, const Record& record) {
     Fill fill;
-    if (!inspect(token, fill) || !record.response || record.response_len > kMaxResponse)
+    range_int<0, range_constant<kMaxResponse>().value() + 1> response_len;
+    if (!inspect(token, fill) || !record.response.valid() ||
+        !response_len.try_set(record.response.len()))
         return false;
     auto& entry = entries_[token.slot];
-    __builtin_memcpy(entry.response, record.response, record.response_len);
-    entry.response_len = record.response_len;
+    __builtin_memcpy(entry.response, record.response.data(), response_len.to_u64());
+    entry.response_len = response_len.to<decltype(entry.response_len)>();
     entry.stored_us = record.stored_us;
     entry.expires_us = record.expires_us;
     entry.initial_age_us = record.initial_age_us;

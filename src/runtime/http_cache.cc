@@ -320,17 +320,19 @@ struct ResponseInfo {
                                  u8* out,
                                  i64 capacity,
                                  i64* written) {
-    if (!entry.response || entry.response_len > HttpCacheStorage::kMaxResponse) return false;
+    constexpr i64 kMaxResponse = range_constant<HttpCacheStorage::kMaxResponse>().value();
+    range_int<0, kMaxResponse + 1> response_len;
+    if (!entry.response.valid() || !response_len.try_set(entry.response.len())) return false;
     HttpResponseParser parser;
     ParsedResponse response;
     parser.reset();
     response.reset();
-    if (parser.parse(entry.response, entry.response_len, &response) != ParseStatus::Complete ||
+    if (parser.parse(entry.response.data(), response_len.value(), &response) !=
+            ParseStatus::Complete ||
         response.status_code != 200 || response.headers_truncated || response.chunked ||
         !response.has_content_length || response.content_length_count != 1 ||
-        parser.header_end > entry.response_len ||
-        response.content_length !=
-            (range_int(entry.response_len) - range_int(parser.header_end)).value())
+        range_int{parser.header_end}.value() > response_len.value() ||
+        response.content_length != (response_len - range_int(parser.header_end)).value())
         return false;
     i64 used = 0;
     auto add = [&] [[nodiscard]] (const void* p, i64 n) {
@@ -367,7 +369,7 @@ struct ResponseInfo {
     const Str connection = keep_alive ? lit_str("\r\nConnection: keep-alive\r\n\r\n")
                                       : lit_str("\r\nConnection: close\r\n\r\n");
     if (!add(connection.ptr, connection.len.value()) ||
-        !add(entry.response + range_int(parser.header_end).index(), response.content_length))
+        !add(entry.response.data() + range_int(parser.header_end).index(), response.content_length))
         return false;
     *written = used;
     return true;
@@ -519,11 +521,7 @@ bool HttpCachePolicy::prepare_record(
     if (sub_overflow(~u64{0}, kRemainingUs, &max_remaining) || now_us > max_remaining) return false;
     u64 expires_us = 0;
     if (add_overflow(now_us, kRemainingUs, &expires_us)) return false;
-    record = {response,
-              response_length.to<decltype(record.response_len)>(),
-              now_us,
-              expires_us,
-              info.age_us};
+    record = {View::borrowed(response, response_length.value()), now_us, expires_us, info.age_us};
     return true;
 }
 HttpCache& local_http_cache() {

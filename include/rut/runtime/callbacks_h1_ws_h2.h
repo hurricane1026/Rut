@@ -445,7 +445,8 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         auto* stream = h2->open_stream(1);
         stream->websocket = true;
         stream->headers_received_us = c.req_start_us;
-        stream->websocket_route = route;
+        stream->websocket_route_ref =
+            (cfg != nullptr && route != nullptr) ? cfg->route_index_of(route) + 1 : 0;
         c.upstream_idx = uid;
         const auto& target = cfg->upstreams[uid];
         const u32 kNameLength = target.name_len < sizeof(c.upstream_name) - 1
@@ -457,7 +458,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         c.on_close = &grpc_connection_closed<Loop>;
         c.state = ConnState::ReadingBody;
         const bool kStarted = grpc_start(loop, c, 1, cfg, uid, hs, n, translated, false);
-        stream->websocket_route = nullptr;
+        stream->websocket_route_ref = 0;
         stream->manual_window = false;
         h2->grpc.busy = false;
         if (!kStarted) {

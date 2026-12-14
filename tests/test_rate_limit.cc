@@ -93,7 +93,7 @@ TEST(rate_limit_enforce, signed_extractor_spans_preserve_values_and_guards) {
         "GET /p?uid=42&empty=#fragment HTTP/1.1\r\n"
         "X-Key:  abc  \r\nCookie: sid=xyz; uid=42\r\n\r\n";
     RateLimitKeyInput in{};
-    in.req_buf = reinterpret_cast<const u8*>(request);
+    in.req_buf = request;
     in.req_header_end = sizeof(request) - 1;
     CHECK(request_target(in).eq(Str{"/p?uid=42&empty=#fragment", 25}));
     CHECK(header_value(in, "x-key", 5).eq(Str{"abc", 3}));
