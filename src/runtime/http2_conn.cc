@@ -278,21 +278,28 @@ template <typename Size>
                                       i64 n,
                                       bool end_stream) {
     if (out_cap < kFrameHeaderSize || n < 0) return 0;
+    range_int<0, kI64ExclusiveEnd> header_count;
+    if (!header_count.try_set(n)) return 0;
     FramePayload payload;
-    for (i64 i = 0; i < n; i++) {
+    range_int<0, INT64_MAX> i;
+    while (i < header_count.value()) {
         // Prefix width follows the actual 32-bit lengths; check in i64 so huge
         // direct inputs are rejected before any pointer arithmetic.
         HpackStringLength name_len;
         HpackStringLength value_len;
-        if (!name_len.try_set(hs[i].name.len.value()) ||
-            !value_len.try_set(hs[i].value.len.value()))
+        if (!name_len.try_set(hs[i.index()].name.len.value()) ||
+            !value_len.try_set(hs[i.index()].value.len.value()))
             return 0;
         const auto worst = payload + hpack_field_bound(name_len, value_len);
         if (worst > kMaxAllowedFrameSize || kFrameHeader + worst > out_cap) return 0;
         const auto offset = kFrameHeader + payload;
         if (!add_encoded(&payload,
-                         hpack::encode_header(out + offset.index(), hs[i].name, hs[i].value)))
+                         hpack::encode_header(
+                             out + offset.index(), hs[i.index()].name, hs[i.index()].value)))
             return 0;
+        const auto next_index = i + range_constant<1>();
+        if (next_index.value() == n) break;
+        if (!i.try_set(next_index.value())) return 0;
     }
     u8 flags = http2_flag::kEndHeaders;
     if (end_stream) flags |= http2_flag::kEndStream;
@@ -316,7 +323,11 @@ template <typename Size>
     h.stream_id = stream_id;
     if (write_frame_header(out, h) != kFrameHeaderSize) return 0;
     u8* const body = out + kFrameHeader.index();
-    for (i64 i = 0; i < payload.value(); i++) body[i] = data[i];
+    FramePayload body_index;
+    while (body_index < payload.value()) {
+        body[body_index.index()] = data[body_index.index()];
+        if (!body_index.try_set((body_index + range_constant<1>()).value())) return 0;
+    }
     return (kFrameHeader + payload).value();
 }
 
@@ -363,26 +374,29 @@ template <typename Size>
     constexpr auto kMaxCl = hpack_field_bound(range_constant<14>(), range_constant<19>());
     BlockBytes reserve;
     if (has_content_length) reserve = range_constant<kMaxCl.value()>();
-    for (i64 i = 0; i < header_count.value(); i++) {
+    range_int<0, UINT32_MAX + 1LL> header_index;
+    while (header_index < header_count.value()) {
         HpackStringLength name_len;
         HpackStringLength value_len;
-        if (!name_len.try_set(hdrs[i].name.len.value()) ||
-            !value_len.try_set(hdrs[i].value.len.value()))
+        if (!name_len.try_set(hdrs[header_index.index()].name.len.value()) ||
+            !value_len.try_set(hdrs[header_index.index()].value.len.value()))
             return 0;
         if (hb + hpack_field_bound(name_len, value_len) + reserve > kCapacity) return 0;
         // HTTP/2 header names MUST be lowercase (RFC 7540 §8.1.2); the route
         // config (or a proxied upstream) may hold mixed case (HTTP/1 tolerates it).
         // Lowercase into a small buffer before encoding.
         u8 lname[256];
-        Str name = hdrs[i].name;
+        Str name = hdrs[header_index.index()].name;
         if (name.len.to_u64() <= sizeof(lname)) {
-            for (i64 j = 0; j < name.len.value(); j++) {
-                const u8 ch = byte_value(name.ptr[j]);
+            range_int<0, sizeof(lname) + 1> name_index;
+            while (name_index < name.len.value()) {
+                const u8 ch = byte_value(name.ptr[name_index.index()]);
                 if (ch >= 'A' && ch <= 'Z') {
-                    lname[j] = bounded_remainder<256>(ch | 0x20).to<u8>();
+                    lname[name_index.index()] = bounded_remainder<256>(ch | 0x20).to<u8>();
                 } else {
-                    lname[j] = ch;
+                    lname[name_index.index()] = ch;
                 }
+                if (!name_index.try_set((name_index + range_constant<1>()).value())) return 0;
             }
             name = Str{reinterpret_cast<const char*>(lname), name.len.value()};
         } else {
@@ -390,12 +404,19 @@ template <typename Size>
             // an uppercase (invalid) HTTP/2 name, so reject the response (→ 502)
             // unless it's already all-lowercase. A >256-byte field name is
             // pathological regardless.
-            for (i64 j = 0; j < name.len.value(); j++) {
-                const char kC = name.ptr[j];
+            HpackStringLength name_index;
+            while (name_index < name.len.value()) {
+                const char kC = name.ptr[name_index.index()];
                 if (kC >= 'A' && kC <= 'Z') return 0;
+                const auto next_name_index = name_index + range_constant<1>();
+                if (next_name_index.value() == name.len.value()) break;
+                if (!name_index.try_set(next_name_index.value())) return 0;
             }
         }
-        if (!add_encoded(&hb, enc.encode(hblock + hb.index(), name, hdrs[i].value))) return 0;
+        if (!add_encoded(&hb,
+                         enc.encode(hblock + hb.index(), name, hdrs[header_index.index()].value)))
+            return 0;
+        if (!header_index.try_set((header_index + range_constant<1>()).value())) return 0;
     }
     if (has_content_length) {
         char clbuf[kFormatIntegerBufferSize];

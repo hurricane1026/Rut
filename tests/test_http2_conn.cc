@@ -2685,6 +2685,46 @@ TEST(http2_conn, header_writers_check_wide_bounds_before_encoding) {
              0u);
 }
 
+TEST(http2_conn, header_writers_keep_zero_and_last_admitted_headers_bounded) {
+    u8 output[4096];
+    CHECK_EQ(http2_write_headers(output, sizeof(output), 1, nullptr, 0, true), kFrameHeaderSize);
+    CHECK_EQ(http2_write_headers(output, sizeof(output), 1, nullptr, -1, true), 0);
+
+    char names[64][4];
+    hpack::Header headers[64];
+    static constexpr char value[] = "v";
+    for (u32 i = 0; i < 64; ++i) {
+        names[i][0] = (i == 0 || i == 63) ? 'X' : 'x';
+        names[i][1] = '-';
+        names[i][2] = static_cast<char>('a' + (i % 26));
+        names[i][3] = 0;
+        headers[i] = {{names[i], 3}, {value, 1}};
+    }
+    hpack::Encoder enc;
+    enc.init(4096);
+    const i64 response_len =
+        http2_write_response(output, sizeof(output), enc, 1, 200, headers, 64, nullptr, 0);
+    REQUIRE(response_len > 0);
+    Http2FrameHeader frame;
+    REQUIRE(parse_frame_header(output, response_len, &frame) == ParseStatus::Complete);
+    hpack::DynamicTable dyn;
+    dyn.init(4096);
+    hpack::Header decoded[80];
+    u8 scratch[4096];
+    i64 decoded_count = 0;
+    REQUIRE(hpack::decode_header_block(dyn,
+                                       output + kFrameHeaderSize,
+                                       frame.length.value(),
+                                       scratch,
+                                       sizeof(scratch),
+                                       decoded,
+                                       80,
+                                       &decoded_count));
+    REQUIRE_EQ(decoded_count, 65);
+    CHECK(decoded[1].name.eq(Str{"x-a", 3}));
+    CHECK(decoded[64].name.eq(Str{"x-l", 3}));
+}
+
 TEST(http2_conn, data_writer_rejects_invalid_lengths_and_capacity_without_writes) {
     u8 out[16];
     __builtin_memset(out, 0x5a, sizeof(out));

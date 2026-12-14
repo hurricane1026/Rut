@@ -414,20 +414,25 @@ inline u32 select_backend(u16 upstream_id,
     if (!rotation.start(backend_count, cursor)) return backend_count;
     u32 fallback = backend_count;
     u16 fallback_cursor = 0;
-    for (u32 step = 0; step < backend_count; step++) {
+    detail::BackendSlot step;
+    while (step < backend_count) {
         const auto slot = rotation.take();
         const auto idx = slot.to<decltype(backend_count)>();
-        if ((weights && weights[slot.index()] == 0) || (excluded & detail::backend_bit(slot)) ||
-            (readiness_target && !backend_initially_ready(*readiness_target, upstream_id, idx)))
-            continue;
-        if (fallback == backend_count) {
-            fallback = idx;
-            fallback_cursor = rotation.next.to<u16>();
+        const bool enabled =
+            !(weights && weights[slot.index()] == 0) &&
+            (excluded & detail::backend_bit(slot)) == 0 &&
+            (!readiness_target || backend_initially_ready(*readiness_target, upstream_id, idx));
+        if (enabled) {
+            if (fallback == backend_count) {
+                fallback = idx;
+                fallback_cursor = rotation.next.to<u16>();
+            }
+            if (!backend_ejected(upstream_id, idx, now_us)) {
+                cursor = rotation.next.to<u16>();
+                return idx;
+            }
         }
-        if (!backend_ejected(upstream_id, idx, now_us)) {
-            cursor = rotation.next.to<u16>();
-            return idx;
-        }
+        if (!step.try_set((step + range_constant<1>()).value())) break;
     }
     if (strict) return backend_count;
     if (fallback != backend_count) cursor = fallback_cursor;
@@ -447,12 +452,15 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
         target.addr_count > UpstreamTarget::kMaxBackends)
         return false;
     detail::BackendWeightTotal configured, healthy;
-    for (u32 i = 0; i < target.addr_count; ++i) {
-        const auto weight = range_int{target.weights[i]};
+    detail::BackendSlot i;
+    while (i < target.addr_count) {
+        const auto index = i.index();
+        const auto weight = range_int{target.weights[index]};
         if (!configured.try_set((configured + weight).value())) return false;
-        if (backend_initially_ready(target, uid, i) && !backend_ejected(uid, i, now) &&
-            !healthy.try_set((healthy + weight).value()))
+        if (backend_initially_ready(target, uid, i.to<u32>()) &&
+            !backend_ejected(uid, i.to<u32>(), now) && !healthy.try_set((healthy + weight).value()))
             return false;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     return configured != 0 && healthy.scaled_by<100>().value() >= (configured * threshold).value();
 }
@@ -467,17 +475,18 @@ inline u8 failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
         !upstream_capacity_available(target, uid, now))
         return 0;
     u8 regular = 0, backup = 0;
-    for (u32 i = 0; i < target.addr_count; ++i) {
-        if (target.weights[i] == 0 || !backend_initially_ready(target, uid, i) ||
-            backend_ejected(uid, i, now))
-            continue;
-        detail::BackendSlot slot;
-        if (!slot.try_set(i)) return 0;
-        const auto bit = detail::backend_bit(slot);
-        if (target.failover_mask & bit)
-            backup |= bit;
-        else
-            regular |= bit;
+    detail::BackendSlot i;
+    while (i < target.addr_count) {
+        const auto index = i.index();
+        if (target.weights[index] != 0 && backend_initially_ready(target, uid, i.to<u32>()) &&
+            !backend_ejected(uid, i.to<u32>(), now)) {
+            const auto bit = detail::backend_bit(i);
+            if (target.failover_mask & bit)
+                backup |= bit;
+            else
+                regular |= bit;
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     return regular != 0 ? regular : backup;
 }

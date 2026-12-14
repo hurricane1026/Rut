@@ -2279,6 +2279,8 @@ TEST(backend_ranges, maximum_weights_and_failover) {
     CHECK_FALSE(upstream_capacity_available(target, 0, 0));
     target.minimum_healthy_weight_percent = 87;
     CHECK(upstream_capacity_available(target, 0, 0));
+    CHECK_EQ(select_backend(0, 8, 0, target.weights, false, 0x7f, &target), 7u);
+    CHECK_EQ(select_backend(0, 8, 0, target.weights, false, 0xff, &target), 8u);
     target.minimum_healthy_weight_percent = 0;
     for (u8 i = 1; i < 7; ++i) backend_health(0, i)->active_down = true;
     CHECK_EQ(failover_eligible(target, 0, 0), 128);
