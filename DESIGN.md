@@ -10213,12 +10213,19 @@ Pin rotation follows route configuration RCU and
 applies to the next request; an established connection retains the certificate
 fingerprint captured at its handshake. Replacing the listener CA requires
 restarting the listener. Optional `--tls-client-crl PATH` adds one bounded,
-startup-static direct-issuer full leaf CRL with mandatory current time bounds.
+direct-issuer full leaf CRL with mandatory current time bounds.
 Only CRLs are imported, CA-bundle CRLs cannot compete with the explicit CRL,
 and new handshakes fail closed on revocation, unsuitable issuer/signature or
 expiry. Optional `--tls-client-crl-verify-issuer` requires a unique direct CA
 in the configured bundle and validates the CRL signature before startup.
-Existing connections retain their handshake identity. Online refresh,
+With `--tls-client-crl-reload`, SIGHUP stages a replacement against the original
+CA bundle. Both initial and replacement CRLs require issuer verification and a
+CRL Number. The issuer must match, the number must advance and thisUpdate
+cannot regress. Shards adopt the new verification store between dispatch batches.
+The control thread releases the previous store after all shards acknowledge the
+change. In-flight TLS objects retain their own references. A rejected update
+leaves the existing expiry in force. Existing connections retain their handshake
+identity. Automatic downloading,
 OCSP, intermediate revocation, dynamic mapping and immediate established-session
 revocation remain separate; see `docs/mtls-client-crl.md`. See
 [`mtls-pinned-auth.rut`](examples/mtls-pinned-auth.rut). OpenSSL verification

@@ -1405,9 +1405,11 @@ file is read at listener startup; replacing
 it requires listener restart. Route pin changes take effect for the next
 request while the connection fingerprint remains fixed. Session resumption,
 tickets and renegotiation are disabled for this profile. Optional
-`--tls-client-crl PATH` adds a startup-static complete direct-issuer leaf CRL,
+`--tls-client-crl PATH` adds a complete direct-issuer leaf CRL,
 with mandatory current lastUpdate/nextUpdate, bounded input and fail-closed new
-handshakes. See [the CRL contract](mtls-client-crl.md). Online refresh, OCSP,
+handshakes. Add `--tls-client-crl-reload` to adopt a newer signed, numbered
+CRL from the same path on SIGHUP. Existing TLS connections retain their identity.
+See [the CRL contract](mtls-client-crl.md). Automatic fetching, OCSP,
 SAN mapping and immediate established-connection revocation remain separate. See
 [`mtls-pinned-auth.rut`](../examples/mtls-pinned-auth.rut).
 
