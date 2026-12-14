@@ -49,7 +49,7 @@ struct RetryRig {
         h2.streams[0].got_headers = true;
         h2.async_stream = 1;
         h2.async_kind = H2AsyncKind::Proxy;
-        h2.async_cfg = &cfg;
+        h2.async_cfg = PinnedConfigSlot::borrowed(&cfg);
         h2.async_load_balance = {};
         h2.async_load_balance.site = 1;
         h2.async_load_balance.policy = LoadBalancePolicy::RoundRobin;

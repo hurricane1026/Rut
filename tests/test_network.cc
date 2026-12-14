@@ -8185,7 +8185,7 @@ TEST(redirect, h2_initial_and_timer_resume_reject_without_proxy) {
     CHECK_EQ(h2.async_stream, 0u);
     CHECK_EQ(h2.pending_stream, 0u);
     CHECK_EQ(h2.async_kind, H2AsyncKind::None);
-    CHECK_EQ(h2.async_cfg, nullptr);
+    CHECK_EQ(h2.async_cfg.config_ptr(), nullptr);
     CHECK_EQ(h2.async_fn, nullptr);
     CHECK_FALSE(conn->epoch_held);
     CHECK_EQ(conn->pending_handler_fn, nullptr);
@@ -8353,7 +8353,7 @@ TEST(redirect, h2_immediate_rejects_before_async_or_proxy) {
     CHECK_EQ(h2.async_stream, 0u);
     CHECK_EQ(h2.pending_stream, 0u);
     CHECK_EQ(h2.async_kind, H2AsyncKind::None);
-    CHECK_EQ(h2.async_cfg, nullptr);
+    CHECK_EQ(h2.async_cfg.config_ptr(), nullptr);
     CHECK_EQ(h2.async_fn, nullptr);
     CHECK_FALSE(conn->epoch_held);
     CHECK_EQ(conn->pending_handler_fn, nullptr);
@@ -10741,21 +10741,28 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
                           static_cast<i32>(kDefaultInitialWindowSize),
                           true};
     H2ResetCapture no_room_capture{};
-    no_room.cb_ctx = &no_room_capture;
     no_room.on_reset = &h2_reset_capture;
     u8 short_output[12]{};
     u8 short_input[kFrameHeaderSize + 4]{};
     make_window_update(short_input, 1, 0);
     i64 short_written = 0;
-    const Http2Result no_room_result = no_room.process(
-        short_input, sizeof(short_input), short_output, sizeof(short_output), &short_written);
+    const Http2Result no_room_result = no_room.process(short_input,
+                                                       sizeof(short_input),
+                                                       short_output,
+                                                       sizeof(short_output),
+                                                       &short_written,
+                                                       &no_room_capture);
     CHECK(no_room_result.close);
     CHECK_EQ(no_room_capture.calls, 0u);
     CHECK_EQ(no_room.streams[0].state, Http2StreamState::Open);
     u8 exact_output[13]{};
     i64 exact_written = 0;
-    const Http2Result exact_result = no_room.process(
-        short_input, sizeof(short_input), exact_output, sizeof(exact_output), &exact_written);
+    const Http2Result exact_result = no_room.process(short_input,
+                                                     sizeof(short_input),
+                                                     exact_output,
+                                                     sizeof(exact_output),
+                                                     &exact_written,
+                                                     &no_room_capture);
     CHECK_FALSE(exact_result.close);
     CHECK_EQ(exact_written, 13u);
     CHECK_EQ(no_room_capture.calls, 1u);
@@ -10771,13 +10778,13 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
     H2ResetCapture capture{};
-    h2.cb_ctx = &capture;
     h2.on_reset = &h2_reset_capture;
     u8 input[kFrameHeaderSize + 4]{};
     u8 output[128]{};
     i64 written = 0;
     make_window_update(input, 1, 0);
-    const Http2Result first = h2.process(input, sizeof(input), output, sizeof(output), &written);
+    const Http2Result first =
+        h2.process(input, sizeof(input), output, sizeof(output), &written, &capture);
     CHECK_FALSE(first.close);
     CHECK_EQ(capture.calls, 1u);
     CHECK_EQ(capture.stream_id, 1u);
@@ -10787,7 +10794,9 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
     REQUIRE_EQ(parse_frame_header(output, written, &rst), ParseStatus::Complete);
     CHECK_EQ(rst.type, static_cast<u8>(Http2FrameType::RstStream));
     CHECK_EQ(rst.stream_id, 1u);
-    h2.process(input, sizeof(input), output, sizeof(output), &written);
+    const Http2Result second =
+        h2.process(input, sizeof(input), output, sizeof(output), &written, &capture);
+    CHECK(second.close);
     CHECK_EQ(capture.calls, 1u);
 
     Http2Conn overflow{};
@@ -10800,10 +10809,11 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
                            static_cast<i32>(kDefaultInitialWindowSize),
                            true};
     H2ResetCapture overflow_capture{};
-    overflow.cb_ctx = &overflow_capture;
     overflow.on_reset = &h2_reset_capture;
     make_window_update(input, 1, kMaxWindowSize);
-    overflow.process(input, sizeof(input), output, sizeof(output), &written);
+    CHECK_FALSE(
+        overflow.process(input, sizeof(input), output, sizeof(output), &written, &overflow_capture)
+            .close);
     CHECK_EQ(overflow_capture.calls, 1u);
     CHECK_EQ(overflow_capture.error, Http2Error::FlowControlError);
 
@@ -10811,11 +10821,10 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
     connection_error.init();
     connection_error.preface_seen = true;
     H2ResetCapture connection_capture{};
-    connection_error.cb_ctx = &connection_capture;
     connection_error.on_reset = &h2_reset_capture;
     make_window_update(input, 0, 0);
-    const Http2Result connection_result =
-        connection_error.process(input, sizeof(input), output, sizeof(output), &written);
+    const Http2Result connection_result = connection_error.process(
+        input, sizeof(input), output, sizeof(output), &written, &connection_capture);
     CHECK(connection_result.close);
     CHECK_EQ(connection_capture.calls, 0u);
 }
@@ -10825,7 +10834,6 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     h2.init();
     h2.outbound_stream = 1;
     H2OwnerGateCapture capture{};
-    h2.cb_ctx = &capture;
     h2.on_headers = &h2_owner_gate_headers;
 
     u8 input[2048]{};
@@ -10872,8 +10880,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     i64 output_len = 0;
     u8 first_output[13]{};
     i64 first_output_len = 0;
-    const Http2Result first_result =
-        h2.process(input, input_len, first_output, sizeof(first_output), &first_output_len);
+    const Http2Result first_result = h2.process(
+        input, input_len, first_output, sizeof(first_output), &first_output_len, &capture);
     REQUIRE_FALSE(first_result.close);
     CHECK_LT(first_result.consumed, input_len);
     CHECK_EQ(h2.nstreams, 1u);
@@ -10881,7 +10889,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                                           input_len - first_result.consumed,
                                           output,
                                           sizeof(output),
-                                          &output_len);
+                                          &output_len,
+                                          &capture);
     REQUIRE_FALSE(result.close);
     CHECK_EQ(result.consumed, input_len - first_result.consumed);
     CHECK_EQ(capture.headers_calls, 1u);
@@ -10922,7 +10931,6 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     fragmented.preface_seen = true;
     fragmented.our_settings_sent = true;
     H2OwnerGateCapture fragmented_capture{};
-    fragmented.cb_ctx = &fragmented_capture;
     fragmented.on_headers = &h2_owner_gate_headers;
     fragmented.last_stream_id = 3;
     fragmented.nstreams = 1;
@@ -10950,7 +10958,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                                                             continuation_len,
                                                             fragmented_first_output,
                                                             sizeof(fragmented_first_output),
-                                                            &fragmented_first_output_len);
+                                                            &fragmented_first_output_len,
+                                                            &fragmented_capture);
     REQUIRE_FALSE(fragmented_first.close);
     CHECK_EQ(fragmented_first.consumed, 0u);
     CHECK(fragmented.cont_refuse);
@@ -10960,7 +10969,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                                                              continuation_len,
                                                              fragmented_output,
                                                              sizeof(fragmented_output),
-                                                             &fragmented_output_len);
+                                                             &fragmented_output_len,
+                                                             &fragmented_capture);
     REQUIRE_FALSE(fragmented_second.close);
     CHECK_EQ(fragmented_second.consumed, continuation_len);
     CHECK_EQ(fragmented_capture.headers_calls, 0u);
@@ -10973,7 +10983,6 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     unowned.preface_seen = true;
     unowned.our_settings_sent = true;
     H2OwnerGateCapture unowned_capture{};
-    unowned.cb_ctx = &unowned_capture;
     unowned.on_headers = &h2_owner_gate_headers;
     u8 unowned_input[256]{};
     Http2FrameHeader unowned_header{};
@@ -10989,7 +10998,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                                                        kFrameHeaderSize + block_len,
                                                        unowned_output,
                                                        sizeof(unowned_output),
-                                                       &unowned_output_len);
+                                                       &unowned_output_len,
+                                                       &unowned_capture);
     CHECK_FALSE(unowned_result.close);
     CHECK_EQ(unowned_result.consumed, kFrameHeaderSize + block_len);
     CHECK_EQ(unowned_capture.headers_calls, 1u);
@@ -11084,8 +11094,8 @@ TEST(http2, head_return_status_keeps_length_without_body_owners) {
     CHECK_EQ(h2_staged_status(response, dispatch.resp_len, 1), 200u);
     CHECK_EQ(h2.outbound_stream, 0u);
     CHECK_EQ(h2.queued_stream, 0u);
-    CHECK_EQ(h2.outbound_body, nullptr);
-    CHECK_EQ(h2.queued_body, nullptr);
+    CHECK_EQ(h2.outbound_body_data(), nullptr);
+    CHECK_EQ(h2.queued_body_data(), nullptr);
     CHECK_FALSE(h2.response_flush_pending);
     const Http2Stream* head_stream = h2.find_stream(1);
     REQUIRE(head_stream != nullptr);
@@ -11232,8 +11242,8 @@ TEST(http2, json_owned_body_survives_flow_control_stall_after_arena_release) {
     h2_emit_outcome(dispatch, 1, outcome, nullptr, false);
     CHECK_EQ(conn->json_arena.current, nullptr);
     REQUIRE_EQ(h2.outbound_body_len, sizeof(json_bytes) - 1);
-    CHECK_EQ(memcmp(h2.outbound_body, json_bytes, sizeof(json_bytes) - 1), 0);
-    CHECK_EQ(h2.outbound_body, h2.jit_outbound_body);
+    CHECK_EQ(memcmp(h2.outbound_body_data(), json_bytes, sizeof(json_bytes) - 1), 0);
+    CHECK_EQ(h2.outbound_body_data(), h2.jit_outbound_body);
     conn->reset();
     pool.destroy();
 }
@@ -11267,7 +11277,7 @@ TEST(http2, proxy_synth_owner_is_transactional_and_pinned) {
                                     H2OutboundBodySource::ProxySynth,
                                     nullptr));
     CHECK_EQ(h2.outbound_source, H2OutboundBodySource::ProxySynth);
-    CHECK_EQ(h2.outbound_body, h2.pending_synth);
+    CHECK_EQ(h2.outbound_body_data(), h2.pending_synth);
     CHECK_EQ(h2.outbound_body_len, sizeof(body) - 1);
     CHECK(dispatch.resp_len > 0u);
 
@@ -11319,6 +11329,9 @@ TEST(http2, bodyless_then_owned_response_appends_transactionally) {
     h2_emit_status(dispatch, 1, 204);
     const u32 bodyless_len = dispatch.resp_len;
     REQUIRE_GT(bodyless_len, 0u);
+    auto route_cfg = std::make_unique<RouteConfig>();
+    route_cfg->response_bodies[0] = {reinterpret_cast<const char*>(body), sizeof(body), 0};
+    route_cfg->response_body_count = 1;
     REQUIRE(h2_stage_owned_response(dispatch,
                                     3,
                                     200,
@@ -11327,7 +11340,7 @@ TEST(http2, bodyless_then_owned_response_appends_transactionally) {
                                     body,
                                     sizeof(body),
                                     H2OutboundBodySource::RouteConfig,
-                                    reinterpret_cast<const RouteConfig*>(1)));
+                                    route_cfg.get()));
     CHECK_GT(dispatch.resp_len, bodyless_len);
     Http2FrameHeader first{};
     REQUIRE_EQ(parse_frame_header(response, dispatch.resp_len, &first), ParseStatus::Complete);
@@ -11367,8 +11380,8 @@ TEST(http2, outbound_pump_distinguishes_invalid_owner_from_window_block) {
     CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), &status), 0u);
     CHECK_EQ(status, H2PumpStatus::Invalid);
 
-    const u8 body[] = {'x'};
-    h2.outbound_body = body;
+    h2.jit_outbound_body[0] = 'x';
+    h2.outbound_source = H2OutboundBodySource::JitDynamic;
     h2.conn_send_window = 0;
     CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), &status), 0u);
     CHECK_EQ(status, H2PumpStatus::Blocked);
@@ -11420,7 +11433,7 @@ TEST(http2, proxy_finish_preserves_body_after_upstream_teardown) {
 
     h2_proxy_finish(&loop, *conn, parsed, kHeaderLen, 9, false);
     CHECK_EQ(h2.outbound_source, H2OutboundBodySource::ProxySynth);
-    CHECK_EQ(h2.outbound_body, h2.pending_synth);
+    CHECK_EQ(h2.outbound_body_data(), h2.pending_synth);
     CHECK_EQ(h2.outbound_body_len, 9u);
     CHECK_EQ(h2.conn_send_window, 0);
     REQUIRE_GT(conn->send_buf.len(), 0u);
@@ -11530,7 +11543,7 @@ TEST(http2, cache_hit_finish_does_not_report_origin_passive_health) {
     policy.unhealthy_statuses[(503 - 200) / 64] = u64{1} << ((503 - 200) % 64);
     const RouteConfig* current = &config;
     loop.config_ptr = &current;
-    h2.async_cfg = &config;
+    h2.async_cfg = PinnedConfigSlot::borrowed(&config);
     h2_proxy_finish(&loop, *conn, parsed, 0, 0, false);
     CHECK_EQ(backend_health(0, 0)->passive_http_failures, 0u);
 }
@@ -11917,7 +11930,7 @@ struct H2InitialSubmitCaptureLoop : SmallLoop {
     bool submit_send(Connection& conn, const u8* buf, u32 len) {
         submit_calls++;
         if (const Http2Conn* h2 = resolve_h2(conn)) {
-            saw_owner = h2->outbound_stream == 1 && h2->outbound_body == h2->pending_synth;
+            saw_owner = h2->outbound_stream == 1 && h2->outbound_body_data() == h2->pending_synth;
             saw_proxy_source = h2->outbound_source == H2OutboundBodySource::ProxySynth;
         }
         Http2FrameHeader frame{};
@@ -12015,11 +12028,10 @@ TEST(http2, owned_response_submit_failures_release_owner_and_epoch) {
                      true};
     loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
-    static u8 body[9000];
-    memset(body, 0x3C, sizeof(body));
+    memset(h2.pending_synth, 0x3C, 9000);
     h2.outbound_stream = 1;
-    h2.outbound_body = body;
-    h2.outbound_body_len = sizeof(body);
+    h2.outbound_source = H2OutboundBodySource::ProxySynth;
+    h2.outbound_body_len = 9000;
     h2.outbound_body_offset = 128;
     u8 pending_send[64]{};
     REQUIRE_EQ(conn->send_buf.write(pending_send, sizeof(pending_send)), sizeof(pending_send));
@@ -12121,7 +12133,7 @@ TEST(http2, proxy_synth_capacity_boundary_is_exact) {
         if (expect_owner) {
             CHECK_EQ(h2.outbound_source, H2OutboundBodySource::ProxySynth);
             CHECK_EQ(h2.outbound_body_len, body_len);
-            CHECK_EQ(h2.outbound_body, h2.pending_synth);
+            CHECK_EQ(h2.outbound_body_data(), h2.pending_synth);
         } else {
             CHECK_EQ(h2.outbound_stream, 0u);
             CHECK_EQ(h2.pending_synth[0], 0xD7);
@@ -28838,8 +28850,8 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
         CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
         CHECK_EQ(h2.pending_stream, 0u);
         CHECK_EQ(h2.async_stream, 0u);
-        CHECK(h2.pending_route_config == nullptr);
-        CHECK(h2.async_cfg == nullptr);
+        CHECK(h2.pending_route_config.config_ptr() == nullptr);
+        CHECK(h2.async_cfg.config_ptr() == nullptr);
         CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 2u);
         CHECK_FALSE(conn->epoch_held);
         CHECK_EQ(conn->upstream_fd, -1);

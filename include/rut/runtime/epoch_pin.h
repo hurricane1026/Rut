@@ -110,6 +110,10 @@ struct PinnedConfigSlot {
     ShardEpoch* epoch_slot;
     const RouteConfig* route_config;
 
+    [[nodiscard]] static constexpr PinnedConfigSlot borrowed(const RouteConfig* cfg) {
+        return PinnedConfigSlot{nullptr, cfg};
+    }
+
     [[nodiscard]] bool pinned() const { return route_config != nullptr; }
 
     [[nodiscard]] const RouteConfig* config_ptr() const RUT_LIFETIMEBOUND { return route_config; }

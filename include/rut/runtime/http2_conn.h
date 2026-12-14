@@ -40,7 +40,8 @@ struct Http2Stream {
     i32 recv_window;  // how much DATA the peer may send us on this stream
     bool got_headers;
     bool websocket;  // validated RFC 8441 request; DATA is a duplex tunnel
-    const RouteEntry* websocket_route;
+    // 1-based index into RouteConfig::routes (0 = none).
+    i64 websocket_route_ref;
     u16 websocket_open_error;
     // Streaming consumers return credit only after releasing buffered DATA.
     bool manual_window;
@@ -98,7 +99,6 @@ struct Http2Conn {
 
     GrpcProxyState grpc;
 
-    void* cb_ctx;
     OnHeaders on_headers;
     OnData on_data;
     OnReset on_reset;
@@ -153,8 +153,9 @@ struct Http2Conn {
     // Snapshot of matched route decisions at END_HEADERS time for deferred
     // requests. This keeps delayed DATA handlers stable when config changes
     // between HEADERS and DATA frames.
-    const RouteConfig* pending_route_config;
-    const RouteEntry* pending_route;
+    PinnedConfigSlot pending_route_config;
+    // 1-based index into pending_route_config->routes (0 = none).
+    i64 pending_route_ref;
     RouteAction pending_route_action;
     u16 pending_static_status;
     ForwardLoadBalance pending_load_balance;
@@ -187,7 +188,7 @@ struct Http2Conn {
     u16 pending_local_body_idx;
     u16 pending_local_headers_idx;
     bool pending_local_is_head;
-    const RouteConfig* pending_local_cfg;
+    PinnedConfigSlot pending_local_cfg;
     u8 pending_local_mutation_count;
     bool pending_local_mutation_overflow;
     u32 pending_local_mutation_bytes;
@@ -211,7 +212,7 @@ struct Http2Conn {
     bool async_is_head;
     bool async_proxy_response_seen;
     H2AsyncKind async_kind;
-    const RouteConfig* async_cfg;
+    PinnedConfigSlot async_cfg;
     u32 async_synth_len;
     // Bytes of the synthesized request already written to the upstream. io_uring
     // sends can complete short (full socket buffer, large header block), so the
@@ -241,17 +242,22 @@ struct Http2Conn {
     u32 async_resp_len;
 
     // One response body owner is staged at a time. The body remains a borrowed
-    // RouteConfig view; DATA pumping fills this owner in a later slice.
+    // RouteConfig view, inline buffer, or owned SliceSlot; DATA pumping fills
+    // this owner in a later slice.
     u32 outbound_stream;
-    const RouteConfig* outbound_config;
-    const u8* outbound_body;
+    PinnedConfigSlot outbound_config;
+    // 1-based index into outbound_config->response_bodies when outbound_source
+    // is RouteConfig (0 = none).
+    i64 outbound_body_ref;
     u32 outbound_body_len;
     u32 outbound_body_offset;
     bool outbound_final_staged;
     H2OutboundBodySource outbound_source;
     u32 queued_stream;
-    const RouteConfig* queued_config;
-    const u8* queued_body;
+    PinnedConfigSlot queued_config;
+    // 1-based index into queued_config->response_bodies when queued_source
+    // is RouteConfig (0 = none).
+    i64 queued_body_ref;
     u32 queued_body_len;
     u32 queued_body_offset;
     bool queued_final_staged;
@@ -274,12 +280,52 @@ struct Http2Conn {
     // Return previously delivered DATA credit. False on double-consume/overflow.
     [[nodiscard]] bool consume_data(Http2WireStreamId stream_id, i64 len);
 
+    [[nodiscard]] const RouteEntry* resolve_pending_route() const {
+        const RouteConfig* cfg = pending_route_config.config_ptr();
+        return cfg && pending_route_ref > 0 ? cfg->route_at(pending_route_ref - 1) : nullptr;
+    }
+
+    [[nodiscard]] const u8* outbound_body_data() const {
+        switch (outbound_source) {
+            case H2OutboundBodySource::None:
+                return nullptr;
+            case H2OutboundBodySource::RouteConfig: {
+                const RouteConfig* cfg = outbound_config.config_ptr();
+                return cfg && outbound_body_ref > 0 ? cfg->response_body_at(outbound_body_ref - 1)
+                                                    : nullptr;
+            }
+            case H2OutboundBodySource::ProxySynth:
+                return pending_synth;
+            case H2OutboundBodySource::JitDynamic:
+                return !jit_outbound_slice.empty() ? jit_outbound_slice.data() : jit_outbound_body;
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] const u8* queued_body_data() const {
+        switch (queued_source) {
+            case H2OutboundBodySource::None:
+                return nullptr;
+            case H2OutboundBodySource::RouteConfig: {
+                const RouteConfig* cfg = queued_config.config_ptr();
+                return cfg && queued_body_ref > 0 ? cfg->response_body_at(queued_body_ref - 1)
+                                                  : nullptr;
+            }
+            case H2OutboundBodySource::ProxySynth:
+                return pending_synth;
+            case H2OutboundBodySource::JitDynamic:
+                return !jit_queued_slice.empty() ? jit_queued_slice.data() : jit_queued_body;
+        }
+        return nullptr;
+    }
+
     // Consume as many complete frames (and the preface) as `in` holds, writing
     // any required control frames into out[0..out_cap). Partial trailing frames
     // are left unconsumed for the next call. On a connection error a GOAWAY is
-    // written and close=true is returned.
+    // written and close=true is returned. `cb_ctx` is passed on the stack to
+    // callbacks for this process() call only and never retained on Http2Conn.
     [[nodiscard]] Http2Result process(
-        const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written);
+        const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written, void* cb_ctx = nullptr);
 
     // Look up a stream by id, or null.
     [[nodiscard]] Http2Stream* find_stream(Http2WireStreamId id);
@@ -302,11 +348,12 @@ template <typename Loop, typename Conn>
     return resolve_h2(loop, conn.h2.handle());
 }
 
-// Scoped binding of stack-allocated dispatch context & callbacks onto an
-// Http2Conn. Guarantees that `cb_ctx` never remains a dangling stack pointer
-// after any return path, while validating generational ownership via `H2Handle`
-// so closing and reusing the underlying Http2Conn slot inside a callback cannot
-// clobber a new connection's callbacks on scope exit.
+// Scoped binding of callbacks onto an Http2Conn. Guarantees that callback
+// function pointers are cleared on every return path while validating
+// generational ownership via `H2Handle` so closing and reusing the underlying
+// Http2Conn slot inside a callback cannot clobber a new connection's callbacks
+// on scope exit. The dispatch context pointer is passed directly on the stack
+// to `Http2Conn::process()` and never stored on `Http2Conn`.
 template <typename Loop, typename Conn>
 class ScopedH2Dispatch {
     Loop* loop_ptr = nullptr;
@@ -315,14 +362,12 @@ class ScopedH2Dispatch {
 public:
     ScopedH2Dispatch(Loop* loop,
                      Conn& conn,
-                     void* ctx,
                      Http2Conn::OnHeaders on_headers,
                      Http2Conn::OnHeaders on_trailers,
                      Http2Conn::OnData on_data,
                      Http2Conn::OnReset on_reset)
         : loop_ptr(loop), h2_handle(conn.h2.handle()) {
         if (Http2Conn* target = resolve_h2(loop_ptr, h2_handle)) {
-            target->cb_ctx = ctx;
             target->on_headers = on_headers;
             target->on_trailers = on_trailers;
             target->on_data = on_data;
@@ -335,7 +380,6 @@ public:
 
     ~ScopedH2Dispatch() {
         if (Http2Conn* target = resolve_h2(loop_ptr, h2_handle)) {
-            target->cb_ctx = nullptr;
             target->on_headers = nullptr;
             target->on_trailers = nullptr;
             target->on_data = nullptr;

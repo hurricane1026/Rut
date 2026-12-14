@@ -1295,7 +1295,6 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
     GrpcClientDispatch<Loop> dispatch{loop, grpc_conn_handle_of(loop, conn)};
     ScopedH2Dispatch<Loop, Connection> dispatch_guard(loop,
                                                       conn,
-                                                      &dispatch,
                                                       &grpc_response_headers<Loop>,
                                                       &grpc_response_trailers<Loop>,
                                                       &grpc_response_data<Loop>,
@@ -1330,7 +1329,8 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
                                   conn.recv_buf.len(),
                                   g.control + range_int{g.control_len}.template to<i64>(),
                                   range_constant<sizeof(g.control)>().value() - g.control_len,
-                                  &written);
+                                  &written,
+                                  &dispatch);
     if (written < 0 || written > range_constant<sizeof(g.control)>().value() - g.control_len) {
         g.busy = false;
         loop->close_conn(conn);
@@ -1521,9 +1521,11 @@ template <typename Loop>
     x->websocket = kWebsocket;
     ParsedRequest inspected_request;
     const ParsedRequest* opening_request = &req;
-    if (kWebsocket && downstream_stream->websocket_route &&
-        downstream_stream->websocket_route->ws_terminate) {
-        x->ws = ws_h2_create(loop->pool, *downstream_stream->websocket_route, down);
+    const RouteEntry* ws_route = (cfg != nullptr && downstream_stream->websocket_route_ref > 0)
+                                     ? cfg->route_at(downstream_stream->websocket_route_ref - 1)
+                                     : nullptr;
+    if (kWebsocket && ws_route != nullptr && ws_route->ws_terminate) {
+        x->ws = ws_h2_create(loop->pool, *ws_route, down);
         if (!x->ws || !ws_h2_prepare_request(*x->ws, req, &inspected_request)) {
             if (x->ws) downstream_stream->websocket_open_error = 400;
             ws_h2_destroy(loop->pool, x->ws);
