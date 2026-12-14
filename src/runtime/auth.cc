@@ -12,36 +12,65 @@ namespace {
 // HTTP authentication schemes are case-insensitive and use 1*SP before data.
 // Field-level OWS is handled by the HTTP parser, not by this credential parser.
 Str auth_payload(Str authorization, Str scheme) {
-    if (authorization.ptr == nullptr || authorization.len.value() <= scheme.len.value() ||
+    range_int<0, 7> scheme_length;
+    range_int<0, kI64ExclusiveEnd> authorization_length;
+    if (!scheme_length.try_set(scheme.len.value()) ||
+        !authorization_length.try_set(authorization.len.value()) || authorization.ptr == nullptr ||
+        scheme.ptr == nullptr ||
+        (!http_header_name_eq_ci(scheme.ptr, scheme_length.value(), "Basic", 5) &&
+         !http_header_name_eq_ci(scheme.ptr, scheme_length.value(), "Bearer", 6)) ||
+        authorization_length.value() <= scheme_length.value() ||
         !http_header_name_eq_ci(
-            authorization.ptr, scheme.len.value(), scheme.ptr, scheme.len.value()) ||
-        authorization.ptr[scheme.len.index()] != ' ')
+            authorization.ptr, scheme_length.value(), scheme.ptr, scheme_length.value()) ||
+        authorization.ptr[scheme_length.index()] != ' ')
         return {nullptr, 0};
-    i64 begin = scheme.len.value() + 1;
-    while (begin < authorization.len.value() && authorization.ptr[begin] == ' ') ++begin;
-    return {authorization.ptr + begin, authorization.len.value() - begin};
+    range_int<0, kI64ExclusiveEnd> begin;
+    if (!begin.try_set((scheme_length + range_constant<1>()).value())) return {nullptr, 0};
+    while (begin.value() < authorization_length.value()) {
+        range_int<0, INT64_MAX> body;
+        if (!body.try_set(begin.value())) return {nullptr, 0};
+        if (authorization.ptr[body.index()] != ' ') break;
+        const auto next = body + range_constant<1>();
+        if (next.value() == authorization_length.value()) {
+            begin = authorization_length;
+            break;
+        }
+        if (!begin.try_set(next.value())) return {nullptr, 0};
+    }
+    const auto payload_length = authorization_length - begin;
+    return {authorization.ptr + begin.index(), payload_length.value()};
 }
 
 }  // namespace
 
 [[nodiscard]] static bool bearer_bytes_valid(Str key, i64 maximum) {
-    if (maximum < 0 || key.ptr == nullptr || key.len.value() <= 0 || key.len.value() > maximum)
+    range_int<1, __int128_t{kMaxBearerTokenBytes} + 1> length;
+    if (maximum < 0 || key.ptr == nullptr || !length.try_set(key.len.value()) ||
+        length.value() > maximum)
         return false;
     bool padding = false;
-    i64 data_len = 0;
-    for (i64 i = 0; i < key.len.value(); ++i) {
-        const auto kByte = byte_value(key.ptr[i]);
+    range_int<0, __int128_t{kMaxBearerTokenBytes} + 1> data_count;
+    range_int<0, kMaxBearerTokenBytes + 1> cursor;
+    while (cursor.value() < length.value()) {
+        range_int<0, kMaxBearerTokenBytes> body;
+        if (!body.try_set(cursor.value())) return false;
+        const auto kByte = byte_value(key.ptr[body.index()]);
         if (kByte == '=') {
             padding = true;
-            continue;
+        } else {
+            const bool kDataByte = (kByte >= 'A' && kByte <= 'Z') ||
+                                   (kByte >= 'a' && kByte <= 'z') ||
+                                   (kByte >= '0' && kByte <= '9') || kByte == '-' || kByte == '.' ||
+                                   kByte == '_' || kByte == '~' || kByte == '+' || kByte == '/';
+            if (padding || !kDataByte) return false;
+            const auto next_data = data_count + range_constant<1>();
+            if (!data_count.try_set(next_data.value())) return false;
         }
-        const bool kDataByte = (kByte >= 'A' && kByte <= 'Z') || (kByte >= 'a' && kByte <= 'z') ||
-                               (kByte >= '0' && kByte <= '9') || kByte == '-' || kByte == '.' ||
-                               kByte == '_' || kByte == '~' || kByte == '+' || kByte == '/';
-        if (padding || !kDataByte) return false;
-        ++data_len;
+        const auto next = body + range_constant<1>();
+        if (next.value() == length.value()) break;
+        if (!cursor.try_set(next.value())) return false;
     }
-    return data_len != 0;
+    return data_count.value() != 0;
 }
 
 bool bearer_key_valid(Str key) {
@@ -65,16 +94,21 @@ bool bearer_matches(Str authorization, Str key) {
 }
 
 bool basic_credentials_valid(Str credentials) {
-    if (credentials.ptr == nullptr || credentials.len.value() <= 0 ||
-        credentials.len.value() > kMaxBasicCredentialBytes)
-        return false;
-    i64 separator = credentials.len.value();
-    for (i64 i = 0; i < credentials.len.value(); ++i) {
-        const auto kByte = byte_value(credentials.ptr[i]);
+    range_int<1, __int128_t{kMaxBasicCredentialBytes} + 1> length;
+    if (credentials.ptr == nullptr || !length.try_set(credentials.len.value())) return false;
+    range_int<0, __int128_t{kMaxBasicCredentialBytes} + 1> separator = length;
+    range_int<0, kMaxBasicCredentialBytes + 1> cursor;
+    while (cursor.value() < length.value()) {
+        range_int<0, kMaxBasicCredentialBytes> body;
+        if (!body.try_set(cursor.value())) return false;
+        const auto kByte = byte_value(credentials.ptr[body.index()]);
         if (kByte < 0x20 || kByte == 0x7f) return false;
-        if (kByte == ':' && separator == credentials.len.value()) separator = i;
+        if (kByte == ':' && separator.value() == length.value()) separator = body;
+        const auto next = body + range_constant<1>();
+        if (next.value() == length.value()) break;
+        if (!cursor.try_set(next.value())) return false;
     }
-    return separator != 0 && separator != credentials.len.value();
+    return separator.value() != 0 && separator.value() != length.value();
 }
 
 bool basic_matches(Str authorization, Str credentials) {
@@ -82,12 +116,16 @@ bool basic_matches(Str authorization, Str credentials) {
     const Str kToken = auth_payload(authorization, lit_str("Basic"));
     range_int<0, __int128_t{kMaxBasicCredentialBytes} + 1> credential_length;
     if (!credential_length.try_set(credentials.len.value())) return false;
-    const u32 kExpectedLen =
-        ((credential_length + range_int<2, 3>{}).divided_by<3>() * range_int<4, 5>{}).to<u32>();
-    if (kToken.ptr == nullptr || kToken.len.value() != kExpectedLen) return false;
+    const auto kExpectedLength =
+        ((credential_length + range_constant<2>()).divided_by<3>() * range_constant<4>());
+    if (kToken.ptr == nullptr || kToken.len.value() != kExpectedLength.value()) return false;
     // Encode the trusted credential instead of decoding attacker-controlled data.
     // Exact comparison also rejects malformed/noncanonical padding and pad bits.
-    u8 encoded[(((range_int{kMaxBasicCredentialBytes}.template to<i64>() + 2) / 3) * 4 + 1)];
+    constexpr auto kEncodedCapacity =
+        ((range_constant<kMaxBasicCredentialBytes>() + range_constant<2>()).divided_by<3>() *
+         range_constant<4>()) +
+        range_constant<1>();
+    u8 encoded[kEncodedCapacity.to<u32>()];
     u32 written = 0;
     const bool encoded_ok =
         rut_crypto_base64_encode_v1(reinterpret_cast<const u8*>(credentials.ptr),
@@ -96,8 +134,8 @@ bool basic_matches(Str authorization, Str credentials) {
                                     sizeof(encoded),
                                     &written);
     const bool kMatches =
-        encoded_ok && written == kExpectedLen &&
-        rut_crypto_equal_v1(reinterpret_cast<const u8*>(kToken.ptr), encoded, kExpectedLen);
+        encoded_ok && written == kExpectedLength.value() &&
+        rut_crypto_equal_v1(reinterpret_cast<const u8*>(kToken.ptr), encoded, written);
     rut_crypto_clear_v1(encoded, sizeof(encoded));
     return kMatches;
 }
@@ -105,8 +143,7 @@ bool basic_matches(Str authorization, Str credentials) {
 bool hmac_sha256_matches(Str message, Str key, Str signature, Str prefix) {
     if (message.len.value() > kMaxHmacMessageBytes || (!message.ptr && message.len.value()) ||
         !key.ptr || key.len.value() <= 0 || key.len.value() > kMaxHmacKeyBytes || !signature.ptr ||
-        prefix.len.value() > 64 || (!prefix.ptr && prefix.len.value()) ||
-        signature.len.value() != prefix.len.value() + 64)
+        (!prefix.ptr && prefix.len.value()))
         return false;
     range_int<0, __int128_t{kMaxHmacMessageBytes} + 1> message_size;
     range_int<1, __int128_t{kMaxHmacKeyBytes} + 1> key_size;
@@ -115,6 +152,8 @@ bool hmac_sha256_matches(Str message, Str key, Str signature, Str prefix) {
     if (!message_size.try_set(message.len.value()) || !key_size.try_set(key.len.value()) ||
         !signature_size.try_set(signature.len.value()) || !prefix_size.try_set(prefix.len.value()))
         return false;
+    const auto expected_signature_size = prefix_size + range_constant<64>();
+    if (signature_size.value() != expected_signature_size.value()) return false;
     return rut_crypto_hmac_sha256_matches_v1(reinterpret_cast<const u8*>(message.ptr),
                                              message_size.to<u32>(),
                                              reinterpret_cast<const u8*>(key.ptr),
@@ -127,9 +166,17 @@ bool hmac_sha256_matches(Str message, Str key, Str signature, Str prefix) {
 
 bool sha256_hex_format_valid(Str value) {
     if (value.ptr == nullptr || value.len.value() != 64) return false;
-    for (i64 i = 0; i < value.len.value(); ++i) {
-        const auto kByte = byte_value(value.ptr[i]);
+    range_int<0, 65> length;
+    if (!length.try_set(value.len.value())) return false;
+    range_int<0, 65> cursor;
+    while (cursor.value() < length.value()) {
+        range_int<0, 64> body;
+        if (!body.try_set(cursor.value())) return false;
+        const auto kByte = byte_value(value.ptr[body.index()]);
         if ((kByte < '0' || kByte > '9') && (kByte < 'a' || kByte > 'f')) return false;
+        const auto next = body + range_constant<1>();
+        if (next.value() == length.value()) break;
+        if (!cursor.try_set(next.value())) return false;
     }
     return true;
 }
