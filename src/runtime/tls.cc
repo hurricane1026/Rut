@@ -39,11 +39,11 @@ namespace {
 // Control thread: one complete direct-issuer PEM CRL, at most 64 KiB.
 // Import CRLs explicitly so this file can never add a trusted CA certificate.
 // The store owns its reference; no BIO/file/input views outlive this function.
-bool load_client_crl(X509_STORE* store,
-                     const char* path,
-                     bool verify_issuer,
-                     bool require_number = false,
-                     X509_CRL* previous = nullptr) {
+[[nodiscard]] bool load_client_crl(X509_STORE* store,
+                                   const char* path,
+                                   bool verify_issuer,
+                                   bool require_number = false,
+                                   X509_CRL* previous = nullptr) {
     if (!path || path[0] == '\0') return false;
     if (!store) return false;
     // A certificate-only CA bundle keeps this explicit CRL authoritative.
@@ -135,12 +135,12 @@ bool load_client_crl(X509_STORE* store,
     }
     if (ok && require_number) {
         int critical = -1;
-        auto* number = static_cast<ASN1_INTEGER*>(
+        auto* number = reinterpret_cast<ASN1_INTEGER*>(
             X509_CRL_get_ext_d2i(crl, NID_crl_number, &critical, nullptr));
         ASN1_INTEGER* old_number = nullptr;
         if (previous) {
             int old_critical = -1;
-            old_number = static_cast<ASN1_INTEGER*>(
+            old_number = reinterpret_cast<ASN1_INTEGER*>(
                 X509_CRL_get_ext_d2i(previous, NID_crl_number, &old_critical, nullptr));
         }
         ok = number && ASN1_STRING_type(number) != V_ASN1_NEG_INTEGER &&
@@ -329,13 +329,14 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     return true;
 }
 
-core::Expected<TlsServerContext*, Error> create_tls_server_context(const char* cert_path,
-                                                                   const char* key_path,
-                                                                   bool offer_h2,
-                                                                   const char* client_ca_path,
-                                                                   const char* client_crl_path,
-                                                                   bool verify_crl_issuer,
-                                                                   bool reload_client_crl) {
+[[nodiscard]] core::Expected<TlsServerContext*, Error> create_tls_server_context(
+    const char* cert_path,
+    const char* key_path,
+    bool offer_h2,
+    const char* client_ca_path,
+    const char* client_crl_path,
+    bool verify_crl_issuer,
+    bool reload_client_crl) {
     if ((client_crl_path && !client_ca_path) || (verify_crl_issuer && !client_crl_path) ||
         (reload_client_crl && !client_crl_path))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
@@ -432,7 +433,7 @@ void set_shard_tls_client_store(X509_STORE* store) {
     shard_tls_client_store = store;
 }
 
-bool set_tls_client_store(SSL* ssl) {
+[[nodiscard]] bool set_tls_client_store(SSL* ssl) {
     return !shard_tls_client_store || SSL_set1_verify_cert_store(ssl, shard_tls_client_store) == 1;
 }
 
@@ -440,7 +441,9 @@ void release_tls_client_store(X509_STORE* store) {
     X509_STORE_free(store);
 }
 
-X509_STORE* reload_tls_client_crl(TlsServerContext* ctx, const char* path, X509_STORE* previous) {
+[[nodiscard]] X509_STORE* reload_tls_client_crl(TlsServerContext* ctx,
+                                                const char* path,
+                                                X509_STORE* previous) {
     if (!ctx || !ctx->ssl_ctx) return nullptr;
     X509_STORE* original = SSL_CTX_get_cert_store(ctx->ssl_ctx);
     if (!original) return nullptr;

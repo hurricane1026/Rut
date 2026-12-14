@@ -68,7 +68,7 @@ bool tls_handshake_finished(SSL* ssl);
 // bundle and verifies its CRL signature before publishing the context.
 // offer_h2: advertise HTTP/2 over ALPN. Leave false until the HTTP/2 data
 // path is wired, otherwise an h2 client would be handed to the HTTP/1 parser.
-core::Expected<TlsServerContext*, Error> create_tls_server_context(
+[[nodiscard]] core::Expected<TlsServerContext*, Error> create_tls_server_context(
     const char* cert_path,
     const char* key_path,
     bool offer_h2 = false,
@@ -76,10 +76,12 @@ core::Expected<TlsServerContext*, Error> create_tls_server_context(
     const char* client_crl_path = nullptr,
     bool verify_crl_issuer = false,
     bool reload_client_crl = false);
-X509_STORE* reload_tls_client_crl(TlsServerContext* ctx, const char* path, X509_STORE* previous);
+[[nodiscard]] X509_STORE* reload_tls_client_crl(TlsServerContext* ctx,
+                                                const char* path,
+                                                X509_STORE* previous);
 void release_tls_client_store(X509_STORE* store);
 void set_shard_tls_client_store(X509_STORE* store);
-bool set_tls_client_store(SSL* ssl);
+[[nodiscard]] bool set_tls_client_store(SSL* ssl);
 void destroy_tls_server_context(TlsServerContext* ctx);
 core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd);
 void destroy_tls_server_ssl(SSL* ssl);
