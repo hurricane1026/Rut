@@ -3,8 +3,10 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import http.client
+import http.server
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 
 from auth_h2_fixture import frame, request as h2_request, string
@@ -66,6 +69,42 @@ def verified(token, n, e):
     return json.loads(decode(body))
 
 
+@contextmanager
+def callout(testdata):
+    received = []
+    lock = threading.Lock()
+
+    class Origin(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers['Content-Length']))
+            with lock:
+                received.append((self.path, body))
+            time.sleep(.025)  # Force resumptions while the call is outstanding.
+            data = b'{"accepted":true}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *unused):
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(testdata / 'localhost_cert.pem', testdata / 'localhost_key.pem')
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield server.server_port, received
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--server', required=True)
@@ -81,6 +120,19 @@ def main():
     guard let token = result else { return 503 }
     return response(200, body: token)
 }
+route GET "/call-sign-call" {
+    guard let firstRequest = json.value({method: "POST", body: "before"}) else { return 503 }
+    let firstPending = httpCall(env("CALLOUT_FIRST"), firstRequest, 1000)
+    guard let first = firstPending else { return 503 }
+    guard json.int(json.get(first, "/status").or(first)).or(0) == 200 else { return 503 }
+    let signedPending = jwtIssueRs256(env("ISSUE_POLICY"), "alice", 1000)
+    guard let token = signedPending else { return 503 }
+    guard let secondRequest = json.value({method: "POST", body: token}) else { return 503 }
+    let secondPending = httpCall(env("CALLOUT_SECOND"), secondRequest, 1000)
+    guard let second = secondPending else { return 503 }
+    guard json.int(json.get(second, "/status").or(second)).or(0) == 200 else { return 503 }
+    return response(200, body: token)
+}
 route GET "/reissue" {
     let auth = req.uniqueHeader("Authorization").or("")
     let source = bearerToken(auth).or("")
@@ -89,7 +141,9 @@ route GET "/reissue" {
     return response(200, body: token)
 }
 '''
-    with tempfile.TemporaryDirectory(prefix='rut-jwt-rs256-issue-') as tmp:
+    args.testdata = args.testdata.resolve()
+    with tempfile.TemporaryDirectory(prefix='rut-jwt-rs256-issue-') as tmp, \
+            callout(args.testdata) as (callout_port, received):
         root = Path(tmp)
         key = root / 'key.pem'
         shutil.copy(args.testdata / 'localhost_key.pem', key)
@@ -104,8 +158,12 @@ route GET "/reissue" {
         program = root / 'gateway.rut'
         example = Path(__file__).resolve().parent.parent / 'examples/jwt-rs256-reissue.rut'
         program.write_text(example.read_text() + '\n' + source)
+        endpoint = dict(address='127.0.0.1', port=callout_port, serverName='localhost',
+                        caFile=str(args.testdata / 'localhost_cert.pem'))
         env = dict(os.environ, ISSUE_POLICY=json.dumps(target, separators=(',', ':')),
-                   REISSUE_POLICY=json.dumps(dict(target, source=trust), separators=(',', ':')))
+                   REISSUE_POLICY=json.dumps(dict(target, source=trust), separators=(',', ':')),
+                   CALLOUT_FIRST=json.dumps(dict(endpoint, path='/first')),
+                   CALLOUT_SECOND=json.dumps(dict(endpoint, path='/second')))
         # Rejected trusted configuration must fail compilation, not turn into
         # a permissive runtime fallback.
         for changed in (dict(ISSUE_POLICY=json.dumps(dict(target, ttl=86401))),
@@ -158,6 +216,13 @@ route GET "/reissue" {
                         return response.status, response.read()
                     finally:
                         connection.close()
+
+                for use_h2 in (False, True):
+                    before = len(received)
+                    status, composite = request('/call-sign-call', http2=use_h2)
+                    assert status == 200, status
+                    assert verified(composite, modulus, exponent)['sub'] == 'alice'
+                    assert received[before:] == [('/first', b'before'), ('/second', composite)]
 
                 status, token = request('/issue')
                 assert status == 200
