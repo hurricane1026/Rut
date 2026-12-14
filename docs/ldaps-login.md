@@ -51,11 +51,47 @@ promise immediate memory zeroization. Configure log pipelines and upstream
 clients to avoid recording request bodies. TLS authenticates the configured
 server using the configured CA and server name; there is no cleartext fallback.
 
-Search, StartTLS, SASL, multi-directory lookup, escaping arbitrary user-selected
-DNs, groups, nested groups and enterprise mapping remain unimplemented. The
-independent TLS fixture tests correct and incorrect credentials, DN injection,
+The independent TLS fixture tests correct and incorrect credentials, DN injection,
 empty and maximum-size inputs, response framing and long lengths, bad CA and
 server name, connection failure, timeout, H1 and H2 cancellation, resource
 recovery, no password logging and execution after source removal on epoll and
 io_uring. It is a protocol fixture, not evidence of interoperability with every
 LDAP product.
+
+## Direct group authorization
+
+[ldaps-group-login.rut](../examples/ldaps-group-login.rut) is a separate
+entry point for deployments that require membership in one group. Deploy it
+in place of the Bind-only example on the protected listener. It uses the same
+HTTPS endpoint, credentials, input limits and directory configuration. Also
+set `LDAPS_GROUP_DN` to the directory's exact returned DN, for example
+`cn=readers,ou=groups,dc=example,dc=test`. The value must be 1–512 bytes
+using the same character set as the base DN. An absent or invalid setting
+disables login. The caller cannot select a group.
+
+After a successful Bind the gateway sends one [LDAPv3 SearchRequest](https://www.rfc-editor.org/rfc/rfc4511.html#section-4.5)
+with message ID 2 on that connection. The fixed group DN is the base,
+scope is baseObject, dereferencing is disabled and the filter tests
+`member` equality against the authenticated user DN. Both DNs are encoded
+as binary BER values. No string filter is interpolated. Configure directory
+ACLs to allow this specific membership test by the bound user. The server's
+matching rules determine membership. The client does not traverse nested
+groups, aliases or referrals. The size and time limits are one entry and
+one second. The selector `1.1` requests no attributes.
+
+The gateway accepts exactly one entry for the configured DN, byte for byte,
+with an empty attribute list, followed by successful SearchResultDone. Both
+messages must have the expected ID and minimal definite lengths. A successful
+empty search yields 403. Invalid credentials yield 401. Duplicate or unexpected
+entries, referrals, controls, directory errors, partial results and missing
+completion yield 503. Each message body is bounded to 2048 bytes, and each
+read and send retains the 1000 ms deadline. Search adds at most one send and
+six reads. Membership is evaluated anew at each login. No credential or
+membership result is cached.
+
+The independent TLS test decodes the search on the authenticated socket and
+checks its exact fields. It covers combined and fragmented responses, 512-byte
+DNs, an empty result, protocol errors, cancellation while waiting for completion,
+transport cleanup and a successful follow-up HTTP/2 stream. Only this direct
+membership profile is covered. General search, arbitrary DN escaping, StartTLS,
+SASL and multi-directory mapping remain open.

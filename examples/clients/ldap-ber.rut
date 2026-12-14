@@ -1,4 +1,4 @@
-// Bounded LDAPv3 simple Bind BER, message ID 1. The literal is an octet
+// LDAPv3 BER for a bounded Bind and optional direct group search. The literal is an octet
 // lookup table, not a secret; slices borrow it for length encoding.
 func ldapOctet(_ value: i32) -> Bytes {
     guard value >= 0 && value <= 255 else { nil }
@@ -95,4 +95,45 @@ func ldapBindReply(_ bytes: Bytes) -> i32 {
     let response = ldapTlvAt(bytes, id.end, 97)
     guard response.end >= 0 else { -1 }
     ldapResultBody(bytes, response)
+}
+
+func ldapMemberFilter(_ user: Bytes) -> Bytes {
+    guard let value = ldapTlv(b"\x04", user) else { nil }
+    guard let assertion = concatBytes(b"\x04\x06member", value, 2048) else { nil }
+    ldapTlv(b"\xa3", assertion)
+}
+
+// LDAPv3 message 2. Only search the configured group itself. The equality
+// assertion contains the same DN that was just authenticated by Bind.
+func ldapGroupSearch(_ group: Bytes, _ user: Bytes) -> Bytes {
+    guard group.count > 0 && group.count <= 512 && user.count > 0 && user.count <= 512 else { nil }
+    guard let base = ldapTlv(b"\x04", group) else { nil }
+    guard let condition = ldapMemberFilter(user) else { nil }
+    // baseObject, neverDerefAliases, sizeLimit=1, timeLimit=1, typesOnly=false.
+    guard let limits = concatBytes(base, b"\x0a\x01\x00\x0a\x01\x00\x02\x01\x01\x02\x01\x01\x01\x01\x00", 2048) else { nil }
+    guard let fields = concatBytes(limits, condition, 2048) else { nil }
+    // Attribute selector 1.1 requests no attributes.
+    guard let search = concatBytes(fields, b"\x30\x05\x04\x031.1", 2048) else { nil }
+    guard let operation = ldapTlv(b"\x63", search) else { nil }
+    guard let message = concatBytes(b"\x02\x01\x02", operation, 2048) else { nil }
+    ldapTlv(b"\x30", message)
+}
+
+func ldapGroupEntry(_ group: Bytes) -> Bytes {
+    guard let name = ldapTlv(b"\x04", group) else { nil }
+    guard let fields = concatBytes(name, b"\x30\x00", 2048) else { nil }
+    guard let entry = ldapTlv(b"\x64", fields) else { nil }
+    concatBytes(b"\x02\x01\x02", entry, 2048)
+}
+
+func ldapSearchDone(_ bytes: Bytes) -> bool {
+    let id = ldapTlvAt(bytes, 0, 2)
+    guard id.start == 2 && id.end == 3 && bytes[2].or(-1) == 2 else { false }
+    let done = ldapTlvAt(bytes, id.end, 101)
+    guard done.end == bytes.count else { false }
+    let code = ldapTlvAt(bytes, done.start, 10)
+    guard code.end >= 0 else { false }
+    let matched = ldapTlvAt(bytes, code.end, 4)
+    guard matched.start >= 0 && matched.start == matched.end else { false }
+    ldapResultTail(bytes, code, done.end) == 1
 }

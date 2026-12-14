@@ -5079,7 +5079,9 @@ upstream remains cleartext HTTP/1.1.
 
 The ordinary Rut [LDAPS login example](../examples/ldaps-login.rut) uses a
 verified fixed TLS TCP endpoint and bounded LDAPv3 BER for one name/password
-Bind. Username mapping, empty-password rejection, response validation,
+Bind. The [group login example](../examples/ldaps-group-login.rut) adds a
+single fixed-group membership check on the same verified connection with
+ordinary Bytes helpers. Username mapping, empty-password rejection, response validation,
 cancellation, secret lifetime and the intentionally unsupported directory
 features are specified in the [LDAPS contract](ldaps-login.md). This adds no
 language syntax or native LDAP dependency.
