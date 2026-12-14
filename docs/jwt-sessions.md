@@ -448,9 +448,17 @@ TLS wire tests cover in-flight reads, partial acknowledgements, malformed
 frames and cleanup failures at O0 and O2. A held GETEX returns its already-read
 active value after confirmed logout; the current `/private` request can finish,
 but the next HTTP/1.1 request or HTTP/2 stream on the same TLS connection
-performs a new GETEX and returns 401. Another exact token remains valid. This
-wire fixture observes a held Redis reply and the example route; it does not
-prove cancellation of business work already admitted by another handler. The pinned Redis tests use two
+performs a new GETEX and returns 401. Another exact token remains valid.
+
+A second variant keeps the same permit checks, strips Authorization and
+forwards to a loopback HTTP service. The service receives the first request
+before the other gateway confirms logout and finishes it afterwards. The
+next request with the revoked token returns 401 without reaching the service.
+A different compact token with the same subject and jti still reaches it.
+Both protocols run this check on the original TLS connection. Logout does
+not cancel work already accepted by the service.
+
+The pinned Redis tests use two
 gateway processes and exercise capacity exhaustion, replica loss, crash
 recovery, controlled promotion, restored redundancy, unchanged permit expiry,
 a misdirected read against a read-only replica, missing GETEX permission and a stale permit
