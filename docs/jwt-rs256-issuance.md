@@ -9,9 +9,10 @@ only after an application has authenticated and authorized that subject.
 
 The compile-time `policy` is an exact JSON object with `issuer`, `audience`,
 `kid`, `scope`, and integer `ttl` fields. Issuer and audience are nonempty
-valid UTF-8 strings without controls; kid is 1–128 visible ASCII bytes. Scope
-is a nonempty OAuth scope list separated by single spaces, and TTL is 1–86400
-seconds. Reissue also requires `source`, an [RS256 verifier policy](jwt-access-profile.md)
+valid UTF-8 strings without controls, each at most 1024 bytes; kid is 1–128
+visible ASCII bytes. Scope is a nonempty OAuth scope list of at most 1024 bytes
+separated by single spaces, and TTL is 1–86400 seconds. The complete policy
+is bounded to 8192 bytes, and output to 14000 bytes. Reissue also requires `source`, an [RS256 verifier policy](jwt-access-profile.md)
 object with an explicit nonempty `requiredType`.
 
 ```swift
