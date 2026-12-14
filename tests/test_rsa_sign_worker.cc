@@ -37,9 +37,9 @@ struct Fixture {
     }
     ~Fixture() { unlink(path); }
 };
-RsaSignStatus await(RsaSignWorker& worker, RsaSignTask task, u8* result, u32& length) {
+RsaSignStatus await(RsaSignWorker& worker, RsaSignTask task, u8* result, i64& length) {
     for (int i = 0; i < 5000; ++i) {
-        const auto status = worker.poll(task, result, RsaSignWorker::kMaxSignatureBytes, length);
+        const auto status = worker.poll(task, result, RsaSignWorker::kMaxSignatureBytes, &length);
         if (status != RsaSignStatus::Pending) return status;
         const timespec pause{0, 1000000};
         nanosleep(&pause, nullptr);
@@ -73,14 +73,14 @@ TEST(rsa_sign_worker, verifies_and_consumes) {
     auto task = worker.submit(lit_str("hello"));
     REQUIRE(task.owner);
     u8 signature[RsaSignWorker::kMaxSignatureBytes];
-    u32 length = 9;
-    CHECK(worker.poll(task, signature, 1, length) == RsaSignStatus::Invalid);
+    i64 length = 9;
+    CHECK(worker.poll(task, signature, 1, &length) == RsaSignStatus::Invalid);
     CHECK_EQ(length, 0u);
     CHECK(await(worker, task, signature, length) == RsaSignStatus::Signed);
     CHECK_EQ(length, 256u);
     CHECK(verify(lit_str("hello"), signature, length));
     CHECK(!verify(lit_str("other"), signature, length));
-    CHECK(worker.poll(task, signature, sizeof(signature), length) == RsaSignStatus::Invalid);
+    CHECK(worker.poll(task, signature, sizeof(signature), &length) == RsaSignStatus::Invalid);
     CHECK_EQ(length, 0u);
     worker.stop();
 }
@@ -92,6 +92,11 @@ TEST(rsa_sign_worker, admission_cancel_and_key_permissions) {
     REQUIRE(chmod(fixture.path, 0644) == 0);
     CHECK(!worker.start(fixture.path));
     REQUIRE(chmod(fixture.path, 0600) == 0);
+    char link_path[80];
+    REQUIRE(snprintf(link_path, sizeof(link_path), "%s.link", fixture.path) > 0);
+    REQUIRE(symlink(fixture.path, link_path) == 0);
+    CHECK(!worker.start(link_path));
+    REQUIRE(unlink(link_path) == 0);
     REQUIRE(worker.start(fixture.path));
     RsaSignTask tasks[RsaSignWorker::kCapacity];
     for (u32 i = 0; i < RsaSignWorker::kCapacity; ++i) {
@@ -109,7 +114,7 @@ TEST(rsa_sign_worker, admission_cancel_and_key_permissions) {
     }
     REQUIRE(next.owner);
     u8 signature[RsaSignWorker::kMaxSignatureBytes];
-    u32 length = 0;
+    i64 length = 0;
     CHECK(await(worker, next, signature, length) == RsaSignStatus::Signed);
     CHECK(verify(lit_str("recovered"), signature, length));
     worker.stop();
@@ -131,11 +136,11 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
         lit_str("issuer"), lit_str("gateway"), lit_str("key-1"), lit_str("read write"), 60};
     JwtRs256IssueRequest request;
     char token[JwtRs256IssueRequest::kMaxTokenBytes];
-    u32 length = 0;
+    i64 length = 0;
     REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
     JwtRs256IssueStatus status = JwtRs256IssueStatus::Pending;
     for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
-        status = request.poll(1700000000, 100, token, sizeof(token), length);
+        status = request.poll(1700000000, 100, token, sizeof(token), &length);
         if (status == JwtRs256IssueStatus::Pending) {
             const timespec wait{0, 1000000};
             nanosleep(&wait, nullptr);
@@ -304,10 +309,10 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                                 200,
                                 1000));
     char target_token[JwtRs256IssueRequest::kMaxTokenBytes];
-    u32 target_length = 0;
+    i64 target_length = 0;
     status = JwtRs256IssueStatus::Pending;
     for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
-        status = resign.poll(1700000010, 200, target_token, sizeof(target_token), target_length);
+        status = resign.poll(1700000010, 200, target_token, sizeof(target_token), &target_length);
         if (status == JwtRs256IssueStatus::Pending) {
             const timespec wait{0, 1000000};
             nanosleep(&wait, nullptr);
@@ -363,7 +368,7 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                                 1000));
     status = JwtRs256IssueStatus::Pending;
     for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
-        status = resign.poll(1700000010, 200, target_token, sizeof(target_token), target_length);
+        status = resign.poll(1700000010, 200, target_token, sizeof(target_token), &target_length);
         if (status == JwtRs256IssueStatus::Pending) {
             const timespec wait{0, 1000000};
             nanosleep(&wait, nullptr);
@@ -402,11 +407,11 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                               sizeof(payload),
                               &payload_len));
     REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
-    CHECK(request.poll(1700000060, 101, token, sizeof(token), length) ==
+    CHECK(request.poll(1700000060, 101, token, sizeof(token), &length) ==
           JwtRs256IssueStatus::Failed);
     CHECK_EQ(length, 0u);
     REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
-    CHECK(request.poll(1700000000, 1100, token, sizeof(token), length) ==
+    CHECK(request.poll(1700000000, 1100, token, sizeof(token), &length) ==
           JwtRs256IssueStatus::Failed);
     CHECK_EQ(length, 0u);
     policy.scope = lit_str("read  write");
@@ -421,7 +426,7 @@ TEST(jwt_sign_gateway, owns_independent_streams_and_cancels) {
     JwtRs256IssuePolicy policy{
         lit_str("issuer"), lit_str("gateway"), lit_str("wrong"), lit_str("read"), 60};
     char output[JwtRs256IssueRequest::kMaxTokenBytes];
-    u32 length = 0;
+    i64 length = 0;
     CHECK(gateway.issue(5,
                         1,
                         policy,
@@ -431,13 +436,13 @@ TEST(jwt_sign_gateway, owns_independent_streams_and_cancels) {
                         1000,
                         output,
                         sizeof(output),
-                        length) == JwtRs256IssueStatus::Failed);
+                        &length) == JwtRs256IssueStatus::Failed);
     policy.kid = lit_str("key-1");
     auto first = gateway.issue(
-        5, 1, policy, lit_str("alice"), 1700000000, 100, 1000, output, sizeof(output), length);
+        5, 1, policy, lit_str("alice"), 1700000000, 100, 1000, output, sizeof(output), &length);
     CHECK(first == JwtRs256IssueStatus::Pending || first == JwtRs256IssueStatus::Issued);
     auto second = gateway.issue(
-        5, 2, policy, lit_str("bob"), 1700000000, 100, 1000, output, sizeof(output), length);
+        5, 2, policy, lit_str("bob"), 1700000000, 100, 1000, output, sizeof(output), &length);
     gateway.cancel(5, 1);
     for (int i = 0; i < 5000 && second == JwtRs256IssueStatus::Pending; ++i) {
         const timespec wait{0, 1000000};
@@ -451,7 +456,7 @@ TEST(jwt_sign_gateway, owns_independent_streams_and_cancels) {
                                1000,
                                output,
                                sizeof(output),
-                               length);
+                               &length);
     }
     CHECK(second == JwtRs256IssueStatus::Issued);
     CHECK(length > 0);
@@ -466,7 +471,7 @@ TEST(jwt_sign_gateway, owns_independent_streams_and_cancels) {
                         1000,
                         output,
                         sizeof(output),
-                        length) == JwtRs256IssueStatus::Invalid);
+                        &length) == JwtRs256IssueStatus::Invalid);
 }
 
 TEST(rsa_sign_worker, shared_startup_key_survives_owner_release) {
@@ -481,7 +486,7 @@ TEST(rsa_sign_worker, shared_startup_key_survives_owner_release) {
     auto one = first.submit(lit_str("first"));
     auto two = second.submit(lit_str("second"));
     u8 signature[RsaSignWorker::kMaxSignatureBytes];
-    u32 length = 0;
+    i64 length = 0;
     REQUIRE(await(first, one, signature, length) == RsaSignStatus::Signed);
     CHECK(verify(lit_str("first"), signature, length));
     REQUIRE(await(second, two, signature, length) == RsaSignStatus::Signed);

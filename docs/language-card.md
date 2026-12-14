@@ -3222,6 +3222,29 @@ This adds no algorithm, keyword, dependency, allocation or key-refresh mechanism
 Other asymmetric algorithms remain separate work; configured RS256 verification
 and its bounded remote-JWKS profile are described below.
 
+`jwtIssueRs256(policy, subject, timeoutMs) -> str?` and
+`jwtReissueRs256(policy, sourceToken, timeoutMs) -> str?` use a single
+process-start RSA signer. `policy` is trusted compile-time JSON; input is an
+unwrapped string and timeout is a literal 1–60000 milliseconds. Both are
+resumable route calls, sharing the HTTP-call continuation limits; they cannot
+be combined with an explicit `wait`. Failure, missing signer, exhausted capacity,
+timeout or cancellation produces nil. Bind the result before unwrapping.
+
+The trusted policy has exact `issuer`, `audience`, `kid`, `scope` and integer
+`ttl` fields; `ttl` is 1–86400 seconds, and `scope` is a nonempty OAuth scope
+list. Reissue additionally requires `source`, an existing RS256 verification
+policy object with explicit `requiredType`. The process operator supplies
+`--jwt-signing-key-file` and `--jwt-signing-key-id`; the ID must equal policy
+`kid`. The private file is read once at startup and never embedded in the
+compiled program. Rotation requires a process restart.
+
+Direct issuance signs the supplied subject, so the caller must authenticate
+and authorize it first. Reissue authenticates the source with the complete
+configured verifier, rejects `cnf`, requires all target scopes on the source,
+and projects only `sub`. It emits a fresh random `jti` and expires no later
+than the verified source; it checks the deadline again before publishing.
+See [RS256 issuance and reissue](jwt-rs256-issuance.md).
+
 The native `jwt_hs256_issue` API and Rut/JIT `jwtIssueHs256` builtin emit a
 compact HS256 token with only
 `sub`, `iss`, `aud`, `iat` and `exp`, and a fixed `alg=HS256`, `typ=JWT`

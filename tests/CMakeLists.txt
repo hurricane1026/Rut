@@ -4774,6 +4774,12 @@ if(RUT_ENABLE_JIT)
                         --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${browser_exchange_backend})
                 set_tests_properties(test_browser_session_boundaries_${browser_exchange_backend} PROPERTIES
                     LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+                add_test(NAME test_jwt_rs256_issue_live_${browser_exchange_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_jwt_rs256_issue_live.py
+                        --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                        --backend ${browser_exchange_backend})
+                set_tests_properties(test_jwt_rs256_issue_live_${browser_exchange_backend} PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
                 foreach(browser_profile local replicated)
                     set(browser_login_prefix test_browser_login)
                     set(browser_login_flags "")

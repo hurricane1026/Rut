@@ -15,7 +15,9 @@ bool JwtSignGateway::start(const RsaSigningKey& key, Str signer_id) {
         if (c < 0x21 || c > 0x7e) return false;
     }
     if (!worker.start(key)) return false;
-    __builtin_memcpy(id, signer_id.ptr, static_cast<size_t>(signer_id.len.value()));
+    range_int<1, 129> size;
+    if (!size.try_set(signer_id.len.value())) return false;
+    __builtin_memcpy(id, signer_id.ptr, size.to_u64());
     id_len = signer_id.len.value();
     return true;
 }
@@ -28,7 +30,7 @@ void JwtSignGateway::stop() {
     OPENSSL_cleanse(id, sizeof(id));
     id_len = 0;
 }
-void JwtSignGateway::cancel(u32 connection, u64 generation) {
+void JwtSignGateway::cancel(i64 connection, u64 generation) {
     for (auto& entry : entries) {
         if (!entry.active || entry.connection != connection || entry.generation != generation)
             continue;
@@ -36,14 +38,14 @@ void JwtSignGateway::cancel(u32 connection, u64 generation) {
         entry.active = false;
     }
 }
-void JwtSignGateway::cancel(u32 connection) {
+void JwtSignGateway::cancel(i64 connection) {
     for (auto& entry : entries) {
         if (!entry.active || entry.connection != connection) continue;
         entry.request.cancel();
         entry.active = false;
     }
 }
-JwtSignGateway::Entry* JwtSignGateway::find(u32 connection, u64 generation) {
+JwtSignGateway::Entry* JwtSignGateway::find(i64 connection, u64 generation) {
     for (auto& entry : entries)
         if (entry.active && entry.connection == connection && entry.generation == generation)
             return &entry;
@@ -54,17 +56,18 @@ JwtSignGateway::Entry* JwtSignGateway::vacant() {
         if (!entry.active) return &entry;
     return nullptr;
 }
-JwtRs256IssueStatus JwtSignGateway::issue(u32 connection,
+JwtRs256IssueStatus JwtSignGateway::issue(i64 connection,
                                           u64 generation,
                                           const JwtRs256IssuePolicy& policy,
                                           Str subject,
                                           i64 now_seconds,
                                           u64 now_ms,
-                                          u32 timeout_ms,
+                                          i64 timeout_ms,
                                           char* output,
-                                          u32 capacity,
-                                          u32& length) {
-    length = 0;
+                                          i64 capacity,
+                                          i64* length) {
+    if (!length) return JwtRs256IssueStatus::Invalid;
+    *length = 0;
     if (!id_len || !generation) return JwtRs256IssueStatus::Invalid;
     Entry* entry = find(connection, generation);
     if (entry && entry->is_reissue) return JwtRs256IssueStatus::Invalid;
@@ -78,26 +81,33 @@ JwtRs256IssueStatus JwtSignGateway::issue(u32 connection,
         entry->is_reissue = false;
     }
     auto status = entry->request.poll(now_seconds, now_ms, output, capacity, length);
+    if (status == JwtRs256IssueStatus::Issued) {
+        completed_issued = entry->request.last_issued();
+        completed_started = entry->request.last_started();
+        completed_expiry = entry->request.last_expiry();
+        completed_deadline = entry->request.last_deadline();
+    }
     if (status != JwtRs256IssueStatus::Pending) {
         entry->request.cancel();
         entry->active = false;
     }
     return status;
 }
-JwtRs256IssueStatus JwtSignGateway::reissue(u32 connection,
+JwtRs256IssueStatus JwtSignGateway::reissue(i64 connection,
                                             u64 generation,
                                             Rs256Policies& source_policies,
-                                            u32 shard,
+                                            u8 shard,
                                             Str token,
                                             Str source_configuration,
                                             const JwtRs256IssuePolicy& policy,
                                             i64 now_seconds,
                                             u64 now_ms,
-                                            u32 timeout_ms,
+                                            i64 timeout_ms,
                                             char* output,
-                                            u32 capacity,
-                                            u32& length) {
-    length = 0;
+                                            i64 capacity,
+                                            i64* length) {
+    if (!length) return JwtRs256IssueStatus::Invalid;
+    *length = 0;
     if (!id_len || !generation) return JwtRs256IssueStatus::Invalid;
     Entry* entry = find(connection, generation);
     if (entry && !entry->is_reissue) return JwtRs256IssueStatus::Invalid;
@@ -119,6 +129,12 @@ JwtRs256IssueStatus JwtSignGateway::reissue(u32 connection,
         entry->is_reissue = true;
     }
     auto status = entry->request.poll(now_seconds, now_ms, output, capacity, length);
+    if (status == JwtRs256IssueStatus::Issued) {
+        completed_issued = entry->request.last_issued();
+        completed_started = entry->request.last_started();
+        completed_expiry = entry->request.last_expiry();
+        completed_deadline = entry->request.last_deadline();
+    }
     if (status != JwtRs256IssueStatus::Pending) {
         entry->request.cancel();
         entry->active = false;

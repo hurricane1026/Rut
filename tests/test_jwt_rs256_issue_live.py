@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Exercise cold-key RS256 issuance and verified reissue in native Rut."""
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import tempfile
+import time
+
+from auth_h2_fixture import frame, request as h2_request, string
+from test_keycloak_roles import MODULUS, signed
+
+
+def unpack_der(data, position):
+    tag = data[position]
+    position += 1
+    length = data[position]
+    position += 1
+    if length & 128:
+        count = length & 127
+        length = int.from_bytes(data[position:position + count], 'big')
+        position += count
+    return tag, data[position:position + length], position + length
+
+
+def public_numbers(path):
+    pem = path.read_text().splitlines()
+    der = base64.b64decode(''.join(pem[1:-1]))
+    tag, outer, _ = unpack_der(der, 0)
+    assert tag == 0x30
+    _, _, cursor = unpack_der(outer, 0)
+    _, _, cursor = unpack_der(outer, cursor)
+    tag, private, _ = unpack_der(outer, cursor)
+    assert tag == 4
+    tag, inner, _ = unpack_der(private, 0)
+    assert tag == 0x30
+    _, _, cursor = unpack_der(inner, 0)
+    tag, modulus, cursor = unpack_der(inner, cursor)
+    assert tag == 2
+    tag, exponent, _ = unpack_der(inner, cursor)
+    assert tag == 2
+    return int.from_bytes(modulus, 'big'), int.from_bytes(exponent, 'big')
+
+
+def decode(part):
+    return base64.urlsafe_b64decode(part + b'=' * (-len(part) % 4))
+
+
+def verified(token, n, e):
+    head, body, signature = token.split(b'.')
+    digest = hashlib.sha256(head + b'.' + body).digest()
+    digest_info = bytes.fromhex('3031300d060960864801650304020105000420') + digest
+    width = (n.bit_length() + 7) // 8
+    encoded = b'\x00\x01' + b'\xff' * (width - len(digest_info) - 3) + b'\x00' + digest_info
+    assert pow(int.from_bytes(decode(signature), 'big'), e, n).to_bytes(width, 'big') == encoded
+    assert json.loads(decode(head)) == dict(alg='RS256', typ='JWT', kid='key-1')
+    return json.loads(decode(body))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--server', required=True)
+    parser.add_argument('--backend', choices=('epoll', 'io_uring'), required=True)
+    parser.add_argument('--testdata', type=Path, required=True)
+    args = parser.parse_args()
+    trust = dict(issuer='source', audience='gateway', requiredType='JWT', kids=['current'],
+                 jwks=dict(keys=[dict(kid='current', kty='RSA', alg='RS256', n=MODULUS, e='AQAB')]))
+    target = dict(issuer='target', audience='service', kid='key-1', scope='read', ttl=300)
+    source = '''route GET "/issue" {
+    let result = jwtIssueRs256(env("ISSUE_POLICY"), "alice", 1000)
+    guard let token = result else { return 503 }
+    return response(200, body: token)
+}
+route GET "/reissue" {
+    let auth = req.uniqueHeader("Authorization").or("")
+    let source = bearerToken(auth).or("")
+    let result = jwtReissueRs256(env("REISSUE_POLICY"), source, 1000)
+    guard let token = result else { return 503 }
+    return response(200, body: token)
+}
+'''
+    with tempfile.TemporaryDirectory(prefix='rut-jwt-rs256-issue-') as tmp:
+        root = Path(tmp)
+        key = root / 'key.pem'
+        shutil.copy(args.testdata / 'localhost_key.pem', key)
+        key.chmod(0o644)
+        invalid_key = subprocess.run([args.server, '--jwt-signing-key-file', str(key),
+                                      '--jwt-signing-key-id', 'key-1', '--no-pin'],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        assert invalid_key.returncode != 0 and b'invalid JWT signing key configuration' in invalid_key.stdout
+        assert b'PRIVATE KEY' not in invalid_key.stdout
+        key.chmod(0o600)
+        modulus, exponent = public_numbers(key)
+        program = root / 'gateway.rut'
+        program.write_text(source)
+        env = dict(os.environ, ISSUE_POLICY=json.dumps(target, separators=(',', ':')),
+                   REISSUE_POLICY=json.dumps(dict(target, source=trust), separators=(',', ':')))
+        log = root / 'gateway.log'
+        command = [args.server, '0', str(program), '--backend', args.backend, '--shards', '2',
+                   '--no-pin', '--drain', '0', '--h2', '--tls-cert',
+                   str(args.testdata / 'localhost_cert.pem'), '--tls-key',
+                   str(args.testdata / 'localhost_key.pem'), '--jwt-signing-key-file', str(key),
+                   '--jwt-signing-key-id', 'key-1']
+        with log.open('w+') as output:
+            process = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 90
+                match = None
+                while time.monotonic() < deadline:
+                    output.flush()
+                    match = re.search(r'Listening on port (\d+)', log.read_text())
+                    if match or process.poll() is not None:
+                        break
+                    time.sleep(.05)
+                if not match:
+                    text = log.read_text()
+                    if args.backend == 'io_uring' and 'io_uring is unavailable' in text:
+                        return 77
+                    raise AssertionError(text)
+                port = int(match[1])
+                program.unlink()
+                key.unlink()
+                tls = ssl.create_default_context(cafile=str(args.testdata / 'localhost_cert.pem'))
+                h2 = ssl.create_default_context(cafile=str(args.testdata / 'localhost_cert.pem'))
+                h2.set_alpn_protocols(['h2'])
+
+                def request(path, token=None, http2=False):
+                    headers = [('Authorization', 'Bearer ' + token)] if token else []
+                    if http2:
+                        return h2_request(port, path, headers, tls_context=h2)
+                    connection = http.client.HTTPSConnection('localhost', port, context=tls, timeout=10)
+                    try:
+                        connection.request('GET', path, headers=dict(headers))
+                        response = connection.getresponse()
+                        return response.status, response.read()
+                    finally:
+                        connection.close()
+
+                status, token = request('/issue')
+                assert status == 200
+                claims = verified(token, modulus, exponent)
+                assert (claims['sub'], claims['iss'], claims['aud'], claims['scope']) == ('alice', 'target', 'service', 'read')
+                assert claims['exp'] - claims['iat'] == 300
+                now = int(time.time())
+                base = dict(sub='alice', iss='source', aud='gateway', iat=now, exp=now + 60,
+                            jti='source-id', scope='read write')
+                incoming = signed(base)
+                status, token = request('/reissue', incoming, http2=True)
+                assert status == 200
+                claims = verified(token, modulus, exponent)
+                assert (claims['sub'], claims['scope']) == ('alice', 'read')
+                assert claims['exp'] <= base['exp'] and claims['jti'] != base['jti']
+                for invalid in (dict(base, scope='write'), dict(base, iss='wrong'),
+                                dict(base, cnf=dict(jkt='bound')), dict(base, exp=now - 1)):
+                    assert request('/reissue', signed(invalid))[0] == 503
+                wrong_type = signed(base, dict(alg='RS256', kid='current', typ='other'))
+                assert request('/reissue', wrong_type)[0] == 503
+                broken = incoming[:-1] + ('A' if incoming[-1] != 'A' else 'B')
+                assert request('/reissue', broken)[0] == 503
+                # Abandon pending HTTP/1 and HTTP/2 requests. Subsequent calls
+                # must still complete after the worker discards cancelled tasks.
+                for _ in range(4):
+                    raw = socket.create_connection(('127.0.0.1', port), timeout=5)
+                    with tls.wrap_socket(raw, server_hostname='localhost') as stream:
+                        stream.sendall(b'GET /issue HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                raw = socket.create_connection(('127.0.0.1', port), timeout=5)
+                with h2.wrap_socket(raw, server_hostname='localhost') as stream:
+                    headers = b'\x82\x86\x04' + string('/issue') + b'\x01' + string('localhost')
+                    stream.sendall(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + frame(4, 0, 0) +
+                                   frame(1, 5, 1, headers) + frame(3, 0, 1, b'\0\0\0\x08'))
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    results = list(pool.map(lambda _: request('/issue'), range(8)))
+                for status, token in results:
+                    assert status == 200
+                    verified(token, modulus, exponent)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                try:
+                    process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    raise
+                assert process.returncode == 0, log.read_text()
+        # A compiled signing route without a configured key must fail closed.
+        program.write_text(source)
+        missing_log = root / 'missing.log'
+        with missing_log.open('w+') as output:
+            missing = subprocess.Popen(command[:-4], env=env, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 90
+                match = None
+                while time.monotonic() < deadline:
+                    match = re.search(r'Listening on port (\d+)', missing_log.read_text())
+                    if match or missing.poll() is not None:
+                        break
+                    time.sleep(.05)
+                assert match, missing_log.read_text()
+                conn = http.client.HTTPSConnection('localhost', int(match[1]), context=tls, timeout=10)
+                try:
+                    conn.request('GET', '/issue')
+                    response = conn.getresponse()
+                    assert response.status == 503
+                    response.read()
+                finally:
+                    conn.close()
+            finally:
+                if missing.poll() is None:
+                    missing.terminate()
+                missing.wait(timeout=20)
+                assert missing.returncode == 0, missing_log.read_text()
+    invalid = subprocess.run([args.server, '--jwt-signing-key-id', 'key-1', '--no-pin'],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+    assert invalid.returncode != 0 and b'must be provided together' in invalid.stdout
+    print('PASS: RS256 issuance and reissue', args.backend)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

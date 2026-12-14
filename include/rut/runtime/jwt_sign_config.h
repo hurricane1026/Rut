@@ -14,13 +14,13 @@ struct JwtSignConfig {
     i64 issuer_len = 0, audience_len = 0, kid_len = 0, scope_len = 0, source_len = 0;
     i64 ttl = 0;
     [[nodiscard]] bool parse(Str configuration, bool reissue, bool validate_source);
-    JwtRs256IssuePolicy policy() const {
+    [[nodiscard]] JwtRs256IssuePolicy policy() const {
         return {{issuer, issuer_len},
                 {audience, audience_len},
                 {kid, kid_len},
                 {scope, scope_len},
                 ttl};
     }
-    Str source_policy() const { return {source, source_len}; }
+    [[nodiscard]] Str source_policy() const { return {source, source_len}; }
 };
 }  // namespace rut

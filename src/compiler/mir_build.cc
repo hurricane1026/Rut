@@ -45,9 +45,12 @@ static bool hir_has_http_call(const HirExpr& expr, u32 depth = 0) {
     if (depth > 128) return true;
     if (expr.kind == HirExprKind::BoundValue) return false;
     if (expr.kind == HirExprKind::JsonOp &&
-        (expr.int_value == u8(json::Op::HttpCall) ||
-         (expr.int_value >= u8(json::Op::NetTcp) && expr.int_value <= u8(json::Op::NetClose)) ||
-         expr.int_value == u8(json::Op::NetRelease)))
+        ((expr.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
+          expr.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
+          expr.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
+         (expr.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
+          expr.int_value <= range_int{u8(json::Op::NetClose)}.value()) ||
+         expr.int_value == range_int{u8(json::Op::NetRelease)}.value()))
         return true;
     if (expr.lhs && hir_has_http_call(*expr.lhs, depth + 1)) return true;
     if (expr.rhs && hir_has_http_call(*expr.rhs, depth + 1)) return true;

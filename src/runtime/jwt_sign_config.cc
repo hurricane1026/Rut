@@ -47,10 +47,10 @@ bool JwtSignConfig::parse(Str configuration, bool reissue, bool validate_source)
         } else if (key.eq(lit_str("source")) && reissue) {
             if (doc.nodes[n].kind != json::Kind::Object) return false;
             Str raw = doc.raw(n);
-            if (raw.len.value() <= 0 || raw.len.value() > static_cast<i64>(sizeof(source)))
-                return false;
-            source_len = raw.len.value();
-            __builtin_memcpy(source, raw.ptr, static_cast<size_t>(source_len));
+            range_int<1, 8193> size;
+            if (!size.try_set(raw.len.value())) return false;
+            source_len = size.value();
+            __builtin_memcpy(source, raw.ptr, size.to_u64());
             seen |= 32;
             continue;
         } else
@@ -62,9 +62,9 @@ bool JwtSignConfig::parse(Str configuration, bool reissue, bool validate_source)
     }
     if (seen != (reissue ? 63u : 31u) || !jwt_scope_list_valid({scope, scope_len})) return false;
     for (i64 i = 0; i < issuer_len; ++i)
-        if (static_cast<unsigned char>(issuer[i]) < 0x20 || issuer[i] == 0x7f) return false;
+        if (byte_value(issuer[i]) < 0x20 || issuer[i] == 0x7f) return false;
     for (i64 i = 0; i < audience_len; ++i)
-        if (static_cast<unsigned char>(audience[i]) < 0x20 || audience[i] == 0x7f) return false;
+        if (byte_value(audience[i]) < 0x20 || audience[i] == 0x7f) return false;
     for (i64 i = 0; i < kid_len; ++i)
         if (kid[i] < 0x21 || kid[i] > 0x7e) return false;
     if (reissue && validate_source) {

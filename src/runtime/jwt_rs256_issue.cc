@@ -18,7 +18,7 @@
 
 namespace rut {
 namespace {
-bool claim(Str text, i64 max) {
+[[nodiscard]] bool claim(Str text, i64 max) {
     if (!text.ptr || text.len.value() <= 0 || text.len.value() > max) return false;
     i64 position = 0;
     while (position < text.len.value()) {
@@ -28,18 +28,27 @@ bool claim(Str text, i64 max) {
     }
     return true;
 }
-bool b64(const char* data, u32 size, char* out, u32 capacity, u32& length) {
-    length = 0;
-    if (!rut_crypto_base64_encode_v1(
-            reinterpret_cast<const u8*>(data), size, reinterpret_cast<u8*>(out), capacity, &length))
+[[nodiscard]] bool b64(const char* data, i64 size, char* out, i64 capacity, i64* length) {
+    if (!length) return false;
+    *length = 0;
+    range_int<0, RsaSignWorker::kMaxMessageBytes + 1> input_size, output_size;
+    if (!input_size.try_set(size) || !output_size.try_set(capacity)) return false;
+    decltype(rut_crypto_span_v1::len) encoded = 0;
+    if (!rut_crypto_base64_encode_v1(reinterpret_cast<const u8*>(data),
+                                     input_size.to<decltype(rut_crypto_span_v1::len)>(),
+                                     reinterpret_cast<u8*>(out),
+                                     output_size.to<decltype(rut_crypto_span_v1::len)>(),
+                                     &encoded))
         return false;
-    for (u32 i = 0; i < length; ++i) {
+    i64 count = encoded;
+    for (i64 i = 0; i < count; ++i) {
         if (out[i] == '+')
             out[i] = '-';
         else if (out[i] == '/')
             out[i] = '_';
     }
-    while (length && out[length - 1] == '=') --length;
+    while (count && out[count - 1] == '=') --count;
+    *length = count;
     return true;
 }
 void number(json::Writer& writer, i64 value) {
@@ -53,20 +62,22 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
                                  Str subject,
                                  i64 now_seconds,
                                  u64 now_ms,
-                                 u32 timeout_ms) {
+                                 i64 timeout_ms) {
     if (worker || !claim(subject, 8192) || !claim(policy.issuer, 8192) ||
         !claim(policy.audience, 8192) || !claim(policy.kid, 128) ||
         !jwt_scope_list_valid(policy.scope) || policy.ttl_seconds <= 0 ||
         policy.ttl_seconds > 86400 || now_seconds <= 0 ||
-        now_seconds > INT64_MAX - policy.ttl_seconds || timeout_ms == 0 || timeout_ms > 60000 ||
-        add_overflow(now_ms, static_cast<u64>(timeout_ms), &deadline))
+        now_seconds > INT64_MAX - policy.ttl_seconds)
+        return false;
+    range_int<1, 60001> timeout;
+    if (!timeout.try_set(timeout_ms) || add_overflow(now_ms, timeout.to_u64(), &deadline))
         return false;
     char id[kUuidTextLength];
-    if (!generate_uuid(id, [](u8* bytes, u32 size) -> i32 {
+    if (!generate_uuid(id, [](u8* bytes, auto size) -> i32 {
 #ifdef __linux__
-            return static_cast<i32>(getrandom(bytes, size, GRND_NONBLOCK));
+            return getrandom(bytes, size, GRND_NONBLOCK) == 16 ? 16 : -1;
 #else
-        return getentropy(bytes, size) == 0 ? static_cast<i32>(size) : -1;
+        return getentropy(bytes, size) == 0 ? 16 : -1;
 #endif
         }))
         return false;
@@ -93,10 +104,10 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
     number(p, now_seconds + policy.ttl_seconds);
     p.put('}');
     if (!h.ok || !p.ok) return false;
-    u32 head = 0, body = 0;
-    if (!b64(header, static_cast<u32>(h.len), input, sizeof(input), head) ||
-        head >= sizeof(input) ||
-        !b64(payload, static_cast<u32>(p.len), input + head + 1, sizeof(input) - head - 1, body))
+    i64 head = 0, body = 0;
+    if (!b64(header, h.len, input, sizeof(input), &head) ||
+        head >= RsaSignWorker::kMaxMessageBytes ||
+        !b64(payload, p.len, input + head + 1, RsaSignWorker::kMaxMessageBytes - head - 1, &body))
         return false;
     input[head] = '.';
     input_len = head + 1 + body;
@@ -114,13 +125,13 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
 }
 bool JwtRs256IssueRequest::begin_resign(RsaSignWorker& signer,
                                         Rs256Policies& source_policies,
-                                        u32 shard,
+                                        u8 shard,
                                         Str token,
                                         Str source_configuration,
                                         const JwtRs256IssuePolicy& target,
                                         i64 now_seconds,
                                         u64 now_ms,
-                                        u32 timeout_ms) {
+                                        i64 timeout_ms) {
     if (worker || !source_policies.allows_reissue(source_configuration) ||
         !jwt_scope_list_valid(target.scope) || target.ttl_seconds <= 0 ||
         target.ttl_seconds > 86400)
@@ -168,8 +179,9 @@ bool JwtRs256IssueRequest::begin_resign(RsaSignWorker& signer,
 }
 
 JwtRs256IssueStatus JwtRs256IssueRequest::poll(
-    i64 now_seconds, u64 now_ms, char* output, u32 capacity, u32& output_len) {
-    output_len = 0;
+    i64 now_seconds, u64 now_ms, char* output, i64 capacity, i64* output_len) {
+    if (!output_len) return JwtRs256IssueStatus::Invalid;
+    *output_len = 0;
     if (!worker || !output || capacity < kMaxTokenBytes || input_len >= capacity - 1)
         return JwtRs256IssueStatus::Invalid;
     if (now_ms < started || now_ms >= deadline || now_seconds < issued_at ||
@@ -178,8 +190,8 @@ JwtRs256IssueStatus JwtRs256IssueRequest::poll(
         return JwtRs256IssueStatus::Failed;
     }
     u8 signature[RsaSignWorker::kMaxSignatureBytes];
-    u32 size = 0;
-    const auto status = worker->poll(task, signature, sizeof(signature), size);
+    i64 size = 0;
+    const auto status = worker->poll(task, signature, sizeof(signature), &size);
     if (status == RsaSignStatus::Pending) return JwtRs256IssueStatus::Pending;
     worker = nullptr;
     task = {};
@@ -187,23 +199,36 @@ JwtRs256IssueStatus JwtRs256IssueRequest::poll(
         cancel();
         return JwtRs256IssueStatus::Failed;
     }
-    u32 encoded = 0;
+    i64 encoded = 0;
     if (!b64(reinterpret_cast<const char*>(signature),
              size,
              output + input_len + 1,
              capacity - input_len - 1,
-             encoded)) {
+             &encoded)) {
         cancel();
         return JwtRs256IssueStatus::Failed;
     }
-    __builtin_memcpy(output, input, input_len);
+    range_int<0, RsaSignWorker::kMaxMessageBytes + 1> input_size;
+    if (!input_size.try_set(input_len)) {
+        cancel();
+        return JwtRs256IssueStatus::Failed;
+    }
+    __builtin_memcpy(output, input, input_size.to_u64());
     output[input_len] = '.';
-    output_len = input_len + 1 + encoded;
+    *output_len = input_len + 1 + encoded;
+    completed_issued = issued_at;
+    completed_started = started;
+    completed_expiry = expires_at;
+    completed_deadline = deadline;
     cancel();
     return JwtRs256IssueStatus::Issued;
 }
 void JwtRs256IssueRequest::cancel() {
-    if (worker) worker->cancel(task);
+    if (worker) {
+        const bool cancelled = worker->cancel(task);
+        if (!cancelled) { /* Already consumed or retired. */
+        }
+    }
     worker = nullptr;
     task = {};
     OPENSSL_cleanse(input, sizeof(input));

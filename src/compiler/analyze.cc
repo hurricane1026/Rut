@@ -24,6 +24,7 @@
 #include "rut/runtime/hash.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/password.h"
 #include "rut/runtime/regex_capture.h"
@@ -9038,9 +9039,12 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     if (!admitted_depth.try_set(depth)) return true;
     const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::JsonOp &&
-        (value.int_value == u8(json::Op::HttpCall) ||
-         (value.int_value >= u8(json::Op::NetTcp) && value.int_value <= u8(json::Op::NetClose)) ||
-         value.int_value == u8(json::Op::NetRelease)))
+        ((value.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
+          value.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
+          value.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
+         (value.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
+          value.int_value <= range_int{u8(json::Op::NetClose)}.value()) ||
+         value.int_value == range_int{u8(json::Op::NetRelease)}.value()))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_has_resumable_call(*value.lhs, next_depth)) return true;
@@ -17428,6 +17432,37 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         return make_json_op(json::Op::HttpCall,
                             HirTypeKind::Json,
+                            true,
+                            &values[0],
+                            &values[1],
+                            &values[2],
+                            expr.span,
+                            route);
+    }
+    if ((expr.name.eq(lit_str("jwtIssueRs256")) || expr.name.eq(lit_str("jwtReissueRs256"))) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        constexpr auto detail =
+            lit_str("RS256 signing requires fixed policy, unwrapped input and timeoutMs");
+        if (!route || route->is_timer || expr.args.len != 3 || pipe_lhs || first_arg_override)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        HirExpr values[3];
+        for (u32 i = 0; i < 3; ++i) {
+            if (!expr.args[i])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
+            if (!value) return core::make_unexpected(value.error());
+            values[i] = value.value();
+        }
+        const bool reissue = expr.name.eq(lit_str("jwtReissueRs256"));
+        JwtSignConfig policy;
+        if (values[0].kind != HirExprKind::StrLit ||
+            !policy.parse(values[0].str_value, reissue, true) ||
+            values[1].type != HirTypeKind::Str || values[1].may_nil || values[1].may_error ||
+            values[2].kind != HirExprKind::IntLit || values[2].int_value < 1 ||
+            values[2].int_value > 60000)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        return make_json_op(reissue ? json::Op::JwtReissueRs256Async : json::Op::JwtIssueRs256Async,
+                            HirTypeKind::Str,
                             true,
                             &values[0],
                             &values[1],

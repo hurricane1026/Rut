@@ -17,7 +17,7 @@ public:
     RsaSigningKey() = default;
     ~RsaSigningKey();
     RsaSigningKey(const RsaSigningKey&) = delete;
-    RsaSigningKey& operator=(const RsaSigningKey&) = delete;
+    [[nodiscard]] RsaSigningKey& operator=(const RsaSigningKey&) = delete;
     [[nodiscard]] bool load(const char* path);
     void reset();
 
@@ -27,7 +27,7 @@ private:
 struct RsaSignTask {
     const RsaSignWorker* owner = nullptr;
     u64 generation = 0;
-    u32 slot = 0;
+    i64 slot = 0;
 };
 enum class RsaSignStatus : u8 { Invalid, Pending, Signed, Failed };
 
@@ -37,47 +37,48 @@ enum class RsaSignStatus : u8 { Invalid, Pending, Signed, Failed };
 // must enforce trusted issuer policy and source verification before submitting.
 class RsaSignWorker {
 public:
-    static constexpr u32 kCapacity = 8;
-    static constexpr u32 kMaxMessageBytes = 16384;
-    static constexpr u32 kMaxSignatureBytes = 512;
+    static constexpr i64 kCapacity = 8;
+    static constexpr i64 kMaxMessageBytes = 16384;
+    static constexpr i64 kMaxSignatureBytes = 512;
     RsaSignWorker() = default;
     ~RsaSignWorker();
     RsaSignWorker(const RsaSignWorker&) = delete;
-    RsaSignWorker& operator=(const RsaSignWorker&) = delete;
+    [[nodiscard]] RsaSignWorker& operator=(const RsaSignWorker&) = delete;
 
     // Cold startup only. path must name a regular owner-only file owned by the
     // effective uid, containing an unencrypted RSA 2048..4096 bit PEM key with
     // exponent 65537. Symlinks and files over 16 KiB are rejected.
-    core::Expected<void, Error> start(const char* path);
+    [[nodiscard]] core::Expected<void, Error> start(const char* path);
     // Retains a reference to an already-loaded immutable startup key. The owner
     // can be released after start; never replace a worker's active key.
-    core::Expected<void, Error> start(const RsaSigningKey& key);
+    [[nodiscard]] core::Expected<void, Error> start(const RsaSigningKey& key);
     void stop();
-    RsaSignTask submit(Str message);
+    [[nodiscard]] RsaSignTask submit(Str message);
     // Pending retains the task. Terminal results consume it; output_len is zero
     // on all non-Signed outcomes. The output buffer must hold 512 bytes.
-    RsaSignStatus poll(RsaSignTask task, u8* output, u32 capacity, u32& output_len);
-    bool cancel(RsaSignTask task);
+    [[nodiscard]] RsaSignStatus poll(RsaSignTask task, u8* output, i64 capacity, i64* output_len);
+    [[nodiscard]] bool cancel(RsaSignTask task);
 
 private:
+    using AtomicState = u32;  // RUT_32BIT: ABI lock-free compiler atomic storage
     enum State : u32 { Empty, Queued, Running, Done, CancelQueued, CancelRunning };
     struct Slot {
-        u32 state = Empty;
+        AtomicState state = Empty;
         u64 generation = 0;
         char message[kMaxMessageBytes]{};
         u8 signature[kMaxSignatureBytes]{};
-        u32 message_len = 0;
-        u32 signature_len = 0;
+        i64 message_len = 0;
+        i64 signature_len = 0;
     };
     Slot slots[kCapacity]{};
     evp_pkey_st* key = nullptr;
     pthread_t thread{};
-    u32 stopping = 0;
+    AtomicState stopping = 0;
     u64 next_generation = 1;
     bool started = false;
-    static void* entry(void* self);
+    [[nodiscard]] static void* entry(void* self);
     void run();
     static void wipe(Slot& slot);
-    Slot* lookup(RsaSignTask task);
+    [[nodiscard]] Slot* lookup(RsaSignTask task);
 };
 }  // namespace rut

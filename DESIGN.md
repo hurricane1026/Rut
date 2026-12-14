@@ -10749,6 +10749,20 @@ used. Issuer/audience storage must not overlap output or JSON workspace. The
 verifier and workspace remain shard-owned, with no new language surface or
 network access.
 
+### RS256 issuance and controlled reissue
+
+`jwtIssueRs256` and `jwtReissueRs256` use the existing bounded resumable
+request protocol and a per-shard signing worker. A single process-start key
+is loaded from a private file, shared immutably with the workers and identified
+in the compiled policy only by `kid`. Direct issuance requires an already
+authorized subject. Reissue verifies the source using the complete configured
+RS256 policy, rejects confirmation-bound tokens, projects only its subject,
+requires every target scope in the source, and caps expiry at the source
+expiry. Both generate a fresh random `jti`, enforce a bounded deadline and
+check expiry again before publishing request-owned output. The fixed policy,
+key constraints, cancellation and operational limits are documented in
+[RS256 issuance](docs/jwt-rs256-issuance.md).
+
 ### Fixed-profile native HS256 JWT issuance
 
 `jwt_hs256_issue` emits a compact HS256 token for exactly `sub`, `iss`, `aud`,
