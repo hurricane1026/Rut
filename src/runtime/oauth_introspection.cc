@@ -129,7 +129,7 @@ bool resource_identifier_valid(Str resource) {
     return true;
 }
 
-bool unreserved(u8 byte) {
+[[nodiscard]] bool unreserved(u8 byte) {
     return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
            (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' || byte == '~';
 }
@@ -161,13 +161,13 @@ bool form_request(Str body, Str authorization, json::Writer& output) {
 }
 }  // namespace
 
-bool oauth_form_component(Str value, json::Writer& output) {
+[[nodiscard]] bool oauth_form_component(Str value, json::Writer& output) {
     if (!value.ptr || value.len.value() <= 0 || value.len.value() > 512) return false;
     form_value(value, output);
     return output.ok;
 }
 
-bool oauth_pkce_s256(Str verifier, json::Writer& output) {
+[[nodiscard]] bool oauth_pkce_s256(Str verifier, json::Writer& output) {
     range_int<43, 129> length;
     if (!verifier.ptr || !length.try_set(verifier.len.value())) return false;
     for (i64 i = 0; i < length.value(); ++i) {
@@ -191,7 +191,7 @@ bool oauth_pkce_s256(Str verifier, json::Writer& output) {
         size != 44 || encoded[43] != '=')
         return false;
     for (i64 i = 0; i < 43; ++i) {
-        const auto kByte = static_cast<char>(encoded[i]);
+        const auto kByte = reinterpret_cast<const char*>(encoded)[i];
         output.put(kByte == '+' ? '-' : kByte == '/' ? '_' : kByte);
     }
     return output.ok;

@@ -4197,17 +4197,10 @@ extern "C" void rut_helper_json(void* conn,
     *out_number = 0;
     if (a_len < 0 || b_len < 0 || c_len < 0 || (a_len && !a) || (b_len && !b) || (c_len && !c))
         return;
-    if (op == static_cast<u8>(json::Op::OauthClientBasicAuthorization) ||
-        op == static_cast<u8>(json::Op::OauthPkceS256) ||
-        op == static_cast<u8>(json::Op::OauthFormComponent)) {
-        oauth_string_result(static_cast<json::Op>(op),
-                            conn,
-                            arena,
-                            {a, a_len},
-                            {b, b_len},
-                            has_value,
-                            out_ptr,
-                            out_len);
+    if (op == u8(json::Op::OauthClientBasicAuthorization) || op == u8(json::Op::OauthPkceS256) ||
+        op == u8(json::Op::OauthFormComponent)) {
+        oauth_string_result(
+            json::Op(op), conn, arena, {a, a_len}, {b, b_len}, has_value, out_ptr, out_len);
         return;
     }
     if (op > static_cast<u32>(json::Op::Sha256HexValid) &&

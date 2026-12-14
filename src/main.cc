@@ -51,7 +51,7 @@ using namespace rut;
 namespace {
 const char* consumer_file_path = nullptr;
 
-bool read_consumers(ConsumerFile& target) {
+[[nodiscard]] bool read_consumers(ConsumerFile& target) {
     if (!read_private(consumer_file_path, target)) return false;
     json::Document scratch;
     const bool valid = consumer_registry_valid(scratch, target.view());
@@ -985,8 +985,9 @@ template <typename EventLoopType>
         return success;
     };
 
+    const i64 kConsumerShardCount = shard_count;
     auto publish_consumers = [&]() {
-        for (i64 i = 0; i < shard_count; ++i)
+        for (i64 i = 0; i < kConsumerShardCount; ++i)
             shards[i].control.pending_consumers.store(active_consumers, std::memory_order_release);
     };
     bool adopting = consumer_file_path != nullptr;
@@ -1110,7 +1111,7 @@ template <typename EventLoopType>
         if (consumer_file_path && sig == SIGHUP) reload_requested = true;
         if (adopting) {
             bool pending_adoption = false;
-            for (i64 i = 0; i < shard_count; ++i) {
+            for (i64 i = 0; i < kConsumerShardCount; ++i) {
                 if (shards[i].control.pending_consumers.load(std::memory_order_acquire))
                     pending_adoption = true;
             }
