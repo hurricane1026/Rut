@@ -27,10 +27,19 @@ using HexDigit = range_int<0, 16>;
         *consumed = 0;
         return ChunkStatus::Error;
     }
-    i64 pos = 0;
+    range_int<0, kI64ExclusiveEnd> pos;
 
     while (pos < length.value()) {
-        u8 c = input[pos];
+        range_int<0, INT64_MAX> body_pos;
+        if (!body_pos.try_set(pos.value())) {
+            *consumed = pos.value();
+            return ChunkStatus::Error;
+        }
+        const auto advance = [&]() {
+            const auto next = body_pos + range_constant<1>();
+            return pos.try_set(next.value());
+        };
+        const u8 c = input[body_pos.index()];
 
         switch (state) {
             case State::Size: {
@@ -39,28 +48,37 @@ using HexDigit = range_int<0, 16>;
                     using Prefix = range_int<0, range_int{INT64_MAX / 16}.template to<i64>() + 1>;
                     Prefix prefix;
                     if (!prefix.try_set(chunk_remaining)) {
-                        *consumed = pos;
+                        *consumed = pos.value();
                         return ChunkStatus::Error;
                     }
                     chunk_remaining = (prefix.scaled_by<16>() + digit).template to<i64>();
                     has_digits = true;
-                    pos++;
+                    if (!advance()) {
+                        *consumed = pos.value();
+                        return ChunkStatus::Error;
+                    }
                 } else if (c == '\r') {
                     if (!has_digits) {
-                        *consumed = pos;
+                        *consumed = pos.value();
                         return ChunkStatus::Error;
                     }
                     state = State::SizeLF;
-                    pos++;
+                    if (!advance()) {
+                        *consumed = pos.value();
+                        return ChunkStatus::Error;
+                    }
                 } else if (c == ';') {
                     if (!has_digits) {
-                        *consumed = pos;
+                        *consumed = pos.value();
                         return ChunkStatus::Error;
                     }
                     state = State::Extension;
-                    pos++;
+                    if (!advance()) {
+                        *consumed = pos.value();
+                        return ChunkStatus::Error;
+                    }
                 } else {
-                    *consumed = pos;
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
                 break;
@@ -68,10 +86,13 @@ using HexDigit = range_int<0, 16>;
 
             case State::SizeLF: {
                 if (c != '\n') {
-                    *consumed = pos;
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
-                pos++;
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 if (chunk_remaining == 0) {
                     state = State::Trailer;
                 } else {
@@ -84,32 +105,35 @@ using HexDigit = range_int<0, 16>;
                 if (c == '\r') {
                     state = State::SizeLF;
                 }
-                pos++;
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 break;
             }
 
             case State::Data: {
                 // Bulk copy: consume min(remaining input, chunk_remaining).
                 range_int<0, kI64ExclusiveEnd> cursor;
-                if (!cursor.try_set(pos)) {
-                    *consumed = pos;
+                if (!cursor.try_set(pos.value())) {
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
                 range_int<0, kI64ExclusiveEnd> remaining;
                 if (!remaining.try_set(chunk_remaining)) {
-                    *consumed = pos;
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
                 range_int<0, kI64ExclusiveEnd> available;
                 if (!available.try_set((length - cursor).value())) {
-                    *consumed = pos;
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
                 const auto taken = available.min(remaining);
                 const auto unconsumed = (available - taken).max(range_constant<0>());
                 const auto next = (length - unconsumed).max(range_constant<0>());
                 const auto left = (remaining - taken).max(range_constant<0>());
-                *out_start = pos;
+                *out_start = pos.value();
                 *out_len = taken.value();
                 *consumed = next.value();
                 chunk_remaining = left.value();
@@ -121,46 +145,61 @@ using HexDigit = range_int<0, 16>;
 
             case State::DataCR: {
                 if (c != '\r') {
-                    *consumed = pos;
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
                 state = State::DataLF;
-                pos++;
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 break;
             }
 
             case State::DataLF: {
                 if (c != '\n') {
-                    *consumed = pos;
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
                 state = State::Size;
                 chunk_remaining = 0;
                 has_digits = false;
-                pos++;
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 break;
             }
 
             case State::Trailer: {
                 if (c == '\r') {
                     state = State::TrailerLF;
-                    pos++;
+                    if (!advance()) {
+                        *consumed = pos.value();
+                        return ChunkStatus::Error;
+                    }
                     break;
                 }
                 // Non-\r: start of a trailer header line.
                 state = State::TrailerLine;
-                pos++;
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 break;
             }
 
             case State::TrailerLF: {
                 if (c != '\n') {
-                    *consumed = pos;
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
-                pos++;
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 state = State::Complete;
-                *consumed = pos;
+                *consumed = pos.value();
                 return ChunkStatus::Done;
             }
 
@@ -168,29 +207,35 @@ using HexDigit = range_int<0, 16>;
                 if (c == '\r') {
                     state = State::TrailerLineLF;
                 }
-                pos++;
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 break;
             }
 
             case State::TrailerLineLF: {
                 if (c != '\n') {
-                    *consumed = pos;
+                    *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
                 // End of this trailer line, go back to check for more.
                 state = State::Trailer;
-                pos++;
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 break;
             }
 
             case State::Complete: {
-                *consumed = pos;
+                *consumed = pos.value();
                 return ChunkStatus::Done;
             }
         }
     }
 
-    *consumed = pos;
+    *consumed = pos.value();
     return ChunkStatus::NeedMore;
 }
 
