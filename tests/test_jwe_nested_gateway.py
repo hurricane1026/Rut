@@ -88,6 +88,25 @@ def main():
         compiled = subprocess.run([compiler, str(source), '2'], env=env, capture_output=True, timeout=60)
         assert compiled.returncode == 0, compiled.stderr
         assert KEY not in compiled.stdout
+        # eBPF diagnostics, when enabled, require no CEK while serving does.
+        diagnostic_source = root / 'diagnostic.rut'
+        diagnostic_source.write_text('upstream b at "127.0.0.1:9000"\n'
+                                     'route GET "/forward" { return forward(b, load_balance: .roundRobin) }\n'
+                                     + source.read_text())
+        plan = subprocess.run([args.server, str(diagnostic_source), '--ebpf-plan'], env=env,
+                              capture_output=True, timeout=60)
+        if plan.returncode == 0:
+            parsed = json.loads(plan.stdout)
+            assert parsed['runtime_handoff'] == 'unavailable' and parsed['candidate_count'] == 1
+            exported = subprocess.run([args.server, str(diagnostic_source), '--emit-ebpf', str(root / 'plan')],
+                                      env=env, capture_output=True, timeout=60)
+            assert exported.returncode == 0, exported.stderr
+        else:
+            assert b'RUT_ENABLE_EBPF=ON' in plan.stdout + plan.stderr
+        no_key = subprocess.run([args.server, '0', str(source), '--backend', args.backend,
+                                 '--shards', '1', '--no-pin', '--drain', '0'], env=env,
+                                capture_output=True, timeout=60)
+        assert no_key.returncode != 0 and b'JWE' in no_key.stdout + no_key.stderr
         # Request-selected policy is rejected at compile time.
         unsafe = root / 'unsafe.rut'
         unsafe.write_text('route GET "/" { let value = jweNestedIdentity(req.path, req.path) return 204 }')

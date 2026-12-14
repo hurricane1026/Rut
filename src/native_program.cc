@@ -791,9 +791,20 @@ bool load_native_program(const char* source,
                               text.len.value()))
             return fail("invalid native JWE configuration view");
     }
-    if (!out.jwe.load(c.jwe_configurations, c.jwe_configuration_count))
-        return fail("cannot initialize native JWE policies");
-    c.jwe = &out.jwe;
+    if (request_ebpf_plan) {
+        // A diagnostic artifact must still carry a valid public policy, but
+        // must neither open CEK files nor expose an activatable sidecar. Even
+        // library callers retaining this program therefore fail closed.
+        for (i64 i = 0; i < range_int{c.jwe_configuration_count}.value(); ++i) {
+            JwePolicy policy;
+            if (!policy.parse(c.jwe_configurations[i])) return fail("invalid native JWE policy");
+        }
+        c.jwe = nullptr;
+    } else {
+        if (!out.jwe.load(c.jwe_configurations, c.jwe_configuration_count))
+            return fail("cannot initialize native JWE policies");
+        c.jwe = &out.jwe;
+    }
     if (c.es256_configuration_count > Es256Policies::kMaxPolicies ||
         c.es256_configuration_bytes_used > sizeof(c.es256_configuration_bytes))
         return fail("invalid native ES256 configuration counts");

@@ -26,6 +26,9 @@ struct NativeProgram {
     MmapArena arena;
     void destroy();
 };
+// A program loaded with request_ebpf_plan=true is diagnostic-only. It has no
+// activated JWE sidecar; callers must not publish its RouteConfig for serving.
+// The CLI prints/exports the plan, destroys the program and exits.
 bool load_native_program(const char* source,
                          NativeProgram& out,
                          char* error,

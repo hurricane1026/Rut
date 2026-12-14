@@ -30,6 +30,9 @@
 #include "fixtures/ws_optional_values.h"
 #include "fixtures/ws_scalar_helpers.h"
 #include "framing_selection_preflight_fixture.h"
+#if RUT_ENABLE_EBPF
+#include "jwe_nested_fixtures.h"
+#endif
 #include "rs256_fixture.h"
 #include "rut/common/types.h"
 #include "rut/jit/native_helper_symbols.h"
@@ -3049,6 +3052,53 @@ TEST(native_program, preserves_sigchld_disposition) {
     }
 }
 #if RUT_ENABLE_EBPF
+TEST(native_program, jwe_diagnostic_validates_policy_without_loading_cek) {
+    char key_path[] = "/tmp/rut-jwe-plan-XXXXXX";
+    const int fd = mkstemp(key_path);
+    REQUIRE(fd >= 0);
+    REQUIRE_EQ(close(fd), 0);
+    REQUIRE_EQ(unlink(key_path), 0);
+    const char* prior = getenv("JWE_NESTED_POLICY");
+    const bool had_prior = prior != nullptr;
+    const std::string saved = prior ? prior : "";
+    struct Restore {
+        bool present;
+        const std::string& value;
+        ~Restore() {
+            if (present) {
+                if (setenv("JWE_NESTED_POLICY", value.c_str(), 1) != 0) abort();
+            } else {
+                if (unsetenv("JWE_NESTED_POLICY") != 0) abort();
+            }
+        }
+    } restore{had_prior, saved};
+    const std::string policy =
+        std::string(R"({"keyFile":")") + key_path +
+        R"(","signing":{"issuer":"issuer","audience":"gateway","kids":["current"],"jwks":)" +
+        kJweJwks + R"(,"requiredType":"JWT"}})";
+    REQUIRE_EQ(setenv("JWE_NESTED_POLICY", policy.c_str(), 1), 0);
+    Source source;
+    REQUIRE(source.append(R"rut(route GET "/private" {
+        guard let identity = jweNestedIdentity(req.path, env("JWE_NESTED_POLICY")) else { return 401 }
+        return 200
+    })rut"));
+    Program diagnostic;
+    REQUIRE(diagnostic.p);
+    char error[512];
+    REQUIRE(load_native_program(source.path, *diagnostic.p, error, sizeof(error), 0, true));
+    CHECK(diagnostic.p->has_ebpf_plan);
+    CHECK_EQ(diagnostic.p->config.jwe_configuration_count, 1);
+    CHECK(diagnostic.p->config.jwe == nullptr);
+    CHECK_FALSE(diagnostic.p->config.activate_rs256(0));
+    Program serving;
+    REQUIRE(serving.p);
+    CHECK_FALSE(load_native_program(source.path, *serving.p, error, sizeof(error), 0, false));
+    CHECK(strstr(error, "JWE") != nullptr);
+    REQUIRE_EQ(setenv("JWE_NESTED_POLICY", "{}", 1), 0);
+    Program invalid;
+    REQUIRE(invalid.p);
+    CHECK_FALSE(load_native_program(source.path, *invalid.p, error, sizeof(error), 0, true));
+}
 TEST(native_program, ebpf_body_plan_survives_compiler_exit_and_is_validated) {
     Source source;
     REQUIRE(source.append(

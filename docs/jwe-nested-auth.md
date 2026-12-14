@@ -25,6 +25,9 @@ the file and deploy a new gateway process to rotate the key. Drain older
 instances while they retain their own generation. The CLI does not reload these
 keys on SIGHUP. The compiler validates the public policy without reading the CEK.
 Native artifacts carry only the path and public policy for this binding.
+Offline `--ebpf-plan` and `--emit-ebpf` validate that public policy without
+opening the CEK. A diagnostic-loaded program has no JWE sidecar and cannot
+authenticate JWE requests; normal serving still requires the private file.
 Recompile existing artifacts for native format version 48.
 
 Only a five-segment compact JWE is accepted: the encrypted-key segment must be
