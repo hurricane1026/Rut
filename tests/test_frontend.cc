@@ -56838,3 +56838,76 @@ route GET "/struct-eq" { if same(Eight(f0: 1, f1: 2, f2: 3, f3: 4, f4: 5, f5: 6,
     CHECK_EQ(last_field_uses, 2);
     rir.destroy();
 }
+
+TEST(frontend, analyze_lookup_caps_functions_and_aliases_with_explicit_ast_limit) {
+    std::string source;
+    for (u32 i = 0; i < HirModule::kMaxFunctions; ++i) {
+        source += "func f" + std::to_string(i) + "() -> i32 => " + std::to_string(i) + "\n";
+    }
+    for (u32 i = 0; i < HirModule::kMaxAliases; ++i) {
+        const u32 target = i + 1 == HirModule::kMaxAliases ? HirModule::kMaxFunctions - 1 : 0;
+        source += "using a" + std::to_string(i) + " = v1.f" + std::to_string(target) + "\n";
+    }
+    source += "route GET \"/lookup\" {\n    if a" + std::to_string(HirModule::kMaxAliases - 1) +
+              "() == " + std::to_string(HirModule::kMaxFunctions - 1) +
+              " { return 200 } else { return 500 }\n}\n";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    CHECK_FALSE(parse_file(tokens.value()));
+    AstLimits limits{};
+    limits.max_items = AstFile::kMaxItemsCap;
+    auto parsed = parse_file(tokens.value(), limits);
+    REQUIRE(parsed);
+    std::unique_ptr<AstFile> ast(parsed.value());
+    auto hir = analyze_file_heap(*ast);
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->functions.len, HirModule::kMaxFunctions);
+    REQUIRE_EQ(hir->aliases.len, HirModule::kMaxAliases);
+    const std::string last_function_name = "f" + std::to_string(HirModule::kMaxFunctions - 1);
+    const std::string last_alias_name = "a" + std::to_string(HirModule::kMaxAliases - 1);
+    CHECK(hir->functions[HirModule::kMaxFunctions - 1].name.eq(
+        Str{last_function_name.c_str(), static_cast<u32>(last_function_name.size())}));
+    CHECK(hir->aliases[HirModule::kMaxAliases - 1].name.eq(
+        Str{last_alias_name.c_str(), static_cast<u32>(last_alias_name.size())}));
+    REQUIRE_EQ(hir->aliases[HirModule::kMaxAliases - 1].target_parts.len, 2u);
+    CHECK(hir->aliases[HirModule::kMaxAliases - 1].target_parts[1].eq(
+        Str{last_function_name.c_str(), static_cast<u32>(last_function_name.size())}));
+}
+
+TEST(frontend, analyze_lookup_caps_structs_and_variants_with_last_entries_used) {
+    std::string source;
+    for (u32 i = 0; i < HirModule::kMaxStructs; ++i) {
+        source += "struct S" + std::to_string(i) + " { value: i32 }\n";
+    }
+    for (u32 i = 0; i < HirModule::kMaxVariants; ++i) {
+        source += "variant V" + std::to_string(i) + " { hit, miss }\n";
+    }
+    const std::string last_struct_name = "S" + std::to_string(HirModule::kMaxStructs - 1);
+    const std::string last_variant_name = "V" + std::to_string(HirModule::kMaxVariants - 1);
+    source += "func readLastStruct(_ value: " + last_struct_name + ") -> i32 { value.value }\n";
+    source += "func readLastVariant(_ value: " + last_variant_name +
+              ") -> i32 {\n"
+              "    match value {\n"
+              "        .hit => 1\n"
+              "        _ => 0\n"
+              "    }\n"
+              "}\n";
+    source += "route GET \"/lookup\" {\n    let value = " + last_struct_name +
+              "(value: " + std::to_string(HirModule::kMaxStructs - 1) +
+              ")\n    let kind = " + last_variant_name + ".hit\n    if readLastStruct(value) == " +
+              std::to_string(HirModule::kMaxStructs - 1) +
+              " && readLastVariant(kind) == 1 {\n"
+              "        return 200\n    } else {\n        return 500\n    }\n}\n";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->structs.len, HirModule::kMaxStructs);
+    REQUIRE_EQ(hir->variants.len, HirModule::kMaxVariants);
+    CHECK(hir->structs[HirModule::kMaxStructs - 1].name.eq(
+        Str{last_struct_name.c_str(), static_cast<u32>(last_struct_name.size())}));
+    CHECK(hir->variants[HirModule::kMaxVariants - 1].name.eq(
+        Str{last_variant_name.c_str(), static_cast<u32>(last_variant_name.size())}));
+}

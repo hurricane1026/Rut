@@ -1,6 +1,7 @@
 #include "rut/compiler/analyze.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
 #include "rut/common/range_int.h"
@@ -674,13 +675,20 @@ static bool generic_binding_satisfies_custom_protocol(const HirModule& mod,
                                                       const GenericBinding& binding,
                                                       u32 protocol_index) {
     if (binding.type == HirTypeKind::Generic) {
-        for (u32 cpi = 0; cpi < binding.generic_protocol_count; cpi++) {
-            if (binding.generic_protocol_indices[cpi] == protocol_index) return true;
+        checked_index_range<HirExpr::kMaxGenericProtocols> slots;
+        if (!checked_index_range<HirExpr::kMaxGenericProtocols>::try_make(
+                binding.generic_protocol_count, &slots))
+            return false;
+        for (const auto slot : slots) {
+            if (binding.generic_protocol_indices[slot.index()] == protocol_index) return true;
         }
         return false;
     }
-    for (u32 i = 0; i < mod.conformances.len; i++) {
-        const auto& c = mod.conformances[i];
+    checked_index_range<HirModule::kMaxConformances> slots;
+    if (!checked_index_range<HirModule::kMaxConformances>::try_make(mod.conformances.len, &slots))
+        return false;
+    for (const auto slot : slots) {
+        const auto& c = mod.conformances[slot.index()];
         if (c.protocol_index != protocol_index) continue;
         if (conformance_matches_binding(mod, c, binding)) return true;
     }
@@ -1546,22 +1554,31 @@ static FrontendResult<void> refresh_concrete_variant_instances(HirModule* mod) {
 }
 
 static u32 find_variant_index(const HirModule& mod, Str name) {
-    for (u32 i = 0; i < mod.variants.len; i++) {
-        if (mod.variants[i].name.eq(name)) return i;
+    checked_index_range<HirModule::kMaxVariants> slots;
+    if (!checked_index_range<HirModule::kMaxVariants>::try_make(mod.variants.len, &slots))
+        return mod.variants.len;
+    for (const auto slot : slots) {
+        if (mod.variants[slot.index()].name.eq(name)) return slot.index();
     }
     return mod.variants.len;
 }
 
 static u32 find_struct_index(const HirModule& mod, Str name) {
-    for (u32 i = 0; i < mod.structs.len; i++) {
-        if (mod.structs[i].name.eq(name)) return i;
+    checked_index_range<HirModule::kMaxStructs> slots;
+    if (!checked_index_range<HirModule::kMaxStructs>::try_make(mod.structs.len, &slots))
+        return mod.structs.len;
+    for (const auto slot : slots) {
+        if (mod.structs[slot.index()].name.eq(name)) return slot.index();
     }
     return mod.structs.len;
 }
 
 static u32 find_function_index(const HirModule& mod, Str name) {
-    for (u32 i = 0; i < mod.functions.len; i++) {
-        if (mod.functions[i].name.eq(name)) return i;
+    checked_index_range<HirModule::kMaxFunctions> slots;
+    if (!checked_index_range<HirModule::kMaxFunctions>::try_make(mod.functions.len, &slots))
+        return mod.functions.len;
+    for (const auto slot : slots) {
+        if (mod.functions[slot.index()].name.eq(name)) return slot.index();
     }
     return mod.functions.len;
 }
@@ -1590,15 +1607,21 @@ static FrontendResult<u32> validate_decorator_signature(const HirFunction& fn,
 }
 
 static const HirAlias* find_alias(const HirModule& mod, Str name) {
-    for (u32 i = 0; i < mod.aliases.len; i++) {
-        if (mod.aliases[i].name.eq(name)) return &mod.aliases[i];
+    checked_index_range<HirModule::kMaxAliases> slots;
+    if (!checked_index_range<HirModule::kMaxAliases>::try_make(mod.aliases.len, &slots))
+        return nullptr;
+    for (const auto slot : slots) {
+        if (mod.aliases[slot.index()].name.eq(name)) return &mod.aliases[slot.index()];
     }
     return nullptr;
 }
 
 static const HirTypeAlias* find_type_alias(const HirModule& mod, Str name) {
-    for (u32 i = 0; i < mod.type_aliases.len; i++) {
-        if (mod.type_aliases[i].name.eq(name)) return &mod.type_aliases[i];
+    checked_index_range<HirModule::kMaxTypeAliases> slots;
+    if (!checked_index_range<HirModule::kMaxTypeAliases>::try_make(mod.type_aliases.len, &slots))
+        return nullptr;
+    for (const auto slot : slots) {
+        if (mod.type_aliases[slot.index()].name.eq(name)) return &mod.type_aliases[slot.index()];
     }
     return nullptr;
 }
@@ -1744,12 +1767,14 @@ static bool route_path_has_param(Str path, Str name) {
 }
 
 static bool has_import_namespace(const HirModule& mod, Str ns) {
-    for (u32 i = 0; i < mod.imports.len; i++) {
-        if (!mod.imports[i].selective &&
-            import_namespace_matches(mod.imports[i].path,
-                                     mod.imports[i].has_namespace_alias,
-                                     mod.imports[i].namespace_alias,
-                                     ns))
+    checked_index_range<HirModule::kMaxImports> slots;
+    if (!checked_index_range<HirModule::kMaxImports>::try_make(mod.imports.len, &slots))
+        return false;
+    for (const auto slot : slots) {
+        const auto& imported = mod.imports[slot.index()];
+        if (!imported.selective &&
+            import_namespace_matches(
+                imported.path, imported.has_namespace_alias, imported.namespace_alias, ns))
             return true;
     }
     return false;
@@ -1907,8 +1932,11 @@ static bool resolve_import_namespace_member(const HirModule& mod,
                                             Str& out_member) {
     if (expr.kind != AstExprKind::Field || expr.lhs == nullptr) return false;
     if (expr.lhs->kind != AstExprKind::Ident) return false;
-    for (u32 i = 0; i < mod.imports.len; i++) {
-        const auto& imported = mod.imports[i];
+    checked_index_range<HirModule::kMaxImports> slots;
+    if (!checked_index_range<HirModule::kMaxImports>::try_make(mod.imports.len, &slots))
+        return false;
+    for (const auto slot : slots) {
+        const auto& imported = mod.imports[slot.index()];
         if (imported.selective) continue;
         if (!import_namespace_matches(imported.path,
                                       imported.has_namespace_alias,
@@ -1930,8 +1958,11 @@ static bool resolve_import_namespace_type_name(const HirModule& mod,
                                                Str ns,
                                                Str member,
                                                Str& out_name) {
-    for (u32 i = 0; i < mod.imports.len; i++) {
-        const auto& imported = mod.imports[i];
+    checked_index_range<HirModule::kMaxImports> slots;
+    if (!checked_index_range<HirModule::kMaxImports>::try_make(mod.imports.len, &slots))
+        return false;
+    for (const auto slot : slots) {
+        const auto& imported = mod.imports[slot.index()];
         if (imported.selective) continue;
         if (!import_namespace_matches(
                 imported.path, imported.has_namespace_alias, imported.namespace_alias, ns))
@@ -1947,37 +1978,56 @@ static bool resolve_import_namespace_type_name(const HirModule& mod,
 }
 
 static u32 find_protocol_index(const HirModule& mod, Str name) {
-    for (u32 i = 0; i < mod.protocols.len; i++) {
-        if (mod.protocols[i].name.eq(name)) return i;
+    checked_index_range<HirModule::kMaxProtocols> slots;
+    if (!checked_index_range<HirModule::kMaxProtocols>::try_make(mod.protocols.len, &slots))
+        return mod.protocols.len;
+    for (const auto slot : slots) {
+        if (mod.protocols[slot.index()].name.eq(name)) return slot.index();
     }
     return mod.protocols.len;
 }
 
 static const HirProtocol::MethodDecl* find_protocol_method(const HirProtocol& proto, Str name) {
-    for (u32 i = 0; i < proto.methods.len; i++) {
-        if (proto.methods[i].name.eq(name)) return &proto.methods[i];
+    checked_index_range<HirProtocol::kMaxMethods> slots;
+    if (!checked_index_range<HirProtocol::kMaxMethods>::try_make(proto.methods.len, &slots))
+        return nullptr;
+    for (const auto slot : slots) {
+        if (proto.methods[slot.index()].name.eq(name)) return &proto.methods[slot.index()];
     }
     return nullptr;
 }
 
 static HirProtocol::MethodDecl* find_protocol_method_mut(HirProtocol& proto, Str name) {
-    for (u32 i = 0; i < proto.methods.len; i++) {
-        if (proto.methods[i].name.eq(name)) return &proto.methods[i];
+    checked_index_range<HirProtocol::kMaxMethods> slots;
+    if (!checked_index_range<HirProtocol::kMaxMethods>::try_make(proto.methods.len, &slots))
+        return nullptr;
+    for (const auto slot : slots) {
+        if (proto.methods[slot.index()].name.eq(name)) return &proto.methods[slot.index()];
     }
     return nullptr;
 }
 
 static const HirProtocol::AssociatedTypeDecl* find_protocol_associated_type(
     const HirProtocol& proto, Str name) {
-    for (u32 i = 0; i < proto.associated_types.len; i++) {
-        if (proto.associated_types[i].name.eq(name)) return &proto.associated_types[i];
+    checked_index_range<HirProtocol::kMaxAssociatedTypes> slots;
+    if (!checked_index_range<HirProtocol::kMaxAssociatedTypes>::try_make(proto.associated_types.len,
+                                                                         &slots))
+        return nullptr;
+    for (const auto slot : slots) {
+        if (proto.associated_types[slot.index()].name.eq(name))
+            return &proto.associated_types[slot.index()];
     }
     return nullptr;
 }
 
 static const HirAssociatedTypeBinding* find_impl_associated_type(const HirImpl& impl, Str name) {
-    for (u32 i = 0; i < impl.associated_types.len; i++) {
-        if (impl.associated_types[i].name.eq(name)) return &impl.associated_types[i];
+    checked_index_range<HirImpl::kMaxAssociatedTypes> slots;
+    if (!checked_index_range<HirImpl::kMaxAssociatedTypes>::try_make(impl.associated_types.len,
+                                                                     &slots))
+        return nullptr;
+    for (const auto slot : slots) {
+        if (impl.associated_types[slot.index()].name.eq(name))
+            return &impl.associated_types[slot.index()];
     }
     return nullptr;
 }
@@ -2043,12 +2093,18 @@ static const HirImpl* find_impl_for_type(const HirModule& mod,
                                          i64 struct_index,
                                          Str method_name) {
     const HirImpl* match = nullptr;
-    for (u32 i = 0; i < mod.impls.len; i++) {
-        const auto& impl = mod.impls[i];
+    checked_index_range<HirModule::kMaxImpls> impl_slots;
+    if (!checked_index_range<HirModule::kMaxImpls>::try_make(mod.impls.len, &impl_slots))
+        return nullptr;
+    for (const auto impl_slot : impl_slots) {
+        const auto& impl = mod.impls[impl_slot.index()];
         if (!impl_matches_type(mod, impl, type, struct_index)) continue;
         bool has_method = false;
-        for (u32 mi = 0; mi < impl.methods.len; mi++) {
-            if (impl.methods[mi].name.eq(method_name)) {
+        checked_index_range<HirImpl::kMaxMethods> method_slots;
+        if (!checked_index_range<HirImpl::kMaxMethods>::try_make(impl.methods.len, &method_slots))
+            return nullptr;
+        for (const auto method_slot : method_slots) {
+            if (impl.methods[method_slot.index()].name.eq(method_name)) {
                 has_method = true;
                 break;
             }
@@ -2061,8 +2117,11 @@ static const HirImpl* find_impl_for_type(const HirModule& mod,
 }
 
 static const HirImplMethod* find_impl_method(const HirImpl& impl, Str name) {
-    for (u32 i = 0; i < impl.methods.len; i++) {
-        if (impl.methods[i].name.eq(name)) return &impl.methods[i];
+    checked_index_range<HirImpl::kMaxMethods> slots;
+    if (!checked_index_range<HirImpl::kMaxMethods>::try_make(impl.methods.len, &slots))
+        return nullptr;
+    for (const auto slot : slots) {
+        if (impl.methods[slot.index()].name.eq(name)) return &impl.methods[slot.index()];
     }
     return nullptr;
 }
