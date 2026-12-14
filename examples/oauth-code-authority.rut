@@ -58,11 +58,36 @@ func suppliedChallenge(_ code: str) -> str {
     oauthPkceS256(verifier)
 }
 
-func redeemRequest(_ handle: str, _ token: str, _ challenge: str) -> Bytes {
-    guard let key = authorization_code.storageKey(handle) else { nil }
-    guard let digest = sha256(token) else { nil }
-    let script = b"local k=KEYS[1] local v=redis.call('GET',k) if not v then return false end local t=redis.call('PTTL',k) if t<=0 then return -1 end if v=='code:'..ARGV[1] and t<=60000 then return redis.call('SET',k,'active:'..ARGV[1]..':'..ARGV[2],'XX','EX',300) end if v:sub(1,51)=='active:'..ARGV[1]..':' then redis.call('SET',k,'revoked','XX','KEEPTTL') end return false"
-    redisFamilyCommand(script, key, Bytes(challenge), Bytes(digest))
+struct GrantProof { handle: str proof: str }
+struct GrantPair { access: str refresh: str digests: Bytes }
+
+func grantProof() -> GrantProof {
+    if req.body.hasPrefix(authorization_code.refreshPrefix()) {
+        guard let refresh = authorization_code.refreshForm() else { nil }
+        guard let digest = sha256(refresh) else { nil }
+        guard let handle = refresh.slice(2, 66) else { nil }
+        GrantProof(handle: handle, proof: digest)
+    } else {
+        guard let code = authorization_code.formCode() else { nil }
+        guard let challenge = suppliedChallenge(code) else { nil }
+        guard let handle = sha256(code) else { nil }
+        GrantProof(handle: handle, proof: challenge)
+    }
+}
+
+func grantPair(_ handle: str, _ seed: str) -> GrantPair {
+    guard let a = sha256("access:" + seed) else { nil }
+    guard let r = sha256("refresh:" + seed) else { nil }
+    let access = handle + "." + a
+    let refresh = "R." + handle + "." + r
+    guard let ad = sha256(access) else { nil }
+    guard let rd = sha256(refresh) else { nil }
+    GrantPair(access: access, refresh: refresh, digests: Bytes(ad + rd))
+}
+
+func redeemRequest(_ grant: GrantProof, _ digests: Bytes) -> Bytes {
+    guard let key = authorization_code.storageKey(grant.handle) else { nil }
+    redisFamilyCommand(Bytes(authorization_code.redeemScript()), key, Bytes(grant.proof), digests)
 }
 
 route POST "/token" {
@@ -72,26 +97,35 @@ route POST "/token" {
     let first = uuid()
     let second = uuid()
     guard let random = grantSecret(first.or(""), second.or("")) else { return 503 }
-    let code = authorization_code.formCode().or("")
-    guard let challenge = suppliedChallenge(code) else {
+    guard let grant = grantProof() else {
         return response(400, body: b"{\"error\":\"invalid_request\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
     }
-    guard let handle = sha256(code) else { return 503 }
-    let token = handle + "." + random
-    guard let request = redeemRequest(handle, token, challenge) else { return 503 }
+    guard let pair = grantPair(grant.handle, random) else { return 503 }
+    guard let request = redeemRequest(grant, pair.digests) else { return 503 }
     let status = writeGrant(request)
     guard status >= 0 else { return 503 }
     guard status == 1 else {
         return response(400, body: b"{\"error\":\"invalid_grant\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
     }
-    let body = "{\"access_token\":\"" + token + "\",\"token_type\":\"Bearer\",\"expires_in\":300,\"scope\":\"report.read\"}"
+    let body = "{\"access_token\":\"" + pair.access + "\",\"refresh_token\":\"" + pair.refresh + "\",\"token_type\":\"Bearer\",\"expires_in\":300,\"scope\":\"report.read\"}"
     return response(200, body: body, headers: {"Content-Type": "application/json", "Cache-Control": "no-store", "Pragma": "no-cache"})
+}
+
+func tokenHandle(_ token: str, _ revoke: bool) -> str {
+    if revoke && token.hasPrefix("R.") {
+        guard authorization_code.opaqueToken(token.slice(2, Bytes(token).count).or("")) else { nil }
+        token.slice(2, 66)
+    } else {
+        guard authorization_code.opaqueToken(token) else { nil }
+        token.slice(0, 64)
+    }
 }
 
 func tokenRequest(_ revoke: bool) -> Bytes {
     let token = req.body.slice(Bytes(authorization_code.tokenPrefix()).count, Bytes(req.body).count).or("")
-    guard authorization_code.opaqueToken(token) && req.body == authorization_code.tokenPrefix() + token else { nil }
-    guard let key = authorization_code.storageKey(token.slice(0, 64).or("")) else { nil }
+    guard req.body == authorization_code.tokenPrefix() + token else { nil }
+    guard let handle = tokenHandle(token, revoke) else { nil }
+    guard let key = authorization_code.storageKey(handle) else { nil }
     guard let digest = sha256(token) else { nil }
     let script = authorization_code.tokenScript(revoke)
     redisFamilyCommand(Bytes(script), key, Bytes(digest), b"")

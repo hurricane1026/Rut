@@ -31,7 +31,7 @@ func registeredClient(_ path: str) -> bool {
 // client, subject and the immutable grant policy for this program.
 func storageKey(_ handle: str) -> Bytes {
     guard handle.matches(re"^[a-f0-9]{64}$") else { nil }
-    guard let binding = sha256("report-v1:" + env("AS_EPOCH") + ":" + env("AS_CLIENT_PIN") + ":" + env("AS_SUBJECT_PIN")) else { nil }
+    guard let binding = sha256("report-v2:" + env("AS_EPOCH") + ":" + env("AS_CLIENT_PIN") + ":" + env("AS_SUBJECT_PIN")) else { nil }
     Bytes("rut-as:" + binding + ":" + handle)
 }
 
@@ -61,13 +61,50 @@ func opaqueToken(_ token: str) -> bool {
     token.matches(re"^[a-f0-9]{64}[.][a-f0-9]{64}$")
 }
 
+func refreshPrefix() -> str {
+    "grant_type=refresh_token&client_id=report-reader&refresh_token="
+}
+
+func refreshForm() -> str {
+    let token = req.body.slice(Bytes(refreshPrefix()).count, Bytes(req.body).count).or("")
+    guard token.hasPrefix("R.") && opaqueToken(token.slice(2, Bytes(token).count).or("")) &&
+        req.body == refreshPrefix() + token else { nil }
+    token
+}
+
+// Active value = challenge, access deadline, access digest, current refresh
+// digest, and up to 12 consumed refresh digests. All digests are fixed-width
+// lowercase hex. Keep the original family TTL on rotation and revocation.
+func loadFamily() -> str {
+    let parse = "if not v or v=='revoked' then return false end local t=redis.call('PTTL',k) if t<=0 or t>3600000 or #v>1024 then return -1 end local now=tonumber(redis.call('TIME')[1]) "
+    let shape = "local c,exp,d=v:match('^active:([A-Za-z0-9_-]+):(%d+):([a-f0-9]+)$') "
+    let validate = "if not c or #c~=43 or #exp>12 or tonumber(exp)>now+300 or #d<128 or #d>896 or #d%64~=0 then return -1 end "
+    parse + shape + validate
+}
+
+// An unrelated string containing a valid public handle must never revoke a
+// grant. Check only exact, aligned digests of previously used credentials.
+func knownRefresh() -> str {
+    "local used=false for i=129,#d,64 do if d:sub(i,i+63)==ARGV[1] then used=true end end "
+}
+
+func redeemScript() -> str {
+    let opening = "local k=KEYS[1] local v=redis.call('GET',k) "
+    let pending = "if v and v:sub(1,5)=='code:' then local t=redis.call('PTTL',k) if t<=0 or t>60000 then return -1 end if v~='code:'..ARGV[1] then return false end local now=tonumber(redis.call('TIME')[1]) return redis.call('SET',k,'active:'..ARGV[1]..':'..(now+300)..':'..ARGV[2],'XX','EX',3600) end "
+    let replay = "if c==ARGV[1] or used then redis.call('SET',k,'revoked','XX','KEEPTTL') return false end "
+    let rotate = "if d:sub(65,128)~=ARGV[1] or #d>=896 or t<300000 then return false end return redis.call('SET',k,'active:'..c..':'..(now+300)..':'..ARGV[2]..d:sub(65),'XX','KEEPTTL')"
+    opening + pending + loadFamily() + knownRefresh() + replay + rotate
+}
+
 // GETEX without options requires a writable authority without renewing the TTL.
 // Leave SET as the first write-class command on the revocation path.
 func tokenScript(_ revoke: bool) -> str {
-    let check = "if not v then return false end local t=redis.call('PTTL',k) if t<=0 or t>300000 then return -1 end if #v~=115 or v:sub(1,7)~='active:' or v:sub(51)~=':'..ARGV[1] then return false end "
+    let check = "if v and v:sub(1,5)=='code:' then return false end " + loadFamily()
     if revoke {
-        "local k=KEYS[1] local v=redis.call('GET',k) " + check + "return redis.call('SET',k,'revoked','XX','KEEPTTL')"
+        "local k=KEYS[1] local v=redis.call('GET',k) " + check + knownRefresh() +
+            "if used or d:sub(65,128)==ARGV[1] or (d:sub(1,64)==ARGV[1] and now<tonumber(exp)) then return redis.call('SET',k,'revoked','XX','KEEPTTL') end return false"
     } else {
-        "local k=KEYS[1] local v=redis.call('GETEX',k) " + check + "return redis.status_reply('OK')"
+        "local k=KEYS[1] local v=redis.call('GETEX',k) " + check +
+            "if now>=tonumber(exp) or d:sub(1,64)~=ARGV[1] then return false end return redis.status_reply('OK')"
     }
 }

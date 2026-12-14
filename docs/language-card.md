@@ -4149,7 +4149,8 @@ claim and RS256 ID-token verification. Its enrollment ticket feeds the
 The optional [authorization code example](oauth-code-authority.md) uses
 `oauthPkceS256` with two verified client certificate identities and a TLS
 Redis connection. It accepts one exact redirect and scope and issues a
-short-lived opaque access token. No default gateway route is installed.
+short-lived opaque access token and a single-use refresh token. Rotation
+preserves the family deadline. No default gateway route is installed.
 
 ### OAuth2 introspection composition
 

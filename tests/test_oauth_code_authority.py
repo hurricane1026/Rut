@@ -33,7 +33,7 @@ def digest(text):
 
 def configure(store):
     assert store.command(b'ACL', b'SETUSER', b'gateway', b'resetkeys',
-                         b'~rut-as:*', b'+eval', b'+get', b'+getex', b'+pttl') == b'OK'
+                         b'~rut-as:*', b'+eval', b'+get', b'+getex', b'+pttl', b'+time') == b'OK'
 
 
 def lifecycle(port, owner, client, h2, store, namespace, forbidden):
@@ -79,13 +79,23 @@ def lifecycle(port, owner, client, h2, store, namespace, forbidden):
         form = 'grant_type=authorization_code&' + BINDING + '&code=' + code + '&code_verifier=' + verifier
         return form, key
 
-    def redeem(form):
+    def pair(form):
         result = request('/token', 200, form)
         token = result.pop('access_token')
+        refresh = result.pop('refresh_token')
+        assert refresh.startswith('R.' + token[:65])
+        assert refresh[2:] != token and re.fullmatch('R[.][a-f0-9]{64}[.][a-f0-9]{64}', refresh)
+        forbidden.append(refresh.encode())
         assert result == {'expires_in': 300, 'scope': 'report.read', 'token_type': 'Bearer'}
         assert re.fullmatch('[a-f0-9]{64}[.][a-f0-9]{64}', token)
         forbidden.append(token.encode())
-        return CLIENT + '&token=' + token
+        return CLIENT + '&token=' + token, refresh
+
+    def redeem(form):
+        return pair(form)[0]
+
+    def renewal(refresh):
+        return 'grant_type=refresh_token&' + CLIENT + '&refresh_token=' + refresh
 
     def check(form, active):
         status, data = h2_request(port, '/introspect', FORM.items(), form.encode(), 'POST', h2)
@@ -108,11 +118,15 @@ def lifecycle(port, owner, client, h2, store, namespace, forbidden):
         assert request('/token', 400, bad) == {'error': 'invalid_request'}
     wrong = form.replace(verifier, secrets.token_urlsafe(32))
     assert request('/token', 400, wrong) == {'error': 'invalid_grant'}
-    token_form = redeem(form)
+    token_form, refresh = pair(form)
     token = token_form.split('token=')[1]
-    assert store.command(b'GET', key) == ('active:' + challenge + ':' + digest(token)).encode()
+    stored = store.command(b'GET', key)
+    tag, bound, deadline, hashes = stored.decode().split(':')
+    assert tag == 'active' and bound == challenge
+    assert 0 < int(deadline) - int(store.command(b'TIME')[0]) <= 300
+    assert hashes == digest(token) + digest(refresh)
     ttl = store.command(b'PTTL', key)
-    assert 0 < ttl <= 300000
+    assert 0 < ttl <= 3600000
     check(token_form, True)
     assert request('/token', 400, wrong) == {'error': 'invalid_grant'}
     other = token_form[:-1] + ('1' if token_form[-1] == '0' else '0')
@@ -139,18 +153,87 @@ def lifecycle(port, owner, client, h2, store, namespace, forbidden):
     check(token_form, False)
     assert store.command(b'GET', key) == b'revoked'
     assert 0 < store.command(b'PTTL', key) < ttl
+    assert request('/token', 400, renewal(refresh)) == {'error': 'invalid_grant'}
+
+    # A rotation replaces both digests but never extends absolute expiry.
     form, key = issue()
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        def race(_):
-            return h2_request(port, '/token', FORM.items(), form.encode(), 'POST', h2)
-        replies = list(pool.map(race, range(6)))
-    assert sorted(status for status, _ in replies) == [200] + [400] * 5
-    for status, payload in replies:
-        if status == 200:
-            check(CLIENT + '&token=' + json.loads(payload)['access_token'], False)
-        else:
-            assert json.loads(payload) == {'error': 'invalid_grant'}
+    original, refresh = pair(form)
+    expires = store.command(b'PEXPIRETIME', key)
+    assert request('/token', 400, renewal(refresh), owner) == {'error': 'invalid_client'}
+    assert request('/token', 400, renewal(refresh) + '&scope=admin') == {'error': 'invalid_request'}
+    assert request('/token', 400, renewal(original.split('token=')[1])) == {'error': 'invalid_request'}
+    forged = refresh[:-1] + ('1' if refresh[-1] == '0' else '0')
+    assert request('/token', 400, renewal(forged)) == {'error': 'invalid_grant'}
+    request('/revoke', 200, CLIENT + '&token=' + forged)
+    check(original, True)
+    renewed, second = pair(renewal(refresh))
+    assert original != renewed and refresh != second
+    check(original, False)
+    check(renewed, True)
+    latest, third = pair(renewal(second))
+    check(renewed, False)
+    check(latest, True)
+    assert store.command(b'PEXPIRETIME', key) == expires
+    store.kill()
+    store.start()
+    configure(store)
+    check(latest, True)
+    assert request('/token', 400, renewal(refresh)) == {'error': 'invalid_grant'}
+    check(latest, False)
+    assert request('/token', 400, renewal(third)) == {'error': 'invalid_grant'}
     assert store.command(b'GET', key) == b'revoked'
+    assert store.command(b'PEXPIRETIME', key) == expires
+
+    # Active access can expire independently of the still-live family.
+    form, key = issue()
+    current, refresh = pair(form)
+    parts = store.command(b'GET', key).split(b':')
+    parts[2] = b'1'
+    assert store.command(b'SET', key, b':'.join(parts), b'KEEPTTL') == b'OK'
+    check(current, False)
+    current, refresh = pair(renewal(refresh))
+    check(current, True)
+    request('/revoke', 200, CLIENT + '&token=' + refresh)
+    check(current, False)
+    assert request('/token', 400, renewal(refresh)) == {'error': 'invalid_grant'}
+
+    form, key = issue()
+    current, refresh = pair(form)
+    for _ in range(12):
+        current, refresh = pair(renewal(refresh))
+    assert request('/token', 400, renewal(refresh)) == {'error': 'invalid_grant'}
+    check(current, True)
+    assert request('/token', 400, form) == {'error': 'invalid_grant'}
+    check(current, False)
+
+    form, key = issue()
+    current, refresh = pair(form)
+    assert store.command(b'PEXPIRE', key, b'290000') == 1
+    assert request('/token', 400, renewal(refresh)) == {'error': 'invalid_grant'}
+    assert store.command(b'PEXPIREAT', key, b'1') == 1
+    assert request('/token', 400, renewal(refresh)) == {'error': 'invalid_grant'}
+    check(current, False)
+
+    for rotating in (False, True):
+        form, key = issue()
+        if rotating:
+            current, refresh = pair(form)
+            form = renewal(refresh)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            def race(_):
+                return h2_request(port, '/token', FORM.items(), form.encode(), 'POST', h2)
+            replies = list(pool.map(race, range(6)))
+        assert sorted(status for status, _ in replies) == [200] + [400] * 5
+        for status, payload in replies:
+            if status == 200:
+                result = json.loads(payload)
+                forbidden.extend(result[k].encode() for k in ('access_token', 'refresh_token'))
+                check(CLIENT + '&token=' + result['access_token'], False)
+                assert request('/token', 400, renewal(result['refresh_token'])) == {'error': 'invalid_grant'}
+            else:
+                assert json.loads(payload) == {'error': 'invalid_grant'}
+        assert store.command(b'GET', key) == b'revoked'
+
     form, key = issue()
     assert store.command(b'PEXPIREAT', key, b'1') == 1
     assert request('/token', 400, form) == {'error': 'invalid_grant'}
@@ -170,6 +253,26 @@ def lifecycle(port, owner, client, h2, store, namespace, forbidden):
     assert store.command(b'ACL', b'SETUSER', b'gateway', b'+waitaof') == b'OK'
     assert request('/token', 400, form) == {'error': 'invalid_grant'}
     assert store.command(b'GET', key) == b'revoked'
+    # A failed AOF acknowledgement can hide a committed rotation. Reusing
+    # that proof revokes the whole family, and the tombstone also needs ACK.
+    form, key = issue()
+    previous, refresh = pair(form)
+    renew = renewal(refresh)
+    stored = store.command(b'GET', key)
+    assert store.command(b'ACL', b'SETUSER', b'gateway', b'-waitaof') == b'OK'
+    request('/token', 503, renew)
+    assert store.command(b'GET', key) != stored
+    check(previous, False)
+    request('/token', 503, renew)
+    assert store.command(b'GET', key) == b'revoked'
+    assert store.command(b'ACL', b'SETUSER', b'gateway', b'+waitaof') == b'OK'
+    store.kill()
+    store.start()
+    configure(store)
+    assert store.command(b'GET', key) == b'revoked'
+    assert request('/token', 400, renew) == {'error': 'invalid_grant'}
+    check(previous, False)
+
     assert store.command(b'CONFIG', b'SET', b'maxmemory', b'1') == b'OK'
     request(target, 503)
     assert store.command(b'CONFIG', b'SET', b'maxmemory', b'0') == b'OK'
@@ -179,12 +282,12 @@ def lifecycle(port, owner, client, h2, store, namespace, forbidden):
     pending, code_key = issue()
     saved_code = store.command(b'GET', code_key)
     form, access_key = issue()
-    token_form = redeem(form)
+    token_form, refresh = pair(form)
     check(token_form, True)
     saved_access = store.command(b'GET', access_key)
     request('/revoke', 200, token_form)
     check(token_form, False)
-    return pending, code_key, saved_code, token_form, access_key, saved_access
+    return pending, code_key, saved_code, token_form, access_key, saved_access, renewal(refresh)
 
 
 def run(args, store, root):
@@ -207,13 +310,13 @@ def run(args, store, root):
         return hashlib.sha256(ssl.PEM_cert_to_DER_cert(identity.read_text())).hexdigest()
 
     user_pin, client_pin = fingerprint(owner), fingerprint(second)
-    namespace = 'rut-as:' + digest('report-v1:first:' + client_pin + ':' + user_pin) + ':'
+    namespace = 'rut-as:' + digest('report-v2:first:' + client_pin + ':' + user_pin) + ':'
     endpoint = dict(address='127.0.0.1', port=store.port, poolIdleMs=5000, tls=True,
                     caFile=str(cert), serverName='localhost')
     env = dict(os.environ, AS_CLIENT_PIN=client_pin, AS_SUBJECT_PIN=user_pin,
                REDIS_ENDPOINT=json.dumps(endpoint), REDIS_USERNAME='gateway',
                REDIS_PASSWORD='service-password', REDIS_DATABASE='1')
-    forbidden = [b'service-password', b'code_verifier=', b'access_token', b'token=', b'?code=']
+    forbidden = [b'service-password', b'code_verifier=', b'access_token', b'refresh_token', b'token=', b'?code=']
 
     @contextmanager
     def authority(epoch):
@@ -232,12 +335,13 @@ def run(args, store, root):
         snapshot = lifecycle(port, context(owner), context(second), client, store, namespace, forbidden)
 
     with authority('recovered') as port:
-        pending, code_key, saved_code, token_form, access_key, saved_access = snapshot
+        pending, code_key, saved_code, token_form, access_key, saved_access, renew = snapshot
         # Simulate stale records returning with valid TTLs in the old namespace.
         assert store.command(b'SET', code_key, saved_code, b'EX', b'60') == b'OK'
         assert store.command(b'SET', access_key, saved_access, b'EX', b'300') == b'OK'
         for path, payload, expected, result in (
                 ('/token', pending, 400, {'error': 'invalid_grant'}),
+                ('/token', renew, 400, {'error': 'invalid_grant'}),
                 ('/introspect', token_form, 200, {'active': False})):
             status, data = h2_request(port, path, FORM.items(), payload.encode(), 'POST', client)
             assert status == expected and json.loads(data) == result
