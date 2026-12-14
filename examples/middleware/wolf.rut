@@ -1,0 +1,47 @@
+// Wolf 0.8.0 direct access_check profile. The caller verifies the exact raw
+// token with a same-domain HS256 key before calling these helpers.
+func claimsValid(_ claims: Json, _ app: str) -> bool {
+    guard let now = time.nowUnix() else { false }
+    let issued = json.int(json.get(claims, "/iat").or(claims)).or(0)
+    let expires = json.int(json.get(claims, "/exp").or(claims)).or(0)
+    let version = json.int(json.get(claims, "/version").or(claims)).or(0)
+    let id = json.int(json.get(claims, "/id").or(claims)).or(0)
+    let username = json.string(json.get(claims, "/username").or(claims)).or("")
+    let appid = json.string(json.get(claims, "/appid").or(claims)).or("")
+    app != "" && appid == app && id > 0 && username != "" && Bytes(username).count <= 256 &&
+        version == 2 && issued > 0 && issued <= now && expires > now && expires > issued
+}
+
+// This sample binds one fixed route; never derive action or resName from the
+// token. clientIP is omitted rather than fabricating an end-user address.
+func request(_ token: str) -> Json {
+    guard token != "" && Bytes(token).count <= 2048 else { nil }
+    guard let quoted = json.encode(token) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\",\"x-rbac-token\":" + quoted + "}") else { nil }
+    guard let body = json.parse("{\"action\":\"GET\",\"resName\":\"/report\"}") else { nil }
+    guard let wire = json(body) else { nil }
+    json.value({method: "POST", headers: headers, body: wire})
+}
+
+// A Wolf HTTP 200 is never sufficient: require ok:true and bind the returned
+// identity to the already verified token. Any malformed success fails closed.
+func successfulStatus(_ reply: Json, _ claims: Json) -> i32 {
+    guard let doc = json.parse(json.string(json.get(reply, "/body").or(reply)).or("")) else { 503 }
+    guard json.kind(doc).or("") == "object" && json.bool(json.get(doc, "/ok").or(doc)).or(false) else { 503 }
+    let id = json.int(json.get(claims, "/id").or(claims)).or(0)
+    let username = json.string(json.get(claims, "/username").or(claims)).or("")
+    let returnedId = json.int(json.get(doc, "/data/userInfo/id").or(doc)).or(0)
+    let returnedName = json.string(json.get(doc, "/data/userInfo/username").or(doc)).or("")
+    guard id > 0 && id == returnedId && username != "" && username == returnedName else { 503 }
+    200
+}
+
+func status(_ reply: Json, _ claims: Json) -> i32 {
+    guard json.bool(json.get(reply, "/ok").or(reply)).or(false) else { 503 }
+    let code = json.int(json.get(reply, "/status").or(reply)).or(0)
+    if code == 401 { 401 } else {
+        if code == 403 { 403 } else {
+            if code == 200 { successfulStatus(reply, claims) } else { 503 }
+        }
+    }
+}

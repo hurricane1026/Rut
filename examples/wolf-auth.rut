@@ -1,0 +1,29 @@
+import "middleware/wolf.rut"
+
+listen :8080
+upstream backend at "127.0.0.1:9000"
+
+// WOLF_TOKEN_KEY is shared only within the Wolf signing trust domain.
+// Configure WOLF_ENDPOINT as verified HTTPS to /wolf/rbac/access_check.
+// Use --tls-cert and --tls-key for the client-facing token transport.
+route GET "/report" {
+    req.remove("Authorization")
+    req.remove("Cookie")
+    guard let token = req.uniqueHeader("X-RBAC-Token") else { return 401 }
+    let pendingClaims = jwtDecode(token, env("WOLF_TOKEN_KEY"), "HS256")
+    guard let claims = pendingClaims else { return 401 }
+    guard wolf.claimsValid(claims, "reports-app") else { return 401 }
+    guard let request = wolf.request(token) else { return 503 }
+    let pending = httpCall(env("WOLF_ENDPOINT"), request, 1000)
+    guard let reply = pending else { return 503 }
+    match wolf.status(reply, claims) {
+        200 => {
+            req.remove("X-RBAC-Token")
+            req.set("X-Wolf-User", json.string(json.get(claims, "/username").or(claims)).or(""))
+            return forward(backend, load_balance: .roundRobin)
+        }
+        401 => { return 401 }
+        403 => { return 403 }
+        _ => { return 503 }
+    }
+}

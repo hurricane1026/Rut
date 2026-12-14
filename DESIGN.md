@@ -12526,3 +12526,12 @@ values and service failures fail closed. The external service must evaluate a
 single immutable snapshot and honestly report its revision. There is no Casbin
 runtime dependency, automatic policy distribution or generic Casbin/Wolf API.
 See [the adapter contract](docs/casbin-authorization.md).
+
+### Wolf 0.8.0 direct access-check profile
+
+A fixed-route ordinary Rut example verifies a Wolf v2 HS256 token and its
+configured app, then calls Wolf 0.8.0's HTTPS POST access-check and binds a
+successful returned identity to the verified token. The signing key is shared
+only within one Wolf trust domain; nonmatching and failed checks deny. The
+profile omits clientIP rather than inventing an address, so Wolf cannot audit
+the original client. See [the Wolf contract](docs/wolf-authorization.md).
