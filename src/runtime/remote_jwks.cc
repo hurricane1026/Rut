@@ -54,50 +54,104 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
 }
 
 [[nodiscard]] bool discovery_issuer_valid(Str issuer) {
-    const i64 length = range_int{issuer.len.value()}.value();
+    const i64 length = issuer.len.value();
     const char* value = issuer.ptr;
-    if (length <= 8 || memcmp(value, "https://", 8) != 0) return false;
-    i64 authority_end = 8;
-    while (authority_end < length && value[authority_end] != '/') ++authority_end;
-    i64 host_end = 8;
-    while (host_end < authority_end && value[host_end] != ':') ++host_end;
-    if (host_end == 8 || host_end - 8 > 253) return false;
-    u32 label = 0;
-    for (i64 i = 8; i < host_end; ++i) {
-        const char byte = value[i];
+    if (!value || length <= 8 || memcmp(value, "https://", 8) != 0) return false;
+
+    using Cursor = range_int<0, kI64ExclusiveEnd>;
+    using BodyCursor = range_int<0, INT64_MAX>;
+    constexpr auto kOne = range_constant<1>();
+    Cursor length_cursor;
+    if (!length_cursor.try_set(length)) return false;
+    Cursor authority_end;
+    if (!authority_end.try_set(8)) return false;
+    while (authority_end < length) {
+        BodyCursor body;
+        if (!body.try_set(authority_end.value())) return false;
+        if (value[body.index()] == '/') break;
+        if (!authority_end.try_set((body + kOne).value())) return false;
+    }
+
+    Cursor host_end;
+    if (!host_end.try_set(8)) return false;
+    while (host_end.value() < authority_end.value()) {
+        BodyCursor body;
+        if (!body.try_set(host_end.value())) return false;
+        if (value[body.index()] == ':') break;
+        if (!host_end.try_set((body + kOne).value())) return false;
+    }
+    range_int<1, 254> host_length;
+    if (!host_length.try_set((host_end - range_constant<8>()).value())) return false;
+
+    range_int<0, 64> label;
+    Cursor host_index;
+    if (!host_index.try_set(8)) return false;
+    while (host_index.value() < host_end.value()) {
+        BodyCursor body;
+        if (!body.try_set(host_index.value())) return false;
+        const char byte = value[body.index()];
         if (byte == '.') {
-            if (!label || value[i - 1] == '-') return false;
-            label = 0;
+            if (label.value() == 0) return false;
+            BodyCursor previous;
+            if (!previous.try_set((body - kOne).value()) || value[previous.index()] == '-')
+                return false;
+            label = range_constant<0>();
         } else {
             if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
                   (byte >= '0' && byte <= '9') || byte == '-') ||
-                (!label && byte == '-'))
+                (label.value() == 0 && byte == '-'))
                 return false;
-            if (++label > 63) return false;
+            if (!label.try_set((label + kOne).value())) return false;
         }
+        if (!host_index.try_set((body + kOne).value())) return false;
     }
-    if (!label || value[host_end - 1] == '-') return false;
-    if (host_end < authority_end) {
+    if (label.value() == 0) return false;
+    BodyCursor last_host;
+    if (!last_host.try_set((host_end - kOne).value()) || value[last_host.index()] == '-')
+        return false;
+    if (host_end.value() < authority_end.value()) {
+        Cursor port_start = host_end;
+        BodyCursor port_begin;
+        if (!port_begin.try_set(port_start.value()) ||
+            !port_start.try_set((port_begin + kOne).value()) ||
+            port_start.value() >= authority_end.value())
+            return false;
         range_int<0, 65536> port;
-        for (i64 i = host_end + 1; i < authority_end; ++i)
-            if (!append_decimal_digit(value[i], &port)) return false;
+        while (port_start.value() < authority_end.value()) {
+            BodyCursor body;
+            if (!body.try_set(port_start.value()) ||
+                !append_decimal_digit(value[body.index()], &port))
+                return false;
+            if (!port_start.try_set((body + kOne).value())) return false;
+        }
         if (port.value() == 0) return false;
     }
     const auto hex = [](char byte) {
         return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') ||
                (byte >= 'A' && byte <= 'F');
     };
-    for (i64 i = authority_end; i < length; ++i) {
-        const char byte = value[i];
+    Cursor path_index = authority_end;
+    while (path_index < length) {
+        BodyCursor body;
+        if (!body.try_set(path_index.value())) return false;
+        const char byte = value[body.index()];
         if (byte == '%') {
-            if (length - i < 3 || !hex(value[i + 1]) || !hex(value[i + 2])) return false;
-            i += 2;
+            if ((length_cursor - path_index).value() < 3) return false;
+            using TripletCursor = range_int<0, INT64_MAX - 2>;
+            TripletCursor triplet;
+            if (!triplet.try_set(body.value())) return false;
+            const auto high = triplet + kOne;
+            const auto low = high + kOne;
+            if (!hex(value[high.index()]) || !hex(value[low.index()])) return false;
+            if (!path_index.try_set((low + kOne).value())) return false;
+            continue;
         } else if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
                      (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' ||
                      byte == '~' || byte == '!' || byte == '$' || byte == '&' || byte == '\'' ||
                      byte == '(' || byte == ')' || byte == '*' || byte == '+' || byte == ',' ||
                      byte == ';' || byte == '=' || byte == ':' || byte == '@' || byte == '/'))
             return false;
+        if (!path_index.try_set((body + kOne).value())) return false;
     }
     return true;
 }

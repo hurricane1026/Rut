@@ -217,6 +217,67 @@ TEST(remote_jwks_metadata, rejects_invalid_configuration_issuer_uris) {
     CHECK(valid("https://issuer.example:0000065535"));
 }
 
+TEST(remote_jwks_metadata, issuer_cursor_boundaries_and_failure_reset) {
+    char bytes[2048];
+    char host[256];
+    char issuer[512];
+    json::Document document;
+    RemoteJwks configuration = policy();
+    const auto load = [&](const char* value) {
+        const int length =
+            snprintf(bytes,
+                     sizeof(bytes),
+                     "{\"address\":\"192.0.2.1\",\"port\":443,\"serverName\":\"issuer.example\","
+                     "\"ca\":\"ca.pem\",\"path\":\"/keys\",\"refreshSeconds\":1,"
+                     "\"maxAgeSeconds\":3,\"timeoutSeconds\":1,\"discoveryPath\":\"/metadata\","
+                     "\"discoveryIssuer\":\"%s\"}",
+                     value);
+        return length > 0 && static_cast<u32>(length) < sizeof(bytes) &&
+               document.parse({bytes, static_cast<u32>(length)}) && configuration.load(document, 0);
+    };
+
+    CHECK_FALSE(load("https://"));
+    CHECK(load("https://a"));
+    CHECK(load("https://a.example"));
+    CHECK_FALSE(load("https://.example"));
+    CHECK_FALSE(load("https://a..example"));
+    CHECK_FALSE(load("https://example."));
+    CHECK_FALSE(load("https://a.-example"));
+    CHECK_FALSE(load("https://a-.example"));
+    CHECK(load("https://a.example:65535"));
+    CHECK_FALSE(load("https://a.example:"));
+    CHECK_FALSE(load("https://a.example:0"));
+    CHECK_FALSE(load("https://a.example:65536"));
+    CHECK(load("https://a.example/%AA"));
+    CHECK_FALSE(load("https://a.example/%"));
+    CHECK_FALSE(load("https://a.example/%A"));
+    CHECK_FALSE(load("https://a.example/%AA%"));
+
+    memset(host, 'a', 63);
+    host[63] = '.';
+    memset(host + 64, 'b', 63);
+    host[127] = '.';
+    memset(host + 128, 'c', 63);
+    host[191] = '.';
+    memset(host + 192, 'd', 61);
+    host[253] = 0;
+    snprintf(issuer, sizeof(issuer), "https://%s", host);
+    CHECK(load(issuer));
+    host[253] = 'e';
+    host[254] = 0;
+    snprintf(issuer, sizeof(issuer), "https://%s", host);
+    CHECK_FALSE(load(issuer));
+    host[62] = 'e';
+    host[63] = 'a';
+    host[64] = 0;
+    snprintf(issuer, sizeof(issuer), "https://%s", host);
+    CHECK_FALSE(load(issuer));
+
+    CHECK(load("https://sentinel.example/keep"));
+    CHECK_FALSE(load("https://sentinel.example/%A"));
+    CHECK(configuration.discovery_issuer[0] == 0);
+}
+
 TEST(remote_jwks_metadata, separate_discovery_origin_is_explicit_and_bounded) {
     const char* base =
         R"("address":"192.0.2.1","port":443,"serverName":"issuer.example","ca":"ca.pem",)"
