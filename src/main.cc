@@ -1628,6 +1628,10 @@ int main(int argc, char** argv) {
     }
 
     if (ebpf_plan_requested) {
+        if (jwt_signing_key_file || jwt_signing_key_id) {
+            write_str("eBPF plan diagnostics do not accept JWT signing key options\n");
+            return 1;
+        }
 #if !RUT_ENABLE_EBPF
         write_str("eBPF plans require Linux, RUT_ENABLE_JIT=ON and RUT_ENABLE_EBPF=ON\n");
         return 1;

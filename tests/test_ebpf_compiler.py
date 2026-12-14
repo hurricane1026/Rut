@@ -96,6 +96,24 @@ def main():
         root = Path(directory)
         source = root / "program with spaces.rut"
         source.write_text(SOURCE)
+        # These modes must reject signing options before trying to open the
+        # configured key, even when eBPF support is disabled in this build.
+        missing_key = root / "missing-private-key.pem"
+        diagnostic = "eBPF plan diagnostics do not accept JWT signing key options"
+        prefix = root / "rejected-signing-export"
+        for mode in (("--ebpf-plan",), ("--emit-ebpf", prefix)):
+            for flags in (("--jwt-signing-key-file", missing_key),
+                          ("--jwt-signing-key-id", "local-key"),
+                          ("--jwt-signing-key-file", missing_key,
+                           "--jwt-signing-key-id", "local-key")):
+                rejected = run(server, source, *mode, *flags)
+                assert rejected.returncode != 0 and diagnostic in rejected.stderr, rejected
+                assert "invalid JWT signing key configuration" not in rejected.stderr
+                assert not list(root.glob("rejected-signing-export.*"))
+        ordinary = run(server, source, "--jwt-signing-key-file", missing_key,
+                       "--jwt-signing-key-id", "local-key")
+        assert ordinary.returncode != 0 and "invalid JWT signing key configuration" in ordinary.stderr
+        assert diagnostic not in ordinary.stderr
         result = run(server, source, "--ebpf-plan")
         if args.enabled == "0":
             assert result.returncode != 0 and "RUT_ENABLE_EBPF=ON" in result.stderr, result

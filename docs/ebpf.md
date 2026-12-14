@@ -31,8 +31,10 @@ or opening access logs. `--emit-ebpf PREFIX` instead creates:
 The output directory must already exist. Existing files are never overwritten;
 if a later output fails, files created by that export attempt are removed.
 Export without any body candidate fails; `--ebpf-plan` still reports all reasons.
-These diagnostic commands use source listener metadata; TLS/h2 CLI overrides are
-rejected. Normal serving without either flag preserves the existing data path.
+These diagnostic commands use source listener metadata; TLS/h2 CLI overrides and
+`--jwt-signing-key-file` / `--jwt-signing-key-id` are rejected before any
+signing key is opened. Normal serving without either flag preserves the existing
+data path.
 
 ## What the compiler proves
 
