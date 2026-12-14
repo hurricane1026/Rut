@@ -107,6 +107,7 @@ class Page(HTMLParser):
         super().__init__()
         self.forms = {}
         self.links = {}
+        self.hrefs = []
         self.current = None
         self.feedback = []
         self.feedback_depth = 0
@@ -114,6 +115,8 @@ class Page(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == 'a' and attrs.get('href'):
+            self.hrefs.append(html.unescape(attrs['href']))
         if self.feedback_depth:
             self.feedback_depth += 1
         elif 'kc-feedback-text' in attrs.get('class', '').split():

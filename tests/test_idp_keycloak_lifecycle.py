@@ -35,7 +35,7 @@ def docker(*args):
 
 
 @contextmanager
-def provider(root, testdata, smtp=None):
+def provider(root, testdata, smtp=None, *, reset_allowed=True):
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
@@ -44,7 +44,7 @@ def provider(root, testdata, smtp=None):
                  clients=[dict(clientId=CLIENT, enabled=True, publicClient=True,
                                directAccessGrantsEnabled=True)])
     if smtp:
-        realm.update(resetPasswordAllowed=True, smtpServer=dict(host=smtp[0], port=str(smtp[1]),
+        realm.update(resetPasswordAllowed=reset_allowed, smtpServer=dict(host=smtp[0], port=str(smtp[1]),
                                                                  from_='fixture@example.test'))
         realm['smtpServer']['from'] = realm['smtpServer'].pop('from_')
         realm['clients'][0].update(standardFlowEnabled=True, redirectUris=['https://localhost/callback'])
