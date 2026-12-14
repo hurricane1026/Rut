@@ -100,7 +100,9 @@ wire profile, with ephemeral test-only keys and tokens. Native-loaded epoll and
 io_uring tests cover valid and invalid local tokens, cross-app rejection before
 callout, known/unknown users, allow/deny, online revocation, bad/missing fields,
 response identity mismatch, duplicate JSON, transport/timeouts, HTTP/2,
-disconnect and late-result recovery. Test logs are checked for the generated
+disconnect and late-result recovery. A persistent HTTP/1.1 TLS connection is
+also tested across fixture-side token revocation: its next request is denied.
+Test logs are checked for the generated
 key and token. The fixture models the contract; it does not run a real Wolf
 server, Redis, database or console and does not establish compatibility with
 other Wolf versions. Existing `test_http_call` supplies further two-backend

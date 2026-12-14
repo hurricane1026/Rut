@@ -10,13 +10,15 @@ func reportCredential() -> str {
 
 // Tenant, resource, action, model and policy revision are trusted route policy.
 // CASBIN_ENDPOINT selects a configuration-owned verified HTTPS adapter.
+// CASBIN_POLICY_REVISION is the trusted immutable policy snapshot pin.
 // Supply --tls-cert and --tls-key for the client-facing bearer credential.
 route GET "/report" {
     let identity = auth.apiKey(reportCredential().or(""), env("RUT_API_KEY"), "alice", "primary")
-    guard let request = casbin.request(identity.consumerId, "tenant-a", "report", "read", "policy-v1") else { return 503 }
+    let revision = env("CASBIN_POLICY_REVISION")
+    guard let request = casbin.request(identity.consumerId, "tenant-a", "report", "read", revision) else { return 503 }
     let pending = httpCall(env("CASBIN_ENDPOINT"), request, 1000)
     guard let reply = pending else { return 503 }
-    let allowed = casbin.requireAllow(reply, identity.consumerId, "tenant-a", "report", "read", "policy-v1")
+    let allowed = casbin.requireAllow(reply, identity.consumerId, "tenant-a", "report", "read", revision)
     match casbin.decisionStatus(allowed) {
         200 => {
             req.remove("Authorization")

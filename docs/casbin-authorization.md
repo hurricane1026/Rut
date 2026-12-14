@@ -57,7 +57,8 @@ The application must authenticate the subject before making the call and supply
 the tenant, resource, action and revision from trusted route policy. Do not use
 client identity headers or let a downstream request choose a revision. The
 [example](../examples/casbin-auth.rut) verifies an API key, selects fixed
-`tenant-a/report/read`, strips Authorization and replaces the forwarded identity
+`tenant-a/report/read`, pins `env("CASBIN_POLICY_REVISION")` as the single trusted
+revision used for both the call and its response check, strips Authorization and replaces the forwarded identity
 header only after an allow. For this sample `/report`, query strings are
 forwarded unchanged and are **not** part of the authorization selector; use it
 only when the upstream treats every query as the same authorized `report/read`
@@ -68,6 +69,11 @@ with `rut 8443 examples/casbin-auth.rut --tls-cert server.pem --tls-key server-k
 The adapter's TLS policy is independent of the listener configuration.
 
 ## Policy revisions and failure
+
+Set `CASBIN_POLICY_REVISION` to the intended nonempty immutable revision before
+loading the example; it is deployment configuration, not a request parameter.
+An empty or invalid value fails closed with 503. To change it, load a new
+gateway configuration with the desired value and coordinate the adapter rollout.
 
 A deployment pins an immutable revision per route. Each request calls the
 adapter; there is no gateway decision cache or allow fallback. An adapter update
@@ -85,7 +91,8 @@ restarts or policy rollback registry is provided.
 `test_casbin_auth` runs the shipped Rut helper and example through native-loaded
 gateways on epoll and io_uring with a real TLS fixture. An independent, fixed
 matrix exercises allow/deny conflict, unknown subjects, tenant isolation,
-policy update, a held old-generation request across publication, mismatched
+policy update through the shipped `/report` route, a held old-generation
+callout across publication and a separately loaded v2 pin, mismatched
 bindings, malformed/duplicate/escaped-alias JSON, HTTP/TLS/timeout errors,
 client disconnect, recovery and no forwarding after cancellation. It also sends
 a downstream HTTP/2 request. The fixture implements only the flat model above;

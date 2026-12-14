@@ -158,18 +158,27 @@ route GET "/untrusted" {
 }
 '''
             program, log = root / 'gateway.rut', root / 'gateway.log'
+            program2, log2 = root / 'gateway-v2.rut', root / 'gateway-v2.log'
             program.write_text(source)
-            env = dict(os.environ, RUT_API_KEY='local-secret', CASBIN_ENDPOINT=json.dumps(endpoint),
+            program2.write_text(source)
+            env = dict(os.environ, RUT_API_KEY='local-secret', CASBIN_POLICY_REVISION='policy-v1',
+                       CASBIN_ENDPOINT=json.dumps(endpoint),
                        CASBIN_UNTRUSTED=json.dumps(dict(endpoint, serverName='wrong.invalid')))
             client = ssl.create_default_context(cafile=endpoint['caFile'])
             h2 = ssl.create_default_context(cafile=endpoint['caFile'])
             h2.set_alpn_protocols(['h2'])
-            with log.open('wb') as output:
+            with log.open('wb') as output, log2.open('wb') as output2:
                 process = subprocess.Popen([args.server, '0', str(program), '--backend', args.backend,
                                             '--shards', '2', '--no-pin', '--drain', '0', '--h2',
                                             '--tls-cert', endpoint['caFile'],
                                             '--tls-key', str(Path(args.testdata) / 'localhost_key.pem')],
                                            env=env, stdout=output, stderr=subprocess.STDOUT)
+                env2 = dict(env, CASBIN_POLICY_REVISION='policy-v2')
+                process2 = subprocess.Popen([args.server, '0', str(program2), '--backend', args.backend,
+                                             '--shards', '2', '--no-pin', '--drain', '0', '--h2',
+                                             '--tls-cert', endpoint['caFile'],
+                                             '--tls-key', str(Path(args.testdata) / 'localhost_key.pem')],
+                                            env=env2, stdout=output2, stderr=subprocess.STDOUT)
                 try:
                     port = None
                     deadline = time.monotonic() + 45
@@ -185,12 +194,25 @@ route GET "/untrusted" {
                             raise AssertionError(startup.decode(errors='replace'))
                         time.sleep(.025)
                     assert port, log.read_text()
+                    port2 = None
+                    deadline = time.monotonic() + 45
+                    while time.monotonic() < deadline:
+                        startup = log2.read_bytes()
+                        match = re.search(rb'Listening on port ([0-9]+) with', startup)
+                        if match:
+                            port2 = int(match.group(1))
+                            break
+                        if process2.poll() is not None:
+                            raise AssertionError(startup.decode(errors='replace'))
+                        time.sleep(.025)
+                    assert port2, log2.read_text()
                     # Imported source is retained by the loaded native program.
                     program.unlink()
+                    program2.unlink()
                     shutil.rmtree(root / 'middleware')
 
-                    def call(path, data=None, headers=None):
-                        c = http.client.HTTPSConnection('localhost', port, timeout=5, context=client)
+                    def call(path, data=None, headers=None, target=None):
+                        c = http.client.HTTPSConnection('localhost', target or port, timeout=5, context=client)
                         c.request('POST' if data is not None else 'GET', path,
                                   body=json.dumps(data) if data is not None else None, headers=headers or {})
                         response = c.getresponse()
@@ -236,13 +258,21 @@ route GET "/untrusted" {
                     entered.clear()
                     release.clear()
                     with ThreadPoolExecutor(max_workers=1) as executor:
-                        old = executor.submit(probe, 'alice', 'tenant-a', 'report', 'read')
+                        old = executor.submit(call, '/report', None, {'Authorization': 'Bearer local-secret'})
                         assert entered.wait(5)
                         with lock:
+                            assert state['requests'][-1][2]['revision'] == 'policy-v1'
                             state['revision'] = 'policy-v2'
                             state['fault'] = ''
                         release.set()
                         assert old.result(timeout=5) == 204
+                    assert call('/report', headers={'Authorization': 'Bearer local-secret'}) == 503
+                    assert call('/report', headers={'Authorization': 'Bearer local-secret'}, target=port2) == 403
+                    assert h2_request(port, '/report', [('authorization', 'Bearer local-secret')], tls_context=h2)[0] == 503
+                    assert h2_request(port2, '/report', [('authorization', 'Bearer local-secret')], tls_context=h2)[0] == 403
+                    with lock:
+                        assert state['requests'][-1][2]['revision'] == 'policy-v2'
+                        assert len(state['forwarded']) == 2
                     assert probe('alice', 'tenant-a', 'report', 'read') == 503
                     assert probe('alice', 'tenant-a', 'report', 'read', 'policy-v2') == 403
                     assert probe('bob', 'tenant-b', 'report', 'read', 'policy-v2') == 204
@@ -253,7 +283,7 @@ route GET "/untrusted" {
                         with lock: state['fault'] = fault
                         assert probe('alice', 'tenant-a', 'report', 'read') == 503, fault
                         assert call('/report', headers={'Authorization': 'Bearer local-secret'}) == 503, fault
-                        with lock: assert len(state['forwarded']) == 1
+                        with lock: assert len(state['forwarded']) == 2
                     assert call('/untrusted') == 503
                     with lock: state['fault'] = 'hold'
                     entered.clear()
@@ -277,14 +307,16 @@ route GET "/untrusted" {
                     time.sleep(.2)
                     assert call('/report', headers={'Authorization': 'Bearer local-secret'}) == 204
                     time.sleep(1.2)  # A late cancelled result must not forward later.
-                    with lock: assert len(state['forwarded']) == 2
+                    with lock: assert len(state['forwarded']) == 3
                 finally:
                     release.set()
-                    process.terminate()
-                    try: process.wait(5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+                    for child in (process, process2):
+                        child.terminate()
+                    for child in (process, process2):
+                        try: child.wait(5)
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            child.wait()
     finally:
         for service in (policy, upstream):
             service.shutdown()

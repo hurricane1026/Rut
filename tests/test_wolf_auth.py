@@ -118,6 +118,8 @@ def main():
             pass
 
     class Upstream(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
         def do_GET(self):
             with lock:
                 state['upstream'].append(dict(self.headers))
@@ -202,8 +204,23 @@ route GET "/untrusted" {
                         connection.close()
                         return code
 
-                    assert call(token, {'Authorization': 'Bearer irrelevant', 'Cookie': 'untrusted=x',
-                                        'X-Wolf-User': 'spoof'}) == 204
+                    # A fresh online decision is required on the same TLS connection.
+                    persistent = http.client.HTTPSConnection('localhost', port, timeout=5, context=client)
+                    persistent.request('GET', '/report', headers={'X-RBAC-Token': token,
+                        'Authorization': 'Bearer irrelevant', 'Cookie': 'untrusted=x', 'X-Wolf-User': 'spoof'})
+                    response = persistent.getresponse()
+                    assert response.status == 204
+                    response.read()
+                    transport = persistent.sock
+                    assert transport is not None
+                    with lock: active.remove(token)
+                    persistent.request('GET', '/report', headers={'X-RBAC-Token': token})
+                    response = persistent.getresponse()
+                    assert response.status == 401
+                    response.read()
+                    assert persistent.sock is transport
+                    persistent.close()
+                    with lock: active.add(token)
                     with lock:
                         assert state['last'] == ('/wolf/rbac/access_check', {'action': 'GET', 'resName': '/report'}, True)
                         assert len(state['upstream']) == 1
