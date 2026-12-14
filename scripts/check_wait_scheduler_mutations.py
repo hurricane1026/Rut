@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADER = Path("rut/runtime/event_loop.h")
 MUTATIONS = {
     "missing_generation_fence": ("c.handler_gen != batch[i].generation ||", ""),
-    "lifo": ("Connection& c = *jit_ready_head_;", "Connection& c = *jit_ready_tail_;"),
+    "lifo": ("const ConnHandle head_handle = jit_ready_head_;", "const ConnHandle head_handle = jit_ready_tail_;"),
     "wrong_batch_limit": ("kJitReadyBatchLimit = 64", "kJitReadyBatchLimit = 65"),
 }
 
