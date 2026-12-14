@@ -6803,11 +6803,11 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
     // Verify that the deadline still names that exact live connect before
     // recording its verdict or detaching it.
     if (c.h1_tls_upstream) {
-        auto* state = c.h1_tls_upstream;
+        Connection* transport = h1_tls_owner_transport(loop, c);
+        auto* state = transport ? h1_tls_transport_state(*transport) : nullptr;
         Connection* state_owner = h1_tls_resolve_owner(loop, state);
-        Connection* transport = h1_tls_resolve_transport(loop, state);
-        if (state_owner != &c || state->owner_upstream_episode != episode || !transport ||
-            transport->h1_tls_transport != state || state->ready ||
+        if (!state || state_owner != &c || state->owner_upstream_episode != episode || !transport ||
+            state->transport_handle != c.h1_tls_upstream || state->ready ||
             transport->upstream_fd != c.upstream_fd ||
             transport->on_upstream_send != &h1_tls_connected<Loop>) {
             loop->close_conn(c);

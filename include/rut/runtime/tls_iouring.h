@@ -634,7 +634,7 @@ void tls_process(Self* loop, Connection& c) {
         const bool kHasControlOutput = tls_engine_output_len(c.tls_engine) > 0;
         if (kHasControlOutput) c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));
         if (saw_close_notify && c.h1_tls_transport) {
-            c.h1_tls_transport->eof = true;
+            if (auto* state = h1_tls_transport_state(c)) state->eof = true;
             if (c.recv_buf.len() == 0 && c.tls_pending_on_recv &&
                 c.tls_pending_on_recv != &tls_resume_pending_send_recv<Self>) {
                 IoEvent eof{};

@@ -3,10 +3,10 @@
 #include "rut/common/load_balance.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
+#include "rut/runtime/pool_handle.h"
 #include "rut/runtime/tls.h"
 
 namespace rut {
-struct ConnectionBase;
 struct WsH2Session;
 
 // One RPC, allocated from the shard's existing bulk SlicePool. Payloads stay
@@ -24,8 +24,8 @@ struct GrpcExchange {
         MutationByteCount value_len;
         u8 mode;
     };
-    ConnectionBase* downstream;
-    ConnectionBase* upstream;
+    ConnHandle downstream;
+    ConnHandle upstream;
     u32 downstream_stream;
     u32 upstream_stream;
     u64 started_us;
@@ -74,7 +74,7 @@ struct GrpcExchange {
     u8 ws_offers[kHeaders];
 
     void init() {
-        downstream = upstream = nullptr;
+        downstream = upstream = ConnHandle::invalid();
         downstream_stream = upstream_stream = 0;
         started_us = staged_response_bytes = 0;
         log_entry = {};
@@ -126,7 +126,7 @@ struct GrpcProxyState {
     TlsClientContext client_tls;
     bool tls_verified;
     GrpcExchange* streams[kStreamSlots];
-    ConnectionBase* pool_next;
+    ConnHandle pool_next;
     u32 active;
 
 private:
@@ -157,7 +157,7 @@ public:
         client_tls = {};
         tls_verified = false;
         for (auto& stream : streams) stream = nullptr;
-        pool_next = nullptr;
+        pool_next = ConnHandle::invalid();
         active = pending_cancel_count = 0;
         control_len = 0;
         set_cursor(Slot{});

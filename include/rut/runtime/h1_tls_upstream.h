@@ -63,13 +63,37 @@ inline void h1_tls_close_if_live(Loop* loop, ConnHandle handle) {
     }
 }
 
+[[nodiscard]] inline H1TlsUpstream* h1_tls_transport_state(const Connection& transport) {
+    return transport.h1_tls_transport.as<H1TlsUpstream>();
+}
+
+template <typename Loop>
+[[nodiscard]] inline Connection* h1_tls_owner_transport(Loop* loop, const Connection& owner) {
+    if (!owner.h1_tls_upstream.valid()) return nullptr;
+    Connection* transport = h1_tls_resolve_conn(loop, owner.h1_tls_upstream);
+    if (!transport || transport->h1_tls_transport.empty()) return nullptr;
+    return transport;
+}
+
+template <typename Loop>
+[[nodiscard]] inline H1TlsUpstream* h1_tls_owner_state(Loop* loop, const Connection& owner) {
+    Connection* transport = h1_tls_owner_transport(loop, owner);
+    if (!transport) return nullptr;
+    auto* state = h1_tls_transport_state(*transport);
+    if (!state || state->transport_handle != owner.h1_tls_upstream) return nullptr;
+    const ConnHandle owner_handle = h1_tls_conn_handle_of(loop, owner);
+    if (owner_handle.valid() && state->owner_handle != owner_handle) return nullptr;
+    return state;
+}
+
 inline void h1_tls_mark_local_setup_failure(Connection& transport) {
-    if (transport.h1_tls_transport) transport.h1_tls_transport->local_setup_failure = true;
+    if (auto* state = h1_tls_transport_state(transport)) state->local_setup_failure = true;
 }
 
 inline void h1_tls_mark_socket_timeout(Connection& transport, i32 result) {
-    if (result == -ETIMEDOUT && transport.h1_tls_transport)
-        transport.h1_tls_transport->socket_timeout = true;
+    if (result == -ETIMEDOUT) {
+        if (auto* state = h1_tls_transport_state(transport)) state->socket_timeout = true;
+    }
 }
 
 template <typename Loop>
@@ -104,7 +128,7 @@ void h1_tls_refresh_timer(Loop* loop, Connection& owner) {
 
 template <typename Loop>
 void h1_tls_ready(Loop* loop, Connection& transport) {
-    auto* state = transport.h1_tls_transport;
+    auto* state = h1_tls_transport_state(transport);
     if (!state || state->ready || (transport.tls_engine.ssl && transport.tls_out_inflight)) return;
     SSL* ssl = transport.tls_engine.ssl ? transport.tls_engine.ssl : transport.tls;
     if (!tls_client_peer_valid(ssl, false)) {

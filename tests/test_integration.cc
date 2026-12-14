@@ -9589,12 +9589,16 @@ TEST(tls_iouring, raw_recv_timeout_preserves_h1_tls_socket_timeout) {
     conn.reset();
     conn.id = 0;
     conn.fd = 42;
-    conn.h1_tls_transport = &state;
+    SliceLease state_lease = SliceLease::adopt_raw(reinterpret_cast<u8*>(&state), sizeof(state));
+    REQUIRE(state_lease);
+    conn.h1_tls_transport.store_into_empty(state_lease.transfer());
     conn.tls_active = true;
 
     tls_recv<TlsIouringHarness>(
         &loop, conn, IoEvent{conn.id, -ETIMEDOUT, 0, 0, IoEventType::Recv, 0, 0, 0});
 
+    SliceLease cleanup = conn.h1_tls_transport.take();
+    if (cleanup) CHECK_EQ(cleanup.release_ownership(), reinterpret_cast<u8*>(&state));
     CHECK(state.socket_timeout);
     CHECK(loop.closed);
 }
@@ -9606,12 +9610,16 @@ TEST(tls_iouring, raw_send_timeout_preserves_h1_tls_socket_timeout) {
     conn.reset();
     conn.id = 0;
     conn.fd = 42;
-    conn.h1_tls_transport = &state;
+    SliceLease state_lease = SliceLease::adopt_raw(reinterpret_cast<u8*>(&state), sizeof(state));
+    REQUIRE(state_lease);
+    conn.h1_tls_transport.store_into_empty(state_lease.transfer());
     conn.tls_active = true;
 
     tls_on_out_drain<TlsIouringHarness>(
         &loop, conn, IoEvent{conn.id, -ETIMEDOUT, 0, 0, IoEventType::Send, 0, 0, 0});
 
+    SliceLease cleanup = conn.h1_tls_transport.take();
+    if (cleanup) CHECK_EQ(cleanup.release_ownership(), reinterpret_cast<u8*>(&state));
     CHECK(state.socket_timeout);
     CHECK(loop.closed);
 }

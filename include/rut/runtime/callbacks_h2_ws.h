@@ -26,9 +26,11 @@ void h2ws_open_sessions(Loop* loop, Connection& down) {
             if (!x || !x->ws || !x->ws_accepted || !x->response_headers_sent || x->failure)
                 continue;
             ws_h2_sent(*x, false);
-            if (!ws_h2_open(*x) || !ws_h2_process(*x, true) || !ws_h2_process(*x, false))
+            if (!ws_h2_open(*x) || !ws_h2_process(*x, true, &down) ||
+                !ws_h2_process(*x, false, grpc_resolve_conn(loop, x->upstream)))
                 x->failure = 13;
-            if (x->upstream) grpc_drive_upstream(loop, *x->upstream);
+            if (Connection* up = grpc_resolve_conn(loop, x->upstream))
+                grpc_drive_upstream(loop, *up);
         }
         g.busy = kBusy;
         grpc_refresh_timer(loop, down);
@@ -95,7 +97,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     i64 n = 0;
     c.send_buf.reset();
     i64 output_len = 0;
-    const u8* output = grpc_output(*x, true, &output_len);
+    const u8* output = grpc_output(loop, *x, true, &output_len);
     if (!x->request_headers_sent) {
         n = x->request_headers_len;
         if (n > c.send_buf.capacity()) {
@@ -120,7 +122,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
         }
         n = send_amount.value();
         c.send_buf.append_up_to_capacity(output, amount);
-        grpc_consume_output(*x, true, amount);
+        grpc_consume_output(loop, *x, true, amount);
     } else if (x->ws_accepted && !x->upload_len && x->request_end && !x->request_end_sent) {
         if (c.tls_active) {
             if constexpr (requires { loop->submit_ws_tls_shutdown(c); }) {
@@ -141,7 +143,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
         }
         x->request_end_sent = true;
     }
-    Connection* down = x->downstream;
+    const ConnHandle down_handle = x->downstream;
     if (n) {
         c.on_send = &grpc_on_upstream_sent<Loop>;
         c.send_progress = 0;
@@ -152,7 +154,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
         }
     }
     g.busy = false;
-    if (down) grpc_kick_downstream(loop, *down);
+    if (Connection* down = grpc_resolve_conn(loop, down_handle)) grpc_kick_downstream(loop, *down);
 }
 
 [[nodiscard]] inline bool h2ws_h1_response_headers(Connection& c,
@@ -295,15 +297,15 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
             response.status_code != 101 &&
             (c.resp_body_mode == BodyMode::None ||
              (c.resp_body_mode == BodyMode::ContentLength && c.resp_body_remaining == 0));
-        GrpcClientDispatch<Loop> dispatch{loop, &c};
+        GrpcClientDispatch<Loop> dispatch{loop, grpc_conn_handle_of(loop, c)};
         grpc_response_headers<Loop>(&dispatch, *c.h2, 1, headers, count, kEnd);
         if (x->failure) {
             // Header validation may already have detached this exchange from
             // the upstream, so its close callback can no longer wake the client.
-            Connection* down = x->downstream;
+            const ConnHandle down_handle = x->downstream;
             g.busy = false;
             loop->close_conn(c);
-            if (down && down->h2) {
+            if (Connection* down = grpc_resolve_conn(loop, down_handle); down && down->h2) {
                 grpc_refresh_timer(loop, *down);
                 grpc_kick_downstream(loop, *down);
             }
@@ -371,7 +373,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                              c.recv_buf.data() + start_bytes.index(),
                              produced_bytes.to_u64());
         x->download_len = buffered.value();
-        if (x->ws && x->ws_accepted && !ws_h2_process(*x, false)) x->failure = 13;
+        if (x->ws && x->ws_accepted && !ws_h2_process(*x, false, &c)) x->failure = 13;
         c.consume_request_receive_buffer(consumed);
         if (!x->ws_accepted && c.resp_body_mode == BodyMode::ContentLength &&
             !c.resp_body_remaining)
@@ -386,11 +388,11 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                c.resp_chunk_parser.state != ChunkedParser::State::Complete))))
             x->failure = 13;
         if (x->ws && x->ws_accepted)
-            ws_h2_eof(*x, false);
+            ws_h2_eof(*x, false, &c);
         else
             x->response_end = true;
     }
-    Connection* down = x->downstream;
+    const ConnHandle down_handle = x->downstream;
     if (g.websocket_http1_eof || c.recv_buf.len() || x->response_end ||
         x->download_len == kDownloadCapacity) {
         if (!h2ws_h1_pause(loop, c)) {
@@ -408,7 +410,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
     }
     g.busy = false;
     h2ws_h1_drive(loop, c);
-    if (down && down->h2) {
+    if (Connection* down = grpc_resolve_conn(loop, down_handle); down && down->h2) {
         grpc_refresh_timer(loop, *down);
         grpc_kick_downstream(loop, *down);
     }

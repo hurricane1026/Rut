@@ -1143,7 +1143,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
             "onClose: { closed in "
             "guard closed.code == 1006 && !closed.wasClean else { return } "
             "let key = closed.connection.remoteAddr "
-            "closedCounts.set(key, closedCounts.get(key).or(0) + 1) } }\n"
+            "closedCounts.set(key, closedCounts.get(key).or(0) &+ 1) } }\n"
             "route \"/required\" { return websocket(chat, subprotocol: \"chat\") "
             "{ message in message.forward() } }\n"
             "route GET \"/health\" { return 204 }\n"
@@ -1529,7 +1529,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
             "onClose: { closed in "
             "guard closed.code == 1000 && closed.upstreamCode == 1000 && closed.wasClean "
             "else { return } let key = closed.connection.remoteAddr "
-            "closedCounts.set(key, closedCounts.get(key).or(0) + 1) } }\n"
+            "closedCounts.set(key, closedCounts.get(key).or(0) &+ 1) } }\n"
             "route GET \"/deny\" { return 403 }\n"
             "route GET \"/closed\" { if closedCounts.get(req.remoteAddr).or(0) == 1 "
             "{ return 204 } else { return 500 } }\n",
@@ -1557,7 +1557,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
         shard->stop();
         shard->join();
         shard->loop->force_close_all();
-        CHECK(shard->loop->grpc_upstreams == nullptr);
+        CHECK_FALSE(shard->loop->grpc_upstreams.valid());
         CHECK_EQ(concurrency.inflight[0].load(std::memory_order_acquire), 0u);
         CHECK_EQ(shard->epoch.epoch.load(std::memory_order_acquire) % 2, 0u);
         if (shard->loop->listen_fd >= 0) {
@@ -2131,7 +2131,37 @@ struct GrpcDriveFixture {
     ShardMetrics* metrics = nullptr;
     AccessLogRing* access_log = nullptr;
     SourceLiveAccessLogProducer* live_access_log = nullptr;
-    Connection* grpc_upstreams = nullptr;
+    ConnHandle grpc_upstreams = ConnHandle::invalid();
+    static constexpr i64 kMaxTrackedConns = 64;
+    Connection* tracked_conns[kMaxTrackedConns]{};
+    i64 tracked_gens[kMaxTrackedConns]{};
+    ConnHandle conn_handle_of(const Connection& conn) {
+        for (i64 i = 0; i < kMaxTrackedConns; ++i) {
+            if (tracked_conns[i] == &conn) return ConnHandle{i, tracked_gens[i]};
+        }
+        for (i64 i = 0; i < kMaxTrackedConns; ++i) {
+            if (!tracked_conns[i]) {
+                tracked_conns[i] = const_cast<Connection*>(&conn);
+                ++tracked_gens[i];
+                return ConnHandle{i, tracked_gens[i]};
+            }
+        }
+        return ConnHandle::invalid();
+    }
+    void unregister_conn(const Connection& conn) {
+        for (i64 i = 0; i < kMaxTrackedConns; ++i) {
+            if (tracked_conns[i] == &conn) {
+                tracked_conns[i] = nullptr;
+                ++tracked_gens[i];
+            }
+        }
+    }
+    Connection* resolve_conn(ConnHandle handle) {
+        if (!handle.valid() || handle.index >= kMaxTrackedConns) return nullptr;
+        if (!tracked_conns[handle.index] || tracked_gens[handle.index] != handle.gen)
+            return nullptr;
+        return tracked_conns[handle.index];
+    }
     const RouteConfig** config_ptr = nullptr;
     TimerWheel timer;
     SlicePool pool;
@@ -2201,6 +2231,7 @@ struct SyncCloseGrpcDriveFixture : GrpcDriveFixture {
         conn.on_close = nullptr;
         conn.h2 = nullptr;
         conn.handler_gen++;
+        unregister_conn(conn);
         closed = true;
     }
 };
@@ -2279,7 +2310,7 @@ TEST(http2_websocket, h1_closing_deadline_cancels_blocked_send_and_reclaims_sess
     REQUIRE(x != nullptr);
     x->init();
     x->websocket = x->ws_accepted = x->response_headers_sent = true;
-    x->downstream = down.get();
+    x->downstream = loop.conn_handle_of(*down);
     x->downstream_stream = 1;
     x->deadline_us = monotonic_us() - 1;
     REQUIRE(grpc_attach(*h2, x));
@@ -2308,7 +2339,7 @@ TEST(http2_websocket, reset_releases_stream_slot_and_all_buffered_credit) {
         auto* exchange = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
         REQUIRE(exchange != nullptr);
         exchange->init();
-        exchange->downstream = &down;
+        exchange->downstream = loop.conn_handle_of(down);
         exchange->downstream_stream = sid;
         exchange->websocket = exchange->ws_accepted = exchange->response_headers_sent = true;
         exchange->failure = 13;
@@ -2352,8 +2383,8 @@ TEST(grpc_proxy, deadline_releases_upstream_while_downstream_send_is_pending) {
     REQUIRE(up_stream != nullptr);
     GrpcExchange x;
     x.init();
-    x.downstream = &downstream;
-    x.upstream = &upstream;
+    x.downstream = loop.conn_handle_of(downstream);
+    x.upstream = loop.conn_handle_of(upstream);
     x.downstream_stream = 1;
     x.upstream_stream = 1;
     x.request_headers_sent = true;
@@ -2369,7 +2400,7 @@ TEST(grpc_proxy, deadline_releases_upstream_while_downstream_send_is_pending) {
     grpc_deadline_fired(&loop, downstream);
     CHECK_EQ(x.failure, 4u);
     CHECK_EQ(active, 0u);
-    CHECK(x.upstream == nullptr);
+    CHECK_FALSE(x.upstream.valid());
     CHECK_FALSE(x.slot_held);
     CHECK_EQ(loop.released, 1u);
     CHECK_EQ(down_h2.grpc.active, 1u);
@@ -2420,8 +2451,8 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     REQUIRE(pending_exchange != nullptr);
     reset_exchange->init();
     pending_exchange->init();
-    reset_exchange->downstream = pending_exchange->downstream = &downstream;
-    reset_exchange->upstream = pending_exchange->upstream = &upstream;
+    reset_exchange->downstream = pending_exchange->downstream = loop.conn_handle_of(downstream);
+    reset_exchange->upstream = pending_exchange->upstream = loop.conn_handle_of(upstream);
     reset_exchange->downstream_stream = reset_exchange->upstream_stream = 1;
     pending_exchange->downstream_stream = pending_exchange->upstream_stream = 3;
     pending_exchange->deadline_us = monotonic_us() + 1000000;
@@ -2449,7 +2480,7 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     CHECK_EQ(loop.released, 1u);
     CHECK_EQ(downstream_h2.grpc.active, 1u);
     CHECK_EQ(pending_exchange->failure, 8u);
-    CHECK(pending_exchange->upstream == nullptr);
+    CHECK_FALSE(pending_exchange->upstream.valid());
     CHECK_FALSE(pending_exchange->slot_held);
     CHECK_EQ(downstream_h2.grpc.timer_deadline_us, 0u);
     CHECK_GT(loop.sends, loop.downstream_sends);
@@ -2480,7 +2511,7 @@ TEST(grpc_proxy, client_reset_restores_keepalive_after_grpc_release) {
         auto* x = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
         REQUIRE(x != nullptr);
         x->init();
-        x->downstream = &downstream;
+        x->downstream = loop.conn_handle_of(downstream);
         x->downstream_stream = 1;
         h2.grpc.streams[0] = x;
         h2.grpc.active = 1;
@@ -2546,8 +2577,8 @@ TEST(grpc_proxy, backend_reset_releases_slot_while_downstream_send_is_pending) {
     auto* x = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
     REQUIRE(x != nullptr);
     x->init();
-    x->downstream = &downstream;
-    x->upstream = &upstream;
+    x->downstream = loop.conn_handle_of(downstream);
+    x->upstream = loop.conn_handle_of(upstream);
     x->downstream_stream = x->upstream_stream = 1;
     x->request_headers_sent = true;
     x->download_len = 17;
@@ -2572,7 +2603,7 @@ TEST(grpc_proxy, backend_reset_releases_slot_while_downstream_send_is_pending) {
     CHECK_EQ(downstream_h2.grpc.active, 1u);
     CHECK_EQ(x->failure, 1u);
     CHECK(x->response_end);
-    CHECK(x->upstream == nullptr);
+    CHECK_FALSE(x->upstream.valid());
     CHECK_FALSE(x->slot_held);
     CHECK_EQ(upstream_h2.grpc.control_len, 0u);
     CHECK(loop.saw_window_update);
@@ -2604,7 +2635,7 @@ TEST(grpc_proxy, direct_http2_proxy_rejects_missing_scheme_before_upstream) {
     h2_dispatch_request(d, 1, headers, 4, true);
     CHECK_GT(d.resp_len, 0u);
     CHECK_EQ(h2.grpc.active, 0u);
-    CHECK(loop.grpc_upstreams == nullptr);
+    CHECK_FALSE(loop.grpc_upstreams.valid());
     CHECK_EQ(downstream.send_buf.len(), 0u);
 }
 
@@ -2639,7 +2670,7 @@ TEST(grpc_proxy, grpc_pump_is_not_blocked_by_ordinary_outbound_window) {
     auto* x = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
     REQUIRE(x != nullptr);
     x->init();
-    x->downstream = &downstream;
+    x->downstream = loop.conn_handle_of(downstream);
     x->downstream_stream = 3;
     x->failure = 1;
     x->response_end = true;
@@ -2676,8 +2707,8 @@ TEST(grpc_proxy, pooled_session_respects_peer_stream_limit_while_exchange_retire
     retained.init();
     queued.init();
     newest.init();
-    retained.downstream = queued.downstream = newest.downstream = &downstream;
-    retained.upstream = queued.upstream = newest.upstream = &upstream;
+    retained.downstream = queued.downstream = newest.downstream = loop.conn_handle_of(downstream);
+    retained.upstream = queued.upstream = newest.upstream = loop.conn_handle_of(upstream);
     retained.upstream_stream = 1;
     queued.upstream_stream = 3;
     newest.upstream_stream = 5;
@@ -2693,7 +2724,7 @@ TEST(grpc_proxy, pooled_session_respects_peer_stream_limit_while_exchange_retire
     h2.grpc.streams[1] = &queued;
     h2.grpc.streams[2] = &newest;
     h2.grpc.active = 3;
-    loop.grpc_upstreams = &upstream;
+    loop.grpc_upstreams = loop.conn_handle_of(upstream);
     RouteConfig cfg;
     REQUIRE(cfg.add_upstream("grpc", 0x7f000001, 1).has_value());
     cfg.upstreams[0].http2 = true;
@@ -2730,7 +2761,7 @@ TEST(grpc_proxy, pooled_session_respects_peer_stream_limit_while_exchange_retire
     CHECK_EQ(loop.sends, 0u);
     CHECK_FALSE(queued.request_headers_sent);
     CHECK_FALSE(newest.request_headers_sent);
-    CHECK_EQ(loop.grpc_upstreams, &upstream);
+    CHECK_EQ(loop.resolve_conn(loop.grpc_upstreams), &upstream);
 
     retained_stream->state = Http2StreamState::Closed;
     grpc_drive_upstream(&loop, upstream);
@@ -2794,14 +2825,15 @@ TEST(grpc_proxy, timer_resume_forward_uses_http2_exchange_and_replays_buffered_d
     h2_resume_jit_handler(&loop, *down);
     CHECK_EQ(down->h2->async_stream, 0u);
     CHECK_EQ(down->h2->grpc.active, 1u);
-    CHECK(loop.grpc_upstreams != nullptr);
+    CHECK(loop.grpc_upstreams.valid());
     GrpcExchange* exchange = nullptr;
     for (u32 i = 0; i < 64; i++)
         if (down->h2->grpc.streams[i]) exchange = down->h2->grpc.streams[i];
     REQUIRE(exchange != nullptr);
-    CHECK(exchange->upstream != nullptr);
-    CHECK(exchange->upstream->h2 != nullptr);
-    CHECK(exchange->upstream->h2->grpc.upstream);
+    Connection* resolved_up = loop.resolve_conn(exchange->upstream);
+    REQUIRE(resolved_up != nullptr);
+    CHECK(resolved_up->h2 != nullptr);
+    CHECK(resolved_up->h2->grpc.upstream);
     loop.force_close_all();
     loop.shutdown();
 }
@@ -2861,9 +2893,9 @@ TEST(grpc_proxy, resumed_forward_immediate_connect_failure_emits_without_client_
     CHECK_EQ(down->h2->grpc.active, 0u);
     CHECK_GT(down->send_buf.len(), 0u);
     CHECK(down->h2->grpc.streams[0] == nullptr);
-    CHECK(loop.grpc_upstreams == nullptr);
+    CHECK_FALSE(loop.grpc_upstreams.valid());
     CHECK_EQ(loop.recv_submits, 0u);
-    CHECK_EQ(loop.grpc_upstreams, nullptr);
+    CHECK_FALSE(loop.grpc_upstreams.valid());
     CHECK_EQ(health->fails, 0u);
     loop.force_close_all();
     loop.shutdown();
@@ -2941,23 +2973,23 @@ TEST(http2_websocket, upstream_failure_after_response_half_close_releases_live_u
         h2->init_client();
         h2->grpc.upstream = true;
         upstream->h2 = h2.get();
-        loop.grpc_upstreams = upstream.get();
+        loop.grpc_upstreams = loop.conn_handle_of(*upstream);
         REQUIRE(h2->open_stream(1) != nullptr);
         auto x = std::make_unique<GrpcExchange>();
         x->init();
         x->websocket = x->ws_accepted = x->response_end = true;
-        x->upstream = upstream.get();
+        x->upstream = loop.conn_handle_of(*upstream);
         x->upstream_stream = 1;
         x->slot_held = true;
         x->request_end_sent = mode == 2;
         REQUIRE(grpc_attach(*h2, x.get()));
         if (mode == 0) {
-            GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, upstream.get()};
+            GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(*upstream)};
             grpc_response_reset<GrpcDriveFixture>(&dispatch, *h2, 1, Http2Error::Cancel);
         } else
             grpc_connection_closed<GrpcDriveFixture>(&loop, *upstream);
         CHECK_EQ(x->failure, mode == 0 ? 1u : mode == 1 ? 14u : 0u);
-        CHECK(x->upstream == nullptr);
+        CHECK_FALSE(x->upstream.valid());
         CHECK(!x->slot_held);
         CHECK_EQ(h2->grpc.active, 0u);
         CHECK_EQ(loop.released, 1u);
@@ -2973,7 +3005,7 @@ TEST(grpc_proxy, upstream_session_close_releases_slots_with_blocked_downstream) 
     upstream_h2.init_client();
     upstream_h2.grpc.upstream = true;
     upstream.h2 = &upstream_h2;
-    loop.grpc_upstreams = &upstream;
+    loop.grpc_upstreams = loop.conn_handle_of(upstream);
     Connection downstream;
     downstream.reset();
     u8 downstream_send[SlicePool::kSliceSize];
@@ -2994,8 +3026,8 @@ TEST(grpc_proxy, upstream_session_close_releases_slots_with_blocked_downstream) 
         exchanges[i] = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
         REQUIRE(exchanges[i] != nullptr);
         exchanges[i]->init();
-        exchanges[i]->downstream = &downstream;
-        exchanges[i]->upstream = &upstream;
+        exchanges[i]->downstream = loop.conn_handle_of(downstream);
+        exchanges[i]->upstream = loop.conn_handle_of(upstream);
         exchanges[i]->downstream_stream = exchanges[i]->upstream_stream = 1 + i * 2;
         exchanges[i]->slot_held = true;
         exchanges[i]->upstream_id = 7 + i;
@@ -3005,10 +3037,10 @@ TEST(grpc_proxy, upstream_session_close_releases_slots_with_blocked_downstream) 
     downstream_h2.grpc.active = upstream_h2.grpc.active = 2;
     grpc_connection_closed<GrpcDriveFixture>(&loop, upstream);
     CHECK_EQ(upstream_h2.grpc.active, 0u);
-    CHECK_EQ(loop.grpc_upstreams, nullptr);
+    CHECK_FALSE(loop.grpc_upstreams.valid());
     CHECK_EQ(loop.released, 2u);
     for (auto* x : exchanges) {
-        CHECK(x->upstream == nullptr);
+        CHECK_FALSE(x->upstream.valid());
         CHECK_FALSE(x->slot_held);
         CHECK_EQ(x->failure, 14u);
         CHECK(x->response_end);
@@ -3045,8 +3077,8 @@ TEST(grpc_proxy, terminal_response_releases_slot_while_downstream_send_is_blocke
     REQUIRE(downstream_h2.open_stream(3) != nullptr);
     GrpcExchange trailers;
     trailers.init();
-    trailers.downstream = &downstream;
-    trailers.upstream = &upstream;
+    trailers.downstream = loop.conn_handle_of(downstream);
+    trailers.upstream = loop.conn_handle_of(upstream);
     trailers.downstream_stream = trailers.upstream_stream = 1;
     trailers.slot_held = true;
     trailers.upstream_id = 7;
@@ -3054,15 +3086,15 @@ TEST(grpc_proxy, terminal_response_releases_slot_while_downstream_send_is_blocke
     downstream_h2.grpc.streams[0] = &trailers;
     GrpcExchange headers;
     headers.init();
-    headers.downstream = &downstream;
-    headers.upstream = &upstream;
+    headers.downstream = loop.conn_handle_of(downstream);
+    headers.upstream = loop.conn_handle_of(upstream);
     headers.downstream_stream = headers.upstream_stream = 3;
     headers.slot_held = true;
     headers.upstream_id = 7;
     upstream_h2.grpc.streams[1] = &headers;
     downstream_h2.grpc.streams[1] = &headers;
     upstream_h2.grpc.active = downstream_h2.grpc.active = 2;
-    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
     const hpack::Header trailer_headers[] = {
         {Str{"grpc-status", 11}, Str{"0", 1}},
     };
@@ -3156,15 +3188,15 @@ TEST(grpc_proxy, nonzero_grpc_status_clears_backend_health) {
     REQUIRE(downstream_h2.open_stream(1) != nullptr);
     GrpcExchange x;
     x.init();
-    x.upstream = &upstream;
-    x.downstream = &downstream;
+    x.upstream = loop.conn_handle_of(upstream);
+    x.downstream = loop.conn_handle_of(downstream);
     x.upstream_stream = x.downstream_stream = 1;
     x.slot_held = true;
     x.upstream_id = 0;
     REQUIRE(grpc_attach(upstream_h2, &x));
     REQUIRE(grpc_attach(downstream_h2, &x));
     upstream_h2.grpc.active = downstream_h2.grpc.active = 1;
-    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
     const hpack::Header response[] = {
         {{":status", 7}, {"200", 3}},
         {{"content-type", 12}, {"application/grpc", 16}},
@@ -3194,8 +3226,8 @@ TEST(grpc_proxy, trailers_only_status_observes_response_mutations) {
     REQUIRE(downstream_h2.open_stream(1) != nullptr);
     GrpcExchange x;
     x.init();
-    x.upstream = &upstream;
-    x.downstream = &downstream;
+    x.upstream = loop.conn_handle_of(upstream);
+    x.downstream = loop.conn_handle_of(downstream);
     x.upstream_stream = x.downstream_stream = 1;
     REQUIRE(grpc_attach(upstream_h2, &x));
     REQUIRE(grpc_attach(downstream_h2, &x));
@@ -3204,7 +3236,7 @@ TEST(grpc_proxy, trailers_only_status_observes_response_mutations) {
         {"grpc-status", 11}, {"7", 1}, Connection::RespHeaderMutationMode::Set};
     downstream.resp_header_mutation_count = 1;
     REQUIRE(grpc_snapshot_response_mutations(downstream, x));
-    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
     const hpack::Header response[] = {
         {{":status", 7}, {"200", 3}},
         {{"content-type", 12}, {"application/grpc", 16}},
@@ -3358,7 +3390,7 @@ TEST(grpc_proxy, timer_resume_expired_grpc_timeout_is_cancelled_before_forward) 
     CHECK_EQ(down->h2->async_stream, 0u);
     CHECK_EQ(down->h2->grpc.active, 0u);
     CHECK_GT(down->send_buf.len(), 0u);
-    CHECK_EQ(loop.grpc_upstreams, nullptr);
+    CHECK_FALSE(loop.grpc_upstreams.valid());
     loop.force_close_all();
     loop.shutdown();
 }
@@ -3540,8 +3572,8 @@ TEST(grpc_proxy, encoded_goaway_detaches_rejected_exchange_before_client_wakeup)
     auto* x = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
     REQUIRE(x != nullptr);
     x->init();
-    x->upstream = &upstream;
-    x->downstream = &downstream;
+    x->upstream = loop.conn_handle_of(upstream);
+    x->downstream = loop.conn_handle_of(downstream);
     x->upstream_stream = x->downstream_stream = 1;
     x->upstream_id = 0;
     x->slot_held = true;
@@ -3555,7 +3587,7 @@ TEST(grpc_proxy, encoded_goaway_detaches_rejected_exchange_before_client_wakeup)
         &loop, upstream, {upstream.id, static_cast<i32>(frame_len), 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(x->failure, 14u);
     CHECK(x->response_end);
-    CHECK(x->upstream == nullptr);
+    CHECK_FALSE(x->upstream.valid());
     CHECK_EQ(upstream_h2.grpc.active, 0u);
     CHECK_EQ(loop.released, 1u);
     CHECK_EQ(downstream_h2.grpc.active, 1u);
@@ -3592,8 +3624,8 @@ TEST(grpc_proxy, encoded_reset_skips_stale_downstream_snapshot_after_sync_close)
     auto* x = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
     REQUIRE(x != nullptr);
     x->init();
-    x->upstream = &upstream;
-    x->downstream = &downstream;
+    x->upstream = loop.conn_handle_of(upstream);
+    x->downstream = loop.conn_handle_of(downstream);
     x->upstream_stream = x->downstream_stream = 1;
     x->upstream_id = 0;
     x->slot_held = true;
@@ -3654,8 +3686,8 @@ TEST(grpc_proxy, deadline_cascade_handles_upstream_sync_close_safely) {
     GrpcExchange* exchanges[] = {expired, active};
     for (u32 i = 0; i < 2; i++) {
         auto* x = exchanges[i];
-        x->upstream = &upstream;
-        x->downstream = &downs[0];
+        x->upstream = loop.conn_handle_of(upstream);
+        x->downstream = loop.conn_handle_of(downs[0]);
         x->upstream_stream = i ? 3 : 1;
         x->downstream_stream = i ? 3 : 1;
         x->upstream_id = i;
@@ -3716,8 +3748,8 @@ TEST(grpc_proxy, timer_arm_failure_cascade_handles_upstream_sync_close_safely) {
     GrpcExchange* exchanges[] = {expired, active};
     for (u32 i = 0; i < 2; i++) {
         auto* x = exchanges[i];
-        x->upstream = &upstream;
-        x->downstream = &downs[0];
+        x->upstream = loop.conn_handle_of(upstream);
+        x->downstream = loop.conn_handle_of(downs[0]);
         x->upstream_stream = i ? 3 : 1;
         x->downstream_stream = i ? 3 : 1;
         x->upstream_id = i;
@@ -3930,8 +3962,8 @@ TEST(grpc_proxy, invalid_initial_response_headers_detach_upstream_exchange) {
     downstream.h2 = &downstream_h2;
     GrpcExchange x;
     x.init();
-    x.upstream = &upstream;
-    x.downstream = &downstream;
+    x.upstream = loop.conn_handle_of(upstream);
+    x.downstream = loop.conn_handle_of(downstream);
     x.upstream_stream = 1;
     x.downstream_stream = 1;
     x.slot_held = true;
@@ -3941,7 +3973,7 @@ TEST(grpc_proxy, invalid_initial_response_headers_detach_upstream_exchange) {
     REQUIRE(downstream_h2.open_stream(1) != nullptr);
     REQUIRE(grpc_attach(upstream_h2, &x));
     REQUIRE(grpc_attach(downstream_h2, &x));
-    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
     const hpack::Header headers[] = {
         {{":status", 7}, {"503", 3}},
         {{"content-type", 12}, {"text/plain", 10}},
@@ -3949,7 +3981,7 @@ TEST(grpc_proxy, invalid_initial_response_headers_detach_upstream_exchange) {
     grpc_response_headers<GrpcDriveFixture>(&dispatch, upstream_h2, 1, headers, 2, false);
     CHECK_EQ(x.failure, 14u);
     CHECK(x.response_end);
-    CHECK(x.upstream == nullptr);
+    CHECK_FALSE(x.upstream.valid());
     CHECK_EQ(upstream_h2.grpc.active, 0u);
     CHECK_EQ(loop.released, 1u);
     CHECK_EQ(upstream_h2.grpc.control_len, 13u);
@@ -3974,8 +4006,8 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
     downstream.on_send = &pending_send;
     GrpcExchange x;
     x.init();
-    x.upstream = &upstream;
-    x.downstream = &downstream;
+    x.upstream = loop.conn_handle_of(upstream);
+    x.downstream = loop.conn_handle_of(downstream);
     x.upstream_stream = x.downstream_stream = 1;
     x.slot_held = true;
     x.request_headers_sent = true;
@@ -4010,11 +4042,11 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
     validated[1] = headers[1];
     i64 validated_count = 2;
     REQUIRE(grpc_apply_response_mutations(x, validated, &validated_count, 64));
-    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
     grpc_response_headers<GrpcDriveFixture>(&dispatch, upstream_h2, 1, headers, 2, false);
     CHECK_EQ(x.failure, 8u);
     CHECK(x.response_end);
-    CHECK(x.upstream == nullptr);
+    CHECK_FALSE(x.upstream.valid());
     CHECK_EQ(upstream_h2.grpc.active, 0u);
     CHECK_EQ(loop.released, 1u);
     CHECK_EQ(upstream_h2.grpc.control_len, 13u);
@@ -4045,8 +4077,8 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
         downstream.h2 = &downstream_h2;
         GrpcExchange x;
         x.init();
-        x.upstream = &upstream;
-        x.downstream = &downstream;
+        x.upstream = loop.conn_handle_of(upstream);
+        x.downstream = loop.conn_handle_of(downstream);
         x.upstream_stream = x.downstream_stream = 1;
         x.slot_held = true;
         x.upstream_id = 7;
@@ -4054,7 +4086,7 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
         REQUIRE(downstream_h2.open_stream(1) != nullptr);
         REQUIRE(grpc_attach(upstream_h2, &x));
         REQUIRE(grpc_attach(downstream_h2, &x));
-        GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+        GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
         grpc_response_headers<GrpcDriveFixture>(
             &dispatch, upstream_h2, 1, headers, header_count, header_end);
         if (data_len)
@@ -4064,7 +4096,7 @@ TEST(grpc_proxy, response_content_length_is_validated_across_grpc_end_states) {
             grpc_response_trailers<GrpcDriveFixture>(
                 &dispatch, upstream_h2, 1, trailers, trailer_count, true);
         CHECK_EQ(x.failure, expected_failure);
-        if (expect_detached) CHECK(x.upstream == nullptr);
+        if (expect_detached) CHECK_FALSE(x.upstream.valid());
     };
     const hpack::Header exact_headers[] = {
         {{":status", 7}, {"200", 3}},
@@ -4144,7 +4176,7 @@ TEST(grpc_proxy, invalid_upload_buffer_does_not_count_or_copy) {
         up.h2 = &upstream;
         GrpcExchange exchange;
         exchange.init();
-        exchange.upstream = &up;
+        exchange.upstream = loop.conn_handle_of(up);
         exchange.upload_len = invalid;
         exchange.request_bytes = 7;
         exchange.upload[0] = 0x5a;
@@ -4169,7 +4201,7 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         upstream.h2 = &h;
         GrpcExchange x;
         x.init();
-        x.upstream = &upstream;
+        x.upstream = loop.conn_handle_of(upstream);
         x.upstream_stream = 1;
         x.request_headers_sent = true;
         x.slot_held = true;
@@ -4178,7 +4210,7 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         stream->manual_window = true;
         REQUIRE(grpc_attach(h, &x));
 
-        GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+        GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
         h.cb_ctx = &dispatch;
         h.on_headers = &grpc_response_headers<GrpcDriveFixture>;
         h.on_data = &grpc_response_data<GrpcDriveFixture>;
@@ -4209,7 +4241,7 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         CHECK_EQ(kResult.close, corrupt_accounting);
         CHECK_EQ(x.failure, 13u);
         CHECK(x.response_end);
-        CHECK(x.upstream == nullptr);
+        CHECK_FALSE(x.upstream.valid());
         CHECK_EQ(loop.released, 1u);
         CHECK_EQ(x.download_len, buffered);
         CHECK_EQ(stream->recv_unconsumed, 0u);
@@ -4270,8 +4302,8 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
     REQUIRE(queued != nullptr);
     terminal->init();
     queued->init();
-    terminal->upstream = queued->upstream = &upstream;
-    terminal->downstream = queued->downstream = &downstream;
+    terminal->upstream = queued->upstream = loop.conn_handle_of(upstream);
+    terminal->downstream = queued->downstream = loop.conn_handle_of(downstream);
     terminal->upstream_stream = terminal->downstream_stream = 1;
     queued->upstream_stream = queued->downstream_stream = 3;
     terminal->slot_held = queued->slot_held = true;
@@ -4411,7 +4443,7 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
         REQUIRE(h2.open_stream(1) != nullptr);
         GrpcExchange exchange;
         exchange.init();
-        exchange.upstream = &conn;
+        exchange.upstream = loop.conn_handle_of(conn);
         exchange.upstream_stream = 1;
         exchange.request_headers_sent = true;
         REQUIRE(grpc_attach(h2, &exchange));
@@ -4455,13 +4487,13 @@ TEST(grpc_proxy, terminal_rpc_clears_then_accepted_eof_counts_once) {
     auto* first = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
     REQUIRE(first != nullptr);
     first->init();
-    first->upstream = &upstream;
-    first->downstream = &downstream;
+    first->upstream = loop.conn_handle_of(upstream);
+    first->downstream = loop.conn_handle_of(downstream);
     first->upstream_stream = first->downstream_stream = 1;
     first->request_headers_sent = true;
     REQUIRE(grpc_attach(upstream_h2, first));
     REQUIRE(grpc_attach(downstream_h2, first));
-    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, &upstream};
+    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
     const hpack::Header terminal[] = {
         {{":status", 7}, {"200", 3}},
         {{"content-type", 12}, {"application/grpc", 16}},
@@ -4475,7 +4507,7 @@ TEST(grpc_proxy, terminal_rpc_clears_then_accepted_eof_counts_once) {
     auto* second = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
     REQUIRE(second != nullptr);
     second->init();
-    second->upstream = &upstream;
+    second->upstream = loop.conn_handle_of(upstream);
     second->upstream_stream = 3;
     second->request_headers_sent = true;
     REQUIRE(grpc_attach(upstream_h2, second));
@@ -4528,7 +4560,7 @@ TEST(grpc_proxy, session_failure_excludes_idle_goaway_and_stale_config) {
     rejected_h2.peer_last_stream = 1;
     GrpcExchange rejected_exchange;
     rejected_exchange.init();
-    rejected_exchange.upstream = &rejected;
+    rejected_exchange.upstream = loop.conn_handle_of(rejected);
     rejected_exchange.upstream_stream = 3;
     rejected_exchange.request_headers_sent = true;
     REQUIRE(grpc_attach(rejected_h2, &rejected_exchange));
@@ -4548,7 +4580,7 @@ TEST(grpc_proxy, session_failure_excludes_idle_goaway_and_stale_config) {
     REQUIRE(stale_h2.open_stream(1) != nullptr);
     GrpcExchange stale_exchange;
     stale_exchange.init();
-    stale_exchange.upstream = &stale;
+    stale_exchange.upstream = loop.conn_handle_of(stale);
     stale_exchange.upstream_stream = 1;
     stale_exchange.request_headers_sent = true;
     REQUIRE(grpc_attach(stale_h2, &stale_exchange));
@@ -4583,7 +4615,7 @@ TEST(grpc_proxy, header_ended_positive_content_length_stays_local_failure) {
     REQUIRE(grpc_start_impl(&loop, *down, 1, &cfg, 0, hs, 5, req, true));
     CHECK_EQ(down->h2->grpc.active, 0u);
     CHECK_GT(down->send_buf.len(), 0u);
-    CHECK(loop.grpc_upstreams == nullptr);
+    CHECK_FALSE(loop.grpc_upstreams.valid());
     loop.force_close_all();
     loop.shutdown();
 }
@@ -4673,7 +4705,7 @@ TEST(grpc_proxy, expired_headers_deadline_is_cancelled_before_upstream_headers) 
     REQUIRE(grpc_start_impl(&loop, *down, 1, &cfg, 0, hs, 6, req, true));
     CHECK_EQ(down->h2->grpc.active, 0u);
     CHECK(down->h2->grpc.streams[0] == nullptr);
-    CHECK(loop.grpc_upstreams == nullptr);
+    CHECK_FALSE(loop.grpc_upstreams.valid());
     CHECK(down->send_buf.len() > 0);
     loop.force_close_all();
     loop.shutdown();
@@ -5277,8 +5309,8 @@ TEST(grpc_proxy, timer_arm_failure_during_websocket_upload_detaches_safely) {
     exchange->init();
     WsH2Session ws{};
     exchange->ws = &ws;
-    exchange->downstream = &down;
-    exchange->upstream = &upstream;
+    exchange->downstream = loop.conn_handle_of(down);
+    exchange->upstream = loop.conn_handle_of(upstream);
     exchange->downstream_stream = 1;
     exchange->upstream_stream = 1;
     exchange->deadline_us = monotonic_us() + 1000000;
@@ -5291,7 +5323,7 @@ TEST(grpc_proxy, timer_arm_failure_during_websocket_upload_detaches_safely) {
     grpc_request_data(&loop, down, *exchange, nullptr, 0, false);
 
     CHECK_EQ(exchange->failure, 8u);
-    CHECK(exchange->upstream == nullptr);
+    CHECK_FALSE(exchange->upstream.valid());
     CHECK_EQ(upstream_h2.grpc.active, 0u);
 }
 
@@ -5334,8 +5366,8 @@ TEST(http2_websocket, h1_receive_returns_after_pending_send_timer_close) {
     exchange->init();
     exchange->websocket = true;
     exchange->ws = ws;
-    exchange->downstream = &down;
-    exchange->upstream = &upstream;
+    exchange->downstream = loop.conn_handle_of(down);
+    exchange->upstream = loop.conn_handle_of(upstream);
     exchange->downstream_stream = 1;
     exchange->upstream_stream = 1;
     exchange->deadline_us = monotonic_us() + 1000000;
@@ -5537,8 +5569,9 @@ TEST(load_balance, grpc_dispatch_balances_independent_rpcs_and_releases_on_close
         REQUIRE(grpc_start_impl(&loop, *down, sid, cfg.get(), 0, hs, 5, req, false));
         auto* rpc = grpc_find(*down->h2, sid);
         REQUIRE(rpc != nullptr);
-        REQUIRE(rpc->upstream != nullptr);
-        CHECK_EQ(rpc->upstream->upstream_backend_idx, i == 1 ? 1u : 0u);
+        Connection* resolved_up = loop.resolve_conn(rpc->upstream);
+        REQUIRE(resolved_up != nullptr);
+        CHECK_EQ(resolved_up->upstream_backend_idx, i == 1 ? 1u : 0u);
     }
     CHECK_EQ(cfg->backend_selection[0].active[0][0], 3u);
     CHECK_EQ(cfg->backend_selection[0].active[0][1], 1u);
@@ -5620,8 +5653,9 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
         REQUIRE(grpc_start_impl(&loop, *down, sid, cfg.get(), 0, hs, 5, req, false));
         auto* rpc = grpc_find(*down->h2, sid);
         REQUIRE(rpc != nullptr);
-        REQUIRE(rpc->upstream != nullptr);
-        CHECK_EQ(rpc->upstream->upstream_backend_idx, selected);
+        Connection* resolved_up = loop.resolve_conn(rpc->upstream);
+        REQUIRE(resolved_up != nullptr);
+        CHECK_EQ(resolved_up->upstream_backend_idx, selected);
     }
     CHECK_EQ(cfg->backend_selection[0].active[0][selected], 4u);
     CHECK_EQ(cfg->backend_selection[0].active[0][1 - selected], 0u);
@@ -5642,4 +5676,62 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
     CHECK_EQ(cfg->backend_selection[0].active[0][0], 0u);
     CHECK_EQ(cfg->backend_selection[0].active[0][1], 0u);
     loop.shutdown();
+}
+
+TEST(grpc_proxy, stale_conn_handles_fail_closed_across_slot_reuse) {
+    GrpcDriveFixture loop;
+    REQUIRE(loop.pool_ready);
+
+    Connection downstream_old;
+    downstream_old.reset();
+    Connection upstream_old;
+    upstream_old.reset();
+    Http2Conn up_h2;
+    up_h2.init_client();
+    up_h2.grpc.upstream = true;
+    up_h2.grpc.preface_sent = true;
+    up_h2.peer_settings_seen = true;
+    upstream_old.h2 = &up_h2;
+    REQUIRE(up_h2.open_stream(1) != nullptr);
+
+    const ConnHandle stale_down = loop.conn_handle_of(downstream_old);
+    const ConnHandle stale_up = loop.conn_handle_of(upstream_old);
+    REQUIRE(stale_down.valid());
+    REQUIRE(stale_up.valid());
+
+    // Retire downstream_old and reuse its slot for an unrelated connection.
+    loop.unregister_conn(downstream_old);
+    Connection reused_down;
+    reused_down.reset();
+    Http2Conn reused_down_h2;
+    reused_down_h2.init_client();
+    reused_down.h2 = &reused_down_h2;
+    const ConnHandle fresh_down = loop.conn_handle_of(reused_down);
+    CHECK_EQ(fresh_down.index, stale_down.index);
+    CHECK_NE(fresh_down.gen, stale_down.gen);
+    CHECK(loop.resolve_conn(stale_down) == nullptr);
+    CHECK_EQ(loop.resolve_conn(fresh_down), &reused_down);
+
+    auto* x = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
+    REQUIRE(x != nullptr);
+    x->init();
+    x->downstream = stale_down;
+    x->upstream = stale_up;
+    x->downstream_stream = x->upstream_stream = 1;
+    REQUIRE(grpc_attach(up_h2, x));
+    loop.grpc_upstreams = stale_up;
+
+    // Closing upstream with a stale downstream handle must detach without touching reused_down.
+    grpc_connection_closed<GrpcDriveFixture>(&loop, upstream_old);
+    CHECK_FALSE(loop.grpc_upstreams.valid());
+    CHECK_FALSE(x->upstream.valid());
+    CHECK_EQ(loop.downstream_sends, 0u);
+    CHECK_EQ(up_h2.grpc.active, 0u);
+
+    // Releasing an exchange with both stale handles frees it cleanly without touching reused slots.
+    loop.unregister_conn(upstream_old);
+    x->upstream = stale_up;
+    grpc_release(&loop, x, true);
+    CHECK_EQ(loop.downstream_sends, 0u);
+    CHECK_EQ(loop.pool.bulk_free_top, loop.pool.bulk_max_count);
 }
