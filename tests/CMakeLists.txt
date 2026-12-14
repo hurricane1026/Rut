@@ -4419,6 +4419,13 @@ if(RUT_ENABLE_JIT)
                         --backend ${keycloak_backend})
                 set_tests_properties(test_keycloak_live_${keycloak_backend} PROPERTIES
                     LABELS "integration;auth;docker" TIMEOUT 360 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+                add_test(NAME test_keycloak_browser_${keycloak_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_keycloak_browser.py
+                        --server $<TARGET_FILE:rut>
+                        --source ${PROJECT_SOURCE_DIR}/examples/oidc-login.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${keycloak_backend})
+                set_tests_properties(test_keycloak_browser_${keycloak_backend} PROPERTIES
+                    LABELS "integration;auth;docker" TIMEOUT 360 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
             endforeach()
             foreach(casdoor_backend epoll io_uring)
                 foreach(casdoor_opt 0 2)

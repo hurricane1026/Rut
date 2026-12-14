@@ -156,3 +156,17 @@ tests static approved RS256 keys, independent role namespaces, the expected
 resource audience, realm isolation and rejection of ID and refresh tokens over
 HTTP/1.1 and HTTP/2. Docker is required. This fixture leaves key rotation and
 provider availability to the separate remote-JWKS coverage.
+
+## Live browser login fixture
+
+`ctest --test-dir build -R test_keycloak_browser --output-on-failure` starts
+the same pinned Keycloak image with the project's loopback TLS certificate and
+a confidential client requiring S256 PKCE. It drives the real Keycloak login
+form, verifies the callback and one-time enrollment, and exercises local browser
+session rotation and logout on epoll and io_uring. The OIDC configuration selects
+`callbackProfile: "keycloak"` and requires the ID token payload type `ID`; the
+signature policy requires JOSE type `JWT`. A pinned local Redis container
+stores the session state. Both containers require Docker. The refresh and logout
+operations affect Rut's local session; they do not refresh a Keycloak token or
+terminate the Keycloak SSO session. The fixture pins the provider signing key
+at gateway startup and does not test remote key rotation.
