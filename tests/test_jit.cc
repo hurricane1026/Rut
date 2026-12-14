@@ -36910,8 +36910,8 @@ TEST(jit, oauth_client_basic_authorization_owned_results_and_rir_shapes) {
     const auto kSecondText = V(builder.emit_opt_unwrap(kSecond, kType));
     const auto kVerifier =
         V(builder.emit_const_str(lit("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")));
-    const auto kPkce = static_cast<u32>(json::Op::OauthPkceS256);
-    const auto kForm = static_cast<u32>(json::Op::OauthFormComponent);
+    const auto kPkce = static_cast<u8>(json::Op::OauthPkceS256);
+    const auto kForm = static_cast<u8>(json::Op::OauthFormComponent);
     CHECK(!builder.emit_json(kPkce, TypeKind::Str, false, kArgs, 1));
     CHECK(!builder.emit_json(kPkce, TypeKind::Str, true, kArgs, 2));
     CHECK(!builder.emit_json(kForm, TypeKind::Str, true, kWrong, 1));

@@ -986,7 +986,7 @@ template <typename EventLoopType>
     };
 
     auto publish_consumers = [&]() {
-        for (u32 i = 0; i < shard_count; ++i)
+        for (i64 i = 0; i < shard_count; ++i)
             shards[i].control.pending_consumers.store(active_consumers, std::memory_order_release);
     };
     bool adopting = consumer_file_path != nullptr;
@@ -1110,7 +1110,7 @@ template <typename EventLoopType>
         if (consumer_file_path && sig == SIGHUP) reload_requested = true;
         if (adopting) {
             bool pending_adoption = false;
-            for (u32 i = 0; i < shard_count; ++i) {
+            for (i64 i = 0; i < shard_count; ++i) {
                 if (shards[i].control.pending_consumers.load(std::memory_order_acquire))
                     pending_adoption = true;
             }
