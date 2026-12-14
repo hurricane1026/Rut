@@ -8821,10 +8821,19 @@ public:
                             // bytes would corrupt the stream); anything else uses
                             // the HTTP/1 path.
                             if (c->protocol == ConnProtocol::Http2 && c->h2 != nullptr &&
-                                c->h2->async_stream != 0)
+                                c->h2->async_stream != 0) {
+                                // A pending recv keeps the old socket alive after close.
+                                // Wake it before dropping this dedicated proxy fd so a
+                                // silent origin cannot hold the next stream until FIN.
+                                // Only the terminal CQE releases the pending operation.
+                                if (c->h2->async_kind == H2AsyncKind::Proxy &&
+                                    c->upstream_recv_armed && c->upstream_fd >= 0 &&
+                                    c->on_upstream_recv == &h2_on_upstream_response<Self>)
+                                    ::shutdown(c->upstream_fd, SHUT_RDWR);
                                 h2_proxy_timeout<IoUringEventLoop>(this, *c);
-                            else
+                            } else {
                                 respond_upstream_timeout<IoUringEventLoop>(this, *c);
+                            }
                         } else if (c->throttle_paused) {
                             throttle_resume<IoUringEventLoop>(this, *c);
                         } else {

@@ -67,11 +67,20 @@ def main():
     args = parser.parse_args()
     data = Path(args.testdata).resolve()
     received = []
+    stalled_closed = threading.Event()
     split_entered, split_release = threading.Event(), threading.Event()
     class Origin(http.server.BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
         def do_GET(self):
             received.append(self.path)
+            if self.path == '/stalled':
+                # Keep the old origin open past the gateway's upstream deadline.
+                self.connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\na')
+                self.connection.settimeout(50)
+                self.close_connection = True
+                if self.connection.recv(1) == b'':
+                    stalled_closed.set()
+                return
             if self.path == '/split':
                 self.connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\na')
                 split_entered.set()
@@ -99,6 +108,7 @@ def main():
 route GET "/proxy" {{ return forward(backend, load_balance: .roundRobin) }}
 route GET "/truncated" {{ return forward(backend, load_balance: .roundRobin) }}
 route GET "/split" {{ return forward(backend, load_balance: .roundRobin) }}
+route GET "/stalled" {{ return forward(backend, load_balance: .roundRobin) }}
 route GET "/deny" {{ return 401 }}
 ''')
             with log.open('wb') as out:
@@ -134,6 +144,12 @@ route GET "/deny" {{ return 401 }}
                     assert pending.result(timeout=5) == (200, b'abcdef')
                 assert client.request('/proxy') == (200, b'response-6')
                 assert received == ['/proxy', '/proxy', '/truncated', '/proxy', '/split', '/proxy'], received
+                client.socket.settimeout(45)
+                assert client.request('/stalled') == (504, b'')
+                client.socket.settimeout(5)
+                assert client.request('/proxy') == (200, b'response-8')
+                assert received[-2:] == ['/stalled', '/proxy']
+                assert stalled_closed.wait(3), 'timed-out upstream socket still open'
             finally:
                 client.close()
         return 0
