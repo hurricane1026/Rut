@@ -176,7 +176,30 @@ route GET "/reissue" {
                 with h2.wrap_socket(raw, server_hostname='localhost') as stream:
                     headers = b'\x82\x86\x04' + string('/issue') + b'\x01' + string('localhost')
                     stream.sendall(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + frame(4, 0, 0) +
-                                   frame(1, 5, 1, headers) + frame(3, 0, 1, b'\0\0\0\x08'))
+                                   frame(1, 5, 1, headers) + frame(1, 5, 3, headers) +
+                                   frame(3, 0, 1, b'\0\0\0\x08'))
+
+                    def exact(size):
+                        data = b''
+                        while len(data) < size:
+                            part = stream.recv(size - len(data))
+                            assert part
+                            data += part
+                        return data
+
+                    survivor = b''
+                    while True:
+                        header = exact(9)
+                        size = int.from_bytes(header[:3], 'big')
+                        kind, flags = header[3:5]
+                        stream_id = int.from_bytes(header[5:9], 'big') & 0x7fffffff
+                        content = exact(size)
+                        assert not (stream_id == 3 and kind == 3), 'surviving stream reset'
+                        if stream_id == 3 and kind == 0:
+                            survivor += content
+                            if flags & 1:
+                                break
+                    assert verified(survivor, modulus, exponent)['sub'] == 'alice'
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     results = list(pool.map(lambda _: request('/issue'), range(8)))
                 for status, token in results:
