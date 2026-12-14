@@ -12149,7 +12149,14 @@ verified subject, requested resource/action, delegated scope and expiry before
 forwarding. The decision fields use the application's trusted HTTPS schema.
 
 MIR reserves 32 blocks for the existing eight route guards, call continuations
-and terminal control. Callout codegen persists only values live across a call,
+and terminal control. The MIR block plan uses a bounded count in [0, 32].
+A nonempty reservation starts below capacity. Planning records the first
+failed reservation and its source span, and lowering rejects the plan before
+using its indices. Match arms share the same test, body, guard and fallback
+layout across route shapes. Static loops retain source order for equal
+positions and validate relative step offsets before resolving loop targets.
+
+Callout codegen persists only values live across a call,
 including arguments reused during polling and edge-specific Phi inputs. Other
 values use ordinary LLVM SSA storage. This keeps pure validation/parser work
 out of the suspension frame without raising its 8 KiB runtime bound or replaying

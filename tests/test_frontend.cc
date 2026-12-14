@@ -23891,6 +23891,74 @@ TEST(frontend, guard_match_lowers_to_fail_side_match_arms) {
     CHECK(mir->functions[0].blocks.len >= 5u);
 }
 
+TEST(frontend, mir_guard_match_block_plan_exact_capacity_and_overflow) {
+    auto lexed = lex(lit(R"(route GET "/users" {
+        let failed = error(.timeout)
+        guard match failed else { .timeout => return 503 _ => return 500 }
+        return 200
+    })"));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto& route = hir->routes[0];
+    REQUIRE_EQ(route.guards.len, 1u);
+    // Seven guard matches take four blocks each. A direct guard takes two.
+    // One wait and the terminal block fill the remaining two positions.
+    for (i64 i = 1; i < 8; ++i) REQUIRE(route.guards.push(route.guards[0]));
+    auto& last = route.guards.back();
+    last.fail_kind = HirGuard::FailKind::Term;
+    last.fail_term = hir->guard_match_arms[1].direct_term;
+    HirRoute::Wait wait{};
+    wait.span = route.control.direct_term.span;
+    wait.ms = 1;
+    REQUIRE(route.waits.push(wait));
+    auto full = build_mir_heap(hir.value());
+    REQUIRE(full);
+    const auto& fn = full->functions[0];
+    REQUIRE_EQ(fn.blocks.len, MirFunction::kMaxBlocks);
+    CHECK_EQ(fn.blocks[7].term.else_block, fn.blocks.last_index());
+    CHECK_EQ(fn.blocks.back().term.status_code, 500);
+    CHECK_EQ(fn.resume_blocks[1], 9u);
+    REQUIRE(route.waits.push(wait));
+    auto overflow = build_mir_heap(hir.value());
+    REQUIRE(!overflow);
+    CHECK_EQ(overflow.error().code, FrontendError::TooManyItems);
+}
+
+TEST(frontend, mir_rejects_empty_match_and_invalid_guard_arm_ranges) {
+    auto lexed = lex(lit(R"(route GET "/users" {
+        let failed = error(.timeout)
+        guard match failed else { .timeout => return 503 _ => return 500 }
+        return 200
+    })"));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto& route = hir->routes[0];
+    REQUIRE_EQ(route.guards.len, 1u);
+    auto& guard = route.guards[0];
+    guard.fail_match_start = UINT32_MAX;
+    CHECK(!build_mir_heap(hir.value()));
+    guard.fail_match_start = 1;
+    CHECK(!build_mir_heap(hir.value()));
+    guard.fail_match_start = 0;
+    guard.fail_match_count = UINT32_MAX;
+    CHECK(!build_mir_heap(hir.value()));
+    guard.fail_match_count = 0;
+    CHECK(!build_mir_heap(hir.value()));
+    route.guards.len = 0;
+    route.control.kind = HirControlKind::Match;
+    auto empty = build_mir_heap(hir.value());
+    REQUIRE(!empty);
+    CHECK_EQ(empty.error().code, FrontendError::UnsupportedSyntax);
+    route.control.match_arms.len = UINT32_MAX;
+    CHECK(!build_mir_heap(hir.value()));
+}
+
 TEST(frontend, lower_to_rir_supports_guard_match_known_error_fail_side) {
     const char* src =
         "route GET \"/users\" { let failed = error(.timeout) guard match failed else { "

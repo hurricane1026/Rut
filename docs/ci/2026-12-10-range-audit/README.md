@@ -1,9 +1,9 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[Compiler indices and durations](compiler-indices.txt) with 508 positions
-closed, leaving 2,269 arithmetic inventory entries (7 proof annotations and
-2,262 unannotated candidates). Counts are unique diagnostic source positions,
+[MIR block plans and loop indices](mir-counts.txt) with 213 positions
+closed, leaving 2,056 arithmetic inventory entries (7 proof annotations and
+2,049 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
 Historical member-step tracking now has 250 remaining positions (195 `++`,
@@ -30,6 +30,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [mir-counts](mir-counts.txt) | [tar.gz](mir-counts.tar.gz) | [JSON](mir-counts-manifest.json) |
 | [compiler-indices](compiler-indices.txt) | [tar.gz](compiler-indices.tar.gz) | [JSON](compiler-indices-manifest.json) |
 | [drain-response-ranges](drain-response-ranges.txt) | [tar.gz](drain-response-ranges.tar.gz) | [JSON](drain-response-ranges-manifest.json) |
 | [request-policy-ranges](request-policy-ranges.txt) | [tar.gz](request-policy-ranges.tar.gz) | [JSON](request-policy-ranges-manifest.json) |
