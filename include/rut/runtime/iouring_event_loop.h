@@ -329,7 +329,7 @@ private:
             src == c.response_header_buf.data() && len == c.response_header_buf.len() && len != 0;
         if (c.id >= connection_capacity || c.fd < 0 || src == nullptr ||
             !staged_in_response_header_buf || !c.uses_iouring_tls() || !c.tls_handshake_complete ||
-            !c.tls_engine.handshake_done || c.protocol != ConnProtocol::Http11 || c.h2 != nullptr ||
+            !c.tls_engine.handshake_done || c.protocol != ConnProtocol::Http11 || !c.h2.empty() ||
             c.state != ConnState::Sending ||
             c.on_send != &on_validated_preconnect_failure_sent<IoUringEventLoop> ||
             c.resp_status != kStatusBadGateway || c.resp_body_mode != BodyMode::None ||
@@ -2459,11 +2459,13 @@ public:
             c.response_read_deadline_state != ResponseReadDeadlineState::Armed &&
             c.response_read_deadline_state != ResponseReadDeadlineState::ExpiryPending &&
             c.response_read_deadline_state != ResponseReadDeadlineState::BatchPending &&
-            c.response_read_deadline_state != ResponseReadDeadlineState::RefreshPending)
+            c.response_read_deadline_state != ResponseReadDeadlineState::RefreshPending) {
+            const Http2Conn* h2 = c.h2.resolve(h2_pool);
             timer.refresh(&c,
-                          c.h2 && (c.h2->grpc.active || c.h2->grpc.upstream) ? 1
-                          : c.state == ConnState::Proxying                   ? upstream_timeout
-                                                                             : keepalive_timeout);
+                          h2 && (h2->grpc.active || h2->grpc.upstream) ? 1
+                          : c.state == ConnState::Proxying             ? upstream_timeout
+                                                                       : keepalive_timeout);
+        }
         c.clear_recv_pause_for_send();
         if (!successful) {
             backend.send_state[c.id] = {};
@@ -2517,7 +2519,7 @@ public:
         const u8* src,
         u32 len) const {
         if (c.id >= connection_capacity || c.fd < 0 || !c.tls_active || !c.tls_handshake_complete ||
-            !c.uses_iouring_tls() || c.protocol != ConnProtocol::Http11 || c.h2 != nullptr ||
+            !c.uses_iouring_tls() || c.protocol != ConnProtocol::Http11 || !c.h2.empty() ||
             c.state != ConnState::Sending || c.req_start_us == 0 || c.epoch_held ||
             callback == nullptr || c.on_send != callback || src == nullptr || len == 0 ||
             c.response_read_deadline_post_commit_generation == 0 ||
@@ -3482,10 +3484,10 @@ public:
     }
 
     bool alloc_h2_impl(Connection& c) {
-        if (c.h2) return true;  // already attached
+        if (!c.h2.empty()) return true;  // already attached
         auto lease = h2_pool.alloc_lease();
         if (!lease) return false;
-        c.h2 = lease.release_ownership();
+        c.h2.store(h2_pool, lease.transfer());
         return true;
     }
 
@@ -3504,11 +3506,8 @@ public:
         clear_deferred_relay_read(cid);
         // The h2 engine is a pool object, not a kernel buffer — safe to reclaim
         // now even with ops in flight (unlike the recv/send slices below).
-        if (c.h2) {
-            h2_clear_outbound(*c.h2);
-            h2_pool.free(h2_pool.handle_of(c.h2));
-            c.h2 = nullptr;
-        }
+        if (Http2Conn* h2 = c.h2.resolve(h2_pool)) h2_clear_outbound(*h2);
+        c.h2.release(h2_pool);
         // The TlsEngine owns only the SSL object (+ its custom BIO), never the
         // io_uring-referenced slices — safe to free now even with ops in flight.
         if (c.tls_engine.ssl) tls_engine_free(c.tls_engine);
@@ -4879,7 +4878,7 @@ public:
         const bool tls_transport = c.tls_active && c.tls_handshake_complete && c.uses_iouring_tls();
         const bool plaintext_native_transport = !c.tls_active && c.response_policy_id == 0;
         return c.fd >= 0 && c.upstream_fd >= 0 && (tls_transport || plaintext_native_transport) &&
-               c.protocol == ConnProtocol::Http11 && c.h2 == nullptr && normal_state &&
+               c.protocol == ConnProtocol::Http11 && c.h2.empty() && normal_state &&
                cfg != nullptr && c.upstream_idx < cfg->upstream_count && c.req_start_us != 0 &&
                !c.epoch_held && ordinary_response_owner && c.on_upstream_send == nullptr &&
                !c.upstream_connect_armed && !c.upstream_send_armed &&
@@ -5120,7 +5119,7 @@ public:
             c.protocol != ConnProtocol::Http11 ||
             (c.tls_active && !response_read_deadline_tls_http11_engine_is_stable(c)) ||
             (c.tls_active && (c.on_recv != &tls_recv<Self> || c.tls_pending_on_recv != nullptr)) ||
-            c.h2 != nullptr || !response_read_deadline_upstream_reuse_is_stable(c) ||
+            !c.h2.empty() || !response_read_deadline_upstream_reuse_is_stable(c) ||
             c.upstream_attempts != 1 || c.upstream_fd < 0 || c.response_mutations_snapshotted ||
             !valid_upstream_episode(c.upstream_episode) ||
             c.response_read_deadline_upstream_episode != c.upstream_episode)
@@ -5382,7 +5381,7 @@ public:
         if (c.id >= connection_capacity || c.fd < 0 || c.upstream_fd < 0 || is_draining() ||
             (c.state != ConnState::Proxying && !(post_commit && c.state == ConnState::Sending)) ||
             c.protocol != ConnProtocol::Http11 || (c.tls_active && !tls_bodyless_get_owner) ||
-            c.h2 != nullptr || c.response_read_deadline_owner_generation == 0 ||
+            !c.h2.empty() || c.response_read_deadline_owner_generation == 0 ||
             c.response_read_deadline_owner_generation != c.response_read_deadline_generation ||
             c.response_read_deadline_profile == ResponseReadDeadlineProfile::None ||
             c.response_read_deadline_upstream_episode != c.upstream_episode ||
@@ -8444,7 +8443,7 @@ public:
             return false;
         // Protocol / transport: HTTP/1.1 plaintext only.
         if (c.protocol != ConnProtocol::Http11 || c.tls_active || c.tls_engine.ssl != nullptr ||
-            c.tls_in_slice != nullptr || c.tls_out_slice != nullptr || c.h2 != nullptr ||
+            c.tls_in_slice != nullptr || c.tls_out_slice != nullptr || !c.h2.empty() ||
             c.is_ws_tunnel || c.is_ws_terminate)
             return false;
         // Buffers: bound as allocated, nothing received, no live View, no stash or
@@ -8719,7 +8718,8 @@ public:
                         c.yield_armed = false;
                         c.yield_timeout_armed = false;
                     }
-                    if (matching_generation && c.h2 && c.h2->grpc.timer_deadline_us) {
+                    if (const Http2Conn* h2 = c.h2.resolve(h2_pool);
+                        matching_generation && h2 && h2->grpc.timer_deadline_us) {
                         grpc_deadline_fired(this, c);
                     } else if (c.fd >= 0 && c.throttle_paused && matching_generation) {
                         // @throttle pacing timer fired — resume the parked proxy
@@ -8791,7 +8791,8 @@ public:
                             c->resume_event_kind = jit::YieldKind::Timer;
                             c->resume_event_result = 0;
                             resume_jit_handler<IoUringEventLoop>(this, *c);
-                        } else if (c->h2 && (c->h2->grpc.active || c->h2->grpc.upstream)) {
+                        } else if (const Http2Conn* h2 = c->h2.resolve(h2_pool);
+                                   h2 && (h2->grpc.active || h2->grpc.upstream)) {
                             grpc_tick<IoUringEventLoop>(this, *c);
                         } else if (c->connect_retry_pending) {
                             connect_retry_scan_pending = true;
@@ -8807,8 +8808,9 @@ public:
                             // in-flight h2 proxy stream reframes as h2 (raw h1 504
                             // bytes would corrupt the stream); anything else uses
                             // the HTTP/1 path.
-                            if (c->protocol == ConnProtocol::Http2 && c->h2 != nullptr &&
-                                c->h2->async_stream != 0)
+                            if (const Http2Conn* h2 = c->h2.resolve(h2_pool);
+                                c->protocol == ConnProtocol::Http2 && h2 != nullptr &&
+                                h2->async_stream != 0)
                                 h2_proxy_timeout<IoUringEventLoop>(this, *c);
                             else
                                 respond_upstream_timeout<IoUringEventLoop>(this, *c);
@@ -8831,13 +8833,14 @@ public:
                     i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (u32 i = 0; i < slots_initialized; i++) {
-                        if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
-                            conns[i].h2 && conns[i].h2->grpc.active && !conns[i].h2->goaway_sent)
+                        if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
+                            conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader && h2 &&
+                            h2->grpc.active && !h2->goaway_sent)
                             on_h2_data<IoUringEventLoop>(
                                 this, conns[i], {i, 1, 0, 0, IoEventType::Recv, 0});
-                        if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
-                            !(conns[i].h2 && conns[i].h2->grpc.active) &&
-                            should_drain_close(i, start, now, period)) {
+                        if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
+                            conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
+                            !(h2 && h2->grpc.active) && should_drain_close(i, start, now, period)) {
                             this->close_conn(conns[i]);
                         }
                     }
@@ -9401,12 +9404,13 @@ public:
                             conn.response_read_deadline_state !=
                                 ResponseReadDeadlineState::BatchPending &&
                             conn.response_read_deadline_state !=
-                                ResponseReadDeadlineState::RefreshPending)
-                            timer.refresh(
-                                &conn,
-                                conn.h2 && (conn.h2->grpc.active || conn.h2->grpc.upstream) ? 1
-                                : conn.state == ConnState::Proxying ? upstream_timeout
-                                                                    : keepalive_timeout);
+                                ResponseReadDeadlineState::RefreshPending) {
+                            const Http2Conn* h2 = conn.h2.resolve(h2_pool);
+                            timer.refresh(&conn,
+                                          h2 && (h2->grpc.active || h2->grpc.upstream) ? 1
+                                          : conn.state == ConnState::Proxying ? upstream_timeout
+                                                                              : keepalive_timeout);
+                        }
                         if (ev.type == IoEventType::Send) conn.clear_recv_pause_for_send();
                         this->dispatch_event(conn, ev);
                     } else if (conn.pending_handler_fn) {

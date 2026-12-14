@@ -56,7 +56,7 @@ struct RetryRig {
         static constexpr char kRequest[] = "POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\nbody";
         memcpy(h2.pending_synth, kRequest, sizeof(kRequest) - 1);
         h2.async_synth_len = sizeof(kRequest) - 1;
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->epoch_held = true;
         conn->upstream_idx = 0;
         conn->upstream_backend_idx = 0;
@@ -75,7 +75,7 @@ struct RetryRig {
     ~RetryRig() {
         if (conn) {
             (void)detach_upstream_close(&loop, *conn);
-            conn->h2 = nullptr;
+            loop.unbind_h2(*conn);
         }
         for (u32 i = 0; i < 4; ++i) *backend_health(0, i) = {};
     }

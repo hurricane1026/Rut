@@ -1275,7 +1275,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // Replacing the raw H1 TLS upstream/transport and jit_ready prev/next
     // pointers with three 16-byte ConnHandles and one 16-byte SliceSlot adds
     // 32 bytes in either build without adding alignment padding.
-    CHECK_EQ(sizeof(Connection), 6752u);
+    // Replacing the raw Http2Conn* pointer with a 16-byte SlabSlot<Http2Conn>
+    // adds 8 bytes in either build without adding alignment padding.
+    CHECK_EQ(sizeof(Connection), 6760u);
 }
 
 TEST(iouring_idle_trim,

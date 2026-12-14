@@ -154,7 +154,7 @@ TEST(json_network, http2_response_owns_body_before_next_handler) {
     conn->json_arena.backend.pool = &pool;
     auto h2 = std::make_unique<Http2Conn>();
     h2->init();
-    conn->h2 = h2.get();
+    loop->bind_h2(*conn, h2.get());
     conn->epoch_held = true;
     h2->nstreams = 1;
     h2->streams[0].id = 1;
@@ -208,7 +208,7 @@ TEST(json_network, http2_response_owns_body_before_next_handler) {
     CHECK(
         (Str{reinterpret_cast<const char*>(bytes + kFrameHeaderSize), 7}.eq(lit_str("\":true}"))));
     CHECK_EQ(h2_pump_outbound(*h2, bytes, sizeof(bytes), &status), 0u);
-    conn->h2 = nullptr;
+    loop->unbind_h2(*conn);
     loop->free_conn(*conn);
     pool.destroy();
 }
@@ -224,7 +224,7 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     conn->epoch_held = true;
     auto h2 = std::make_unique<Http2Conn>();
     h2->init();
-    conn->h2 = h2.get();
+    loop->bind_h2(*conn, h2.get());
     h2->nstreams = 1;
     h2->streams[0] = {1, Http2StreamState::Open, 0, 0, true};
 
@@ -276,7 +276,7 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     CHECK(body_matches);
     CHECK(h2->jit_outbound_slice.empty());
     CHECK_FALSE(slice_is_in_use(pool, owned_slice));
-    conn->h2 = nullptr;
+    loop->unbind_h2(*conn);
     loop->free_conn(*conn);
     pool.destroy();
 }
@@ -330,7 +330,7 @@ route POST "/echo" {
 
     auto h2 = std::make_unique<Http2Conn>();
     h2->init();
-    conn->h2 = h2.get();
+    loop->bind_h2(*conn, h2.get());
     conn->epoch_held = true;
     h2->nstreams = 1;
     h2->streams[0] = {1, Http2StreamState::HalfClosedRemote, 0, 0, true};
@@ -357,7 +357,7 @@ route POST "/echo" {
     CHECK_EQ(memcmp(h2->outbound_body, body.data(), kBodySize), 0);
     h2_clear_outbound(*h2);
     CHECK(h2->jit_outbound_slice.empty());
-    conn->h2 = nullptr;
+    loop->unbind_h2(*conn);
     loop->free_conn(*conn);
     pool.destroy();
 }
@@ -375,7 +375,7 @@ TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
     conn->epoch_held = true;
     auto h2 = std::make_unique<Http2Conn>();
     h2->init();
-    conn->h2 = h2.get();
+    loop->bind_h2(*conn, h2.get());
     h2->nstreams = 1;
     h2->streams[0] = {1, Http2StreamState::Open, 0, 0, true};
     u8 body[9 * 1024];
@@ -414,7 +414,7 @@ TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
     CHECK(saw_500);
     CHECK(slice_is_in_use(pool, occupied));
     pool.free(occupied);
-    conn->h2 = nullptr;
+    loop->unbind_h2(*conn);
     loop->free_conn(*conn);
     pool.destroy();
 }
@@ -493,7 +493,7 @@ TEST(json_network, queued_large_dynamic_body_transfers_slice_ownership) {
     conn->epoch_held = true;
     auto h2 = std::make_unique<Http2Conn>();
     h2->init();
-    conn->h2 = h2.get();
+    loop->bind_h2(*conn, h2.get());
     h2->nstreams = 2;
     h2->streams[0] = {1, Http2StreamState::Open, 0, 0, true};
     h2->streams[1] = {3, Http2StreamState::Open, 0, 0, true};
@@ -528,7 +528,7 @@ TEST(json_network, queued_large_dynamic_body_transfers_slice_ownership) {
     CHECK(h2->jit_queued_slice.empty());
     h2_clear_outbound(*h2);
     CHECK_FALSE(slice_is_in_use(pool, queued_slice));
-    conn->h2 = nullptr;
+    loop->unbind_h2(*conn);
     loop->free_conn(*conn);
     pool.destroy();
 }
@@ -590,7 +590,7 @@ route GET "/custom" {
         conn->json_arena.backend.pool = &pool;
         auto h2 = std::make_unique<Http2Conn>();
         h2->init();
-        conn->h2 = h2.get();
+        loop->bind_h2(*conn, h2.get());
         conn->epoch_held = true;
         h2->nstreams = 1;
         h2->streams[0].id = 1;
@@ -648,7 +648,7 @@ route GET "/custom" {
         CHECK_EQ(h2->outbound_source, H2OutboundBodySource::JitDynamic);
         CHECK((Str{reinterpret_cast<const char*>(h2->outbound_body), h2->outbound_body_len}.eq(
             lit_str("{\"name\":\"Ada\"}"))));
-        conn->h2 = nullptr;
+        loop->unbind_h2(*conn);
         loop->free_conn(*conn);
     }
     pool.destroy();
@@ -690,7 +690,7 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
     }
     auto h2 = std::make_unique<Http2Conn>();
     h2->init();
-    conn->h2 = h2.get();
+    loop->bind_h2(*conn, h2.get());
     conn->epoch_held = true;
     h2->nstreams = 1;
     h2->streams[0].id = 1;
@@ -721,7 +721,7 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
     CHECK_EQ(memcmp(h2->outbound_body, saved, sizeof(saved)), 0);
     pool.free(recycled);
     h2_clear_outbound(*h2);
-    conn->h2 = nullptr;
+    loop->unbind_h2(*conn);
     loop->free_conn(*conn);
     pool.destroy();
 }
@@ -1293,7 +1293,7 @@ route POST "/validate" {
     conn->protocol = ConnProtocol::Http2;
     auto h2 = std::make_unique<Http2Conn>();
     h2->init();
-    conn->h2 = h2.get();
+    loop.bind_h2(*conn, h2.get());
     conn->epoch_held = true;
     h2->nstreams = 1;
     h2->streams[0] = {1, Http2StreamState::HalfClosedRemote, 0, 0, true};
@@ -1336,7 +1336,7 @@ route POST "/validate" {
     REQUIRE(verify_arena.init(&pool));
     verify_token({h2_token.get(), h2_token_len}, verify_arena, 204);
     verify_arena.destroy();
-    conn->h2 = nullptr;
+    loop.unbind_h2(*conn);
     loop.free_conn(*conn);
     pool.destroy();
 }
@@ -2434,7 +2434,7 @@ route "/empty-config" {
         h2_conn->protocol = ConnProtocol::Http2;
         Http2Conn h2;
         h2.init();
-        h2_conn->h2 = &h2;
+        h2_loop.bind_h2(*h2_conn, &h2);
         const u32 h2_conn_id = h2_conn->id;
 
         u8 initial[4096]{};
@@ -2521,7 +2521,7 @@ route "/empty-config" {
             CHECK_EQ(h2.outbound_stream, 0u);
         }
         h2_clear_outbound(h2);
-        h2_conn->h2 = nullptr;
+        h2_loop.unbind_h2(*h2_conn);
         release_completed_jit_json(*h2_conn);
         h2_loop.free_conn(*h2_conn);
     };
@@ -2670,7 +2670,7 @@ route "/partial" {
     h2_conn->protocol = ConnProtocol::Http2;
     Http2Conn h2;
     h2.init();
-    h2_conn->h2 = &h2;
+    h2_loop.bind_h2(*h2_conn, &h2);
     const u32 h2_conn_id = h2_conn->id;
     u8 initial[4096]{};
     u32 initial_len = 0;
@@ -2739,7 +2739,7 @@ route "/partial" {
     CHECK((Str{reinterpret_cast<const char*>(h2.outbound_body), h2.outbound_body_len}.eq(
         lit_str("previous-credential"))));
     h2_clear_outbound(h2);
-    h2_conn->h2 = nullptr;
+    h2_loop.unbind_h2(*h2_conn);
     release_completed_jit_json(*h2_conn);
     h2_loop.free_conn(*h2_conn);
     loop->free_conn(*conn);

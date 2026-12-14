@@ -210,7 +210,10 @@ struct SlabSlot {
     PoolHandle<T> slot_handle;
 
     [[nodiscard]] bool empty() const { return !slot_handle.valid(); }
+    [[nodiscard]] bool valid() const { return slot_handle.valid(); }
+    [[nodiscard]] explicit operator bool() const { return slot_handle.valid(); }
     [[nodiscard]] PoolHandle<T> handle() const { return slot_handle; }
+    void reset() { slot_handle = PoolHandle<T>::invalid(); }
 
     template <typename Pool>
     [[nodiscard]] T* resolve(Pool& pool) const {

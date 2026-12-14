@@ -171,17 +171,16 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
     auto* stream = h2->open_stream(1);
     REQUIRE(stream != nullptr);
     stream->manual_window = true;
-    f.down->h2 = h2.get();
     f.x->downstream_stream = 1;
     const u8 mask[] = {1, 2, 3, 4};
     const u32 header = ws_write_header(f.x->upload, WsOpcode::Binary, true, true, mask, 90000);
     for (u32 i = 0; i < 60000; ++i) f.x->upload[header + i] = 'x' ^ mask[i % 4];
     f.x->upload_len = stream->recv_unconsumed = header + 60000;
-    REQUIRE(ws_h2_process(*f.x, true, f.down.get()));
+    REQUIRE(ws_h2_process(*f.x, true, h2.get()));
     CHECK_EQ(stream->recv_unconsumed, 0u);
     for (u32 i = 0; i < 30000; ++i) f.x->upload[i] = 'x' ^ mask[(60000 + i) % 4];
     f.x->upload_len = stream->recv_unconsumed = 30000;
-    REQUIRE(ws_h2_process(*f.x, true, f.down.get()));
+    REQUIRE(ws_h2_process(*f.x, true, h2.get()));
     CHECK_EQ(stream->recv_unconsumed, 0u);
     CHECK_EQ(stream->recv_credit, header + 90000);
     CHECK_EQ(h2->conn_recv_credit, header + 90000);
@@ -202,7 +201,6 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
         if (length) CHECK_EQ(output, f.x->ws->callback.ws_c2u_out + total - length);
     }
     CHECK_EQ(ws_h2_seen.messages, 1u);
-    f.down->h2 = nullptr;
 }
 
 TEST(http2_websocket, output_cursor_rejects_out_of_range_lengths) {
@@ -683,7 +681,25 @@ void on_reset(void* ctx, Http2Conn&, u32 sid, Http2Error err) {
     cap->reset_err = err;
 }
 
-struct CoalescedHeadLoop {};
+struct CoalescedHeadLoop {
+    Connection* bound_conn = nullptr;
+    Http2Conn* bound_h2 = nullptr;
+    [[nodiscard]] ConnHandle conn_handle_of(const Connection& c) {
+        bound_conn = const_cast<Connection*>(&c);
+        return ConnHandle{0, 1};
+    }
+    [[nodiscard]] Connection* resolve_conn(ConnHandle h) const {
+        return h == ConnHandle{0, 1} ? bound_conn : nullptr;
+    }
+    [[nodiscard]] Http2Conn* resolve_h2(H2Handle h) const {
+        return h == H2Handle{0, 1} ? bound_h2 : nullptr;
+    }
+    void bind_h2(Connection& c, Http2Conn* h) {
+        bound_conn = &c;
+        bound_h2 = h;
+        c.h2.slot_handle = h ? H2Handle{0, 1} : H2Handle::invalid();
+    }
+};
 
 void on_coalesced_head_headers(
     void* ctx, Http2Conn&, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool) {
@@ -696,7 +712,7 @@ void on_coalesced_head_headers(
         outcome.kind = JitDispatchOutcome::Kind::ReturnStatus;
         outcome.status_code = 200;
         outcome.response_body_idx = 1;
-        h2_emit_outcome(*d, sid, outcome, d->conn->request_config, true);
+        h2_emit_outcome(*d, sid, outcome, d->conn()->request_config, true);
     } else {
         h2_emit_status(*d, sid, 204);
     }
@@ -876,13 +892,13 @@ TEST(http2_conn, coalesced_head_return_status_does_not_serialize_next_headers) {
 
     Connection conn;
     conn.reset();
-    conn.h2 = &c;
     RouteConfig cfg;
     REQUIRE_EQ(cfg.add_response_body("representation", 14), 1u);
     conn.request_config = &cfg;
 
     u8 responses[1024]{};
     CoalescedHeadLoop loop;
+    loop.bind_h2(conn, &c);
     H2Dispatch<CoalescedHeadLoop> dispatch{&loop, &conn, responses, sizeof(responses), 0, false};
     c.cb_ctx = &dispatch;
     c.on_headers = on_coalesced_head_headers;
@@ -2300,11 +2316,22 @@ TEST(h2_serving, synth_request_respects_exact_and_insufficient_capacity) {
 TEST(h2_serving, rate_limit_retry_after_header_failure_keeps_429) {
     struct RetryH2Loop {
         Http2Conn owned_h2;
+        Connection* bound_conn = nullptr;
+        [[nodiscard]] ConnHandle conn_handle_of(const Connection& c) {
+            bound_conn = const_cast<Connection*>(&c);
+            return ConnHandle{0, 1};
+        }
+        [[nodiscard]] Connection* resolve_conn(ConnHandle h) const {
+            return h == ConnHandle{0, 1} ? bound_conn : nullptr;
+        }
+        [[nodiscard]] Http2Conn* resolve_h2(H2Handle h) {
+            return h == H2Handle{0, 1} ? &owned_h2 : nullptr;
+        }
     } loop;
     Connection conn;
     conn.reset();
-    conn.h2 = &loop.owned_h2;
-    conn.h2->init();
+    conn.h2.slot_handle = H2Handle{0, 1};
+    loop.owned_h2.init();
     RateLimitDecision decision{};
     decision.allowed = false;
     decision.next_wait_us = 60'000'000;
@@ -2347,12 +2374,25 @@ TEST(h2_serving, rate_limit_retry_after_header_failure_keeps_429) {
 
 TEST(h2_serving, oversized_first_response_uses_bounded_500_fallback) {
     struct FallbackLoop {
+        Connection* bound_conn = nullptr;
+        Http2Conn* bound_h2 = nullptr;
+        [[nodiscard]] ConnHandle conn_handle_of(const Connection& c) {
+            bound_conn = const_cast<Connection*>(&c);
+            return ConnHandle{0, 1};
+        }
+        [[nodiscard]] Connection* resolve_conn(ConnHandle h) const {
+            return h == ConnHandle{0, 1} ? bound_conn : nullptr;
+        }
+        [[nodiscard]] Http2Conn* resolve_h2(H2Handle h) const {
+            return h == H2Handle{0, 1} ? bound_h2 : nullptr;
+        }
     } loop;
     Connection conn;
     conn.reset();
     Http2Conn h2;
     h2.init();
-    conn.h2 = &h2;
+    loop.bound_h2 = &h2;
+    conn.h2.slot_handle = H2Handle{0, 1};
     char value[256];
     __builtin_memset(value, 'x', sizeof(value));
     const hpack::Header oversized[] = {{{"x-test", 6}, {value, sizeof(value)}}};
@@ -3085,6 +3125,9 @@ struct FakeH2Loop {
     RateLimiter rate_limiter{};
     SlicePool pool;
     Http2Conn owned_h2;
+    static constexpr i64 kMaxBound = 4;
+    Connection* bound_conns[kMaxBound]{};
+    Http2Conn* bound_h2[kMaxBound]{};
     u8 response_headers[4096]{};
     u32 epoch_enters = 0;
     u32 epoch_leaves = 0;
@@ -3100,8 +3143,50 @@ struct FakeH2Loop {
             RUT_TRAP("FakeH2Loop pool initialization failed");
     }
     ~FakeH2Loop() { pool.destroy(); }
+    [[nodiscard]] ConnHandle conn_handle_of(const Connection& conn) {
+        auto* ptr = const_cast<Connection*>(&conn);
+        for (i64 i = 0; i < kMaxBound; ++i) {
+            if (bound_conns[i] == ptr) return ConnHandle{i, 1};
+        }
+        for (i64 i = 0; i < kMaxBound; ++i) {
+            if (bound_conns[i] == nullptr) {
+                bound_conns[i] = ptr;
+                return ConnHandle{i, 1};
+            }
+        }
+        RUT_TRAP("FakeH2Loop bound_conns table full");
+    }
+    [[nodiscard]] Connection* resolve_conn(ConnHandle h) const {
+        if (!h.valid() || h.gen != 1 || h.index < 0 || h.index >= kMaxBound) return nullptr;
+        return bound_conns[h.index];
+    }
+    void bind_h2(Connection& conn, Http2Conn* h2) {
+        if (!conn_handle_of(conn).valid()) RUT_TRAP("FakeH2Loop::bind_h2 failed");
+        if (h2 == nullptr) {
+            conn.h2.reset();
+            return;
+        }
+        for (i64 i = 0; i < kMaxBound; ++i) {
+            if (bound_h2[i] == h2) {
+                conn.h2.slot_handle = H2Handle{i, 1};
+                return;
+            }
+        }
+        for (i64 i = 0; i < kMaxBound; ++i) {
+            if (bound_h2[i] == nullptr) {
+                bound_h2[i] = h2;
+                conn.h2.slot_handle = H2Handle{i, 1};
+                return;
+            }
+        }
+        RUT_TRAP("FakeH2Loop bound_h2 table full");
+    }
+    [[nodiscard]] Http2Conn* resolve_h2(H2Handle h) const {
+        if (!h.valid() || h.gen != 1 || h.index < 0 || h.index >= kMaxBound) return nullptr;
+        return bound_h2[h.index];
+    }
     bool alloc_h2(Connection& conn) {
-        conn.h2 = &owned_h2;
+        bind_h2(conn, &owned_h2);
         return true;
     }
     bool alloc_response_header_buf(Connection& conn) {
@@ -3158,9 +3243,11 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     REQUIRE(partial.recv_slice != nullptr);
     REQUIRE(partial.send_slice != nullptr);
     REQUIRE(loop.alloc_h2(partial));
-    partial.h2->init();
-    partial.h2->preface_seen = true;
-    partial.h2->our_settings_sent = true;
+    Http2Conn* partial_h2 = resolve_h2(&loop, partial);
+    REQUIRE(partial_h2 != nullptr);
+    partial_h2->init();
+    partial_h2->preface_seen = true;
+    partial_h2->our_settings_sent = true;
 
     u8* input = partial.recv_buf.write_ptr();
     input[0] = 0;
@@ -3287,7 +3374,7 @@ TEST(h2_serving, data_callback_rejects_invalid_lengths_without_mutation) {
     FakeH2Loop loop;
     u8 response[32]{};
     H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
-    conn.h2 = &h2;
+    loop.bind_h2(conn, &h2);
     h2.pending_stream = 1;
     h2.pending_body_len = 7;
     h2.pending_buffer_body = true;
@@ -3311,7 +3398,7 @@ TEST(h2_serving, timer_resume_parks_grpc_local_result_and_preserves_mutation_ali
         FakeH2Loop loop;
         u8 response[8192]{};
         H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
-        conn.h2 = &h2;
+        loop.bind_h2(conn, &h2);
         const char* synth =
             "POST /svc HTTP/1.1\r\nhost: x\r\nx-source: on/g\r\ncontent-type: application/grpc\r\n"
             "content-length: 3\r\n\r\n";
@@ -3387,8 +3474,8 @@ TEST(h2_serving, pending_body_logical_count_is_wide_and_overflow_atomic) {
     h2.init();
     Connection conn;
     conn.reset();
-    conn.h2 = &h2;
     FakeH2Loop loop;
+    loop.bind_h2(conn, &h2);
     u8 response[256]{};
     H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
     h2.pending_stream = 1;
@@ -3415,8 +3502,8 @@ TEST(h2_serving, grpc_local_jit_validates_content_length_after_single_invoke) {
         h2.init();
         Connection conn;
         conn.reset();
-        conn.h2 = &h2;
         FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
         u8 response[512]{};
         H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
         RouteEntry route{};
@@ -3496,10 +3583,10 @@ TEST(h2_serving, grpc_parked_dynamic_json_body_survives_until_end_stream) {
     h2.init();
     Connection conn;
     conn.reset();
-    conn.h2 = &h2;
     h2.nstreams = 1;
     h2.streams[0] = {1, Http2StreamState::Open, 0, 0, true};
     FakeH2Loop loop;
+    loop.bind_h2(conn, &h2);
     REQUIRE(conn.json_arena.init(&loop.pool));
     u8 response[8192]{};
     H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
@@ -3556,8 +3643,8 @@ TEST(h2_serving, grpc_local_jit_reset_clears_parked_outcome) {
     h2.init();
     Connection conn;
     conn.reset();
-    conn.h2 = &h2;
     FakeH2Loop loop;
+    loop.bind_h2(conn, &h2);
     u8 response[256]{};
     H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
     h2.pending_stream = 7;
@@ -3578,8 +3665,8 @@ TEST(h2_serving, resumed_grpc_return_status_validates_declared_length) {
         h2.init();
         Connection conn;
         conn.reset();
-        conn.h2 = &h2;
         FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
         u8 response[512]{};
         H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
         JitDispatchOutcome outcome{};
@@ -3625,9 +3712,9 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         h2.init();
         Connection conn;
         conn.reset();
-        conn.h2 = &h2;
         conn.request_config = cfg;
         FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
         u8 response[256]{};
         H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
         const hpack::Header headers[] = {{{":method", 7}, {"GET", 3}},
@@ -3748,9 +3835,9 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         h2.init();
         Connection conn;
         conn.reset();
-        conn.h2 = &h2;
         conn.request_config = cfg;
         FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
         u8 response[256]{};
         H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
         const hpack::Header headers[] = {
@@ -3805,7 +3892,6 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
 
         Connection conn;
         conn.reset();
-        conn.h2 = &h2;
         conn.request_config = pre_route.get();
         conn.req_path_overridden = true;
         conn.req_path_override = {"/owned", 6};
@@ -3818,6 +3904,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         conn.resp_header_mutation_count = 1;
 
         FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
         u8 response[256]{};
         H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
         const hpack::Header headers[] = {
@@ -3872,9 +3959,9 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     malformed_h2.init();
     Connection malformed_conn;
     malformed_conn.reset();
-    malformed_conn.h2 = &malformed_h2;
     malformed_conn.request_config = exact.get();
     FakeH2Loop malformed_loop;
+    malformed_loop.bind_h2(malformed_conn, &malformed_h2);
     u8 malformed_response[256]{};
     H2Dispatch<FakeH2Loop> malformed_dispatch{
         &malformed_loop, &malformed_conn, malformed_response, sizeof(malformed_response), 0, false};
@@ -3915,9 +4002,8 @@ TEST(h2_serving, deferred_route_params_copied_to_stable_storage) {
     h2.init();
     Connection conn;
     conn.reset();
-    conn.h2 = &h2;
-
     FakeH2Loop loop;
+    loop.bind_h2(conn, &h2);
     u8 resp[256];
     H2Dispatch<FakeH2Loop> d{&loop, &conn, resp, sizeof(resp), 0, false};
 

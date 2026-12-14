@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/connection_base.h"
@@ -13,9 +14,13 @@
 
 namespace rut {
 namespace {
+constexpr i64 kMaxPasswordH2ScopeDepth = 16;
 thread_local PasswordGateway* current_gateway = nullptr;
 thread_local void* current_connection = nullptr;
 thread_local u32 current_stream = 0;
+thread_local Http2Conn* current_h2 = nullptr;
+thread_local Http2Conn* saved_h2_stack[kMaxPasswordH2ScopeDepth]{};
+thread_local i64 saved_h2_depth = 0;
 thread_local bool current_pending = false;
 thread_local i32 current_net_error = 0;
 }  // namespace
@@ -27,14 +32,22 @@ PasswordHandlerScope::PasswordHandlerScope(PasswordGateway* gateway,
       previous_connection(current_connection),
       previous_stream(current_stream) {
     if (!gateway && !current_gateway) return;
+    if (saved_h2_depth >= kMaxPasswordH2ScopeDepth)
+        RUT_TRAP("PasswordHandlerScope H2 nesting depth exceeded");
     engaged = true;
     previous_pending = current_pending;
     previous_net_error = current_net_error;
+    saved_h2_stack[saved_h2_depth++] = current_h2;
+    pushed_h2 = true;
     current_pending = false;
     current_net_error = 0;
     current_gateway = gateway;
     current_connection = connection;
     current_stream = stream_id;
+    current_h2 = nullptr;
+}
+void PasswordHandlerScope::bind_h2(Http2Conn* h2) {
+    if (engaged) current_h2 = h2;
 }
 PasswordHandlerScope::~PasswordHandlerScope() {
     if (!engaged) return;
@@ -49,6 +62,12 @@ PasswordHandlerScope::~PasswordHandlerScope() {
     current_gateway = previous_gateway;
     current_connection = previous_connection;
     current_stream = previous_stream;
+    if (pushed_h2 && saved_h2_depth > 0) {
+        current_h2 = saved_h2_stack[--saved_h2_depth];
+        saved_h2_stack[saved_h2_depth] = nullptr;
+    } else if (pushed_h2) {
+        current_h2 = nullptr;
+    }
 }
 core::Expected<void, Error> PasswordGateway::start() {
     auto result = worker.start();
@@ -167,11 +186,11 @@ static u64 auth_request_generation(void* connection) {
             return 0;
         generation = conn.handler_gen;
     } else if (conn.protocol == ConnProtocol::Http2) {
-        if (!conn.h2 || current_stream == 0 || (current_stream & 1u) == 0 ||
+        if (conn.h2.empty() || !current_h2 || current_stream == 0 || (current_stream & 1u) == 0 ||
             current_stream > 0x7fffffffu ||
-            (conn.h2->async_stream != 0 && conn.h2->async_stream != current_stream))
+            (current_h2->async_stream != 0 && current_h2->async_stream != current_stream))
             return 0;
-        const auto* stream = conn.h2->find_stream(current_stream);
+        const auto* stream = current_h2->find_stream(current_stream);
         if (!stream || stream->state == Http2StreamState::Closed) return 0;
         generation = password_h2_generation(current_stream);
     } else

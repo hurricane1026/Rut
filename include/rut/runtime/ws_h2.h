@@ -4,6 +4,7 @@
 
 namespace rut {
 struct GrpcExchange;
+struct Http2Conn;
 struct RouteEntry;
 struct WsH2Session;
 [[nodiscard]] bool ws_h2_accept(WsH2Session&, SlicePool&, const Header*, i64);
@@ -34,8 +35,8 @@ WsH2Session* ws_h2_create(SlicePool&, const RouteEntry&, const Connection&);
 void ws_h2_destroy(SlicePool&, WsH2Session*);
 bool ws_h2_prepare_request(WsH2Session&, const ParsedRequest&, ParsedRequest*);
 bool ws_h2_open(GrpcExchange&);
-[[nodiscard]] bool ws_h2_process(GrpcExchange&, bool from_client, Connection* owner = nullptr);
-void ws_h2_eof(GrpcExchange&, bool from_client, Connection* owner = nullptr);
+[[nodiscard]] bool ws_h2_process(GrpcExchange&, bool from_client, Http2Conn* owner_h2 = nullptr);
+void ws_h2_eof(GrpcExchange&, bool from_client, Http2Conn* owner_h2 = nullptr);
 [[nodiscard]] const u8* ws_h2_output(GrpcExchange&, bool from_client, i64* length);
 [[nodiscard]] bool ws_h2_consume_output(GrpcExchange&, bool from_client, i64 length);
 void ws_h2_sent(GrpcExchange&, bool from_client);

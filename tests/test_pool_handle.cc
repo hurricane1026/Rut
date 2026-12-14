@@ -22,9 +22,7 @@ static_assert(__is_trivially_destructible(SlabSlot<DummyObj>));
 struct MockH2Loop {
     SlabPool<Http2Conn, 4> h2_pool;
 
-    [[nodiscard]] H2Handle h2_handle_of(const ConnectionBase& c) const {
-        return h2_pool.handle_of(c.h2);
-    }
+    [[nodiscard]] H2Handle h2_handle_of(const ConnectionBase& c) const { return c.h2.handle(); }
 
     [[nodiscard]] Http2Conn* resolve_h2(H2Handle handle) { return h2_pool.resolve(handle); }
 };
@@ -282,9 +280,14 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
     c2->reset();
 
     // Case 1: Normal scope exit clears dangling stack cb_ctx and callbacks.
-    c1->h2 = loop.h2_pool.alloc();
-    REQUIRE(c1->h2 != nullptr);
-    c1->h2->init();
+    {
+        auto lease = loop.h2_pool.alloc_lease();
+        if (!lease) REQUIRE(false);
+        c1->h2.store(loop.h2_pool, lease.transfer());
+    }
+    Http2Conn* h2_1 = c1->h2.resolve(loop.h2_pool);
+    REQUIRE(h2_1 != nullptr);
+    h2_1->init();
     int stack_ctx = 123;
     void* const expected_ctx = &stack_ctx;
     {
@@ -295,20 +298,21 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
                                                        &dummy_on_headers,
                                                        &dummy_on_data,
                                                        &dummy_on_reset);
-        CHECK_EQ(c1->h2->cb_ctx, expected_ctx);
-        CHECK_EQ(c1->h2->on_headers, &dummy_on_headers);
+        CHECK_EQ(h2_1->cb_ctx, expected_ctx);
+        CHECK_EQ(h2_1->on_headers, &dummy_on_headers);
     }
-    CHECK_EQ(c1->h2->cb_ctx, nullptr);
-    CHECK_EQ(c1->h2->on_headers, nullptr);
-    CHECK_EQ(c1->h2->on_trailers, nullptr);
-    CHECK_EQ(c1->h2->on_data, nullptr);
-    CHECK_EQ(c1->h2->on_reset, nullptr);
+    CHECK_EQ(h2_1->cb_ctx, nullptr);
+    CHECK_EQ(h2_1->on_headers, nullptr);
+    CHECK_EQ(h2_1->on_trailers, nullptr);
+    CHECK_EQ(h2_1->on_data, nullptr);
+    CHECK_EQ(h2_1->on_reset, nullptr);
 
     // Case 2: Connection closes inside scope, its Http2Conn slot is freed and
     // immediately reused by c2 with a new cb_ctx. The outer guard's destructor
     // sees a stale H2Handle and MUST NOT clobber c2's callbacks.
     int c2_live_ctx = 999;
     void* const expected_c2_ctx = &c2_live_ctx;
+    Http2Conn* h2_2 = nullptr;
     {
         ScopedH2Dispatch<MockH2Loop, Connection> guard(&loop,
                                                        *c1,
@@ -317,19 +321,20 @@ TEST(pool_handle, scoped_h2_dispatch_clears_ctx_and_skips_reused_slot) {
                                                        &dummy_on_headers,
                                                        &dummy_on_data,
                                                        &dummy_on_reset);
-        loop.h2_pool.free(loop.h2_pool.handle_of(c1->h2));
-        c1->h2 = nullptr;
+        c1->h2.release(loop.h2_pool);
 
-        c2->h2 = loop.h2_pool.alloc();
-        REQUIRE(c2->h2 != nullptr);
-        c2->h2->cb_ctx = &c2_live_ctx;
-        c2->h2->on_headers = &dummy_on_headers;
+        auto lease2 = loop.h2_pool.alloc_lease();
+        if (!lease2) REQUIRE(false);
+        c2->h2.store(loop.h2_pool, lease2.transfer());
+        h2_2 = c2->h2.resolve(loop.h2_pool);
+        REQUIRE(h2_2 != nullptr);
+        h2_2->cb_ctx = &c2_live_ctx;
+        h2_2->on_headers = &dummy_on_headers;
     }
-    CHECK_EQ(c2->h2->cb_ctx, expected_c2_ctx);
-    CHECK_EQ(c2->h2->on_headers, &dummy_on_headers);
+    CHECK_EQ(h2_2->cb_ctx, expected_c2_ctx);
+    CHECK_EQ(h2_2->on_headers, &dummy_on_headers);
 
-    loop.h2_pool.free(loop.h2_pool.handle_of(c2->h2));
-    c2->h2 = nullptr;
+    c2->h2.release(loop.h2_pool);
     conns.destroy();
     loop.h2_pool.destroy();
 }

@@ -285,6 +285,23 @@ struct Http2Conn {
     [[nodiscard]] Http2Stream* find_stream(Http2WireStreamId id);
 };
 
+template <typename Loop>
+[[nodiscard]] inline Http2Conn* resolve_h2(Loop* loop, H2Handle handle) {
+    if (loop == nullptr || !handle.valid()) return nullptr;
+    if constexpr (requires { loop->resolve_h2(handle); }) {
+        return loop->resolve_h2(handle);
+    } else if constexpr (requires { loop->h2_pool.resolve(handle); }) {
+        return loop->h2_pool.resolve(handle);
+    } else {
+        return nullptr;
+    }
+}
+
+template <typename Loop, typename Conn>
+[[nodiscard]] inline Http2Conn* resolve_h2(Loop* loop, const Conn& conn) {
+    return resolve_h2(loop, conn.h2.handle());
+}
+
 // Scoped binding of stack-allocated dispatch context & callbacks onto an
 // Http2Conn. Guarantees that `cb_ctx` never remains a dangling stack pointer
 // after any return path, while validating generational ownership via `H2Handle`
@@ -294,8 +311,6 @@ template <typename Loop, typename Conn>
 class ScopedH2Dispatch {
     Loop* loop_ptr = nullptr;
     H2Handle h2_handle = H2Handle::invalid();
-    Conn* fallback_conn = nullptr;
-    Http2Conn* fallback_h2 = nullptr;
 
 public:
     ScopedH2Dispatch(Loop* loop,
@@ -305,16 +320,13 @@ public:
                      Http2Conn::OnHeaders on_trailers,
                      Http2Conn::OnData on_data,
                      Http2Conn::OnReset on_reset)
-        : loop_ptr(loop), fallback_conn(&conn), fallback_h2(conn.h2) {
-        if constexpr (requires { loop->h2_handle_of(conn); }) {
-            if (loop != nullptr) h2_handle = loop->h2_handle_of(conn);
-        }
-        if (conn.h2 != nullptr) {
-            conn.h2->cb_ctx = ctx;
-            conn.h2->on_headers = on_headers;
-            conn.h2->on_trailers = on_trailers;
-            conn.h2->on_data = on_data;
-            conn.h2->on_reset = on_reset;
+        : loop_ptr(loop), h2_handle(conn.h2.handle()) {
+        if (Http2Conn* target = resolve_h2(loop_ptr, h2_handle)) {
+            target->cb_ctx = ctx;
+            target->on_headers = on_headers;
+            target->on_trailers = on_trailers;
+            target->on_data = on_data;
+            target->on_reset = on_reset;
         }
     }
 
@@ -322,19 +334,7 @@ public:
     [[nodiscard]] ScopedH2Dispatch& operator=(const ScopedH2Dispatch&) = delete;
 
     ~ScopedH2Dispatch() {
-        Http2Conn* target = nullptr;
-        if constexpr (requires { loop_ptr->resolve_h2(h2_handle); }) {
-            if (loop_ptr != nullptr && h2_handle.valid()) {
-                target = loop_ptr->resolve_h2(h2_handle);
-            } else if (fallback_conn != nullptr && fallback_conn->h2 == fallback_h2) {
-                target = fallback_h2;
-            }
-        } else {
-            if (fallback_conn != nullptr && fallback_conn->h2 == fallback_h2) {
-                target = fallback_h2;
-            }
-        }
-        if (target != nullptr) {
+        if (Http2Conn* target = resolve_h2(loop_ptr, h2_handle)) {
             target->cb_ctx = nullptr;
             target->on_headers = nullptr;
             target->on_trailers = nullptr;

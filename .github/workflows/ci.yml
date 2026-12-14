@@ -382,6 +382,7 @@ jobs:
             --strict-uaf-pointers-in include/rut/runtime/callbacks_h1_tls.h \
             --strict-uaf-pointers-in include/rut/runtime/grpc_proxy_state.h \
             --strict-uaf-pointers-in include/rut/runtime/callbacks_grpc.h \
+            --strict-uaf-pointers-in include/rut/runtime/callbacks_h2.h \
             --strict-uaf-pointers-in include/rut/runtime/ws_h2.h \
             --strict-uaf-pointers-in include/rut/runtime/buf_span.h \
             --strict-uaf-pointers-in include/rut/runtime/flight_ledger.h \

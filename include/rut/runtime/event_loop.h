@@ -390,21 +390,19 @@ public:
         }
     }
 
-    [[nodiscard]] H2Handle h2_handle_of([[maybe_unused]] const Connection& c) {
-        if constexpr (requires { self().h2_pool; }) {
-            return self().h2_pool.handle_of(c.h2);
-        } else {
-            return H2Handle::invalid();
-        }
-    }
+    [[nodiscard]] H2Handle h2_handle_of(const Connection& c) const { return c.h2.handle(); }
 
     [[nodiscard]] Http2Conn* resolve_h2([[maybe_unused]] H2Handle handle) {
-        if constexpr (requires { self().h2_pool; }) {
+        if constexpr (requires { self().resolve_h2_impl(handle); }) {
+            return self().resolve_h2_impl(handle);
+        } else if constexpr (requires { self().h2_pool; }) {
             return self().h2_pool.resolve(handle);
         } else {
             return nullptr;
         }
     }
+
+    [[nodiscard]] Http2Conn* resolve_h2(const Connection& c) { return resolve_h2(c.h2.handle()); }
 
     void drain_ready_jit_handlers() {
         // Detach the batch before invoking callbacks. Closing another owner
@@ -470,8 +468,9 @@ public:
             if ((!c.is_health_probe || !c.health_probe_tcp) && c.request_config &&
                 c.upstream_idx < c.request_config->upstream_count) {
                 const auto& target = c.request_config->upstreams[c.upstream_idx];
+                const Http2Conn* h2 = resolve_h2(c);
                 if (target.tls.enabled && !target.http2 && !c.h1_tls_transport &&
-                    !(c.h2 && c.h2->grpc.upstream))
+                    !(h2 && h2->grpc.upstream))
                     return h1_tls_connect(&self(), c, addr, addr_len);
             }
         }

@@ -27,7 +27,7 @@ inline bool bounded_get_upstream_reuse_is_admitted(const Connection& c) {
            c.req_method == static_cast<u8>(LogHttpMethod::Get) &&
            c.response_read_deadline_method == c.req_method &&
            c.response_read_deadline_route_method == kRouteMethodGet &&
-           c.protocol == ConnProtocol::Http11 && !c.tls_active && c.h2 == nullptr &&
+           c.protocol == ConnProtocol::Http11 && !c.tls_active && c.h2.empty() &&
            c.req_body_mode == BodyMode::None && !c.req_client_has_content_length &&
            !c.req_client_has_transfer_encoding && !c.req_wants_upgrade && c.pipeline_depth == 0 &&
            c.http1_pipeline_request_generation == 0;
@@ -529,7 +529,7 @@ inline bool header_only_head_explicit_close_arm_is_stable(
         proof.rewritten_header_end == 0 || proof.rewritten_header_end != c.req_header_end ||
         proof.rewritten_total_length != c.req_initial_send_len ||
         proof.expected_upload_length != proof.rewritten_total_length ||
-        c.protocol != ConnProtocol::Http11 || c.tls_active || c.h2 != nullptr ||
+        c.protocol != ConnProtocol::Http11 || c.tls_active || !c.h2.empty() ||
         c.req_http_version != static_cast<u8>(HttpVersion::Http11) || !c.req_strict_h1_complete ||
         c.req_path_canon.ptr == nullptr || c.req_client_content_length_count != 0 ||
         c.req_client_has_content_length || c.req_client_has_transfer_encoding ||
@@ -718,7 +718,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         c.http1_prebuilt_deadline_bundle_id != bundle_id ||
         c.http1_prebuilt_deadline_generation == 0 || c.pipeline_depth != 0 ||
         c.http1_pipeline_request_generation != 0 || c.protocol != ConnProtocol::Http11 ||
-        c.tls_active || c.h2 != nullptr ||
+        c.tls_active || !c.h2.empty() ||
         c.req_http_version != static_cast<u8>(HttpVersion::Http11) || !c.req_strict_h1_complete ||
         c.req_path_canon.ptr == nullptr || c.req_client_content_length_count != 0 ||
         c.req_client_has_content_length || c.req_client_has_transfer_encoding ||
@@ -1145,7 +1145,7 @@ inline bool fixed_upload_head_success_proof_is_stable(
         method != static_cast<u8>(LogHttpMethod::Head) || method != c.req_method ||
         !response_read_deadline_route_method_matches(method, route_method) ||
         c.pipeline_depth != 0 || c.http1_pipeline_request_generation != 0 ||
-        c.protocol != ConnProtocol::Http11 || c.tls_active || c.h2 != nullptr ||
+        c.protocol != ConnProtocol::Http11 || c.tls_active || !c.h2.empty() ||
         c.req_http_version != static_cast<u8>(HttpVersion::Http11) || !c.req_strict_h1_complete ||
         c.req_path_canon.ptr == nullptr || c.req_client_content_length_count != 1 ||
         !c.req_client_has_content_length || c.req_client_has_transfer_encoding ||
@@ -1450,7 +1450,7 @@ inline bool http1_pipeline_successor_upstream_owners_are_neutral(const Connectio
 inline bool response_read_deadline_tls_http11_engine_is_stable(const Connection& c) {
     return c.tls_active && c.uses_iouring_tls() && c.tls_engine.handshake_done &&
            c.tls_handshake_complete && !c.tls_proxy_stream && c.protocol == ConnProtocol::Http11 &&
-           c.h2 == nullptr;
+           c.h2.empty();
 }
 
 // The TLS bridge carries the same two depth-zero GET layouts as plaintext: an
@@ -1497,7 +1497,7 @@ inline bool http1_pipeline_successor_semantic_shape_is_stable(
     return profile == ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
            forward_response_buffering_uses_content_length_machinery(buffering) &&
            method == static_cast<u8>(LogHttpMethod::Get) && route_method == kRouteMethodGet &&
-           c.protocol == ConnProtocol::Http11 && !c.tls_active && c.h2 == nullptr &&
+           c.protocol == ConnProtocol::Http11 && !c.tls_active && c.h2.empty() &&
            c.req_http_version == static_cast<u8>(HttpVersion::Http11) && c.req_strict_h1_complete &&
            c.req_method == method && c.req_path_canon.ptr != nullptr &&
            response_read_deadline_route_method_matches(c.req_method, route_method) &&
@@ -1936,7 +1936,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
          response_read_deadline_tls_complete_get_profile_is_stable(c));
     const bool common_request =
         c.protocol == ConnProtocol::Http11 && (!c.tls_active || tls_bodyless_get_owner) &&
-        c.h2 == nullptr && c.req_http_version == static_cast<u8>(HttpVersion::Http11) &&
+        c.h2.empty() && c.req_http_version == u8(HttpVersion::Http11) &&
         response_read_deadline_persistence_owner_is_stable(c, c.response_read_deadline_upload) &&
         !c.req_client_has_transfer_encoding && !c.req_client_has_te && !c.req_client_has_expect &&
         !c.req_client_has_upgrade_header && !c.req_malformed && !c.req_wants_upgrade &&
@@ -2449,7 +2449,7 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
                 c.response_read_deadline_post_commit_downstream_completed ||
         c.protocol != ConnProtocol::Http11 ||
         (c.tls_active && !response_read_deadline_tls_complete_get_profile_is_stable(c)) ||
-        c.h2 != nullptr || c.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
+        !c.h2.empty() || c.req_http_version != u8(HttpVersion::Http11) ||
         !response_read_deadline_persistence_owner_is_stable(c, c.response_read_deadline_upload) ||
         (!fixed_upload && c.req_client_has_content_length) || c.req_client_has_transfer_encoding ||
         c.req_client_has_te || c.req_client_has_expect || c.req_client_has_upgrade_header ||

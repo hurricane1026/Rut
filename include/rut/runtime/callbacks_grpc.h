@@ -35,23 +35,18 @@ template <typename Loop>
 }
 
 template <typename Loop>
-[[nodiscard]] inline H2Handle grpc_h2_handle_of(Loop* loop, const Connection& c) {
-    if (!loop) return H2Handle::invalid();
-    if constexpr (requires { loop->h2_handle_of(c); }) {
-        return loop->h2_handle_of(c);
-    } else {
-        return H2Handle::invalid();
-    }
+[[nodiscard]] inline H2Handle grpc_h2_handle_of(Loop* /*loop*/, const Connection& c) {
+    return c.h2.handle();
 }
 
 template <typename Loop>
 [[nodiscard]] inline Http2Conn* grpc_resolve_h2(Loop* loop, H2Handle handle) {
-    if (!loop || !handle.valid()) return nullptr;
-    if constexpr (requires { loop->resolve_h2(handle); }) {
-        return loop->resolve_h2(handle);
-    } else {
-        return nullptr;
-    }
+    return resolve_h2(loop, handle);
+}
+
+template <typename Loop>
+[[nodiscard]] inline Http2Conn* grpc_resolve_h2(Loop* loop, const Connection& c) {
+    return resolve_h2(loop, c);
 }
 
 [[nodiscard]] inline bool grpc_count_bytes(u64* total, u64 count) {
@@ -275,21 +270,21 @@ void grpc_release(Loop* loop, GrpcExchange* x, bool cancel) {
     const ConnHandle up_handle = x->upstream;
     Connection* down = grpc_resolve_conn(loop, x->downstream);
     Connection* up = grpc_resolve_conn(loop, up_handle);
-    if (down && down->h2) {
-        grpc_discard_receive_data(*down->h2, x->downstream_stream, x->upload_len);
-        if (auto* stream = down->h2->find_stream(x->downstream_stream))
+    if (Http2Conn* down_h2 = down ? grpc_resolve_h2(loop, *down) : nullptr) {
+        grpc_discard_receive_data(*down_h2, x->downstream_stream, x->upload_len);
+        if (auto* stream = down_h2->find_stream(x->downstream_stream))
             stream->manual_window = false;
-        grpc_detach(*down->h2, x);
-        if (!down->h2->grpc.busy) {
+        grpc_detach(*down_h2, x);
+        if (!down_h2->grpc.busy) {
             grpc_refresh_timer(loop, *down);
-            if (!down->h2->grpc.active && !down->h2->grpc.timer_deadline_us) {
+            if (!down_h2->grpc.active && !down_h2->grpc.timer_deadline_us) {
                 if constexpr (requires { loop->timer.refresh(down, loop->keepalive_timeout); })
                     loop->timer.refresh(down, loop->keepalive_timeout);
             }
         }
     }
-    if (up && up->h2) {
-        auto& h = *up->h2;
+    if (Http2Conn* up_h2 = up ? grpc_resolve_h2(loop, *up) : nullptr) {
+        auto& h = *up_h2;
         grpc_discard_receive_data(h, x->upstream_stream, x->download_len);
         if (auto* s = h.find_stream(x->upstream_stream)) {
             if (cancel && x->request_headers_sent) grpc_queue_cancel(h, x->upstream_stream);
@@ -301,16 +296,19 @@ void grpc_release(Loop* loop, GrpcExchange* x, bool cancel) {
     grpc_release_backend_active(*x);
     ws_h2_destroy(loop->pool, x->ws);
     loop->pool.free(reinterpret_cast<u8*>(x));
-    if (Connection* live_up = grpc_resolve_conn(loop, up_handle);
-        live_up && live_up->h2 && !live_up->h2->grpc.busy)
-        grpc_drive_upstream(loop, *live_up);
+    if (Connection* live_up = grpc_resolve_conn(loop, up_handle); live_up) {
+        if (Http2Conn* live_up_h2 = grpc_resolve_h2(loop, *live_up);
+            live_up_h2 && !live_up_h2->grpc.busy)
+            grpc_drive_upstream(loop, *live_up);
+    }
 }
 
 template <typename Loop>
 void grpc_connection_closed(void* lp, Connection& conn) {
     auto* loop = static_cast<Loop*>(lp);
-    if (!conn.h2) return;
-    auto& g = conn.h2->grpc;
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
+    if (!h2) return;
+    auto& g = h2->grpc;
     g.busy = true;
     if (g.timer_deadline_us) {
         if constexpr (requires { loop->disarm_yield_timer(conn); }) loop->disarm_yield_timer(conn);
@@ -344,8 +342,9 @@ void grpc_connection_closed(void* lp, Connection& conn) {
                 *link = g.pool_next;
                 break;
             }
-            if (!node->h2) break;
-            link = &node->h2->grpc.pool_next;
+            Http2Conn* node_h2 = grpc_resolve_h2(loop, *node);
+            if (!node_h2) break;
+            link = &node_h2->grpc.pool_next;
         }
         g.pool_next = ConnHandle::invalid();
         for (auto*& x : g.streams) {
@@ -370,9 +369,10 @@ void grpc_connection_closed(void* lp, Connection& conn) {
             if (!x) continue;
             const ConnHandle up_handle = x->upstream;
             grpc_release(loop, x, true);
-            if (Connection* up = grpc_resolve_conn(loop, up_handle);
-                up && up->h2 && !up->h2->grpc.busy)
-                grpc_drive_upstream(loop, *up);
+            if (Connection* up = grpc_resolve_conn(loop, up_handle); up) {
+                if (Http2Conn* up_h2 = grpc_resolve_h2(loop, *up); up_h2 && !up_h2->grpc.busy)
+                    grpc_drive_upstream(loop, *up);
+            }
         }
     }
 }
@@ -555,8 +555,9 @@ inline void grpc_record_connect_result(Loop* loop,
 }
 template <typename Loop>
 inline void grpc_record_session_failure(Loop* loop, Connection& conn, u64 now_us) {
-    if (!conn.h2 || conn.h2->grpc.session_failure_recorded) return;
-    auto& h = *conn.h2;
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
+    if (!h2 || h2->grpc.session_failure_recorded) return;
+    auto& h = *h2;
     if (h.peer_settings_seen) {
         bool accepted_unfinished = false;
         for (auto* x : h.grpc.streams) {
@@ -572,7 +573,7 @@ inline void grpc_record_session_failure(Loop* loop, Connection& conn, u64 now_us
 }
 template <typename Loop>
 inline void grpc_record_rpc_success(Loop* loop, Connection& conn, u64 now_us) {
-    if (!conn.h2) return;
+    if (conn.h2.empty()) return;
     const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
     if (current != conn.request_config) return;
     grpc_record_connect_result(conn, true, now_us);
@@ -686,19 +687,33 @@ void grpc_response_headers(
             }
         }
         if (!x->failure) {
-            if (Connection* down = grpc_resolve_conn(dispatch->loop, x->downstream);
-                down && down->h2 && down->h2->grpc.websocket_http1_downstream) {
-                const i64 kWritten = h1ws_h2_response(*down,
-                                                      filtered,
-                                                      filtered_n,
-                                                      accepted,
-                                                      x->response_headers,
-                                                      sizeof(x->response_headers));
-                if (kWritten < 0 ||
-                    kWritten > range_constant<sizeof(x->response_headers)>().value())
-                    x->failure = 13;
-                else
-                    x->response_headers_len = kWritten;
+            if (Connection* down = grpc_resolve_conn(dispatch->loop, x->downstream); down) {
+                if (const Http2Conn* down_h2 = grpc_resolve_h2(dispatch->loop, *down);
+                    down_h2 && down_h2->grpc.websocket_http1_downstream) {
+                    const i64 kWritten = h1ws_h2_response(*down,
+                                                          filtered,
+                                                          filtered_n,
+                                                          accepted,
+                                                          x->response_headers,
+                                                          sizeof(x->response_headers));
+                    if (kWritten < 0 ||
+                        kWritten > range_constant<sizeof(x->response_headers)>().value())
+                        x->failure = 13;
+                    else
+                        x->response_headers_len = kWritten;
+                } else {
+                    const i64 kWritten = http2_write_headers(x->response_headers,
+                                                             sizeof(x->response_headers),
+                                                             x->downstream_stream,
+                                                             filtered,
+                                                             filtered_n,
+                                                             end);
+                    if (kWritten < 0 ||
+                        kWritten > range_constant<sizeof(x->response_headers)>().value())
+                        x->failure = 13;
+                    else
+                        x->response_headers_len = kWritten;
+                }
             } else {
                 const i64 kWritten = http2_write_headers(x->response_headers,
                                                          sizeof(x->response_headers),
@@ -909,8 +924,9 @@ void grpc_response_data(
     x->download_len = kBuffered.value();
     if (x->ws && x->ws_accepted) {
         Connection* up = grpc_resolve_conn(dispatch->loop, x->upstream);
-        if (!ws_h2_process(*x, false, up)) x->failure = 13;
-        if (end) ws_h2_eof(*x, false, up);
+        Http2Conn* up_h2 = up ? grpc_resolve_h2(dispatch->loop, *up) : nullptr;
+        if (!ws_h2_process(*x, false, up_h2)) x->failure = 13;
+        if (end) ws_h2_eof(*x, false, up_h2);
         if (Connection* down = grpc_resolve_conn(dispatch->loop, x->downstream))
             grpc_refresh_timer(dispatch->loop, *down);
         return;
@@ -965,9 +981,9 @@ void grpc_response_reset(void* ctx, Http2Conn& h, u32 sid, Http2Error error) {
 [[nodiscard]] inline const u8* grpc_output(GrpcExchange& x,
                                            bool from_client,
                                            i64* length,
-                                           Connection* owner = nullptr) {
+                                           Http2Conn* owner_h2 = nullptr) {
     if (x.ws && x.ws_accepted) {
-        if (!ws_h2_process(x, from_client, owner)) {
+        if (!ws_h2_process(x, from_client, owner_h2)) {
             x.failure = 13;
             *length = 0;
             return nullptr;
@@ -989,7 +1005,8 @@ template <typename Loop>
                                            bool from_client,
                                            i64* length) {
     Connection* owner = grpc_resolve_conn(loop, from_client ? x.downstream : x.upstream);
-    return grpc_output(x, from_client, length, owner);
+    Http2Conn* owner_h2 = owner ? grpc_resolve_h2(loop, *owner) : nullptr;
+    return grpc_output(x, from_client, length, owner_h2);
 }
 [[nodiscard]] inline bool grpc_output_bounded_amount(i64 length, i64 capacity, i64* out) {
     if (!out || length < 0 || capacity < 0) return false;
@@ -999,9 +1016,10 @@ template <typename Loop>
 inline void grpc_consume_output(GrpcExchange& x,
                                 bool from_client,
                                 i64 length,
-                                Connection* owner = nullptr) {
+                                Http2Conn* owner_h2 = nullptr) {
     if (x.ws && x.ws_accepted) {
-        if (!ws_h2_consume_output(x, from_client, length) || !ws_h2_process(x, from_client, owner))
+        if (!ws_h2_consume_output(x, from_client, length) ||
+            !ws_h2_process(x, from_client, owner_h2))
             x.failure = 13;
     } else {
         if (!grpc_pop(from_client ? x.upload : x.download,
@@ -1010,37 +1028,39 @@ inline void grpc_consume_output(GrpcExchange& x,
             x.failure = 13;
             return;
         }
-        if (owner && owner->h2 && !owner->h2->grpc.websocket_http1 &&
-            !owner->h2->grpc.websocket_http1_downstream &&
-            !owner->h2->consume_data(from_client ? x.downstream_stream : x.upstream_stream, length))
+        if (owner_h2 && !owner_h2->grpc.websocket_http1 &&
+            !owner_h2->grpc.websocket_http1_downstream &&
+            !owner_h2->consume_data(from_client ? x.downstream_stream : x.upstream_stream, length))
             x.failure = 13;
     }
 }
 template <typename Loop>
 inline void grpc_consume_output(Loop* loop, GrpcExchange& x, bool from_client, i64 length) {
     Connection* owner = grpc_resolve_conn(loop, from_client ? x.downstream : x.upstream);
-    grpc_consume_output(x, from_client, length, owner);
+    Http2Conn* owner_h2 = owner ? grpc_resolve_h2(loop, *owner) : nullptr;
+    grpc_consume_output(x, from_client, length, owner_h2);
 }
 
 template <typename Loop>
 void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
     const i64 progress = conn.send_progress;
     const i64 length = conn.send_buf.len();
     const i64 sent = ev.result;
-    if (sent <= 0 || progress > length || sent > length - progress) {
-        if (conn.h2) grpc_record_session_failure(loop, conn, monotonic_us());
+    if (sent <= 0 || progress > length || sent > length - progress || !h2) {
+        if (h2) grpc_record_session_failure(loop, conn, monotonic_us());
         loop->close_conn(conn);
         return;
     }
-    if (conn.h2->grpc.client_tls.ssl_ctx && !conn.h2->grpc.tls_verified) {
+    if (h2->grpc.client_tls.ssl_ctx && !h2->grpc.tls_verified) {
         SSL* ssl = conn.tls_engine.ssl ? conn.tls_engine.ssl : conn.tls;
-        if (!tls_client_peer_valid(ssl, !conn.h2->grpc.websocket_http1)) {
+        if (!tls_client_peer_valid(ssl, !h2->grpc.websocket_http1)) {
             grpc_record_handshake_result(loop, conn, false, monotonic_us());
             loop->close_conn(conn);
             return;
         }
-        conn.h2->grpc.tls_verified = true;
+        h2->grpc.tls_verified = true;
     }
     const i64 next = progress + sent;
     if (!range_int{next}.to(&conn.send_progress)) {
@@ -1054,7 +1074,7 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
     }
     conn.send_progress = 0;
     conn.send_buf.reset();
-    for (auto* x : conn.h2->grpc.streams)
+    for (auto* x : h2->grpc.streams)
         if (x && x->ws && x->ws_accepted) ws_h2_sent(*x, true);
     conn.on_send = nullptr;
     grpc_on_upstream_data<Loop>(lp, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});
@@ -1062,11 +1082,13 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
 
 template <typename Loop>
 void grpc_drive_upstream(Loop* loop, Connection& conn) {
-    if (conn.h2->grpc.websocket_http1) {
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
+    if (!h2) return;
+    if (h2->grpc.websocket_http1) {
         h2ws_h1_drive(loop, conn);
         return;
     }
-    auto& h = *conn.h2;
+    auto& h = *h2;
     auto& g = h.grpc;
     if (g.connecting || conn.on_send || g.busy) return;
     if (h.recv_credit_failed || g.control_len < 0 ||
@@ -1230,21 +1252,24 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
 
 template <typename Loop>
 void grpc_tls_ready(Loop* loop, Connection& conn) {
-    conn.h2->grpc.tls_verified = true;
-    conn.h2->grpc.connecting = false;
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
+    if (!h2) return;
+    h2->grpc.tls_verified = true;
+    h2->grpc.connecting = false;
     grpc_drive_upstream(loop, conn);
 }
 
 template <typename Loop>
 void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
-    if (conn.h2 && conn.h2->grpc.websocket_http1) {
+    auto* loop = reinterpret_cast<Loop*>(lp);
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
+    if (h2 && h2->grpc.websocket_http1) {
         h2ws_h1_received<Loop>(lp, conn, ev);
         return;
     }
-    auto* loop = static_cast<Loop*>(lp);
-    if (ev.result <= 0 || !conn.h2) {
-        if (conn.h2) {
-            if (conn.h2->grpc.client_tls.ssl_ctx && !conn.h2->grpc.tls_verified)
+    if (ev.result <= 0 || !h2) {
+        if (h2) {
+            if (h2->grpc.client_tls.ssl_ctx && !h2->grpc.tls_verified)
                 grpc_record_handshake_result(loop, conn, false, monotonic_us());
             else
                 grpc_record_session_failure(loop, conn, monotonic_us());
@@ -1252,7 +1277,7 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    auto& h = *conn.h2;
+    auto& h = *h2;
     auto& g = h.grpc;
     if (g.connecting) return;
     if (g.client_tls.ssl_ctx && !g.tls_verified) {
@@ -1344,23 +1369,24 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
     for (u32 i = 0; i < downstream_count; i++) {
         auto& snapshot = downstreams[i];
         Connection* resolved_conn = grpc_resolve_conn(loop, snapshot.conn_handle);
-        if (!resolved_conn || !resolved_conn->h2 ||
+        if (!resolved_conn || resolved_conn->h2.empty() ||
             resolved_conn->handler_gen != snapshot.handler_gen)
             continue;
-        if (snapshot.h2_handle.valid() &&
-            resolved_conn->h2 != grpc_resolve_h2(loop, snapshot.h2_handle))
+        if (snapshot.h2_handle.valid() && (resolved_conn->h2.handle() != snapshot.h2_handle ||
+                                           !grpc_resolve_h2(loop, snapshot.h2_handle)))
             continue;
         grpc_refresh_timer(loop, *resolved_conn);
         grpc_kick_downstream(loop, *resolved_conn);
     }
     grpc_drive_upstream(loop, conn);
-    if (conn.h2 && !loop->submit_recv(conn)) loop->close_conn(conn);
+    if (!conn.h2.empty() && !loop->submit_recv(conn)) loop->close_conn(conn);
 }
 
 template <typename Loop>
 void grpc_connected(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    if (ev.result < 0) {
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
+    if (ev.result < 0 || !h2) {
         grpc_record_connect_result(loop, conn, false, monotonic_us());
         loop->close_conn(conn);
         return;
@@ -1379,8 +1405,8 @@ void grpc_connected(void* lp, Connection& conn, IoEvent ev) {
         conn.upstream_fd = -1;
     const auto& target = conn.request_config->upstreams[conn.upstream_idx];
     if (target.tls.enabled) {
-        auto& context = conn.h2->grpc.client_tls;
-        if (!init_tls_client_context(context, target.tls, !conn.h2->grpc.websocket_http1)) {
+        auto& context = h2->grpc.client_tls;
+        if (!init_tls_client_context(context, target.tls, !h2->grpc.websocket_http1)) {
             grpc_record_handshake_result(loop, conn, false, monotonic_us());
             loop->close_conn(conn);
             return;
@@ -1407,20 +1433,20 @@ void grpc_connected(void* lp, Connection& conn, IoEvent ev) {
             conn.tls_handshake_complete = false;
         }
     }
-    conn.h2->grpc.connecting = false;
+    h2->grpc.connecting = false;
     conn.set_slots(&grpc_on_upstream_data<Loop>, nullptr, nullptr, nullptr);
     grpc_drive_upstream(loop, conn);
-    if (conn.h2 && !loop->submit_recv(conn)) loop->close_conn(conn);
+    if (!conn.h2.empty() && !loop->submit_recv(conn)) loop->close_conn(conn);
 }
 
-inline bool grpc_upstream_reusable(const Connection& conn,
-                                   const RouteConfig* cfg,
-                                   u16 upstream_id,
-                                   u32 backend_idx) {
-    return conn.h2 && conn.request_config == cfg && conn.upstream_idx == upstream_id &&
-           conn.upstream_backend_idx == backend_idx && !conn.h2->peer_goaway &&
-           !conn.h2->recv_credit_failed && conn.h2->grpc.active < 64 &&
-           conn.h2->last_stream_id < 0x7ffffffdu;
+[[nodiscard]] inline bool grpc_upstream_reusable(const Connection& conn,
+                                                 const Http2Conn* h2,
+                                                 const RouteConfig* cfg,
+                                                 u16 upstream_id,
+                                                 i64 backend_idx) {
+    return h2 != nullptr && conn.request_config == cfg && conn.upstream_idx == upstream_id &&
+           range_int{conn.upstream_backend_idx}.value() == backend_idx && !h2->peer_goaway &&
+           !h2->recv_credit_failed && h2->grpc.active < 64 && h2->last_stream_id < 0x7ffffffdu;
 }
 
 template <typename Loop>
@@ -1434,12 +1460,14 @@ template <typename Loop>
                                    const ParsedRequest& req,
                                    bool end) {
     if (nh < 0 || nh > Http2Conn::kMaxHeadersPerReq) return false;
-    auto* downstream_stream = down.h2->find_stream(sid);
+    Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
+    if (!down_h2) return false;
+    auto* downstream_stream = down_h2->find_stream(sid);
     const bool kWebsocket =
         RUT_ENABLE_WEBSOCKET && downstream_stream && downstream_stream->websocket;
     if (!cfg || uid >= cfg->upstream_count || (!cfg->upstreams[uid].http2 && !kWebsocket) ||
         (!kWebsocket && (req.method != HttpMethod::POST || !grpc_request(req))) ||
-        (kWebsocket && (req.method != HttpMethod::CONNECT || end)) || down.h2->grpc.active >= 64)
+        (kWebsocket && (req.method != HttpMethod::CONNECT || end)) || down_h2->grpc.active >= 64)
         return false;
     const auto& target = cfg->upstreams[uid];
     const bool kHttp1 = kWebsocket && !target.http2;
@@ -1448,9 +1476,9 @@ template <typename Loop>
         return false;
     const u64 now = monotonic_us();
     u64 deadline_base = now;
-    if (down.h2 && down.h2->async_stream == sid && down.h2->async_headers_received_us)
-        deadline_base = down.h2->async_headers_received_us;
-    else if (auto* stream = down.h2->find_stream(sid); stream && stream->headers_received_us)
+    if (down_h2->async_stream == sid && down_h2->async_headers_received_us)
+        deadline_base = down_h2->async_headers_received_us;
+    else if (auto* stream = down_h2->find_stream(sid); stream && stream->headers_received_us)
         deadline_base = stream->headers_received_us;
     u64 deadline = 0;
     if (kWebsocket) {
@@ -1477,12 +1505,13 @@ template <typename Loop>
     for (ConnHandle cur = loop->grpc_upstreams; cur.valid();) {
         if (kHttp1) break;
         Connection* c = grpc_resolve_conn(loop, cur);
-        if (!c || !c->h2) break;
-        if (grpc_upstream_reusable(*c, cfg, uid, backend)) {
+        Http2Conn* c_h2 = c ? grpc_resolve_h2(loop, *c) : nullptr;
+        if (!c || !c_h2) break;
+        if (grpc_upstream_reusable(*c, c_h2, cfg, uid, backend)) {
             up = c;
             break;
         }
-        cur = c->h2->grpc.pool_next;
+        cur = c_h2->grpc.pool_next;
     }
     SliceLease exchange_lease = loop->pool.alloc_bulk_lease();
     if (!exchange_lease) return false;
@@ -1535,6 +1564,7 @@ template <typename Loop>
     }
     if (end && req.has_content_length && req.content_length != 0) x->failure = 13;
     bool fresh = false;
+    Http2Conn* up_h2 = up ? grpc_resolve_h2(loop, *up) : nullptr;
     if (!up) {
         up = loop->alloc_conn();
         if (!up) {
@@ -1551,18 +1581,26 @@ template <typename Loop>
             exchange_lease.release(loop->pool);
             return false;
         }
-        up->h2->init_client();
-        up->h2->grpc.websocket_http1 = kHttp1;
-        if (kHttp1) up->h2->peer_settings_seen = true;
+        up_h2 = grpc_resolve_h2(loop, *up);
+        if (!up_h2) {
+            loop->close_conn(*up);
+            grpc_release_backend_active(*x);
+            ws_h2_destroy(loop->pool, x->ws);
+            exchange_lease.release(loop->pool);
+            return false;
+        }
+        up_h2->init_client();
+        up_h2->grpc.websocket_http1 = kHttp1;
+        if (kHttp1) up_h2->peer_settings_seen = true;
         up->protocol = kHttp1 ? ConnProtocol::Http11 : ConnProtocol::Http2;
         up->state = ConnState::ReadingBody;
         up->keep_alive = true;
         up->request_config = cfg;
         up->upstream_idx = uid;
         up->upstream_backend_idx = static_cast<u8>(backend);
-        up->h2->grpc.upstream = true;
-        up->h2->grpc.connecting = true;
-        grpc_begin_handshake(up->h2->grpc, now);
+        up_h2->grpc.upstream = true;
+        up_h2->grpc.connecting = true;
+        grpc_begin_handshake(up_h2->grpc, now);
         const ConnHandle fresh_up_handle = grpc_conn_handle_of(loop, *up);
         if (!fresh_up_handle.valid()) {
             loop->close_conn(*up);
@@ -1572,17 +1610,24 @@ template <typename Loop>
             return false;
         }
         if (!kHttp1) {
-            up->h2->grpc.pool_next = loop->grpc_upstreams;
+            up_h2->grpc.pool_next = loop->grpc_upstreams;
             loop->grpc_upstreams = fresh_up_handle;
         }
         up->on_close = &grpc_connection_closed<Loop>;
         h2_async_epoch_enter(loop, *up);
         fresh = true;
     }
-    const u32 usid = wrapping_sub(wrapping_add(up->h2->last_stream_id, u32{2}),
-                                  up->h2->last_stream_id == 0 ? u32{1} : u32{0});
-    auto* stream = up->h2->open_stream(usid);
-    auto* down_stream = down.h2->find_stream(sid);
+    if (!up_h2) {
+        grpc_release_backend_active(*x);
+        ws_h2_destroy(loop->pool, x->ws);
+        exchange_lease.release(loop->pool);
+        return false;
+    }
+    const Http2WireStreamId usid =
+        wrapping_sub(wrapping_add(up_h2->last_stream_id, Http2WireStreamId{2}),
+                     up_h2->last_stream_id == 0 ? Http2WireStreamId{1} : Http2WireStreamId{0});
+    auto* stream = up_h2->open_stream(usid);
+    auto* down_stream = down_h2->find_stream(sid);
     if (!stream || !down_stream) {
         grpc_release_backend_active(*x);
         ws_h2_destroy(loop->pool, x->ws);
@@ -1711,13 +1756,13 @@ template <typename Loop>
         if (!target.name[i]) break;
     }
     x = exchange_lease.release_ownership_as<GrpcExchange>();
-    grpc_attach(*down.h2, x);
-    grpc_attach(*up->h2, x);
+    grpc_attach(*down_h2, x);
+    grpc_attach(*up_h2, x);
     stream->manual_window = down_stream->manual_window = true;
     down.on_close = &grpc_connection_closed<Loop>;
     if (x->failure) {
         x->response_end = true;
-        grpc_detach_upstream_exchange(loop, *up->h2, *x);
+        grpc_detach_upstream_exchange(loop, *up_h2, *x);
         grpc_refresh_timer(loop, down);
         grpc_kick_downstream(loop, down);
         if (fresh) loop->close_conn(*up);
@@ -1777,7 +1822,9 @@ template <typename Loop>
         return 0;
     else {
         if (cap < 0) return 0;
-        auto& h = *down.h2;
+        Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
+        if (!down_h2) return 0;
+        auto& h = *down_h2;
         GrpcProxyState::Slot step;
         do {
             GrpcProxyState::Slot cursor;
@@ -1878,10 +1925,12 @@ template <typename Loop>
                     h2_close_stream(&h, x->downstream_stream);
                 grpc_release(loop, x, x->failure || !x->request_end_sent);
             }
-            if (Connection* up = grpc_resolve_conn(loop, up_handle);
-                up && up->h2 && !up->h2->grpc.busy && !up->h2->grpc.connecting) {
-                // Produce the returned response-window credit before the next read.
-                grpc_on_upstream_data<Loop>(loop, *up, {up->id, 1, 0, 0, IoEventType::Recv, 0});
+            if (Connection* up = grpc_resolve_conn(loop, up_handle); up) {
+                if (const Http2Conn* up_h2 = grpc_resolve_h2(loop, *up);
+                    up_h2 && !up_h2->grpc.busy && !up_h2->grpc.connecting) {
+                    // Produce the returned response-window credit before the next read.
+                    grpc_on_upstream_data<Loop>(loop, *up, {up->id, 1, 0, 0, IoEventType::Recv, 0});
+                }
             }
             if (n) {
                 h.grpc.set_cursor(grpc_stream_slot(kSlot, GrpcProxyState::Slot::constant<1>()));
@@ -1894,12 +1943,13 @@ template <typename Loop>
 
 template <typename Loop>
 void grpc_kick_downstream(Loop* loop, Connection& down) {
-    if (!down.h2 || down.h2->grpc.busy || down.on_send || down.h2->async_stream) return;
+    Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
+    if (!down_h2 || down_h2->grpc.busy || down.on_send || down_h2->async_stream) return;
     if constexpr (requires {
                       loop->pool.alloc_bulk();
                       loop->upstream_release(u16{});
                   }) {
-        if (down.h2->grpc.websocket_http1_downstream) {
+        if (down_h2->grpc.websocket_http1_downstream) {
             h1ws_h2_received<Loop>(loop, down, {down.id, 1, 0, 0, IoEventType::Recv, 0});
             return;
         }
@@ -1912,14 +1962,17 @@ void grpc_request_data(
     Loop* loop, Connection& down, GrpcExchange& x, const u8* data, i64 len, bool end) {
     range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1> length;
     if (!length.try_set(len)) return;
+    Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
+    if (!down_h2) return;
     constexpr i64 kCapacity = sizeof(x.upload);
     range_int<0, kCapacity + 1> previous;
     const bool kValidPrevious = previous.try_set(x.upload_len);
     const bool kCounted = kValidPrevious && grpc_count_bytes(&x.request_bytes, length.to_u64());
     Connection* up = grpc_resolve_conn(loop, x.upstream);
-    if (x.failure || !up || !up->h2) {
+    Http2Conn* up_h2 = up ? grpc_resolve_h2(loop, *up) : nullptr;
+    if (x.failure || !up || !up_h2) {
         if (!kCounted && !x.failure) x.failure = 13;
-        if (!down.h2->consume_data(x.downstream_stream, len) && !x.failure) x.failure = 13;
+        if (!down_h2->consume_data(x.downstream_stream, len) && !x.failure) x.failure = 13;
         return;
     }
     const auto kBuffered = previous + length;
@@ -1929,22 +1982,24 @@ void grpc_request_data(
           x.request_bytes > range_int(x.expected_request_bytes).max(range_int(u32{0})).to_u64() ||
           (end && x.request_bytes !=
                       range_int(x.expected_request_bytes).max(range_int(u32{0})).to_u64())))) {
-        grpc_discard_receive_data(*down.h2, x.downstream_stream, len);
+        grpc_discard_receive_data(*down_h2, x.downstream_stream, len);
         x.failure = 13;
-        grpc_detach_upstream_exchange(loop, *up->h2, x);
+        grpc_detach_upstream_exchange(loop, *up_h2, x);
         return;
     }
     if (len) __builtin_memcpy(x.upload + previous.index(), data, len);
     x.upload_len = kBuffered.value();
     if (x.ws) {
-        if (!ws_h2_process(x, true, &down)) x.failure = 13;
-        if (end) ws_h2_eof(x, true, &down);
-        Http2Conn* const downstream_h2 = down.h2;
+        if (!ws_h2_process(x, true, down_h2)) x.failure = 13;
+        if (end) ws_h2_eof(x, true, down_h2);
+        const H2Handle downstream_h2_handle = down.h2.handle();
         const u32 handler_gen = down.handler_gen;
         grpc_refresh_timer(loop, down);
         // The H1 bridge closes synchronously when a response send is pending
         // and timer arming fails. Its close callback may release this exchange.
-        if (down.h2 != downstream_h2 || down.handler_gen != handler_gen) return;
+        if (down.h2.handle() != downstream_h2_handle ||
+            !grpc_resolve_h2(loop, downstream_h2_handle) || down.handler_gen != handler_gen)
+            return;
     } else
         x.request_end = end;
     // A failed exchange is skipped by the driver, which still flushes controls
@@ -1965,20 +2020,21 @@ void grpc_request_trailers(
         auto* x = grpc_find(h, sid);
         if (!x) return;
         Connection* up = grpc_resolve_conn(d->loop, x->upstream);
-        if (!up || !up->h2) return;
+        Http2Conn* up_h2 = up ? grpc_resolve_h2(d->loop, *up) : nullptr;
+        if (!up || !up_h2) return;
         if (x->websocket) {
             x->failure = 13;
-            grpc_detach_upstream_exchange(d->loop, *up->h2, *x);
+            grpc_detach_upstream_exchange(d->loop, *up_h2, *x);
             return;
         }
         const i64 kWritten = http2_write_headers(
             x->request_trailers, sizeof(x->request_trailers), x->upstream_stream, hs, n, true);
         if (!kWritten || !range_int{kWritten}.to(&x->request_trailers_len)) {
             x->failure = 8;
-            grpc_detach_upstream_exchange(d->loop, *up->h2, *x);
+            grpc_detach_upstream_exchange(d->loop, *up_h2, *x);
             return;
         }
-        grpc_request_data(d->loop, *d->conn, *x, nullptr, 0, true);
+        if (Connection* down = d->conn()) grpc_request_data(d->loop, *down, *x, nullptr, 0, true);
     }
 }
 
@@ -1993,7 +2049,9 @@ inline bool grpc_h1_ws_expired(const GrpcProxyState& state, u64 now) {
 
 template <typename Loop>
 void grpc_refresh_timer(Loop* loop, Connection& conn) {
-    auto& g = conn.h2->grpc;
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
+    if (!h2) return;
+    auto& g = h2->grpc;
     if (g.upstream) return;
     u64 earliest = 0;
     for (auto* x : g.streams)
@@ -2050,8 +2108,9 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
             x->failure = 8;
             const ConnHandle up_handle = x->upstream;
             Connection* up = grpc_resolve_conn(loop, up_handle);
-            if (!up || !up->h2) continue;
-            auto& uh = *up->h2;
+            Http2Conn* up_h2 = up ? grpc_resolve_h2(loop, *up) : nullptr;
+            if (!up || !up_h2) continue;
+            auto& uh = *up_h2;
             grpc_discard_receive_data(uh, x->upstream_stream, x->download_len);
             if (auto* stream = uh.find_stream(x->upstream_stream)) {
                 if (x->request_headers_sent) grpc_queue_cancel(uh, x->upstream_stream);
@@ -2074,22 +2133,22 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
         for (u32 i = 0; i < upstream_count; i++) {
             auto& snapshot = upstreams[i];
             Connection* resolved_up = grpc_resolve_conn(loop, snapshot.conn_handle);
-            if (!resolved_up || !resolved_up->h2 ||
-                resolved_up->handler_gen != snapshot.handler_gen || resolved_up->h2->grpc.busy)
+            Http2Conn* resolved_up_h2 = resolved_up ? grpc_resolve_h2(loop, *resolved_up) : nullptr;
+            if (!resolved_up || !resolved_up_h2 ||
+                resolved_up->handler_gen != snapshot.handler_gen || resolved_up_h2->grpc.busy)
                 continue;
-            if (snapshot.h2_handle.valid() &&
-                resolved_up->h2 != grpc_resolve_h2(loop, snapshot.h2_handle))
+            if (snapshot.h2_handle.valid() && resolved_up->h2.handle() != snapshot.h2_handle)
                 continue;
             grpc_drive_upstream(loop, *resolved_up);
         }
         for (u32 i = 0; i < downstream_count; i++) {
             auto& snapshot = downstreams[i];
             Connection* resolved_down = grpc_resolve_conn(loop, snapshot.conn_handle);
-            if (!resolved_down || !resolved_down->h2 ||
+            if (!resolved_down || resolved_down->h2.empty() ||
                 resolved_down->handler_gen != snapshot.handler_gen)
                 continue;
-            if (snapshot.h2_handle.valid() &&
-                resolved_down->h2 != grpc_resolve_h2(loop, snapshot.h2_handle))
+            if (snapshot.h2_handle.valid() && (resolved_down->h2.handle() != snapshot.h2_handle ||
+                                               !grpc_resolve_h2(loop, snapshot.h2_handle)))
                 continue;
             grpc_kick_downstream(loop, *resolved_down);
         }
@@ -2101,13 +2160,15 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
 template <typename Loop>
 void grpc_deadline_fired(Loop* loop, Connection& conn) {
     conn.yield_armed = false;
-    conn.h2->grpc.timer_deadline_us = 0;
+    Http2Conn* downstream_h2 = grpc_resolve_h2(loop, conn);
+    if (!downstream_h2) return;
+    downstream_h2->grpc.timer_deadline_us = 0;
     const u64 now = monotonic_us();
-    if (grpc_h1_ws_expired(conn.h2->grpc, now)) {
+    if (grpc_h1_ws_expired(downstream_h2->grpc, now)) {
         loop->close_conn(conn);
         return;
     }
-    Http2Conn* downstream_h2 = conn.h2;
+    const H2Handle downstream_h2_handle = conn.h2.handle();
     const u32 downstream_handler_gen = conn.handler_gen;
     struct UpstreamSnapshot {
         ConnHandle conn_handle;
@@ -2115,13 +2176,14 @@ void grpc_deadline_fired(Loop* loop, Connection& conn) {
         u32 handler_gen;
     } upstreams[64];
     u32 upstream_count = 0;
-    for (auto* x : conn.h2->grpc.streams) {
+    for (auto* x : downstream_h2->grpc.streams) {
         if (!x || !x->deadline_us || now < x->deadline_us) continue;
         x->failure = 4;
         const ConnHandle up_handle = x->upstream;
         Connection* up = grpc_resolve_conn(loop, up_handle);
-        if (!up || !up->h2) continue;
-        auto& uh = *up->h2;
+        Http2Conn* up_h2 = up ? grpc_resolve_h2(loop, *up) : nullptr;
+        if (!up || !up_h2) continue;
+        auto& uh = *up_h2;
         grpc_discard_receive_data(uh, x->upstream_stream, x->download_len);
         if (auto* stream = uh.find_stream(x->upstream_stream)) {
             if (x->request_headers_sent) grpc_queue_cancel(uh, x->upstream_stream);
@@ -2144,23 +2206,27 @@ void grpc_deadline_fired(Loop* loop, Connection& conn) {
     for (u32 i = 0; i < upstream_count; i++) {
         auto& snapshot = upstreams[i];
         Connection* resolved_up = grpc_resolve_conn(loop, snapshot.conn_handle);
-        if (!resolved_up || !resolved_up->h2 || resolved_up->handler_gen != snapshot.handler_gen ||
-            resolved_up->h2->grpc.busy)
+        Http2Conn* resolved_up_h2 = resolved_up ? grpc_resolve_h2(loop, *resolved_up) : nullptr;
+        if (!resolved_up || !resolved_up_h2 || resolved_up->handler_gen != snapshot.handler_gen ||
+            resolved_up_h2->grpc.busy)
             continue;
-        if (snapshot.h2_handle.valid() &&
-            resolved_up->h2 != grpc_resolve_h2(loop, snapshot.h2_handle))
-            continue;
+        if (snapshot.h2_handle.valid() && resolved_up->h2.handle() != snapshot.h2_handle) continue;
         grpc_drive_upstream(loop, *resolved_up);
     }
-    if (conn.h2 != downstream_h2 || conn.handler_gen != downstream_handler_gen) return;
+    if (conn.h2.handle() != downstream_h2_handle || !grpc_resolve_h2(loop, downstream_h2_handle) ||
+        conn.handler_gen != downstream_handler_gen)
+        return;
     grpc_refresh_timer(loop, conn);
-    if (conn.h2 == downstream_h2 && conn.handler_gen == downstream_handler_gen)
+    if (conn.h2.handle() == downstream_h2_handle && grpc_resolve_h2(loop, downstream_h2_handle) &&
+        conn.handler_gen == downstream_handler_gen)
         grpc_kick_downstream(loop, conn);
 }
 
 template <typename Loop>
 void grpc_tick(Loop* loop, Connection& conn) {
-    auto& h = *conn.h2;
+    Http2Conn* h2 = grpc_resolve_h2(loop, conn);
+    if (!h2) return;
+    auto& h = *h2;
     const u64 now = monotonic_us();
     if (grpc_h1_ws_expired(h.grpc, now)) {
         loop->close_conn(conn);
@@ -2187,7 +2253,7 @@ void grpc_tick(Loop* loop, Connection& conn) {
             if (x && x->deadline_us && now >= x->deadline_us) x->failure = 4;
         grpc_kick_downstream(loop, conn);
     }
-    if (conn.h2) loop->timer.refresh(&conn, 1);
+    if (!conn.h2.empty()) loop->timer.refresh(&conn, 1);
 }
 template <typename Loop>
 [[nodiscard]] bool grpc_start_synth(H2Dispatch<Loop>& d,
@@ -2197,6 +2263,9 @@ template <typename Loop>
                                     const u8* synth,
                                     i64 len,
                                     bool end) {
+    Connection* down = d.conn();
+    Http2Conn* down_h2 = down ? grpc_resolve_h2(d.loop, *down) : nullptr;
+    if (!down || !down_h2) return false;
     range_int<0, UINT32_MAX + 1LL> length;
     if (!length.try_set(len)) return false;
     ParsedRequest req;
@@ -2211,7 +2280,7 @@ template <typename Loop>
     for (u32 i = 0; i < req.header_count; i++)
         if (grpc_header_name(req.headers[i].name, {"host", 4})) host = req.headers[i].value;
     if (!host.len.value()) return false;
-    const auto* stream = d.conn->h2->find_stream(sid);
+    const auto* stream = down_h2->find_stream(sid);
     const bool kWebsocket = stream && stream->websocket;
     hs[0] = {{":method", 7}, kWebsocket ? Str{"CONNECT", 7} : Str{"POST", 4}};
     hs[1] = {{":path", 5}, req.path};
@@ -2242,7 +2311,7 @@ template <typename Loop>
         n = wrapping_add(range_int{n}.template to<u32>(), u32{1});
         used = name_end;
     }
-    return grpc_start(d.loop, *d.conn, sid, cfg, uid, hs, n, req, end);
+    return grpc_start(d.loop, *down, sid, cfg, uid, hs, n, req, end);
 }
 
 }  // namespace rut
