@@ -3,6 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -171,6 +172,19 @@ def lifecycle(port, owner, client, h2, store, namespace, forbidden):
     assert store.command(b'GET', key) == b'revoked'
     assert store.command(b'CONFIG', b'SET', b'maxmemory', b'1') == b'OK'
     request(target, 503)
+    assert store.command(b'CONFIG', b'SET', b'maxmemory', b'0') == b'OK'
+
+    # Capture a pre-exchange grant and a live access grant for the recovery
+    # drill. The old service will be stopped before restoring either record.
+    pending, code_key = issue()
+    saved_code = store.command(b'GET', code_key)
+    form, access_key = issue()
+    token_form = redeem(form)
+    check(token_form, True)
+    saved_access = store.command(b'GET', access_key)
+    request('/revoke', 200, token_form)
+    check(token_form, False)
+    return pending, code_key, saved_code, token_form, access_key, saved_access
 
 
 def run(args, store, root):
@@ -196,19 +210,39 @@ def run(args, store, root):
     namespace = 'rut-as:' + digest('report-v1:first:' + client_pin + ':' + user_pin) + ':'
     endpoint = dict(address='127.0.0.1', port=store.port, poolIdleMs=5000, tls=True,
                     caFile=str(cert), serverName='localhost')
-    env = dict(os.environ, AS_EPOCH='first', AS_CLIENT_PIN=client_pin, AS_SUBJECT_PIN=user_pin,
+    env = dict(os.environ, AS_CLIENT_PIN=client_pin, AS_SUBJECT_PIN=user_pin,
                REDIS_ENDPOINT=json.dumps(endpoint), REDIS_USERNAME='gateway',
                REDIS_PASSWORD='service-password', REDIS_DATABASE='1')
-    for module in ('clients', 'middleware'):
-        shutil.copytree(args.source.parent / module, root / module)
-    program = root / args.source.name
-    shutil.copyfile(args.source, program)
     forbidden = [b'service-password', b'code_verifier=', b'access_token', b'token=', b'?code=']
-    with registry_gateway(args, program, env, 'mtls', startup_timeout=150,
-                          forbidden_log_values=forbidden) as port:
+
+    @contextmanager
+    def authority(epoch):
         for module in ('clients', 'middleware'):
-            shutil.rmtree(root / module)
-        lifecycle(port, context(owner), context(second), context(second, True), store, namespace, forbidden)
+            shutil.copytree(args.source.parent / module, root / module)
+        program = root / args.source.name
+        shutil.copyfile(args.source, program)
+        with registry_gateway(args, program, dict(env, AS_EPOCH=epoch), 'mtls', startup_timeout=150,
+                              forbidden_log_values=forbidden) as port:
+            for module in ('clients', 'middleware'):
+                shutil.rmtree(root / module)
+            yield port
+
+    client = context(second, True)
+    with authority('first') as port:
+        snapshot = lifecycle(port, context(owner), context(second), client, store, namespace, forbidden)
+
+    with authority('recovered') as port:
+        pending, code_key, saved_code, token_form, access_key, saved_access = snapshot
+        # Simulate stale records returning with valid TTLs in the old namespace.
+        assert store.command(b'SET', code_key, saved_code, b'EX', b'60') == b'OK'
+        assert store.command(b'SET', access_key, saved_access, b'EX', b'300') == b'OK'
+        for path, payload, expected, result in (
+                ('/token', pending, 400, {'error': 'invalid_grant'}),
+                ('/introspect', token_form, 200, {'active': False})):
+            status, data = h2_request(port, path, FORM.items(), payload.encode(), 'POST', client)
+            assert status == expected and json.loads(data) == result
+        assert store.command(b'GET', code_key) == saved_code
+        assert store.command(b'GET', access_key) == saved_access
 
 
 def main():

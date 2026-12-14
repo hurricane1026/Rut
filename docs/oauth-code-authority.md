@@ -93,4 +93,6 @@ or reintroduce a stale primary. Local persistence provides no failover fencing.
 
 [The integration test](../tests/test_oauth_code_authority.py) uses independent
 temporary client keys, real TLS Redis, HTTP/1.1 and HTTP/2, concurrent
-redemption and process kills before and after revocation.
+redemption and process kills before and after revocation. It also replaces
+the deployment epoch and restores stale pending and active records to check
+that old codes and tokens remain unusable.
