@@ -1,8 +1,23 @@
 # CI and integer-range audit evidence
 
-## 2026-12-14 scoped checkpoint
+## 2026-12-15 scoped checkpoint
 
-The current scoped checkpoint is [324dbbe3 evidence](checkpoint-2026-12-14.md)
+The current scoped checkpoint is [23630741 evidence](checkpoint-2026-12-15.md)
+with machine-readable provenance in [checkpoint-2026-12-15.json](checkpoint-2026-12-15.json).
+It records 35 selected, ancestor-verified batches at checkpoint
+`23630741d96365147e2a4b0d12ea34fd35e84ca0`, against baseline
+`ff50da930a10c334c92752ac39ffa6dfb770779f`. The report is intentionally
+scoped: lexical inventories are not vulnerability counts, and historical test
+reports are not represented as a fresh full-project or CI rerun.
+
+The [2026-12-14 checkpoint](checkpoint-2026-12-14.md) and its
+[JSON provenance](checkpoint-2026-12-14.json) are immutable historical evidence;
+the new report records only the eight selected batches added after that
+checkpoint.
+
+## 2026-12-14 historical scoped checkpoint
+
+The historical scoped checkpoint was [324dbbe3 evidence](checkpoint-2026-12-14.md)
 with machine-readable provenance in [checkpoint-2026-12-14.json](checkpoint-2026-12-14.json).
 It records 27 selected, ancestor-verified batches at checkpoint
 `324dbbe3bfbb1fbe3d45a2d1a842b8c82364f248`, against baseline
