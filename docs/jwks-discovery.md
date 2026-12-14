@@ -351,7 +351,11 @@ holds a fixed-address TLS key refresh during `Shard::reload_config`, sends
 simultaneous unknown-kid HTTP requests, and
 checks cancellation of the old connection, cold activation of a separate
 endpoint and replacement key, and retirement after the shard is stopped and
-joined. It covers RS256 and ES256 on epoll and io_uring. This is a shard API
-test, not an operator-facing gateway route-reload facility, and does not
-combine an in-flight DNS lookup with the reload or prove online RCU reclamation
-for arbitrary outstanding asynchronous requests.
+joined. It covers RS256 and ES256 on epoll and io_uring.
+
+The ES256 cases also hold TCP DNS, DoH and UDP lookups during adoption on both
+backends. The old TCP and DoH connections close. A late reply to the retired
+UDP query cannot activate the replacement verifier or trigger either origin
+while the new resolver is blocked. Only the replacement key works once the new
+lookup and HTTPS fetch complete. These tests use the shard API. They leave CLI
+route reload and general online reclamation of outstanding requests open.

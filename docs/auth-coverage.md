@@ -970,9 +970,9 @@ config adoption cancels only the retiring shard's fetch and activates only its
 new verifier row. A running-shard test additionally exercises held TLS refresh,
 HTTP verification traffic, `Shard::reload_config`, cold new endpoint/key
 activation and retirement after shard stop/join for RS256 and ES256 on both
-backends. It does not prove online reclamation of arbitrary in-flight requests,
-expose a route-reload operation on the gateway CLI, or cover an in-flight DNS
-lookup during adoption. See the language card for exact supported scope.
+backends. ES256 coverage includes in-flight TCP DNS and DoH cancellation and
+a late UDP reply during adoption on both backends. General online reclamation
+of outstanding requests and gateway CLI route reload remain open. See the language card for exact supported scope.
 
 This includes the documented bounded remote discovery and conditional
 revalidation profiles. Compressed JWKS responses, cross-node synchronization,
