@@ -324,6 +324,32 @@ TEST(cross_shard, cache_notify_retry_keeps_head_and_fifo) {
     CHECK_FALSE(dispatch.has_incoming(0));
 }
 
+TEST(cross_shard, cache_notify_max_shards_bounded_flatten_and_budget) {
+    static i32 received;
+    received = 0;
+    CacheNotifyDispatch dispatch;
+    REQUIRE(dispatch.init(64, [](const CacheNotifyMessage&) {
+        ++received;
+        return CacheNotifyApplyResult::Applied;
+    }));
+    CacheNotifyDispatch rejected;
+    CHECK_FALSE(rejected.init(
+        65, [](const CacheNotifyMessage&) { return CacheNotifyApplyResult::Applied; }));
+
+    ShardWakeChannel channels[64];
+    for (u32 shard = 0; shard < 64; ++shard) dispatch.attach(shard, channels[shard]);
+    dispatch.drain(64);
+    CHECK_FALSE(dispatch.has_incoming(64));
+    for (u32 source = 0; source < 63; ++source)
+        REQUIRE(dispatch.send(source, 63, {5, static_cast<i64>(source), 2, source}));
+    CHECK(dispatch.has_incoming(63));
+    dispatch.drain(63);
+    CHECK_EQ(received, 16);
+    while (dispatch.has_incoming(63)) dispatch.drain(63);
+    CHECK_EQ(received, 63);
+    CHECK_FALSE(dispatch.has_incoming(63));
+}
+
 TEST(cross_shard, ordering_and_deadline_policies) {
     struct Message {
         ShardWorkSchedule schedule;
