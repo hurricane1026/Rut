@@ -39,9 +39,10 @@ inline bool is_http_tchar(u8 c) {
                                                  const char* b,
                                                  i64 b_len) {
     if (a_len < 0 || b_len < 0 || a_len != b_len || (a_len && (!a || !b))) return false;
-    for (i64 i = 0; i < a_len; i++) {
-        u8 ca = byte_value(a[i]);
-        u8 cb = byte_value(b[i]);
+    range_int<0, INT64_MAX> index;
+    while (index < a_len) {
+        u8 ca = byte_value(a[index.index()]);
+        u8 cb = byte_value(b[index.index()]);
         if (ca >= 'A' && ca <= 'Z') {
             range_int<'A', 'Z' + 1> upper;
             if (!upper.try_set(ca)) return false;
@@ -53,6 +54,9 @@ inline bool is_http_tchar(u8 c) {
             cb = (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>();
         }
         if (ca != cb) return false;
+        const auto next_index = index + range_constant<1>();
+        if (next_index.value() == a_len) break;
+        if (!index.try_set(next_index.value())) return false;
     }
     return true;
 }
@@ -85,25 +89,33 @@ inline bool is_http_tchar(u8 c) {
                                                                    StrLength value_len) {
     if (key_len.value() == 0) return HttpHeaderValidation::EmptyKey;
     if (!key) return HttpHeaderValidation::InvalidKeyChar;
-    for (i64 i = 0; i < key_len.value(); i++) {
-        if (!is_http_tchar(byte_value(key[i]))) {
+    range_int<0, INT64_MAX> key_index;
+    while (key_index < key_len.value()) {
+        if (!is_http_tchar(byte_value(key[key_index.index()]))) {
             return HttpHeaderValidation::InvalidKeyChar;
         }
+        const auto next_key_index = key_index + range_constant<1>();
+        if (next_key_index.value() == key_len.value()) break;
+        if (!key_index.try_set(next_key_index.value())) return HttpHeaderValidation::InvalidKeyChar;
     }
     if (is_reserved_response_header_name(key, key_len.value())) {
         return HttpHeaderValidation::ReservedKey;
     }
     if (value_len.value() != 0 && !value) return HttpHeaderValidation::InvalidValueChar;
-    for (i64 i = 0; i < value_len.value(); i++) {
-        const u8 c = byte_value(value[i]);
+    range_int<0, INT64_MAX> value_index;
+    while (value_index < value_len.value()) {
+        const u8 c = byte_value(value[value_index.index()]);
         // Horizontal tab is permitted in values (RFC 7230 field-vchar
         // actually allows obs-fold historically, but modern parsers
         // treat bare tabs OK; CR/LF/NUL and other C0 controls are
         // strict-reject for wire safety).
-        if (c == '\t') continue;
-        if (c < 0x20 || c == 0x7f) {
+        if (c != '\t' && (c < 0x20 || c == 0x7f)) {
             return HttpHeaderValidation::InvalidValueChar;
         }
+        const auto next_value_index = value_index + range_constant<1>();
+        if (next_value_index.value() == value_len.value()) break;
+        if (!value_index.try_set(next_value_index.value()))
+            return HttpHeaderValidation::InvalidValueChar;
     }
     return HttpHeaderValidation::Ok;
 }

@@ -1060,6 +1060,42 @@ TEST(header_validation, casefold_comparison_keeps_signed_length) {
           HttpHeaderValidation::InvalidValueChar);
 }
 
+TEST(header_validation, boundary_bytes_are_checked_without_tab_shortcuts) {
+    const char key[] = "x";
+    const StrLength one = StrLength::constant<1>();
+    const char tab_first[] = {'\t'};
+    const char tab_middle[] = {'a', '\t', 'b'};
+    const char tab_last[] = {'a', '\t'};
+    CHECK(validate_response_header(key, one, tab_first, one) == HttpHeaderValidation::Ok);
+    CHECK(validate_response_header(key, one, tab_middle, StrLength::constant<3>()) ==
+          HttpHeaderValidation::Ok);
+    CHECK(validate_response_header(key, one, tab_last, StrLength::constant<2>()) ==
+          HttpHeaderValidation::Ok);
+
+    const char tab_then_nul[] = {'\t', '\0'};
+    const char tab_then_cr[] = {'\t', '\r'};
+    const char tab_then_lf[] = {'\t', '\n'};
+    const char tab_then_del[] = {'\t', '\x7f'};
+    CHECK(validate_response_header(key, one, tab_then_nul, StrLength::constant<2>()) ==
+          HttpHeaderValidation::InvalidValueChar);
+    CHECK(validate_response_header(key, one, tab_then_cr, StrLength::constant<2>()) ==
+          HttpHeaderValidation::InvalidValueChar);
+    CHECK(validate_response_header(key, one, tab_then_lf, StrLength::constant<2>()) ==
+          HttpHeaderValidation::InvalidValueChar);
+    CHECK(validate_response_header(key, one, tab_then_del, StrLength::constant<2>()) ==
+          HttpHeaderValidation::InvalidValueChar);
+
+    const char bad_key_first[] = {' ', 'x'};
+    const char bad_key_last[] = {'x', ' '};
+    CHECK(validate_response_header(bad_key_first, StrLength::constant<2>(), "v", one) ==
+          HttpHeaderValidation::InvalidKeyChar);
+    CHECK(validate_response_header(bad_key_last, StrLength::constant<2>(), "v", one) ==
+          HttpHeaderValidation::InvalidKeyChar);
+    CHECK(http_header_name_eq_ci(nullptr, 0, nullptr, 0));
+    CHECK_FALSE(http_header_name_eq_ci(nullptr, 1, nullptr, 1));
+    CHECK_FALSE(http_header_name_eq_ci("abc", 3, "abd", 3));
+}
+
 TEST(header_validation, token_bitmap_matches_rfc_for_every_byte) {
     constexpr char punctuation[] = "!#$%&'*+-.^_`|~";
     for (u32 byte = 0; byte < 256; ++byte) {

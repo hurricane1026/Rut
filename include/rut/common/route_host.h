@@ -29,11 +29,13 @@ inline bool route_host_equal(Str lhs, Str rhs) {
                __builtin_memcmp(&left, &right, sizeof(left)) == 0;
     }
     if (lhs.len.value() != rhs.len.value()) return false;
-    range_int<0, kI64ExclusiveEnd> i;
-    while (i.value() < lhs.len.value()) {
+    range_int<0, INT64_MAX> i;
+    while (i < lhs.len.value()) {
         if (route_host_lower(lhs.ptr[i.index()]) != route_host_lower(rhs.ptr[i.index()]))
             return false;
-        if (i.value() == INT64_MAX || !i.try_set(i.value() + 1)) return false;
+        const auto next_index = i + range_constant<1>();
+        if (next_index.value() == lhs.len.value()) break;
+        if (!i.try_set(next_index.value())) return false;
     }
     return true;
 }
