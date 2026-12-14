@@ -27,40 +27,46 @@ using OpenSslIoLength = range_int<0, __int128_t{INT_MAX} + 1>;
     BIO_clear_retry_flags(bio);
     if (len <= 0) return 0;
     auto* eng = static_cast<TlsEngine*>(BIO_get_data(bio));
-    if (!eng || !eng->out) {
+    if (!eng || !eng->out.valid()) {
         BIO_set_retry_write(bio);
         return -1;
     }
-    const auto kSpace = (eng->out_cap - eng->out_len).max(range_constant<0>());
+    const i64 kSpace = eng->out.write_avail();
     if (kSpace == 0) {
         BIO_set_retry_write(bio);
         return -1;
     }
-    const auto kCopied = range_int{len}.max(range_constant<0>()).min(kSpace);
-    __builtin_memcpy(eng->out + eng->out_len.index(), data, kCopied.to_u64());
-    // Recover the new cursor from the unfilled tail without adding to an i64 cursor.
-    const auto kRemaining = (kSpace - kCopied).max(range_constant<0>());
-    eng->out_len = (eng->out_cap - kRemaining).max(range_constant<0>());
-    return kCopied.to<OpenSslIoCount>();
+    const i64 kWritten = eng->out.write(data, len);
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_written;
+    if (!bounded_written.try_set(kWritten)) {
+        BIO_set_retry_write(bio);
+        return -1;
+    }
+    return bounded_written.to<OpenSslIoCount>();
 }
 
 [[nodiscard]] OpenSslIoCount bridge_bio_read(BIO* bio, char* data, OpenSslIoCount len) {
     BIO_clear_retry_flags(bio);
     if (len <= 0) return 0;
     auto* eng = static_cast<TlsEngine*>(BIO_get_data(bio));
-    if (!eng) {
+    if (!eng || !eng->in.valid()) {
         BIO_set_retry_read(bio);
         return -1;
     }
-    const auto kAvailable = (eng->in_len - eng->in_off).max(range_constant<0>());
+    TlsCiphertextSize in_len;
+    if (!in_len.try_set(eng->in.len())) {
+        BIO_set_retry_read(bio);
+        return -1;
+    }
+    const auto kAvailable = (in_len - eng->in_off).max(range_constant<0>());
     if (kAvailable == 0) {
         BIO_set_retry_read(bio);
         return -1;
     }
     const auto kCopied = range_int{len}.max(range_constant<0>()).min(kAvailable);
-    __builtin_memcpy(data, eng->in + eng->in_off.index(), kCopied.to_u64());
+    __builtin_memcpy(data, eng->in.data() + eng->in_off.index(), kCopied.to_u64());
     const auto kRemaining = (kAvailable - kCopied).max(range_constant<0>());
-    eng->in_off = (eng->in_len - kRemaining).max(range_constant<0>());
+    eng->in_off = (in_len - kRemaining).max(range_constant<0>());
     return kCopied.to<OpenSslIoCount>();
 }
 
@@ -178,6 +184,9 @@ void tls_engine_free(TlsEngine& eng) {
         SSL_free(eng.ssl);  // frees the attached BIO too
         eng.ssl = nullptr;
     }
+    eng.in = View{};
+    eng.in_off = {};
+    eng.out.bind(nullptr, 0);
     eng.deferred_session_tickets = 0;
 }
 

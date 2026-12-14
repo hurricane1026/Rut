@@ -579,7 +579,7 @@ extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
     if (!snapshot) return nullptr;
     __builtin_memset(frame, 0, size);
     __builtin_memcpy(snapshot, request, length);
-    frame->request = snapshot;
+    frame->set_request(snapshot);
     frame->length = request_bytes.to<decltype(frame->length)>();
     const uintptr_t kRequestStart = reinterpret_cast<uintptr_t>(request);
     const u32 kParamCount =

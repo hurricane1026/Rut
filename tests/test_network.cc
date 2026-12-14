@@ -15278,7 +15278,7 @@ TEST(tls_engine, accessor_helpers_track_ciphertext_offsets) {
     engine.in_off = range_constant<4>();
     CHECK_EQ(tls_engine_input_consumed(engine), 4u);
 
-    engine.out_len = range_constant<7>();
+    engine.out.commit(7);
     CHECK_EQ(tls_engine_output_len(engine), 7u);
 }
 
@@ -17458,7 +17458,7 @@ static rut::RateLimitKeyInput make_key_input(const char* raw,
     using namespace rut;
     RateLimitKeyInput in;
     in.peer_addr = 0x0100007F;
-    in.req_buf = raw == nullptr ? nullptr : reinterpret_cast<const u8*>(raw);
+    in.req_buf = raw;
     i64 n = 0;
     if (raw != nullptr) {
         while (raw[n]) n++;
@@ -17675,7 +17675,7 @@ TEST(rate_limit_key, malformed_h1_recovered_path_is_untrusted) {
     u32 path_len = 0;
     while (path_len < Connection::kMaxReqPathLen && conn.req_path[path_len] != '\0') path_len++;
     RateLimitKeyInput recovered{};
-    recovered.req_buf = conn.recv_buf.data();
+    recovered.req_buf = reinterpret_cast<const char*>(conn.recv_buf.data());
     recovered.req_header_end = conn.req_header_end;
     recovered.path = conn.req_path;
     recovered.path_len = path_len;
@@ -17707,7 +17707,7 @@ TEST(rate_limit_key, malformed_request_line_does_not_use_untrusted_path_fallback
 
     static constexpr char no_method_space[] = "GETX/p?uid=wrong\r\n\r\n";
     RateLimitKeyInput first{};
-    first.req_buf = reinterpret_cast<const u8*>(no_method_space);
+    first.req_buf = no_method_space;
     first.req_header_end = sizeof(no_method_space) - 1u;
     first.path = "/p?uid=trusted";
     first.path_len = 14;
@@ -17724,7 +17724,7 @@ TEST(rate_limit_key, malformed_request_line_does_not_use_untrusted_path_fallback
 
     static constexpr char no_target_space[] = "GET /p?uid=wrong\r\n\r\n";
     RateLimitKeyInput second{};
-    second.req_buf = reinterpret_cast<const u8*>(no_target_space);
+    second.req_buf = no_target_space;
     second.req_header_end = sizeof(no_target_space) - 1u;
     second.path = "/p?uid=trusted";
     second.path_len = 14;

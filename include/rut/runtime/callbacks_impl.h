@@ -3814,7 +3814,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         while (path_len < kMaxPath && conn.req_path[path_len] != '\0') path_len++;
         RateLimitKeyInput key_in;
         key_in.peer_addr = conn.peer_addr;
-        key_in.req_buf = conn.recv_buf.data();
+        key_in.req_buf = reinterpret_cast<const char*>(conn.recv_buf.data());
         key_in.req_header_end = range_int{conn.req_header_end}.template to<i64>();
         key_in.path = conn.req_path;
         key_in.path_len = path_len;

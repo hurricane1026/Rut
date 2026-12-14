@@ -411,10 +411,10 @@ TEST(helpers, timer_name_helpers_pass_signed_lengths_to_control) {
     const char name[] = "a timer name longer than thirty one";
     constexpr i64 kLength = sizeof(name) - 1;
     TimerControl control{};
-    control.schedule = [](void*, const char*, i64 length, i64) -> i64 {
+    control.schedule = [](uintptr_t, const char*, i64 length, i64) -> i64 {
         return length == kLength ? 42 : -2;
     };
-    control.cancel = [](void*, const char* input, i64 length) {
+    control.cancel = [](uintptr_t, const char* input, i64 length) {
         return !input || length < 0 || length == kLength;
     };
     ScopedTimerControl scope(control);
@@ -11772,9 +11772,9 @@ TEST(helpers, http_call_frame_reanchors_only_request_backed_route_params) {
                                    reinterpret_cast<const u8*>(request),
                                    length));
     REQUIRE(call_frame != nullptr);
-    CHECK(call_frame->request != reinterpret_cast<const u8*>(request));
+    CHECK(call_frame->request_ptr() != reinterpret_cast<const u8*>(request));
     CHECK(frame.ctx.route_params[0].value ==
-          reinterpret_cast<const char*>(call_frame->request + (route_value - request)));
+          reinterpret_cast<const char*>(call_frame->request_ptr() + (route_value - request)));
     CHECK((Str{frame.ctx.route_params[0].value, frame.ctx.route_params[0].value_len}.eq(
         lit_str("42"))));
     CHECK(frame.ctx.route_params[1].value == external);
@@ -11981,7 +11981,7 @@ TEST(helpers, rate_limit_key_matches_request_extractor_identity) {
     CHECK((Str{ptr, len}.eq(Str{"fixed", 5})));
 
     RateLimitKeyInput input{};
-    input.req_buf = reinterpret_cast<const u8*>(req);
+    input.req_buf = req;
     input.req_header_end = sizeof(req) - 1;
     input.params = frame.ctx.route_params;
     input.param_count = frame.ctx.route_param_count;
@@ -12002,7 +12002,7 @@ TEST(helpers, rate_limit_key_matches_request_extractor_identity) {
         "Cookie: sid=fixed\r\n"
         "\r\n";
     RateLimitKeyInput canonical_input = input;
-    canonical_input.req_buf = reinterpret_cast<const u8*>(canonical);
+    canonical_input.req_buf = canonical;
     canonical_input.req_header_end = sizeof(canonical) - 1;
     CHECK_EQ(key, checked_rate_limit_key(0, components, 4, canonical_input));
 }
@@ -34429,7 +34429,7 @@ route GET "/call" {
     CHECK_EQ(result.status_code, 204u);
     REQUIRE(ctx->load_slot<u64>(0) != 0);
     auto* frame = reinterpret_cast<HttpCallFrameHeader*>(ctx->load_slot<u64>(0));
-    CHECK(frame->request != reinterpret_cast<const u8*>(request.ptr));
+    CHECK(frame->request_ptr() != reinterpret_cast<const u8*>(request.ptr));
     CHECK_EQ(frame->length, request.len.value());
     conn->json_arena.destroy();
     engine.shutdown();

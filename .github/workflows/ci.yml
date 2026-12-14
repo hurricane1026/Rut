@@ -399,6 +399,12 @@ jobs:
             --strict-uaf-pointers-in include/rut/runtime/tls_iouring.h \
             --strict-uaf-pointers-in include/rut/runtime/http2_conn.h \
             --strict-uaf-pointers-in include/rut/runtime/ebpf_handoff.h \
+            --strict-uaf-pointers-in include/rut/runtime/http_cache_store.h \
+            --strict-uaf-pointers-in include/rut/runtime/tls_engine.h \
+            --strict-uaf-pointers-in include/rut/runtime/rate_limit_key.h \
+            --strict-uaf-pointers-in include/rut/runtime/cross_shard.h \
+            --strict-uaf-pointers-in include/rut/runtime/timer_control.h \
+            --strict-uaf-pointers-in include/rut/runtime/http_call.h \
             --strict-uaf-pointers-in src/runtime/http2_conn.cc \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \

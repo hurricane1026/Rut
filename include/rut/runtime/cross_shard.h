@@ -100,8 +100,8 @@ class alignas(64) ShardWakeChannel {
     std::atomic<bool> armed_{false};
 
 public:
-    void* context = nullptr;
-    void (*signal)(void*) = nullptr;
+    uintptr_t context = 0;
+    void (*signal)(uintptr_t) = nullptr;
 
     void notify_published() {
         // Paired with the receiver's fence to rule out both sides observing

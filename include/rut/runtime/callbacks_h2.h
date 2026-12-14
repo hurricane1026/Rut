@@ -2172,7 +2172,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         }
         RateLimitKeyInput key_in;
         key_in.peer_addr = conn->peer_addr;
-        key_in.req_buf = kRlLen ? rl_synth : nullptr;
+        key_in.req_buf = kRlLen ? reinterpret_cast<const char*>(rl_synth) : nullptr;
         key_in.req_header_end = kRlLen;
         key_in.path = req.path.ptr;  // :path fallback for query keys on overflow
         key_in.path_len = range_int{req.path.len.value()}.template to<i64>();
