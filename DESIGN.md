@@ -12514,3 +12514,24 @@ request-selected usernames to a safe RDN component, rejects empty passwords,
 validates the complete bounded BindResponse and always closes the connection.
 Search, StartTLS, SASL, arbitrary DN escaping and directory/group mapping remain
 separate work.
+
+### Version-pinned Casbin domain-RBAC adapter
+
+Ordinary Rut `middleware/casbin.rut` composes `httpCall` with a fixed
+`domain-rbac-v1` decision-service contract. It binds an authenticated subject,
+trusted tenant/resource/action and pinned immutable policy revision to a
+verified HTTPS response before allowing. The documented fixed Casbin model uses
+flat domain role bindings and an allow-and-deny effect; mismatches, missing
+values and service failures fail closed. The external service must evaluate a
+single immutable snapshot and honestly report its revision. There is no Casbin
+runtime dependency, automatic policy distribution or generic Casbin/Wolf API.
+See [the adapter contract](docs/casbin-authorization.md).
+
+### Wolf 0.8.0 direct access-check profile
+
+A fixed-route ordinary Rut example verifies a Wolf v2 HS256 token and its
+configured app, then calls Wolf 0.8.0's HTTPS POST access-check and binds a
+successful returned identity to the verified token. The signing key is shared
+only within one Wolf trust domain; nonmatching and failed checks deny. The
+profile omits clientIP rather than inventing an address, so Wolf cannot audit
+the original client. See [the Wolf contract](docs/wolf-authorization.md).

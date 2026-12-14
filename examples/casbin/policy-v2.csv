@@ -1,0 +1,6 @@
+p, reader, tenant-a, report, read, deny
+p, writer, tenant-a, report, write, allow
+p, reader, tenant-b, report, read, allow
+g, alice, reader, tenant-a
+g, bob, reader, tenant-b
+g, dave, writer, tenant-a
