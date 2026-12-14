@@ -66,6 +66,33 @@ TEST(live_dns_dispatch, full_destination_has_no_partial_publish_and_retries) {
     CHECK_EQ(received.snapshot.addresses[0], message.snapshot.addresses[0]);
 }
 
+TEST(live_dns_dispatch, last_shard_and_unattached_publish_are_fail_closed) {
+    LiveDnsDispatch dispatch;
+    REQUIRE(dispatch.init(kMaxShards));
+    ShardWakeChannel wakes[kMaxShards];
+    for (u32 shard = 0; shard < kMaxShards; ++shard) dispatch.attach(shard, wakes[shard]);
+    dispatch.attach(kMaxShards, wakes[0]);
+    CHECK_FALSE(dispatch.has_incoming(kMaxShards));
+
+    RouteConfig config{};
+    LiveDnsMessage message{&config, 1};
+    const u32 ip = 0x0100007fu;
+    REQUIRE(message.snapshot.set(&ip, 1, 100));
+    REQUIRE(dispatch.publish(message));
+    LiveDnsMessage received{};
+    REQUIRE(dispatch.consume(kMaxShards - 1, received));
+    CHECK_EQ(received.snapshot.addresses[0], ip);
+    CHECK_FALSE(dispatch.consume(kMaxShards, received));
+
+    LiveDnsDispatch unattached;
+    REQUIRE(unattached.init(1));
+    CHECK_FALSE(unattached.publish(message));
+    ShardWakeChannel wake;
+    unattached.attach(0, wake);
+    REQUIRE(unattached.publish(message));
+    CHECK(unattached.has_incoming(0));
+}
+
 TEST(live_dns_snapshot, canonical_and_owned) {
     LiveDnsSnapshot snapshot{};
     const u32 ips[] = {htonl(0x7f000002), htonl(0x7f000001)};
@@ -132,6 +159,8 @@ TEST(live_dns_snapshot, eight_address_boundary) {
     CHECK_EQ(snapshot.count, 8u);
     CHECK(!snapshot.set(ips, 9, 99));
     CHECK(!snapshot.set(ips, 0, 99));
+    const u32 duplicate[] = {ips[0], ips[0]};
+    CHECK(!snapshot.set(duplicate, 2, 99));
     ips[0] = 0;
     CHECK(!snapshot.set(ips, 1, 99));
     CHECK_EQ(snapshot.count, 8u);

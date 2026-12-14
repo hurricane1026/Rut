@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/cross_shard.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/route_table.h"
@@ -17,17 +18,33 @@ struct LiveDnsSnapshot {
         LiveDnsSnapshot next{};
         next.count = size;
         next.stale_until = deadline;
-        for (i32 i = 0; i < static_cast<i32>(size); ++i) {
-            if (!ips[i]) return false;
-            i32 j = i;
-            while (j && ntohl(next.addresses[j - 1]) > ntohl(ips[i])) {
-                next.addresses[j] = next.addresses[j - 1];
-                --j;
+        range_int<0, UpstreamTarget::kMaxBackends> i;
+        while (i < size) {
+            const auto index = i.index();
+            if (!ips[index]) return false;
+            range_int<0, UpstreamTarget::kMaxBackends> j = i;
+            while (j.value() != 0) {
+                auto previous = j;
+                if (!previous.try_decrement()) return false;
+                if (ntohl(next.addresses[previous.index()]) <= ntohl(ips[index])) break;
+                next.addresses[j.index()] = next.addresses[previous.index()];
+                j = previous;
             }
-            next.addresses[j] = ips[i];
+            next.addresses[j.index()] = ips[index];
+            if (!i.try_set((i + range_constant<1>()).value())) break;
         }
-        for (i32 i = 1; i < static_cast<i32>(size); ++i)
-            if (next.addresses[i - 1] == next.addresses[i]) return false;
+        range_int<0, UpstreamTarget::kMaxBackends> duplicate_index;
+        if (size > 1) {
+            if (!duplicate_index.try_set(1)) return false;
+            while (duplicate_index < size) {
+                auto previous = duplicate_index;
+                if (!previous.try_decrement()) return false;
+                if (next.addresses[previous.index()] == next.addresses[duplicate_index.index()])
+                    return false;
+                if (!duplicate_index.try_set((duplicate_index + range_constant<1>()).value()))
+                    break;
+            }
+        }
         *this = next;
         return true;
     }
@@ -83,23 +100,40 @@ public:
     }
 
     u32 shard_count() const { return shard_count_; }
-    void attach(u32 shard, ShardWakeChannel& wake) { targets_[shard].wake = &wake; }
+    void attach(u32 shard, ShardWakeChannel& wake) {
+        if (shard >= kMaxShards) return;
+        targets_[shard].wake = &wake;
+    }
 
     bool publish(const LiveDnsMessage& message) {
-        for (u32 shard = 0; shard < shard_count_; ++shard)
-            if (!targets_[shard].ring.has_stage_capacity()) return false;
-        for (u32 shard = 0; shard < shard_count_; ++shard) {
-            auto& target = targets_[shard];
-            (void)target.ring.stage(message);
-            target.ring.publish();
+        range_int<0, kMaxShards + 1> shard;
+        while (shard < shard_count_) {
+            auto& target = targets_[shard.index()];
+            if (!target.wake || !target.ring.has_stage_capacity()) return false;
+            if (!shard.try_set((shard + range_constant<1>()).value())) break;
+        }
+        shard = {};
+        while (shard < shard_count_) {
+            if (!targets_[shard.index()].ring.stage(message)) return false;
+            if (!shard.try_set((shard + range_constant<1>()).value())) break;
+        }
+        shard = {};
+        while (shard < shard_count_) {
+            auto& target = targets_[shard.index()];
+            if (!target.ring.publish()) return false;
             target.wake->notify_published();
+            if (!shard.try_set((shard + range_constant<1>()).value())) break;
         }
         return true;
     }
 
-    bool has_incoming(u32 shard) const { return targets_[shard].ring.has_incoming(); }
+    bool has_incoming(u32 shard) const {
+        if (shard >= kMaxShards || shard >= shard_count_) return false;
+        return targets_[shard].ring.has_incoming();
+    }
 
     bool consume(u32 shard, LiveDnsMessage& message) {
+        if (shard >= kMaxShards || shard >= shard_count_) return false;
         auto& ring = targets_[shard].ring;
         if (!ring.peek(message)) return false;
         ring.consume_one();
