@@ -4,6 +4,8 @@
 
 namespace rut {
 
+[[nodiscard]] bool signed_request_key_id_valid(Str id);
+
 // Verify the fixed native signed-request profile documented in
 // docs/auth-coverage.md. Inputs are already-selected singleton fields; callers
 // are responsible for rejecting duplicate HTTP fields before calling this API.

@@ -19,15 +19,6 @@ constexpr u32 kBase64Size = 44;
            __builtin_memcmp(a.ptr, b, size.to_u64()) == 0;
 }
 
-bool valid_key_id(Str id) {
-    if (!id.ptr || id.len.value() <= 0 || id.len.value() > 128) return false;
-    for (i64 i = 0; i < id.len.value(); ++i) {
-        const u8 kC = byte_value(id.ptr[i]);
-        if (kC < 0x21 || kC > 0x7e || kC == '"' || kC == '\\' || kC == ',') return false;
-    }
-    return true;
-}
-
 bool supported_method(Str method) {
     return equal(method, "GET", 3) || equal(method, "POST", 4) || equal(method, "PUT", 3) ||
            equal(method, "DELETE", 6) || equal(method, "PATCH", 5) || equal(method, "HEAD", 4) ||
@@ -202,6 +193,15 @@ bool fresh_enough(u64 timestamp, i64 now) {
 
 }  // namespace
 
+[[nodiscard]] bool signed_request_key_id_valid(Str id) {
+    if (!id.ptr || id.len.value() <= 0 || id.len.value() > 128) return false;
+    for (i64 i = 0; i < id.len.value(); ++i) {
+        const u8 kC = byte_value(id.ptr[i]);
+        if (kC < 0x21 || kC > 0x7e || kC == '"' || kC == '\\' || kC == ',') return false;
+    }
+    return true;
+}
+
 bool signed_request_hmac_sha256_valid(Str method,
                                       Str request_target,
                                       Str authorization,
@@ -215,14 +215,15 @@ bool signed_request_hmac_sha256_valid(Str method,
     range_int<0, range_constant<kMaxBody>().value() + 1> body_len;
     range_int<1, 4097> secret_len;
     if (!supported_method(method) || !valid_target(request_target) || !trusted_key_id.ptr ||
-        !valid_key_id(trusted_key_id) || !trusted_secret.ptr ||
+        !signed_request_key_id_valid(trusted_key_id) || !trusted_secret.ptr ||
         !secret_len.try_set(trusted_secret.len.value()) ||
         (!raw_body.ptr && raw_body.len.value()) || !body_len.try_set(raw_body.len.value()))
         return false;
 
     AuthFields fields{};
-    if (!parse_authorization(authorization, fields) || !valid_key_id(fields.key_id) ||
-        !fields.key_id.eq(trusted_key_id) || !equal(fields.algorithm, "hmac-sha256", 11) ||
+    if (!parse_authorization(authorization, fields) ||
+        !signed_request_key_id_valid(fields.key_id) || !fields.key_id.eq(trusted_key_id) ||
+        !equal(fields.algorithm, "hmac-sha256", 11) ||
         !equal(fields.headers, "@request-target date digest", 27))
         return false;
     if (!fields.signature.ptr || fields.signature.len.value() != kBase64Size) return false;

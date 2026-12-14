@@ -5,6 +5,8 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/shard_control.h"
+#include "rut/runtime/signed_request.h"
+#include "rut/runtime/webhook.h"
 
 #include <string.h>
 #include <time.h>
@@ -29,6 +31,8 @@ struct Credential {
     i64 not_before = 0;
     i64 expires_at = 0;
     bool enabled = false;
+    bool signing = false;
+    bool webhook = false;
     char verifier_sha256[64]{};
 };
 struct Registry {
@@ -36,6 +40,7 @@ struct Registry {
     Credential credentials[kMaxCredentials]{};
     u32 consumer_count = 0;
     u32 credential_count = 0;
+    i64 signing_count = 0;
     bool has_windows = false;
     bool has_hashed_keys = false;
     bool has_hashed_bearer = false;
@@ -231,6 +236,14 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
         }
         char method_bytes[16];
         const Str kMethod = text(doc, credential.method, method_bytes, sizeof(method_bytes));
+        credential.webhook = kMethod.eq(lit_str("standardWebhook"));
+        credential.signing = credential.webhook || kMethod.eq(lit_str("signedRequest"));
+        if (credential.signing) {
+            if (++result.signing_count > ConsumerSigningIndex::kLimit) return false;
+            if (!credential.webhook &&
+                !signed_request_key_id_valid(text(doc, credential.id, doc.scratch, 64)))
+                return false;
+        }
         const bool hashed = credential.secret_sha256 >= 0 && credential.secret_sha256 < doc.count;
         const Str kSecret = hashed ? text(doc, credential.secret_sha256, doc.scratch, 64)
                                    : text(doc, credential.secret, doc.scratch, kMaxBearerKeyBytes);
@@ -241,7 +254,7 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
                        : kMethod.eq(lit_str("bearer")) || kMethod.eq(lit_str("header"))
                            ? !bearer_key_valid(kSecret)
                        : kMethod.eq(lit_str("mtls")) ? !sha256_hex_format_valid(kSecret)
-                                                     : true)))
+                                                     : !credential.signing)))
             return false;
         result.has_hashed_bearer |= hashed && kMethod.eq(lit_str("bearer"));
         result.has_hashed_header |= hashed && kMethod.eq(lit_str("header"));
@@ -255,6 +268,10 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
         for (u32 i = 0; i < result.credential_count; ++i) {
             const auto& previous = result.credentials[i];
             if (same(doc, previous.id, credential.id)) return false;
+            // Signing material cannot double as another raw credential across methods.
+            if ((previous.signing || credential.signing) && credential.secret != json::kNone &&
+                previous.secret != json::kNone && same(doc, previous.secret, credential.secret))
+                return false;
             if (!same(doc, previous.method, credential.method)) continue;
             const bool previous_hashed =
                 previous.secret_sha256 >= 0 && previous.secret_sha256 < doc.count;
@@ -285,6 +302,108 @@ void set_shard_consumers(const ConsumerFile* file) {
 bool consumer_registry_valid(json::Document& document, Str configuration) {
     Registry registry;
     return load(document, configuration, registry);
+}
+
+void ConsumerSigningIndex::clear() {
+    rut_crypto_clear_v1(decoded, sizeof(decoded));
+    for (auto& entry : entries) entry = {};
+    count = 0;
+}
+ConsumerSigningIndex::~ConsumerSigningIndex() {
+    clear();
+}
+
+[[nodiscard]] bool prepare_consumer_signers(json::Document& document,
+                                            Str configuration,
+                                            ConsumerSigningIndex& index) {
+    index.clear();
+    Registry registry;
+    if (!load(document, configuration, registry)) return false;
+    json::Writer bytes{index.decoded, sizeof(index.decoded)};
+    const i64 kCredentialCount = registry.credential_count;
+    for (i64 i = 0; i < kCredentialCount; ++i) {
+        const auto& item = registry.credentials[i];
+        if (!item.signing) continue;
+        if (index.count >= ConsumerSigningIndex::kLimit) return false;
+        auto& entry = index.entries[index.count++];
+        const auto& owner = registry.consumers[item.owner];
+        const i64 kStart = bytes.len;
+        if (!document.string(item.id, bytes) || !bytes.ok) return false;
+        entry.key_id = {bytes.data + kStart, bytes.len - kStart};
+        const i64 kSecret = bytes.len;
+        if (!document.string(item.secret, bytes) || !bytes.ok) return false;
+        entry.secret = {bytes.data + kSecret, bytes.len - kSecret};
+        entry.owner_json = document.raw(owner.id);
+        entry.id_json = document.raw(item.id);
+        entry.method_json = document.raw(item.method);
+        entry.groups_json = document.raw(item.groups == json::kNone ? owner.groups : item.groups);
+        entry.enabled = item.enabled && owner.enabled;
+        entry.not_before = item.not_before;
+        entry.expires_at = item.expires_at;
+        entry.webhook = item.webhook;
+    }
+    return true;
+}
+
+[[nodiscard]] static bool verify_signed_post(const ConsumerSigningIndex& keys,
+                                             const ConsumerSignedPost& request,
+                                             json::Writer& output) {
+    timespec clock{};
+    if (clock_gettime(CLOCK_REALTIME, &clock) != 0 || clock.tv_sec <= 0 || clock.tv_nsec < 0 ||
+        clock.tv_nsec >= 1000000000)
+        return false;
+    const i64 kNow = clock.tv_sec;
+    const ConsumerSigningIndex::Entry* selected = nullptr;
+    for (i64 i = 0; i < keys.count; ++i) {
+        const auto& entry = keys.entries[i];
+        if (entry.webhook != request.webhook || !entry.enabled ||
+            (entry.not_before && kNow < entry.not_before) ||
+            (entry.expires_at && kNow >= entry.expires_at))
+            continue;
+        const bool kValid = request.webhook
+                                ? standard_webhook_valid(request.webhook_id,
+                                                         request.webhook_timestamp,
+                                                         request.webhook_signature,
+                                                         request.body,
+                                                         entry.secret,
+                                                         kNow)
+                                : signed_request_hmac_sha256_valid(lit_str("POST"),
+                                                                   request.target,
+                                                                   request.authorization,
+                                                                   request.date,
+                                                                   request.digest,
+                                                                   request.body,
+                                                                   entry.key_id,
+                                                                   entry.secret,
+                                                                   kNow);
+        if (!kValid) continue;
+        // Registry order breaks same-owner ties during Webhook rotation.
+        if (selected && !selected->owner_json.eq(entry.owner_json)) return false;
+        if (!selected) selected = &entry;
+    }
+    if (!selected) return false;
+    output.text(lit_str("{\"consumerId\":"));
+    output.text(selected->owner_json);
+    output.text(lit_str(",\"credentialId\":"));
+    output.text(selected->id_json);
+    output.text(lit_str(",\"method\":"));
+    output.text(selected->method_json);
+    output.text(lit_str(",\"groups\":"));
+    output.text(selected->groups_json);
+    output.put('}');
+    return output.ok;
+}
+
+[[nodiscard]] bool consumer_authenticate_signed_post(json::Document& document,
+                                                     Str configuration,
+                                                     const ConsumerSignedPost& request,
+                                                     json::Writer& output) {
+    if (consumer_live_reference(configuration))
+        return shard_consumers && shard_consumers->signers &&
+               verify_signed_post(*shard_consumers->signers, request, output);
+    ConsumerSigningIndex keys;
+    return prepare_consumer_signers(document, configuration, keys) &&
+           verify_signed_post(keys, request, output);
 }
 
 static bool authenticate(json::Document& document,

@@ -4139,6 +4139,32 @@ extern "C" [[nodiscard]] u8 rut_helper_ws_json_count_compare_at_path(const char*
 }
 
 namespace {
+[[nodiscard]] bool consumer_signed_request(Str wire,
+                                           Str body,
+                                           bool webhook,
+                                           ConsumerSignedPost& request) {
+    const auto* data = reinterpret_cast<const u8*>(wire.ptr);
+    JitRequestLength length = 0;
+    if (!data || !wire.len.to(&length)) return false;
+    const auto& parsed = parse_cached(data, length);
+    if (!parsed.ok || parsed.req.method != HttpMethod::POST || parsed.req.chunked ||
+        (parsed.req.has_content_length && parsed.req.content_length != body.len.value()) ||
+        (!webhook && body.len.value() > __int128_t{16} * 1024))
+        return false;
+    request.target = parsed.req.path;
+    request.body = body;
+    request.webhook = webhook;
+    const auto kRead = [&](Str name, Str& field) {
+        return lookup_req_header(data, length, name.ptr, name.len.value(), &field, true);
+    };
+    if (webhook)
+        return kRead(lit_str("webhook-id"), request.webhook_id) &&
+               kRead(lit_str("webhook-timestamp"), request.webhook_timestamp) &&
+               kRead(lit_str("webhook-signature"), request.webhook_signature);
+    return kRead(lit_str("Authorization"), request.authorization) &&
+           kRead(lit_str("Date"), request.date) && kRead(lit_str("Digest"), request.digest);
+}
+
 void oauth_string_result(json::Op op,
                          void* conn,
                          SliceArena* arena,
@@ -4216,6 +4242,7 @@ extern "C" void rut_helper_json(void* conn,
         op != static_cast<u32>(json::Op::ConsumerAuthenticate) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateQuery) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateForm) &&
+        op != u8(json::Op::ConsumerSignedRequest) && op != u8(json::Op::ConsumerWebhook) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateMtls))
         return;
     const json::Limits limits = json::global_limits();
@@ -4258,6 +4285,12 @@ extern "C" void rut_helper_json(void* conn,
     } else if (operation == json::Op::ConsumerAuthenticate) {
         if (!consumer_registry_authenticate(
                 document, resolve_consumer_config({b, b_len}), {c, c_len}, {a, a_len}, writer))
+            return;
+    } else if (json::consumer_signature(operation)) {
+        ConsumerSignedPost request;
+        if (!consumer_signed_request(
+                {c, c_len}, {b, b_len}, operation == json::Op::ConsumerWebhook, request) ||
+            !consumer_authenticate_signed_post(document, {a, a_len}, request, writer))
             return;
     } else if (operation == json::Op::ConsumerAuthenticateMtls) {
         u8 has_fingerprint = 0;

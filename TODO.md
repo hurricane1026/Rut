@@ -977,7 +977,9 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
 - [ ] Remaining #1072 interfaces include administrative APIs and coordinated
   scheduling across gateways.
 - [ ] Replay-store failover and fencing beyond verified persistence profiles.
-- [ ] Online signing-key refresh and replicated key coordination remain separate.
+- [x] [Online signed POST and webhook key refresh](docs/consumer-registry.md#signed-post-credentials)
+  via Consumer publication, with replicated replay across rotations (#1076).
+- [ ] Coordinate signing-key publication across gateways.
 - [x] Primary and one-replica AOF replay claims, with fail-closed loss of
   redundancy and controlled recovery/promotion of the acknowledging replica.
 - [x] [Replicated replay during key rotation](docs/auth-replay.md#key-rotation-across-gateways)

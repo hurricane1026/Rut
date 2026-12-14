@@ -6079,16 +6079,19 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                                                         HirRoute* route,
                                                         const HirLocal* locals,
                                                         u32 local_count) {
-    if (expression.kind != HirExprKind::JsonOp ||
-        (expression.int_value != u8(json::Op::ConsumerAuthenticate) &&
-         expression.int_value != u8(json::Op::ConsumerAuthenticateQuery) &&
-         expression.int_value != u8(json::Op::ConsumerAuthenticateForm) &&
-         expression.int_value != u8(json::Op::ConsumerAuthenticateMtls)))
+    if (expression.kind != HirExprKind::JsonOp) return {};
+    const auto kOp = json::Op(expression.int_value);
+    const bool kSigned = json::consumer_signature(kOp);
+    const bool kImplicit = kOp == json::Op::ConsumerAuthenticateMtls || kSigned;
+    if (!kImplicit && kOp != json::Op::ConsumerAuthenticate &&
+        kOp != json::Op::ConsumerAuthenticateQuery && kOp != json::Op::ConsumerAuthenticateForm)
         return {};
-    const bool kMtls = expression.int_value == u8(json::Op::ConsumerAuthenticateMtls);
-    if (expression.args.len != (kMtls ? 1u : 3u) || !expression.args[kMtls ? 0 : 1])
+    const i64 kConfigIndex = kImplicit ? 0u : 1u;
+    if (expression.args.len != (kSigned     ? 2u
+                                : kImplicit ? 1u
+                                            : 3u) ||
+        !expression.args[kConfigIndex])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
-    const u32 kConfigIndex = kMtls ? 0u : 1u;
     const HirExpr* value = expression.args[kConfigIndex];
     // LocalRef holds a stable ref_index, which may differ from the array slot
     // after guards, shadowing, or synthesized helper locals. Never prove trust
@@ -6112,7 +6115,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                               expression.span,
                               lit_str("Consumer registry must be compile-time configuration"));
     }
-    if (kMtls) {
+    if (kImplicit) {
         json::Document scratch;
         if (!consumer_live_reference(value->str_value) &&
             !consumer_registry_valid(scratch, value->str_value))
@@ -18594,13 +18597,19 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     if ((expr.name.eq(lit_str("consumerAuthenticate")) ||
          expr.name.eq(lit_str("consumerAuthenticateQuery")) ||
          expr.name.eq(lit_str("consumerAuthenticateForm")) ||
+         expr.name.eq(lit_str("consumerAuthenticateSignedRequest")) ||
+         expr.name.eq(lit_str("consumerAuthenticateWebhook")) ||
          expr.name.eq(lit_str("consumerAuthenticateMtls"))) &&
         !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
         const bool kMtls = expr.name.eq(lit_str("consumerAuthenticateMtls"));
-        if (expr.args.len != (kMtls ? 1u : 3u))
+        const bool kSigned = expr.name.eq(lit_str("consumerAuthenticateSignedRequest"));
+        const bool kWebhook = expr.name.eq(lit_str("consumerAuthenticateWebhook"));
+        const i64 kArguments = (kMtls || kSigned || kWebhook) ? 1u : 3u;
+        const i64 kProvided = expr.args.len;
+        if (kProvided != kArguments)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         HirExpr values[3]{};
-        for (u32 i = 0; i < (kMtls ? 1u : 3u); ++i) {
+        for (i64 i = 0; i < kArguments; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
             auto value = analyze_builtin_arg(*expr.args[i]);
@@ -18609,7 +18618,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
             values[i] = value.value();
         }
-        const auto kOperation = kMtls ? json::Op::ConsumerAuthenticateMtls
+        // The implicit body operand uses the same buffering and lifetime rules as req.body.
+        if (kSigned || kWebhook) {
+            values[1].kind = HirExprKind::ReqBody;
+            values[1].type = HirTypeKind::Str;
+            values[1].span = expr.span;
+        }
+        const auto kOperation = kSigned    ? json::Op::ConsumerSignedRequest
+                                : kWebhook ? json::Op::ConsumerWebhook
+                                : kMtls    ? json::Op::ConsumerAuthenticateMtls
                                 : expr.name.eq(lit_str("consumerAuthenticateQuery"))
                                     ? json::Op::ConsumerAuthenticateQuery
                                 : expr.name.eq(lit_str("consumerAuthenticateForm"))
@@ -18620,7 +18637,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                       true,
                                       &values[0],
                                       kMtls ? nullptr : &values[1],
-                                      kMtls ? nullptr : &values[2],
+                                      kArguments == 1 ? nullptr : &values[2],
                                       expr.span,
                                       route);
         if (!operation) return operation;

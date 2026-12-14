@@ -55,7 +55,8 @@ const char* reload_client_crl_path = nullptr;
 [[nodiscard]] bool read_consumers(ConsumerFile& target) {
     if (!read_private(consumer_file_path, target)) return false;
     json::Document scratch;
-    const bool valid = consumer_registry_valid(scratch, target.view());
+    const bool valid =
+        target.signers && prepare_consumer_signers(scratch, target.view(), *target.signers);
     rut_crypto_clear_v1(&scratch, sizeof(scratch));
     return valid;
 }
@@ -516,7 +517,9 @@ template <typename EventLoopType>
     u16 port = listener.port;
     ListenerContext bound_listener_context{};
     // The control thread owns both generations until all shard threads join.
+    ConsumerSigningIndex signers[2];
     ConsumerFile consumer_files[2];
+    for (i64 i = 0; i < 2; ++i) consumer_files[i].signers = &signers[i];
     ConsumerFile* active_consumers = &consumer_files[0];
     ConsumerFile* spare_consumers = &consumer_files[1];
     if (consumer_file_path && !read_consumers(*active_consumers)) {
@@ -1158,6 +1161,7 @@ template <typename EventLoopType>
             }
             if (!pending_adoption) {
                 adopting = false;
+                spare_consumers->signers->clear();
                 rut_crypto_clear_v1(spare_consumers->data, sizeof(spare_consumers->data));
                 write_str("Consumer registry active on all shards\n");
             }
@@ -1171,6 +1175,7 @@ template <typename EventLoopType>
                 publish_consumers();
                 adopting = true;
             } else {
+                spare_consumers->signers->clear();
                 rut_crypto_clear_v1(spare_consumers->data, sizeof(spare_consumers->data));
                 write_str("Consumer registry reload rejected\n");
             }

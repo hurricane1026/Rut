@@ -11,7 +11,9 @@
 
 namespace rut {
 // Bounded private input shared by rut-consumers and the gateway control thread.
+struct ConsumerSigningIndex;
 struct ConsumerFile {
+    ConsumerSigningIndex* signers = nullptr;
     char data[json::kMaxBytes + 1]{};
     i64 len = 0;
     [[nodiscard]] Str view() const { return {data, len}; }

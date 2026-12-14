@@ -29331,6 +29331,13 @@ route POST "/" {
                  req.uniqueHeader("webhook-signature").or(""), req.body) else { return 401 }
     return 204
 }
+route POST "/registry" {
+    guard let identity = consumerAuthenticateWebhook(
+        "{\"version\":1,\"consumers\":[{\"id\":\"shop\",\"enabled\":true,\"groups\":[\"billing\"]}],\"credentials\":[{\"id\":\"hook\",\"consumerId\":\"shop\",\"enabled\":true,\"method\":\"standardWebhook\",\"secret\":\"secret\"}]}"
+    ) else { return 401 }
+    guard jwtHasGroup(identity, "billing") && json.get(identity, "/secret") == nil else { return 403 }
+    return 204
+}
 )rut";
     auto tokens = lex(lit(source));
     REQUIRE(tokens);
@@ -29343,6 +29350,7 @@ route POST "/" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir_function_needs_req_body(rir.module.functions[0]));
+    CHECK(rir_function_needs_req_body(rir.module.functions[1]));
     auto cg = codegen(rir.module);
     REQUIRE(cg.ok);
     JitEngine engine;
@@ -29350,6 +29358,12 @@ route POST "/" {
     REQUIRE(engine.compile(cg.mod, cg.ctx));
     auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
     REQUIRE(handler != nullptr);
+    auto registry = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(registry);
+    SlicePool pool;
+    REQUIRE(pool.init(16));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
     timespec now{};
     REQUIRE(clock_gettime(CLOCK_REALTIME, &now) == 0);
     REQUIRE(now.tv_sec > 1000);
@@ -29397,15 +29411,27 @@ route POST "/" {
             "POST / HTTP/1.1\r\nHost: localhost\r\nwebhook-id: " + std::string(tc.id) +
             "\r\nwebhook-timestamp: " + tc.timestamp + "\r\nwebhook-signature: " + tc.signature +
             "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+        range_int<0, 65536> wire_length;
+        CHECK(wire_length.try_set(request.size()));
         const auto result =
             HandlerResult::unpack(handler(nullptr,
                                           nullptr,
                                           reinterpret_cast<const u8*>(request.data()),
-                                          static_cast<u32>(request.size()),
+                                          wire_length.to<JitRequestLength>(),
                                           nullptr));
         CHECK(result.action == HandlerAction::ReturnStatus);
         CHECK(result.status_code == tc.status);
+        arena.reset();
+        const auto kMapped =
+            HandlerResult::unpack(registry(nullptr,
+                                           nullptr,
+                                           reinterpret_cast<const u8*>(request.data()),
+                                           wire_length.to<JitRequestLength>(),
+                                           &arena));
+        CHECK(kMapped.status_code == tc.status);
     }
+    arena.destroy();
+    pool.destroy();
     engine.shutdown();
     rir.destroy();
 }
