@@ -174,6 +174,32 @@ TEST(string_split, bounded_spans_need_no_terminator_or_padding) {
     REQUIRE_EQ(munmap(memory, kPage * 4), 0);
 }
 
+TEST(string_split, separator_256_and_prefix_fallback_boundaries) {
+    SlicePool pool;
+    REQUIRE(pool.init(4));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    char separator[256];
+    char input[256];
+    memset(separator, 'a', sizeof(separator));
+    memset(input, 'a', sizeof(input));
+    auto* values = split_string(&arena, {input, sizeof(input)}, {separator, sizeof(separator)});
+    REQUIRE(values);
+    REQUIRE_EQ(values->count, 2u);
+    CHECK_EQ(static_cast<const Str*>(values->get(0, sizeof(Str)))->len.value(), 0);
+    CHECK_EQ(static_cast<const Str*>(values->get(1, sizeof(Str)))->len.value(), 0);
+
+    separator[255] = 'b';
+    input[255] = 'c';
+    arena.reset();
+    values = split_string(&arena, {input, sizeof(input)}, {separator, sizeof(separator)});
+    REQUIRE(values);
+    REQUIRE_EQ(values->count, 1u);
+    CHECK_EQ(static_cast<const Str*>(values->get(0, sizeof(Str)))->len.value(), 256);
+    arena.destroy();
+    pool.destroy();
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
