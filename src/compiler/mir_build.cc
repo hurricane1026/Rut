@@ -352,6 +352,10 @@ static void expand_hir_flat_shape(const HirModule& module, i64 shape_index, MirV
     range_int<0, range_constant<HirModule::kMaxTypeShapes>().value()> index;
     if (!index.try_set(shape_index) || shape_index >= module.type_shapes.len) return;
     const auto& shape = module.type_shapes[index.index()];
+    checked_index_range<kMaxTupleSlots> tuple_slots;
+    if (shape.type == HirTypeKind::Tuple &&
+        !checked_index_range<kMaxTupleSlots>::try_make(shape.tuple_len, &tuple_slots))
+        return;
     out->type = mir_type_kind(shape.type);
     out->has_int_range = shape.has_int_range;
     out->int_range = shape.int_range;
@@ -359,14 +363,16 @@ static void expand_hir_flat_shape(const HirModule& module, i64 shape_index, MirV
     out->struct_index = shape.struct_index;
     out->tuple_len = shape.tuple_len;
     if (shape.type != HirTypeKind::Tuple) return;
-    for (u32 i = 0; i < shape.tuple_len; i++) {
-        const u32 elem_index = shape.tuple_elem_shape_indices[i];
-        if (elem_index >= module.type_shapes.len) return;
-        const auto& elem = module.type_shapes[elem_index];
+    for (const auto slot : tuple_slots) {
+        range_int<0, HirModule::kMaxTypeShapes> elem_index;
+        if (!elem_index.try_set(shape.tuple_elem_shape_indices[slot.index()]) ||
+            elem_index >= module.type_shapes.len)
+            return;
+        const auto& elem = module.type_shapes[elem_index.index()];
         if (elem.type == HirTypeKind::Tuple) return;
-        out->tuple_types[i] = mir_type_kind(elem.type);
-        out->tuple_variant_indices[i].set(range_int{elem.variant_index});
-        out->tuple_struct_indices[i].set(range_int{elem.struct_index});
+        out->tuple_types[slot.index()] = mir_type_kind(elem.type);
+        out->tuple_variant_indices[slot.index()].set(range_int{elem.variant_index});
+        out->tuple_struct_indices[slot.index()].set(range_int{elem.struct_index});
     }
 }
 
@@ -380,8 +386,9 @@ static bool shape_carrier_ready(const MirModule& mir,
                                 u32 shape_index,
                                 const bool* struct_ready,
                                 const bool* variant_ready) {
-    if (shape_index >= mir.type_shapes.len) return false;
-    const auto& shape = mir.type_shapes[shape_index];
+    range_int<0, MirModule::kMaxTypeShapes> index;
+    if (!index.try_set(shape_index) || shape_index >= mir.type_shapes.len) return false;
+    const auto& shape = mir.type_shapes[index.index()];
     if (!shape.is_concrete) return false;
     if (shape.type == MirTypeKind::Bool || integer_bits(shape.type) ||
         shape.type == MirTypeKind::Str || shape.type == MirTypeKind::Method)
@@ -395,9 +402,12 @@ static bool shape_carrier_ready(const MirModule& mir,
     if (shape.type == MirTypeKind::Variant)
         return shape.variant_index < mir.variants.len && variant_ready[shape.variant_index];
     if (shape.type != MirTypeKind::Tuple) return false;
-    for (u32 i = 0; i < shape.tuple_len; i++) {
+    checked_index_range<kMaxMirTupleSlots> tuple_slots;
+    if (!checked_index_range<kMaxMirTupleSlots>::try_make(shape.tuple_len, &tuple_slots))
+        return false;
+    for (const auto slot : tuple_slots) {
         if (!shape_carrier_ready(
-                mir, shape.tuple_elem_shape_indices[i], struct_ready, variant_ready))
+                mir, shape.tuple_elem_shape_indices[slot.index()], struct_ready, variant_ready))
             return false;
     }
     return true;
@@ -407,8 +417,9 @@ static bool shape_slot_carrier_ready(const MirModule& mir,
                                      u32 shape_index,
                                      const bool* struct_ready,
                                      const bool* variant_ready) {
-    if (shape_index >= mir.type_shapes.len) return false;
-    const auto& shape = mir.type_shapes[shape_index];
+    range_int<0, MirModule::kMaxTypeShapes> index;
+    if (!index.try_set(shape_index) || shape_index >= mir.type_shapes.len) return false;
+    const auto& shape = mir.type_shapes[index.index()];
     if (!shape.is_concrete) return false;
     if (shape.type == MirTypeKind::Method) return false;
     if (shape.type == MirTypeKind::Bool || integer_bits(shape.type) ||
@@ -419,9 +430,12 @@ static bool shape_slot_carrier_ready(const MirModule& mir,
     if (shape.type == MirTypeKind::Variant)
         return shape.variant_index < mir.variants.len && variant_ready[shape.variant_index];
     if (shape.type != MirTypeKind::Tuple) return false;
-    for (u32 i = 0; i < shape.tuple_len; i++) {
+    checked_index_range<kMaxMirTupleSlots> tuple_slots;
+    if (!checked_index_range<kMaxMirTupleSlots>::try_make(shape.tuple_len, &tuple_slots))
+        return false;
+    for (const auto slot : tuple_slots) {
         if (!shape_carrier_ready(
-                mir, shape.tuple_elem_shape_indices[i], struct_ready, variant_ready))
+                mir, shape.tuple_elem_shape_indices[slot.index()], struct_ready, variant_ready))
             return false;
     }
     return true;
@@ -1829,19 +1843,29 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             return frontend_error(FrontendError::TooManyItems, {});
     }
 
-    for (u32 i = 0; i < module.type_shapes.len; i++) {
+    checked_index_range<HirModule::kMaxTypeShapes> source_shape_slots;
+    if (!checked_index_range<HirModule::kMaxTypeShapes>::try_make(module.type_shapes.len,
+                                                                  &source_shape_slots))
+        return frontend_error(FrontendError::UnsupportedSyntax, {});
+    static_assert(kMaxTupleSlots <= kMaxMirTupleSlots);
+    for (const auto source_slot : source_shape_slots) {
+        const auto& source_shape = module.type_shapes[source_slot.index()];
+        checked_index_range<kMaxTupleSlots> tuple_slots;
+        if (!checked_index_range<kMaxTupleSlots>::try_make(source_shape.tuple_len, &tuple_slots))
+            return frontend_error(FrontendError::UnsupportedSyntax, {});
         MirTypeShape shape{};
-        shape.collected_elem_shape_index = module.type_shapes[i].array_elem_shape_index;
-        shape.type = mir_type_kind(module.type_shapes[i].type);
-        shape.is_concrete = module.type_shapes[i].is_concrete;
-        shape.has_int_range = module.type_shapes[i].has_int_range;
-        shape.int_range = module.type_shapes[i].int_range;
-        shape.generic_index = module.type_shapes[i].generic_index;
-        shape.variant_index = module.type_shapes[i].variant_index;
-        shape.struct_index = module.type_shapes[i].struct_index;
-        shape.tuple_len = module.type_shapes[i].tuple_len;
-        for (u32 ti = 0; ti < shape.tuple_len; ti++) {
-            shape.tuple_elem_shape_indices[ti] = module.type_shapes[i].tuple_elem_shape_indices[ti];
+        shape.collected_elem_shape_index = source_shape.array_elem_shape_index;
+        shape.type = mir_type_kind(source_shape.type);
+        shape.is_concrete = source_shape.is_concrete;
+        shape.has_int_range = source_shape.has_int_range;
+        shape.int_range = source_shape.int_range;
+        shape.generic_index = source_shape.generic_index;
+        shape.variant_index = source_shape.variant_index;
+        shape.struct_index = source_shape.struct_index;
+        shape.tuple_len = source_shape.tuple_len;
+        for (const auto tuple_slot : tuple_slots) {
+            shape.tuple_elem_shape_indices[tuple_slot.index()] =
+                source_shape.tuple_elem_shape_indices[tuple_slot.index()];
         }
         if (!mir->type_shapes.push(shape)) return frontend_error(FrontendError::TooManyItems, {});
     }
@@ -2019,9 +2043,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
         }
     }
-    for (u32 i = 0; i < mir->type_shapes.len; i++) {
-        mir->type_shapes[i].carrier_ready =
-            shape_carrier_ready(*mir, i, struct_ready, variant_ready);
+    checked_index_range<MirModule::kMaxTypeShapes> mir_shape_slots;
+    if (!checked_index_range<MirModule::kMaxTypeShapes>::try_make(mir->type_shapes.len,
+                                                                  &mir_shape_slots))
+        return frontend_error(FrontendError::UnsupportedSyntax, {});
+    for (const auto shape_slot : mir_shape_slots) {
+        mir->type_shapes[shape_slot.index()].carrier_ready =
+            shape_carrier_ready(*mir, shape_slot.index(), struct_ready, variant_ready);
     }
 
     bool invalid_redirect_policy = false;

@@ -56783,6 +56783,10 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     tuple.args.len = 8;
 
     const auto original_shape_index = tuple.shape_index;
+    REQUIRE_NE(original_shape_index, 0xffffffffu);
+    REQUIRE_LT(original_shape_index, hir->type_shapes.len);
+    // Keep the no-shape fallback probe independent from the valid-shape
+    // metadata transfer below.
     tuple.shape_index = 0xffffffffu;
     tuple.tuple_types[8] = HirTypeKind::I64;
     tuple.tuple_types[9] = HirTypeKind::Bool;
@@ -56801,10 +56805,68 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     CHECK_EQ(metadata_tuple->init.tuple_len, 10u);
     CHECK_EQ(metadata_tuple->init.tuple_types[8], MirTypeKind::I64);
     CHECK_EQ(metadata_tuple->init.tuple_types[9], MirTypeKind::Bool);
-    tuple.tuple_len = 11;
-    CHECK_FALSE(build_mir_heap(hir.value()).has_value());
     tuple.tuple_len = 8;
     tuple.shape_index = original_shape_index;
+
+    REQUIRE_EQ(hir->type_shapes[original_shape_index].type, HirTypeKind::Tuple);
+    const u32 existing_i32_shape_index =
+        hir->type_shapes[original_shape_index].tuple_elem_shape_indices[0];
+    HirTypeShape bool_shape{};
+    bool_shape.type = HirTypeKind::Bool;
+    bool_shape.is_concrete = true;
+    REQUIRE(hir->type_shapes.push(bool_shape));
+    const u32 bool_shape_index = hir->type_shapes.last_index();
+    auto& tuple_shape = hir->type_shapes[original_shape_index];
+    tuple_shape.tuple_len = 10;
+    tuple_shape.tuple_elem_shape_indices[8] = existing_i32_shape_index;
+    tuple_shape.tuple_elem_shape_indices[9] = bool_shape_index;
+    tuple.tuple_len = 8;
+    tuple.tuple_types[8] = HirTypeKind::I32;
+    tuple.tuple_types[9] = HirTypeKind::Bool;
+    auto metadata10_with_shape = build_mir_heap(hir.value());
+    REQUIRE(metadata10_with_shape);
+    MirLocal* metadata10_tuple = nullptr;
+    for (u32 fi = 0; fi < metadata10_with_shape->functions.len; ++fi) {
+        for (u32 i = 0; i < metadata10_with_shape->functions[fi].locals.len; ++i) {
+            if (metadata10_with_shape->functions[fi].locals[i].name.eq(lit("tuple")) &&
+                metadata10_with_shape->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
+                metadata10_tuple = &metadata10_with_shape->functions[fi].locals[i];
+        }
+    }
+    REQUIRE(metadata10_tuple != nullptr);
+    CHECK_EQ(metadata10_tuple->init.tuple_len, 10u);
+    CHECK_EQ(metadata10_tuple->init.tuple_types[8], MirTypeKind::I32);
+    CHECK_EQ(metadata10_tuple->init.tuple_types[9], MirTypeKind::Bool);
+    REQUIRE_LT(original_shape_index, metadata10_with_shape->type_shapes.len);
+    const auto& copied_shape = metadata10_with_shape->type_shapes[original_shape_index];
+    CHECK_EQ(copied_shape.tuple_len, 10u);
+    CHECK_EQ(copied_shape.tuple_elem_shape_indices[9], bool_shape_index);
+    CHECK(copied_shape.carrier_ready);
+    hir->type_shapes[bool_shape_index].is_concrete = false;
+    auto nonconcrete_shape = build_mir_heap(hir.value());
+    REQUIRE(nonconcrete_shape);
+    CHECK_FALSE(nonconcrete_shape->type_shapes[original_shape_index].carrier_ready);
+    hir->type_shapes[bool_shape_index].is_concrete = true;
+
+    tuple.tuple_len = 11;
+    auto bad_expr_tuple_len = build_mir_heap(hir.value());
+    tuple.tuple_len = 8;
+    REQUIRE_FALSE(bad_expr_tuple_len.has_value());
+    CHECK_EQ(bad_expr_tuple_len.error().code, FrontendError::TooManyItems);
+
+    tuple_shape.tuple_len = 11;
+    auto bad_shape_tuple_len = build_mir_heap(hir.value());
+    tuple_shape.tuple_len = 10;
+    REQUIRE_FALSE(bad_shape_tuple_len.has_value());
+    CHECK_EQ(bad_shape_tuple_len.error().code, FrontendError::UnsupportedSyntax);
+    tuple.shape_index = original_shape_index;
+    const auto saved_shape_count = hir->type_shapes.len;
+    hir->type_shapes.len = HirModule::kMaxTypeShapes + 1;
+    auto bad_shape_count = build_mir_heap(hir.value());
+    hir->type_shapes.len = saved_shape_count;
+    REQUIRE_FALSE(bad_shape_count.has_value());
+    CHECK_EQ(bad_shape_count.error().code, FrontendError::UnsupportedSyntax);
+    REQUIRE(build_mir_heap(hir.value()));
 }
 
 TEST(frontend, checked_index_range_forward_preflight_block_budget) {
