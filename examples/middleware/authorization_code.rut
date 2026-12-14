@@ -1,0 +1,73 @@
+// One deployment-approved certificate pair, exact redirect and read-only scope.
+import Crypto
+
+func configured() -> bool {
+    guard let endpoint = json.parse(env("REDIS_ENDPOINT")) else { false }
+    guard json.bool(json.get(endpoint, "/tls").or(endpoint)).or(false) else { false }
+    let user = env("AS_SUBJECT_PIN")
+    let client = env("AS_CLIENT_PIN")
+    Crypto.sha256HexValid(user) && Crypto.sha256HexValid(client) && user != client &&
+        env("AS_EPOCH").matches(re"^[A-Za-z0-9_-]{1,64}$")
+}
+
+func caller(_ pin: str) -> bool {
+    guard let peer = req.tlsClientCertSha256 else { false }
+    configured() && Crypto.equal(peer, pin) && req.headerCount("Authorization") == 0
+}
+
+func authorized(_ state: str, _ challenge: str) -> bool {
+    let fixed = "/authorize?response_type=code&client_id=report-reader&redirect_uri=https%3A%2F%2Fclient.example.test%2Fcallback&scope=report.read&state="
+    caller(env("AS_SUBJECT_PIN")) && state.matches(re"^[a-zA-Z0-9_-]{32,128}$") &&
+        challenge.matches(re"^[a-zA-Z0-9_-]{43}$") &&
+        req.path == fixed + state + "&code_challenge_method=S256&code_challenge=" + challenge
+}
+
+func registeredClient(_ path: str) -> bool {
+    caller(env("AS_CLIENT_PIN")) && req.path == path &&
+        req.uniqueHeader("Content-Type").or("") == "application/x-www-form-urlencoded"
+}
+
+// The code is opaque. The stored handle binds it to one deployment generation,
+// client, subject and the immutable grant policy for this program.
+func storageKey(_ handle: str) -> Bytes {
+    guard handle.matches(re"^[a-f0-9]{64}$") else { nil }
+    guard let binding = sha256("report-v1:" + env("AS_EPOCH") + ":" + env("AS_CLIENT_PIN") + ":" + env("AS_SUBJECT_PIN")) else { nil }
+    Bytes("rut-as:" + binding + ":" + handle)
+}
+
+func codePrefix() -> str {
+    "grant_type=authorization_code&client_id=report-reader&redirect_uri=https%3A%2F%2Fclient.example.test%2Fcallback&code="
+}
+
+func formCode() -> str {
+    let start = Bytes(codePrefix()).count
+    let end = start + 64
+    guard !end.overflow else { nil }
+    req.body.slice(start, end.value)
+}
+
+func verifierPrefix(_ code: str) -> str {
+    codePrefix() + code + "&code_verifier="
+}
+
+func tokenPrefix() -> str { "client_id=report-reader&token=" }
+
+func codeForm(_ code: str, _ verifier: str) -> bool {
+    code.matches(re"^[a-f0-9]{64}$") && verifier.matches(re"^[A-Za-z0-9._~-]{43,128}$") &&
+        req.body == verifierPrefix(code) + verifier
+}
+
+func opaqueToken(_ token: str) -> bool {
+    token.matches(re"^[a-f0-9]{64}[.][a-f0-9]{64}$")
+}
+
+// GETEX without options requires a writable authority without renewing the TTL.
+// Leave SET as the first write-class command on the revocation path.
+func tokenScript(_ revoke: bool) -> str {
+    let check = "if not v then return false end local t=redis.call('PTTL',k) if t<=0 or t>300000 then return -1 end if #v~=115 or v:sub(1,7)~='active:' or v:sub(51)~=':'..ARGV[1] then return false end "
+    if revoke {
+        "local k=KEYS[1] local v=redis.call('GET',k) " + check + "return redis.call('SET',k,'revoked','XX','KEEPTTL')"
+    } else {
+        "local k=KEYS[1] local v=redis.call('GETEX',k) " + check + "return redis.status_reply('OK')"
+    }
+}
