@@ -1180,6 +1180,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT RUT_SANITIZE)
     endif()
 endif()
 
+add_executable(test_jwe_gcm test_jwe_gcm.cc)
+target_link_libraries(test_jwe_gcm rut_runtime)
+target_include_directories(test_jwe_gcm PRIVATE ${PROJECT_SOURCE_DIR}/testing)
+add_test(NAME test_jwe_gcm COMMAND test_jwe_gcm)
+set_tests_properties(test_jwe_gcm PROPERTIES LABELS "unit;auth")
+
+add_executable(test_jwe_nested test_jwe_nested.cc)
+target_link_libraries(test_jwe_nested rut_runtime)
+target_include_directories(test_jwe_nested PRIVATE ${PROJECT_SOURCE_DIR}/testing)
+add_test(NAME test_jwe_nested COMMAND test_jwe_nested)
+set_tests_properties(test_jwe_nested PROPERTIES LABELS "unit;auth")
+
 add_executable(test_jwt_rs256 test_jwt_rs256.cc)
 target_link_libraries(test_jwt_rs256 rut_runtime)
 target_include_directories(test_jwt_rs256 PRIVATE ${PROJECT_SOURCE_DIR}/testing)
