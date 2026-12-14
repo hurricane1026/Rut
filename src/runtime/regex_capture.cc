@@ -94,8 +94,15 @@ u32 capture_regex_group_count(const void* raw) {
 }
 u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacement, Str* output) {
     *output = {};
-    range_int<0, __int128_t{kStringInputLimit} + 1> subject_len;
-    range_int<0, __int128_t{kStringInputLimit} + 1> replacement_len;
+    using SubjectSize = range_int<0, __int128_t{kStringInputLimit} + 1>;
+    using MatchSlot = range_int<0, 64>;
+    using MatchCount = range_int<0, 65>;
+    using PlannedSize = range_int<0, 532481>;
+    using OutputSize = range_int<0, __int128_t{kStringOutputLimit} + 1>;
+    using OutputOffset = range_int<0, __int128_t{kStringOutputLimit} + 1>;
+    using AllocationSize = range_int<1, __int128_t{kStringOutputLimit} + 1>;
+    SubjectSize subject_len;
+    SubjectSize replacement_len;
     if (!raw || !arena.backend.pool || !subject_len.try_set(subject.len.value()) ||
         !replacement_len.try_set(replacement.len.value()) ||
         (subject_len.value() && !subject.ptr) || (replacement_len.value() && !replacement.ptr))
@@ -103,13 +110,13 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
     const auto& regex = static_cast<CaptureProgram*>(raw)->regex;
     const Str text{subject.ptr ? subject.ptr : "", subject_len.value()};
     struct Match {
-        i64 start;
-        i64 end;
+        SubjectSize start;
+        SubjectSize end;
     };
-    Match matches[64]{};
-    i64 count = 0;
-    range_int<0, __int128_t{kStringInputLimit} + 1> search;
-    range_int<0, 1LL << 31> size;
+    FixedVec<Match, 64> matches;
+    MatchCount count;
+    SubjectSize search;
+    PlannedSize size;
     if (!size.try_set(subject_len.value())) return 0;
     while (search.value() <= subject_len.value()) {
         re2::StringView found;
@@ -120,50 +127,100 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
                          &found,
                          1))
             break;
-        if (count == 64 || !found.data()) return 0;
+        MatchSlot slot;
+        if (!slot.try_set(count.value()) || !found.data()) return 0;
         const i64 start_offset = found.data() - text.ptr;
-        if (start_offset < search.value() || start_offset > subject_len.value()) return 0;
-        range_int<0, __int128_t{kStringInputLimit} + 1> start;
-        if (!start.try_set(start_offset)) return 0;
-        const auto available = (subject_len - start).max(range_int<0, 1>{});
-        if (found.size() > available.to_u64()) return 0;
-        range_int<0, __int128_t{kStringInputLimit} + 1> length;
-        if (!length.try_set(found.size())) return 0;
+        SubjectSize start;
+        if (!start.try_set(start_offset) || start.value() < search.value() ||
+            start.value() > subject_len.value())
+            return 0;
+        const auto available = (subject_len - start).max(range_constant<0>());
+        SubjectSize length;
+        if (!length.try_set(found.size()) || length.value() > available.value()) return 0;
         const auto end = (start + length).min(subject_len);
-        matches[count++] = {start.value(), end.value()};
-        const auto kNextSize = size + replacement_len - length;
-        if (!size.try_set(kNextSize.value())) return 0;
+        if (!matches.push({start, end})) return 0;
+        if (!size.try_set((size - length + replacement_len).value()) ||
+            !count.try_set((count + range_constant<1>()).value()))
+            return 0;
+        if (end.value() == start.value() && end.value() == subject_len.value()) break;
         if (end.value() == start.value()) {
-            if (end.value() == subject_len.value()) break;
             if (!search.try_set((end + range_constant<1>()).value())) return 0;
         } else if (!search.try_set(end.value())) {
             return 0;
         }
     }
-    const auto kBudget = range_int<kStringArenaBudget, __int128_t{kStringArenaBudget} + 1>{} -
-                         size.max(range_int<1, 2>{});
-    if (size > kStringOutputLimit || arena.space_used() > kBudget ||
-        (!arena.current && !arena.init(arena.backend.pool)))
-        return 0;
-    const u64 kAllocationSize = size.max(range_int<1, 2>{}).to_u64();
-    auto* data = reinterpret_cast<char*>(arena.alloc(kAllocationSize));
-    if (!data) return 0;
-    i64 copied = 0;
-    i64 written = 0;
-    for (i64 i = 0; i < count; ++i) {
-        const auto match = matches[i];
-        const i64 length = match.start - copied;
-        if (length) __builtin_memcpy(data + written, text.ptr + copied, length);
-        written += length;
-        if (replacement_len.value())
-            __builtin_memcpy(data + written, replacement.ptr, replacement_len.to_u64());
-        written += replacement_len.value();
+
+    struct WideCopyPlan {
+        SubjectSize source;
+        SubjectSize length;
+        PlannedSize output;
+        PlannedSize replacement_output;
+    };
+    FixedVec<WideCopyPlan, 64> wide_copies;
+    SubjectSize copied;
+    PlannedSize written;
+    for (const auto& match : matches) {
+        if (match.start.value() < copied.value() || match.end.value() < match.start.value())
+            return 0;
+        const auto prefix = (match.start - copied).max(range_constant<0>());
+        SubjectSize prefix_size;
+        if (!prefix_size.try_set(prefix.value())) return 0;
+        const auto output_offset = written;
+        PlannedSize replacement_output;
+        if (!replacement_output.try_set((output_offset + prefix_size).value())) return 0;
+        const auto next_written = replacement_output + replacement_len;
+        if (!written.try_set(next_written.value())) return 0;
+        if (!wide_copies.push({copied, prefix_size, output_offset, replacement_output})) return 0;
         copied = match.end;
     }
-    range_int<1, __int128_t{kStringInputLimit} + 1> tail_len;
-    if (tail_len.try_set(subject_len.value() - copied))
-        __builtin_memcpy(data + written, text.ptr + copied, tail_len.to_u64());
-    *output = {data, size.to<i64>()};
+    if (copied.value() > subject_len.value()) return 0;
+    const auto tail = (subject_len - copied).max(range_constant<0>());
+    OutputSize final_size;
+    if (!final_size.try_set((written + tail).value()) || final_size.value() != size.value())
+        return 0;
+
+    AllocationSize allocation_size;
+    if (!allocation_size.try_set(final_size.value() ? final_size.value() : 1)) return 0;
+    struct CopyPlan {
+        SubjectSize source;
+        SubjectSize length;
+        OutputOffset output;
+        OutputOffset replacement_output;
+    };
+    FixedVec<CopyPlan, 64> copies;
+    OutputOffset written_output;
+    for (const auto& wide_copy : wide_copies) {
+        OutputOffset output_offset;
+        OutputOffset replacement_output;
+        if (!output_offset.try_set(wide_copy.output.value()) ||
+            !replacement_output.try_set(wide_copy.replacement_output.value()))
+            return 0;
+        const auto replacement_end = replacement_output + replacement_len;
+        if (replacement_end.value() > final_size.value()) return 0;
+        if (!written_output.try_set(replacement_end.value()) ||
+            !copies.push({wide_copy.source, wide_copy.length, output_offset, replacement_output}))
+            return 0;
+    }
+    const auto tail_end = written_output + tail;
+    if (tail_end.value() != final_size.value()) return 0;
+    const auto budget_limit = range_constant<kStringArenaBudget>();
+    const auto budget_remaining = budget_limit - allocation_size;
+    if (arena.space_used() > budget_remaining.to_u64() ||
+        (!arena.current && !arena.init(arena.backend.pool)))
+        return 0;
+    auto* data = reinterpret_cast<char*>(arena.alloc(allocation_size.to_u64()));
+    if (!data) return 0;
+    for (const auto& copy : copies) {
+        if (copy.length.value())
+            __builtin_memcpy(
+                data + copy.output.to_u64(), text.ptr + copy.source.to_u64(), copy.length.to_u64());
+        if (replacement_len.value())
+            __builtin_memcpy(
+                data + copy.replacement_output.to_u64(), replacement.ptr, replacement_len.to_u64());
+    }
+    if (tail.value())
+        __builtin_memcpy(data + written_output.to_u64(), text.ptr + copied.to_u64(), tail.to_u64());
+    *output = {data, final_size.value()};
     return 1;
 }
 }  // namespace rut
