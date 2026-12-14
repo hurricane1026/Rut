@@ -431,8 +431,7 @@ void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc,
     c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
     REQUIRE(rig.loop->submit_connect(*c, &target.addrs[0], sizeof(target.addrs[0])));
     const u32 episode = c->upstream_episode;
-    const auto* tls_transport =
-        tls ? h1_tls_resolve_transport(rig.loop, c->h1_tls_upstream) : nullptr;
+    const auto* tls_transport = tls ? h1_tls_owner_transport(rig.loop, *c) : nullptr;
     if (tls) REQUIRE(tls_transport != nullptr);
     const auto transport_id = tls ? tls_transport->id : id;
     const auto transport_episode = tls ? tls_transport->upstream_episode : episode;
@@ -532,8 +531,7 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     c->set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
     REQUIRE(rig.loop->submit_connect(*c, &target.addrs[0], sizeof(target.addrs[0])));
     REQUIRE(rig.loop->submit_recv(*c));
-    const auto* old_tls_transport =
-        tls ? h1_tls_resolve_transport(rig.loop, c->h1_tls_upstream) : nullptr;
+    const auto* old_tls_transport = tls ? h1_tls_owner_transport(rig.loop, *c) : nullptr;
     if (tls) REQUIRE(old_tls_transport != nullptr);
     const auto old_transport_id = tls ? old_tls_transport->id : c->id;
     const u32 old_transport_episode = rig.loop->conns[old_transport_id].upstream_episode;
@@ -625,7 +623,7 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
         CHECK_EQ(c->upstream_attempts, 2u);
         CHECK_EQ(c->upstream_backend_idx, 1u);
         REQUIRE(c->h1_tls_upstream);
-        const auto* current_tls_transport = h1_tls_resolve_transport(rig.loop, c->h1_tls_upstream);
+        const auto* current_tls_transport = h1_tls_owner_transport(rig.loop, *c);
         REQUIRE(current_tls_transport != nullptr);
         CHECK(current_tls_transport->id != old_transport_id ||
               rig.loop->conns[old_transport_id].pending_ops == 0);
@@ -747,11 +745,15 @@ void tls_connect_deadline_ends_before_handshake(rut::test::TestCase* _tc) {
         return origin.fd >= 0 && c->connect_timeout_episode == 0;
     }));
     REQUIRE(c->h1_tls_upstream);
-    CHECK_FALSE(c->h1_tls_upstream->ready);
+    auto* tls_state = h1_tls_owner_state(rig.loop, *c);
+    REQUIRE(tls_state != nullptr);
+    CHECK_FALSE(tls_state->ready);
     rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
     rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
     CHECK(c->h1_tls_upstream);
-    CHECK_FALSE(c->h1_tls_upstream->ready);
+    tls_state = h1_tls_owner_state(rig.loop, *c);
+    REQUIRE(tls_state != nullptr);
+    CHECK_FALSE(tls_state->ready);
 }
 
 TEST(health_probe, epoll_tls_connect_deadline_ends_before_handshake) {
@@ -1212,13 +1214,14 @@ TEST(health_probe, tls_transport_close_transfers_guard_before_owner_callback) {
     owner->upstream_backend_idx = 0;
     owner->on_upstream_send = [](void*, Connection& c, IoEvent) { release_health_probe_guard(c); };
     set_probe_in_flight(0, 0, true);
-    auto* state = reinterpret_cast<H1TlsUpstream*>(rig.loop->pool.alloc());
-    REQUIRE(state != nullptr);
+    SliceLease state_lease = rig.loop->pool.alloc_lease();
+    REQUIRE(state_lease);
+    auto* state = state_lease.as<H1TlsUpstream>();
     *state = {};
     state->owner_handle = rig.loop->conn_handle_of(*owner);
     state->transport_handle = rig.loop->conn_handle_of(*transport);
-    owner->h1_tls_upstream = state;
-    transport->h1_tls_transport = state;
+    owner->h1_tls_upstream = state->transport_handle;
+    transport->h1_tls_transport.store_into_empty(state_lease.transfer());
     h1_tls_closed<EpollEventLoop>(rig.loop, *transport);
     CHECK(probe_in_flight(0, 0));
     CHECK(transport->health_probe_guard_inherited);
@@ -1249,13 +1252,14 @@ TEST(health_probe, iouring_tls_detach_keeps_guard_until_recv_cancel_drains) {
     Connection* transport = rig.loop->alloc_conn();
     REQUIRE(transport != nullptr);
     transport->fd = sockets[0];
-    auto* state = reinterpret_cast<H1TlsUpstream*>(rig.loop->pool.alloc());
-    REQUIRE(state != nullptr);
+    SliceLease state_lease = rig.loop->pool.alloc_lease();
+    REQUIRE(state_lease);
+    auto* state = state_lease.as<H1TlsUpstream>();
     *state = {};
     state->owner_handle = rig.loop->conn_handle_of(*owner);
     state->transport_handle = rig.loop->conn_handle_of(*transport);
-    owner->h1_tls_upstream = state;
-    transport->h1_tls_transport = state;
+    owner->h1_tls_upstream = state->transport_handle;
+    transport->h1_tls_transport.store_into_empty(state_lease.transfer());
     transport->on_close = &h1_tls_closed<IoUringEventLoop>;
     set_probe_in_flight(0, 0, true);
     REQUIRE(rig.loop->submit_recv(*transport));
@@ -1370,7 +1374,9 @@ void tls_probe_identity_snapshot(rut::test::TestCase* _tc) {
     target.hc_https_sni_len = 9;
     REQUIRE(start_health_probe(rig.loop, 0, 0));
     REQUIRE(rig.until([&] { return rig.probe() && rig.probe()->h1_tls_upstream; }));
-    CHECK_EQ(strcmp(rig.probe()->h1_tls_upstream->tls_spec.server_name, "localhost"), 0);
+    auto* probe_state = h1_tls_owner_state(rig.loop, *rig.probe());
+    REQUIRE(probe_state != nullptr);
+    CHECK_EQ(strcmp(probe_state->tls_spec.server_name, "localhost"), 0);
     CHECK_EQ(strcmp(target.tls.server_name, "business.example"), 0);
     rig.loop->force_close_all();
 }

@@ -145,8 +145,13 @@ struct SliceSlot {
     i64 byte_cap;
 
     [[nodiscard]] bool empty() const { return data_ptr == nullptr; }
+    [[nodiscard]] explicit operator bool() const { return !empty(); }
     [[nodiscard]] i64 capacity() const { return byte_cap; }
     [[nodiscard]] u8* data() const RUT_LIFETIMEBOUND { return data_ptr; }
+    template <typename T>
+    [[nodiscard]] T* as() const RUT_LIFETIMEBOUND {
+        return reinterpret_cast<T*>(data_ptr);
+    }
 
     // Move ownership out of the slot into a stack linear SliceLease.
     [[nodiscard]] SliceLease take() {

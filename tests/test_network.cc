@@ -92303,8 +92303,8 @@ TEST(state_invariant, ready_wait_shutdown_discard_never_invokes_handler) {
     loop.discard_ready_jit_handlers();
     CHECK(!loop.has_ready_jit_handlers());
     CHECK(!c->jit_ready_queued);
-    CHECK_EQ(c->jit_ready_prev, nullptr);
-    CHECK_EQ(c->jit_ready_next, nullptr);
+    CHECK_FALSE(c->jit_ready_prev.valid());
+    CHECK_FALSE(c->jit_ready_next.valid());
     loop.drain_ready_jit_handlers();
     CHECK_EQ(ready_wait_calls, 0u);
     loop.close_conn(*c);

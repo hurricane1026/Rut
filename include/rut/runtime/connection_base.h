@@ -26,8 +26,10 @@
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/io_timespec.h"
 #include "rut/runtime/listener_context.h"
+#include "rut/runtime/pool_handle.h"
 #include "rut/runtime/response_body_chain.h"
 #include "rut/runtime/response_read_timer.h"
+#include "rut/runtime/slice_lease.h"
 #include "rut/runtime/timer_wheel.h"
 #include "rut/runtime/tls_engine.h"
 #include "rut/runtime/ws_deflate.h"
@@ -395,8 +397,10 @@ struct ConnectionBase {
     i32 upstream_fd;
     u32 upstream_write_idle_episode = 0;
     // A dedicated pooled Connection owns outbound H1 TLS I/O and cancellation.
-    H1TlsUpstream* h1_tls_upstream = nullptr;
-    H1TlsUpstream* h1_tls_transport = nullptr;
+    // The owner holds a non-wrapping ConnHandle to that transport; the
+    // transport owns the H1TlsUpstream sidecar slice in a linear SliceSlot.
+    ConnHandle h1_tls_upstream = ConnHandle::invalid();
+    SliceSlot h1_tls_transport{};
     ForwardLoadBalance forward_load_balance{};
     u32* backend_active = nullptr;
     void release_backend_active() {
@@ -939,8 +943,8 @@ struct ConnectionBase {
     void* handler_ctx;
     jit::HandlerFn pending_handler_fn;
     // Intrusive shard-ready continuation. The loop unlinks it before close/free.
-    ConnectionBase* jit_ready_prev = nullptr;
-    ConnectionBase* jit_ready_next = nullptr;
+    ConnHandle jit_ready_prev = ConnHandle::invalid();
+    ConnHandle jit_ready_next = ConnHandle::invalid();
     u32 jit_ready_generation = 0;
     u16 jit_ready_state = 0;
     bool jit_ready_queued = false;
@@ -2278,8 +2282,8 @@ struct ConnectionBase {
         timer_node.init();
         idle_node.init();
         upstream_fd = -1;
-        h1_tls_upstream = nullptr;
-        h1_tls_transport = nullptr;
+        h1_tls_upstream = ConnHandle::invalid();
+        h1_tls_transport = {};
         forward_load_balance = {};
         backend_active = nullptr;
         upstream_idx = 0;
@@ -2449,8 +2453,8 @@ struct ConnectionBase {
         request_config = nullptr;
         listener_context = {};
         pending_handler_fn = nullptr;
-        jit_ready_prev = nullptr;
-        jit_ready_next = nullptr;
+        jit_ready_prev = ConnHandle::invalid();
+        jit_ready_next = ConnHandle::invalid();
         jit_ready_queued = false;
         jit_ready_generation = 0;
         jit_ready_state = 0;

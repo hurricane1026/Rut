@@ -379,6 +379,10 @@ jobs:
             --mixed-sign-compare-inventory mixed-sign-comparisons.txt \
             --uaf-pointer-inventory uaf-pointer-fields.jsonl \
             --strict-uaf-pointers-in include/rut/runtime/h1_tls_upstream.h \
+            --strict-uaf-pointers-in include/rut/runtime/callbacks_h1_tls.h \
+            --strict-uaf-pointers-in include/rut/runtime/grpc_proxy_state.h \
+            --strict-uaf-pointers-in include/rut/runtime/callbacks_grpc.h \
+            --strict-uaf-pointers-in include/rut/runtime/ws_h2.h \
             --strict-uaf-pointers-in include/rut/runtime/buf_span.h \
             --strict-uaf-pointers-in include/rut/runtime/flight_ledger.h \
             --strict-uaf-pointers-in include/rut/runtime/pool_handle.h \

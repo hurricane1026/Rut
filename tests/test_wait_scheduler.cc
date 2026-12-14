@@ -74,6 +74,7 @@ struct Owners {
     u32 count;
     explicit Owners(u32 n) : nodes(std::make_unique<Connection[]>(n)), count(n) {
         loop.setup();
+        loop.setup_external_conns(nodes.get(), n);
         calls = 0;
         for (u32 i = 0; i < n; ++i) publish(loop, nodes[i], i);
     }
@@ -402,6 +403,40 @@ TEST(wait_scheduler, kernel_send_cannot_steal_ready_queue_completion) {
     CHECK_EQ(calls, 1u);
     CHECK_EQ(c->jit_ctx()->resume_event_result, 0);
     loop.close_conn(*c);
+}
+
+TEST(wait_scheduler, stale_conn_handle_in_jit_ready_links_fails_closed) {
+    SmallLoop loop;
+    loop.setup();
+    auto* a = loop.alloc_conn();
+    auto* b = loop.alloc_conn();
+    REQUIRE(a && b);
+    const u32 a_id = a->id;
+    const u32 b_id = b->id;
+    publish(loop, *a, a_id);
+    publish(loop, *b, b_id);
+    CHECK(a->jit_ready_next == loop.conn_handle_of(*b));
+    CHECK(b->jit_ready_prev == loop.conn_handle_of(*a));
+
+    // Release b's generation without unlinking to simulate a corrupted stale link,
+    // then verify drain/discard stops safely without dereferencing a dead slot.
+    CHECK_FALSE(loop.conn_generations.release(b_id));
+    calls = 0;
+    loop.drain_ready_jit_handlers();
+    CHECK_EQ(calls, 1u);
+    CHECK(a->jit_ready_queued);
+    CHECK_FALSE(b->jit_ready_next.valid());
+
+    // Re-acquire b's slot with a new generation and verify stale handle cannot alias it.
+    const ConnHandle stale_a = loop.conn_handle_of(*a);
+    loop.discard_ready_jit_handlers();
+    CHECK_FALSE(loop.has_ready_jit_handlers());
+    CHECK_FALSE(a->jit_ready_prev.valid());
+    CHECK_FALSE(a->jit_ready_next.valid());
+    CHECK(loop.conn_generations.acquire(b_id));
+    CHECK(loop.conn_handle_of(*b) != stale_a);
+    loop.close_conn(*a);
+    loop.close_conn(*b);
 }
 
 int main(int argc, char** argv) {

@@ -52,8 +52,35 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     static constexpr u32 kMaxConns = 64;
     static constexpr u32 kBufSize = 4096;  // test buffer size per direction
     Connection conns[kMaxConns];
+    ConnGenerationTable conn_generations;
+    Connection* external_conns = nullptr;
+    u32 external_conns_count = 0;
     u32 free_stack[kMaxConns];
     u32 free_top = 0;
+
+    ~SmallLoop() { conn_generations.destroy(); }
+
+    void setup_external_conns(Connection* storage, u32 count) {
+        external_conns = storage;
+        external_conns_count = count;
+        conn_generations.destroy();
+        if (count > 0 && conn_generations.init(count).has_value()) {
+            for (u32 i = 0; i < count; ++i) {
+                if (!conn_generations.acquire(i))
+                    RUT_TRAP("SmallLoop::setup_external_conns failed to acquire generation");
+            }
+        }
+    }
+
+    [[nodiscard]] Connection* resolve_conn_impl(ConnHandle handle) {
+        if (!conn_generations.is_live(handle)) return nullptr;
+        if (external_conns) {
+            if (handle.index < 0 || handle.index >= external_conns_count) return nullptr;
+            return &external_conns[handle.index];
+        }
+        if (handle.index < 0 || handle.index >= kMaxConns) return nullptr;
+        return &conns[handle.index];
+    }
     u32 keepalive_timeout = 60;
     bool draining = false;
     AccessLogRing* access_log = nullptr;
@@ -163,6 +190,11 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         jit_code_ptr = nullptr;
         keepalive_timeout = 60;
         free_top = kMaxConns;
+        external_conns = nullptr;
+        external_conns_count = 0;
+        conn_generations.destroy();
+        if (!conn_generations.init(kMaxConns).has_value())
+            RUT_TRAP("SmallLoop::setup failed to initialize conn_generations");
         timer.init();
         for (u32 i = 0; i < kMaxConns; i++) {
             conns[i].reset();
@@ -233,6 +265,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
         u32 id = free_stack[--free_top];
+        if (!conn_generations.acquire(id))
+            RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
         conns[id].id = id;
         conns[id].listener_context = this->listener_context;
@@ -254,7 +288,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         c.reset();
-        free_stack[free_top++] = cid;
+        const bool exhausted = conn_generations.release(cid);
+        if (!exhausted) free_stack[free_top++] = cid;
     }
     bool submit_recv_impl(Connection& c) {
         if (fail_next_recv_submit) {
@@ -582,8 +617,11 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     static constexpr u32 kMaxConns = 64;
     static constexpr u32 kBufSize = 4096;
     Connection conns[kMaxConns];
+    ConnGenerationTable conn_generations;
     u32 free_stack[kMaxConns];
     u32 free_top = 0;
+
+    ~AsyncSmallLoop() { conn_generations.destroy(); }
 
     u32 pending_free[kMaxConns];
     u32 pending_free_count = 0;
@@ -666,6 +704,9 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         keepalive_timeout = 60;
         free_top = kMaxConns;
         pending_free_count = 0;
+        conn_generations.destroy();
+        if (!conn_generations.init(kMaxConns).has_value())
+            RUT_TRAP("SmallLoop::setup failed to initialize conn_generations");
         timer.init();
         for (u32 i = 0; i < kMaxConns; i++) {
             conns[i].reset();
@@ -678,6 +719,8 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
         u32 id = free_stack[--free_top];
+        if (!conn_generations.acquire(id))
+            RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
         conns[id].id = id;
         conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
@@ -691,10 +734,11 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     void free_conn_impl(Connection& c) {
         u32 cid = c.id;
         timer.remove(&c);
+        const bool exhausted = conn_generations.release(cid);
         if (c.pending_ops == 0) {
             // No in-flight ops: reclaim immediately.
             c.reset();
-            free_stack[free_top++] = cid;
+            if (!exhausted) free_stack[free_top++] = cid;
         } else {
             // Defer until CQEs drain pending_ops to 0.
             u8* rs = c.recv_slice;
@@ -962,8 +1006,11 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     static constexpr u32 kMaxConns = 64;
     static constexpr u32 kBufSize = 4096;
     Connection conns[kMaxConns];
+    ConnGenerationTable conn_generations;
     u32 free_stack[kMaxConns];
     u32 free_top = 0;
+
+    ~FailRecvAsyncSmallLoop() { conn_generations.destroy(); }
 
     u32 keepalive_timeout = 60;
     bool draining = false;
@@ -1023,6 +1070,9 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
         epoch = nullptr;
         keepalive_timeout = 60;
         free_top = kMaxConns;
+        conn_generations.destroy();
+        if (!conn_generations.init(kMaxConns).has_value())
+            RUT_TRAP("SmallLoop::setup failed to initialize conn_generations");
         timer.init();
         for (u32 i = 0; i < kMaxConns; i++) {
             conns[i].reset();
@@ -1035,6 +1085,8 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
         u32 id = free_stack[--free_top];
+        if (!conn_generations.acquire(id))
+            RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
         conns[id].id = id;
         conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
@@ -1049,7 +1101,8 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
         u32 cid = c.id;
         timer.remove(&c);
         c.reset();
-        free_stack[free_top++] = cid;
+        const bool exhausted = conn_generations.release(cid);
+        if (!exhausted) free_stack[free_top++] = cid;
     }
 
     bool submit_recv_impl(Connection& c) {

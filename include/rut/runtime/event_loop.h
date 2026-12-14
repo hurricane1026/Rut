@@ -69,8 +69,8 @@ class EventLoopCRTP {
 
     Derived& self() { return static_cast<Derived&>(*this); }
 
-    Connection* jit_ready_head_ = nullptr;
-    Connection* jit_ready_tail_ = nullptr;
+    ConnHandle jit_ready_head_ = ConnHandle::invalid();
+    ConnHandle jit_ready_tail_ = ConnHandle::invalid();
 
 public:
     LiveDnsDispatch* live_dns_dispatch = nullptr;
@@ -294,7 +294,7 @@ public:
     // Set once after the kernel listener has been bound and before shard
     // threads accept connections. It is copied into each allocated connection.
     ListenerContext listener_context{};
-    Connection* grpc_upstreams = nullptr;
+    ConnHandle grpc_upstreams = ConnHandle::invalid();
     bool connect_retry_scan_pending = false;
     bool response_body_idle_expiries_pending = false;
 
@@ -302,33 +302,48 @@ public:
     // recursively from handler dispatch. One node per connection, no allocation.
     void defer_jit_handler(Connection& c) {
         if (c.jit_ready_queued) return;
+        const ConnHandle self_handle = conn_handle_of(c);
+        if (!self_handle.valid()) return;
         c.jit_ready_queued = true;
         c.jit_ready_generation = c.handler_gen;
         c.jit_ready_state = c.handler_state;
         c.jit_ready_prev = jit_ready_tail_;
-        c.jit_ready_next = nullptr;
-        if (jit_ready_tail_)
-            jit_ready_tail_->jit_ready_next = &c;
-        else
-            jit_ready_head_ = &c;
-        jit_ready_tail_ = &c;
+        c.jit_ready_next = ConnHandle::invalid();
+        if (Connection* tail = resolve_conn(jit_ready_tail_)) {
+            tail->jit_ready_next = self_handle;
+        } else {
+            c.jit_ready_prev = ConnHandle::invalid();
+            jit_ready_head_ = self_handle;
+        }
+        jit_ready_tail_ = self_handle;
     }
 
     void cancel_ready_jit_handler(Connection& c) {
         if (!c.jit_ready_queued) return;
-        if (c.jit_ready_prev)
-            c.jit_ready_prev->jit_ready_next = c.jit_ready_next;
-        else
-            jit_ready_head_ = c.jit_ready_next;
-        if (c.jit_ready_next)
-            c.jit_ready_next->jit_ready_prev = c.jit_ready_prev;
-        else
-            jit_ready_tail_ = c.jit_ready_prev;
-        c.jit_ready_prev = c.jit_ready_next = nullptr;
+        const ConnHandle self_handle = conn_handle_of(c);
+        const ConnHandle prev_handle = c.jit_ready_prev;
+        const ConnHandle next_handle = c.jit_ready_next;
+        if (prev_handle.valid()) {
+            if (Connection* prev = resolve_conn(prev_handle))
+                prev->jit_ready_next = next_handle;
+            else if (self_handle.valid() && jit_ready_head_ == self_handle)
+                jit_ready_head_ = next_handle;
+        } else {
+            jit_ready_head_ = next_handle;
+        }
+        if (next_handle.valid()) {
+            if (Connection* next = resolve_conn(next_handle))
+                next->jit_ready_prev = prev_handle;
+            else if (self_handle.valid() && jit_ready_tail_ == self_handle)
+                jit_ready_tail_ = prev_handle;
+        } else {
+            jit_ready_tail_ = prev_handle;
+        }
+        c.jit_ready_prev = c.jit_ready_next = ConnHandle::invalid();
         c.jit_ready_queued = false;
     }
 
-    bool has_ready_jit_handlers() const { return jit_ready_head_ != nullptr; }
+    [[nodiscard]] bool has_ready_jit_handlers() const { return jit_ready_head_.valid(); }
 
     static constexpr bool fetch_idle_pause_allowed(bool fetch_busy,
                                                    u32 event_count,
@@ -337,7 +352,14 @@ public:
     }
 
     void discard_ready_jit_handlers() {
-        while (jit_ready_head_) cancel_ready_jit_handler(*jit_ready_head_);
+        while (jit_ready_head_.valid()) {
+            Connection* head = resolve_conn(jit_ready_head_);
+            if (!head || !head->jit_ready_queued) {
+                jit_ready_head_ = jit_ready_tail_ = ConnHandle::invalid();
+                break;
+            }
+            cancel_ready_jit_handler(*head);
+        }
     }
 
     [[nodiscard]] ConnHandle conn_handle_of([[maybe_unused]] const Connection& c) {
@@ -349,10 +371,12 @@ public:
     }
 
     [[nodiscard]] Connection* resolve_conn([[maybe_unused]] ConnHandle handle) {
-        if constexpr (requires {
-                          self().conn_generations;
-                          self().conns[0];
-                      }) {
+        if constexpr (requires { self().resolve_conn_impl(handle); }) {
+            return self().resolve_conn_impl(handle);
+        } else if constexpr (requires {
+                                 self().conn_generations;
+                                 self().conns[0];
+                             }) {
             if (!self().conn_generations.is_live(handle)) return nullptr;
             range_int<0, __int128_t{UINT32_MAX} + 1> slot;
             if (!slot.try_set(handle.index)) return nullptr;
@@ -384,25 +408,28 @@ public:
 
     void drain_ready_jit_handlers() {
         // Detach the batch before invoking callbacks. Closing another owner
-        // cannot splice newly enqueued work into this turn. When the concrete
-        // loop tracks connection generations, entries resolve via non-wrapping
-        // ConnHandle so closed or reused slots are rejected before dereference.
+        // cannot splice newly enqueued work into this turn. Every entry
+        // resolves via non-wrapping ConnHandle so closed or reused slots are
+        // rejected before dereference.
         struct Ready {
             ConnHandle handle;
-            Connection* fallback_conn;
             u32 generation;
             u16 state;
         };
         Ready batch[kJitReadyBatchLimit]{};
         u32 count = 0;
-        while (jit_ready_head_ && count < kJitReadyBatchLimit) {
-            Connection& c = *jit_ready_head_;
-            batch[count++] = {conn_handle_of(c), &c, c.jit_ready_generation, c.jit_ready_state};
-            cancel_ready_jit_handler(c);
+        while (jit_ready_head_.valid() && count < kJitReadyBatchLimit) {
+            const ConnHandle head_handle = jit_ready_head_;
+            Connection* head = resolve_conn(head_handle);
+            if (!head || !head->jit_ready_queued) {
+                jit_ready_head_ = jit_ready_tail_ = ConnHandle::invalid();
+                break;
+            }
+            batch[count++] = {head_handle, head->jit_ready_generation, head->jit_ready_state};
+            cancel_ready_jit_handler(*head);
         }
         for (u32 i = 0; i < count; ++i) {
-            Connection* resolved =
-                batch[i].handle.valid() ? resolve_conn(batch[i].handle) : batch[i].fallback_conn;
+            Connection* resolved = resolve_conn(batch[i].handle);
             if (!resolved) continue;
             Connection& c = *resolved;
             if (c.fd < 0 || c.handler_gen != batch[i].generation ||

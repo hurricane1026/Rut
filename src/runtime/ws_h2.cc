@@ -258,7 +258,7 @@ bool ws_h2_open(GrpcExchange& exchange) {
            (length == 0 || buffer != nullptr);
 }
 
-bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
+bool ws_h2_process(GrpcExchange& exchange, bool from_client, Connection* owner) {
     auto& session = *exchange.ws;
     auto& c = session.callback;
     if (!ws_h2_valid_output(session, 0) || !ws_h2_valid_output(session, 1)) return false;
@@ -325,7 +325,6 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
     }
     if (consumed) {
         if (!grpc_pop(input, &length, consumed)) return false;
-        Connection* owner = from_client ? exchange.downstream : exchange.upstream;
         if (owner && owner->h2 && !owner->h2->grpc.websocket_http1 &&
             !owner->h2->grpc.websocket_http1_downstream &&
             !owner->h2->consume_data(
@@ -345,12 +344,12 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client) {
     return true;
 }
 
-void ws_h2_eof(GrpcExchange& exchange, bool from_client) {
+void ws_h2_eof(GrpcExchange& exchange, bool from_client, Connection* owner) {
     auto& session = *exchange.ws;
     auto& c = session.callback;
     (from_client ? c.ws_client_eof : c.ws_upstream_eof) = true;
     if (!c.ws_session_started) return;
-    if (!ws_h2_process(exchange, from_client)) exchange.failure = 13;
+    if (!ws_h2_process(exchange, from_client, owner)) exchange.failure = 13;
 }
 
 const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, i64* length) {

@@ -169,7 +169,7 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
         }
     } else {
         i64 length = 0;
-        const u8* output = grpc_output(*x, false, &length);
+        const u8* output = grpc_output(loop, *x, false, &length);
         if (length) {
             i64 kAmount = 0;
             if (!grpc_output_bounded_amount(length, c.send_buf.capacity(), &kAmount)) {
@@ -184,7 +184,7 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
                 return;
             }
             c.send_buf.append_up_to_capacity(output, kAmount);
-            grpc_consume_output(*x, false, kAmount);
+            grpc_consume_output(loop, *x, false, kAmount);
         } else if (!x->download_len && x->response_end && !x->response_end_sent) {
             if (!x->ws_accepted) {
                 h1ws_h2_complete_http(loop, c, *x);
@@ -212,7 +212,7 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
             x->response_end_sent = true;
         }
     }
-    if (x->upstream) grpc_drive_upstream(loop, *x->upstream);
+    if (Connection* up = grpc_resolve_conn(loop, x->upstream)) grpc_drive_upstream(loop, *up);
     if (c.send_buf.len()) {
         c.on_send = &h1ws_h2_sent<Loop>;
         if (!client_send(loop, c, c.send_buf.data(), c.send_buf.len())) {
@@ -266,10 +266,10 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
         c.consume_request_receive_buffer(length.value());
     } else if (g.websocket_http1_eof && !c.recv_buf.len()) {
         if (x->ws)
-            ws_h2_eof(*x, true);
+            ws_h2_eof(*x, true, &c);
         else
             x->request_end = true;
-        if (x->upstream) grpc_drive_upstream(loop, *x->upstream);
+        if (Connection* up = grpc_resolve_conn(loop, x->upstream)) grpc_drive_upstream(loop, *up);
     }
     if (g.websocket_http1_eof || c.recv_buf.len() || x->upload_len == kCapacity) {
         if (!h2ws_h1_pause(loop, c)) {

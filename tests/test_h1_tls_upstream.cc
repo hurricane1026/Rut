@@ -484,11 +484,17 @@ TEST(h1_tls_upstream, void_quiesce_backend_pause_contract) {
     H1TlsUpstream state{};
     state.owner_handle = ConnHandle{1, 1};
     state.transport_handle = loop.transport_handle;
-    owner.h1_tls_upstream = &state;
+    state.receiving = true;
+    SliceLease state_lease = SliceLease::adopt_raw(reinterpret_cast<u8*>(&state), sizeof(state));
+    REQUIRE(state_lease);
+    transport.h1_tls_transport.store_into_empty(state_lease.transfer());
+    owner.h1_tls_upstream = loop.transport_handle;
     CHECK(h1_tls_pause(&loop, owner));
     CHECK(loop.backend.called);
     CHECK_FALSE(state.receiving);
-    owner.h1_tls_upstream = nullptr;
+    owner.h1_tls_upstream = ConnHandle::invalid();
+    SliceLease cleanup = transport.h1_tls_transport.take();
+    if (cleanup) CHECK_EQ(cleanup.release_ownership(), reinterpret_cast<u8*>(&state));
 }
 
 struct MinimalH1TlsLoop {};
@@ -500,7 +506,7 @@ TEST(h1_tls_upstream, minimal_loop_without_handle_methods_fails_closed) {
     H1TlsUpstream state{};
     state.owner_handle = ConnHandle{0, 1};
     state.transport_handle = ConnHandle{1, 1};
-    owner.h1_tls_upstream = &state;
+    owner.h1_tls_upstream = state.transport_handle;
 
     CHECK_FALSE(h1_tls_conn_handle_of(&loop, owner).valid());
     CHECK_FALSE(h1_tls_conn_handle_of<MinimalH1TlsLoop>(nullptr, owner).valid());
@@ -508,9 +514,8 @@ TEST(h1_tls_upstream, minimal_loop_without_handle_methods_fails_closed) {
     CHECK(h1_tls_resolve_conn<MinimalH1TlsLoop>(nullptr, state.transport_handle) == nullptr);
 
     h1_tls_detach(&loop, owner);
-    CHECK(owner.h1_tls_upstream == nullptr);
+    CHECK_FALSE(owner.h1_tls_upstream.valid());
     CHECK_EQ(owner.upstream_fd, -1);
-    CHECK_FALSE(state.owner_handle.valid());
     h1_tls_close_if_live(&loop, state.transport_handle);
 }
 
@@ -529,15 +534,16 @@ TEST(h1_tls_upstream, close_preserves_tls_response_before_send_failure) {
     REQUIRE_EQ(
         transport->recv_buf.write(reinterpret_cast<const u8*>(kResponse), sizeof(kResponse) - 1),
         sizeof(kResponse) - 1);
-    H1TlsUpstream* state = reinterpret_cast<H1TlsUpstream*>(loop.pool.alloc());
-    REQUIRE(state != nullptr);
+    SliceLease state_lease = loop.pool.alloc_lease();
+    REQUIRE(state_lease);
+    H1TlsUpstream* state = state_lease.as<H1TlsUpstream>();
     ::new (state) H1TlsUpstream{};
     state->owner_handle = loop.conn_handle_of(*owner);
     state->transport_handle = loop.conn_handle_of(*transport);
     state->ready = true;
-    owner->h1_tls_upstream = state;
+    owner->h1_tls_upstream = state->transport_handle;
     owner->on_upstream_send = &h1_tls_close_send_probe;
-    transport->h1_tls_transport = state;
+    transport->h1_tls_transport.store_into_empty(state_lease.transfer());
     transport->on_send = &h1_tls_sent<EpollEventLoop>;
     g_h1_tls_close_send_failed = false;
     g_h1_tls_close_response_preserved = false;
@@ -545,7 +551,8 @@ TEST(h1_tls_upstream, close_preserves_tls_response_before_send_failure) {
     h1_tls_closed<EpollEventLoop>(&loop, *transport);
     CHECK(g_h1_tls_close_send_failed);
     CHECK(g_h1_tls_close_response_preserved);
-    CHECK_EQ(owner->h1_tls_upstream, nullptr);
+    CHECK_FALSE(owner->h1_tls_upstream.valid());
+    CHECK(transport->h1_tls_transport.empty());
     CHECK_EQ(owner->upstream_recv_buf.len(), sizeof(kResponse) - 1);
     owner->upstream_fd = -1;
     loop.free_conn(*transport);
@@ -563,14 +570,15 @@ TEST(h1_tls_upstream, local_setup_failure_is_forwarded_as_local_event) {
     REQUIRE(owner != nullptr);
     REQUIRE(transport != nullptr);
     owner->on_upstream_send = &h1_tls_close_send_probe;
-    auto* state = reinterpret_cast<H1TlsUpstream*>(loop.pool.alloc());
-    REQUIRE(state != nullptr);
+    SliceLease state_lease = loop.pool.alloc_lease();
+    REQUIRE(state_lease);
+    auto* state = state_lease.as<H1TlsUpstream>();
     ::new (state) H1TlsUpstream{};
     state->owner_handle = loop.conn_handle_of(*owner);
     state->transport_handle = loop.conn_handle_of(*transport);
     state->local_setup_failure = true;
-    owner->h1_tls_upstream = state;
-    transport->h1_tls_transport = state;
+    owner->h1_tls_upstream = state->transport_handle;
+    transport->h1_tls_transport.store_into_empty(state_lease.transfer());
     g_h1_tls_close_local_failure = false;
 
     h1_tls_closed<EpollEventLoop>(&loop, *transport);
@@ -615,15 +623,16 @@ TEST(h1_tls_upstream, reentrant_owner_close_during_recv_does_not_uaf_state) {
     REQUIRE(transport != nullptr);
     REQUIRE(loop.alloc_upstream_buf(*owner));
 
-    auto* state = reinterpret_cast<H1TlsUpstream*>(loop.pool.alloc());
-    REQUIRE(state != nullptr);
+    SliceLease state_lease = loop.pool.alloc_lease();
+    REQUIRE(state_lease);
+    auto* state = state_lease.as<H1TlsUpstream>();
     ::new (state) H1TlsUpstream{};
     state->owner_handle = loop.conn_handle_of(*owner);
     state->transport_handle = loop.conn_handle_of(*transport);
     state->ready = true;
-    owner->h1_tls_upstream = state;
+    owner->h1_tls_upstream = state->transport_handle;
     owner->on_upstream_recv = &h1_tls_reentrant_close_on_recv;
-    transport->h1_tls_transport = state;
+    transport->h1_tls_transport.store_into_empty(state_lease.transfer());
     transport->on_close = &h1_tls_closed<EpollEventLoop>;
 
     static constexpr char kBody[] = "HTTP/1.1 200 OK\r\n\r\nhello";
@@ -659,10 +668,8 @@ TEST(h1_tls_upstream, stale_handles_rejected_after_slot_reallocation) {
     REQUIRE(owner != nullptr);
     REQUIRE(transport != nullptr);
 
-    H1TlsUpstream state{};
-    state.owner_handle = loop.conn_handle_of(*owner);
-    state.transport_handle = loop.conn_handle_of(*transport);
-    state.ready = true;
+    const ConnHandle stale_transport_handle = loop.conn_handle_of(*transport);
+    REQUIRE(stale_transport_handle.valid());
 
     // Close and reallocate transport: same slot index, newer generation.
     const auto old_transport_id = transport->id;
@@ -671,14 +678,16 @@ TEST(h1_tls_upstream, stale_handles_rejected_after_slot_reallocation) {
     REQUIRE(fresh_transport != nullptr);
     CHECK_EQ(fresh_transport->id, old_transport_id);
 
-    owner->h1_tls_upstream = &state;
+    owner->h1_tls_upstream = stale_transport_handle;
     static constexpr u8 kBytes[] = {'o', 'k'};
     CHECK_FALSE(h1_tls_send(&loop, *owner, kBytes, 2));
     CHECK_FALSE(h1_tls_recv(&loop, *owner));
     CHECK_FALSE(h1_tls_pause(&loop, *owner));
+    CHECK(h1_tls_owner_transport(&loop, *owner) == nullptr);
+    CHECK(h1_tls_owner_state(&loop, *owner) == nullptr);
     // Reallocated slot must remain untouched (still live).
     CHECK(loop.conn_handle_of(*fresh_transport).valid());
-    owner->h1_tls_upstream = nullptr;
+    owner->h1_tls_upstream = ConnHandle::invalid();
 
     loop.free_conn(*fresh_transport);
     loop.free_conn(*owner);
@@ -777,12 +786,15 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     CHECK_EQ(transport->tls_in_buf.len(), 0u);
     CHECK_EQ(SSL_pending(transport->tls_engine.ssl), 100);
 
-    H1TlsUpstream sidecar{};
-    sidecar.owner_handle = loop.conn_handle_of(*owner);
-    sidecar.transport_handle = loop.conn_handle_of(*transport);
-    sidecar.ready = true;
-    owner->h1_tls_upstream = &sidecar;
-    transport->h1_tls_transport = &sidecar;
+    SliceLease sidecar_lease = loop.pool.alloc_lease();
+    REQUIRE(sidecar_lease);
+    auto* sidecar = sidecar_lease.as<H1TlsUpstream>();
+    ::new (sidecar) H1TlsUpstream{};
+    sidecar->owner_handle = loop.conn_handle_of(*owner);
+    sidecar->transport_handle = loop.conn_handle_of(*transport);
+    sidecar->ready = true;
+    owner->h1_tls_upstream = sidecar->transport_handle;
+    transport->h1_tls_transport.store_into_empty(sidecar_lease.transfer());
     owner->on_upstream_recv = &h1_tls_plaintext_probe;
     u8 delivered[kPayloadLen]{};
     owner->upstream_recv_buf.bind(delivered, sizeof(delivered));
@@ -810,10 +822,8 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     CHECK_EQ(transport->recv_buf.len(), 2u);
     CHECK_EQ(memcmp(transport->recv_buf.data(), kBuffered + 3, 2), 0);
 
-    owner->h1_tls_upstream = nullptr;
-    transport->h1_tls_transport = nullptr;
-    sidecar.owner_handle = ConnHandle::invalid();
-    sidecar.transport_handle = ConnHandle::invalid();
+    owner->h1_tls_upstream = ConnHandle::invalid();
+    transport->h1_tls_transport.release(loop.pool);
     owner->on_upstream_recv = nullptr;
     loop.timer.remove(owner);
     loop.timer.remove(transport);
