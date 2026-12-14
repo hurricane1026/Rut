@@ -101,7 +101,8 @@ void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
     c.on_send = nullptr;
     c.send_progress = 0;
     c.send_buf.reset();
-    auto* x = grpc_find(*c.h2, 1);
+    Http2Conn* h2 = resolve_h2(loop, c);
+    auto* x = h2 ? grpc_find(*h2, 1) : nullptr;
     if (x && x->ws_accepted && !x->failure) {
         c.is_ws_tunnel = true;
         c.resp_status = 101;
@@ -127,13 +128,14 @@ void h1ws_h2_tls_sent(void* lp, Connection& c, IoEvent ev) {
 
 template <typename Loop>
 void h1ws_h2_drive(Loop* loop, Connection& c) {
-    if (!c.h2 || c.h2->grpc.busy || c.on_send) return;
-    auto* x = grpc_find(*c.h2, 1);
+    Http2Conn* h2 = resolve_h2(loop, c);
+    if (!h2 || h2->grpc.busy || c.on_send) return;
+    auto* x = grpc_find(*h2, 1);
     if (!x || (x->failure && x->response_headers_sent)) {
         loop->close_conn(c);
         return;
     }
-    auto& g = c.h2->grpc;
+    auto& g = h2->grpc;
     if (x->response_end_sent && x->request_end_sent) {
         g.busy = true;
         grpc_release(loop, x, false);
@@ -235,11 +237,12 @@ void h1ws_h2_drive(Loop* loop, Connection& c) {
 template <typename Loop>
 void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    if (!c.h2) return;
-    auto& g = c.h2->grpc;
+    Http2Conn* h2 = resolve_h2(loop, c);
+    if (!h2) return;
+    auto& g = h2->grpc;
     if (ev.result == 0) g.websocket_http1_eof = true;
     if (g.busy) return;
-    auto* x = grpc_find(*c.h2, 1);
+    auto* x = grpc_find(*h2, 1);
     if (!x || ev.result < 0) {
         loop->close_conn(c);
         return;
@@ -255,18 +258,19 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
     const auto length = kAvailable.min(range_int{c.recv_buf.len()});
     if (length.value()) {
         const bool kEnd = g.websocket_http1_eof && length == c.recv_buf.len();
-        Http2Conn* const h2 = c.h2;
+        const H2Handle h2_handle = c.h2.handle();
         const u32 handler_gen = c.handler_gen;
         grpc_request_data(loop, c, *x, c.recv_buf.data(), length.to<u32>(), kEnd);
         // A timer-arm failure may synchronously close an H1 WebSocket bridge
         // with a response send pending. Its close callback releases the
         // exchange and clears c.h2, so do not touch either afterward.
-        if (c.h2 != h2 || c.handler_gen != handler_gen) return;
-        if (grpc_find(*h2, 1) != x) return;
+        Http2Conn* const live_h2 = resolve_h2(loop, h2_handle);
+        if (c.h2.handle() != h2_handle || !live_h2 || c.handler_gen != handler_gen) return;
+        if (grpc_find(*live_h2, 1) != x) return;
         c.consume_request_receive_buffer(length.value());
     } else if (g.websocket_http1_eof && !c.recv_buf.len()) {
         if (x->ws)
-            ws_h2_eof(*x, true, &c);
+            ws_h2_eof(*x, true, h2);
         else
             x->request_end = true;
         if (Connection* up = grpc_resolve_conn(loop, x->upstream)) grpc_drive_upstream(loop, *up);
@@ -421,7 +425,8 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         }
         ParsedRequest translated{};
         Str protocol{};
-        if (!host.len.value() || !h2_headers_to_request(hs, n, &translated, &protocol) || c.h2) {
+        if (!host.len.value() || !h2_headers_to_request(hs, n, &translated, &protocol) ||
+            !c.h2.empty()) {
             reject(400);
             return true;
         }
@@ -429,10 +434,15 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             reject(503);
             return true;
         }
-        c.h2->init_client();
-        c.h2->grpc.websocket_http1_downstream = true;
-        c.h2->grpc.busy = true;
-        auto* stream = c.h2->open_stream(1);
+        Http2Conn* h2 = resolve_h2(loop, c);
+        if (!h2) {
+            reject(503);
+            return true;
+        }
+        h2->init_client();
+        h2->grpc.websocket_http1_downstream = true;
+        h2->grpc.busy = true;
+        auto* stream = h2->open_stream(1);
         stream->websocket = true;
         stream->headers_received_us = c.req_start_us;
         stream->websocket_route = route;
@@ -449,7 +459,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         const bool kStarted = grpc_start(loop, c, 1, cfg, uid, hs, n, translated, false);
         stream->websocket_route = nullptr;
         stream->manual_window = false;
-        c.h2->grpc.busy = false;
+        h2->grpc.busy = false;
         if (!kStarted) {
             reject(stream->websocket_open_error ? stream->websocket_open_error : 503);
             return true;

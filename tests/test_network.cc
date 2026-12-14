@@ -552,7 +552,7 @@ TEST(event_loop, default_alloc_h2_refuses) {
     auto* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
     CHECK(!loop.alloc_h2(*c));
-    CHECK(c->h2 == nullptr);
+    CHECK(c->h2.empty());
 }
 
 // === forward(set_header:) request mutation ===
@@ -4037,7 +4037,7 @@ TEST(response_buffering, bounded_aliases_complete_content_length_exactly) {
                 REQUIRE(conn != nullptr);
                 conn->protocol = ConnProtocol::Http11;
                 conn->tls_active = false;
-                conn->h2 = nullptr;
+                conn->h2.reset();
                 conn->req_http_version = static_cast<u8>(HttpVersion::Http11);
                 conn->req_strict_h1_complete = true;
                 const ResponseReadDeadlineUploadProof proof{};
@@ -7489,7 +7489,7 @@ TEST(redirect, h1_fixed_302_wire_dispatch_errors_and_h2_rejection_are_bounded) {
         REQUIRE_EQ(cfg.add_redirect_policy(make_test_fixed_302_redirect_policy()), 1u);
         Http2Conn h2{};
         h2.init();
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         RouteEntry route{};
         route.fn = &h2_immediate_redirect_handler;
         const u8 synth[] = "GET /old HTTP/1.1\r\nHost: alternate\r\n\r\n";
@@ -7498,7 +7498,7 @@ TEST(redirect, h1_fixed_302_wire_dispatch_errors_and_h2_rejection_are_bounded) {
         loop.backend.clear_ops();
         h2_invoke_emit(
             dispatch, 1, &route, nullptr, 0, &cfg, synth, sizeof(synth) - 1, false, true, false);
-        CHECK_EQ(h2_staged_status(dispatch.resp, dispatch.resp_len, 1), 400u);
+        CHECK_EQ(h2_staged_status(dispatch.resp(), dispatch.resp_len, 1), 400u);
         CHECK_EQ(h2.async_stream, 0u);
         CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
         CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
@@ -7813,7 +7813,7 @@ TEST(raw_request_target_witness, h2_header_callback_clears_prior_h1_episode) {
     REQUIRE(conn != nullptr);
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     static constexpr char kPriorH1[] = "GET /prior HTTP/1.1\r\nHost: old\r\n\r\n";
     REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kPriorH1), sizeof(kPriorH1) - 1u),
                sizeof(kPriorH1) - 1u);
@@ -7840,7 +7840,7 @@ TEST(target_transform, h2_forward_rejects_recorded_effect_before_proxy) {
     REQUIRE(cfg.add_upstream("backend", 0x7F000001, 8080).has_value());
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     RouteEntry route{};
     route.fn = &h2_target_transform_handler;
     h2_json_allocated = false;
@@ -7880,7 +7880,7 @@ TEST(http2, h2_forward_copies_synth_before_json_arena_release) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     RouteEntry route{};
     route.fn = &h2_alloc_forward_handler;
     const u8 synth[] = "GET /forward HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -7920,7 +7920,7 @@ TEST(response_read_timeout, h2_forged_outcomes_set_sticky_close_without_local_st
         REQUIRE(conn != nullptr);
         Http2Conn h2{};
         h2.init();
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         RouteEntry route{};
         route.fn = &h2_response_read_timeout_handler;
         u8 response[8192]{};
@@ -7957,7 +7957,7 @@ TEST(response_read_timeout, h2_forged_outcomes_set_sticky_close_without_local_st
         REQUIRE(conn != nullptr);
         Http2Conn h2{};
         h2.init();
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         RouteEntry route{};
         route.action = RouteAction::JitHandler;
         route.method = kRouteMethodGet;
@@ -8001,7 +8001,7 @@ TEST(response_read_timeout, h2_forged_outcomes_set_sticky_close_without_local_st
         REQUIRE(conn != nullptr);
         Http2Conn h2{};
         h2.init();
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         RouteEntry route{};
         route.fn = &h2_response_read_timeout_handler;
         u8 response[8192]{};
@@ -8054,7 +8054,7 @@ TEST(response_read_timeout,
     // these witnesses.
     h2.pending_stream = 1;
     h2.pending_body_len = 41;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
 
     // RST is a control frame and the engine stops request-frame consumption
     // whenever async_stream is already parked, so exercise its production
@@ -8064,17 +8064,18 @@ TEST(response_read_timeout,
     reset_h2.async_stream = 3;
     reset_h2.async_kind = H2AsyncKind::Timer;
     reset_h2.async_timer_ms = 17;
-    Connection reset_conn{};
-    reset_conn.reset();
-    reset_conn.h2 = &reset_h2;
+    Connection* reset_conn = loop.alloc_conn();
+    REQUIRE(reset_conn != nullptr);
+    loop.bind_h2(*reset_conn, &reset_h2);
     u8 reset_resp[32]{};
     H2Dispatch<SmallLoop> reset_dispatch{
-        &loop, &reset_conn, reset_resp, sizeof(reset_resp), 0, false};
+        &loop, reset_conn, reset_resp, sizeof(reset_resp), 0, false};
     reset_dispatch.close_after_process = true;
     h2_on_reset_dispatch_cb<SmallLoop>(&reset_dispatch, reset_h2, 3, Http2Error::Cancel);
     CHECK_EQ(reset_h2.async_stream, 3u);
     CHECK(reset_h2.async_kind == H2AsyncKind::Timer);
     CHECK_EQ(reset_h2.async_timer_ms, 17u);
+    loop.free_conn(*reset_conn);
 
     u8 input[1024]{};
     u32 input_len = 0;
@@ -8162,7 +8163,7 @@ TEST(redirect, h2_initial_and_timer_resume_reject_without_proxy) {
     REQUIRE_EQ(cfg.add_redirect_policy(policy), 1u);
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     RouteEntry route{};
     route.fn = &h2_timer_then_redirect_handler;
     const u8 synth[] = "GET /api HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -8229,7 +8230,7 @@ TEST(http2, timer_resume_owned_body_commits_hpack_for_next_response) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     JitDispatchOutcome yielded{};
     yielded.kind = JitDispatchOutcome::Kind::TimerYield;
     yielded.next_state = 7;
@@ -8298,11 +8299,11 @@ TEST(http2, timer_resume_owned_body_commits_hpack_for_next_response) {
     h2_emit_response(next, 3, 200, &repeated, 1, nullptr, 0);
     REQUIRE_GT(next.resp_len, 0u);
     Http2FrameHeader second{};
-    REQUIRE_EQ(parse_frame_header(next.resp, next.resp_len, &second), ParseStatus::Complete);
+    REQUIRE_EQ(parse_frame_header(next.resp(), next.resp_len, &second), ParseStatus::Complete);
     REQUIRE_EQ(second.type, static_cast<u8>(Http2FrameType::Headers));
     decoded_count = 0;
     REQUIRE(hpack::decode_header_block(decoded,
-                                       next.resp + kFrameHeaderSize,
+                                       next.resp() + kFrameHeaderSize,
                                        second.length.value(),
                                        scratch,
                                        sizeof(scratch),
@@ -8334,7 +8335,7 @@ TEST(redirect, h2_immediate_rejects_before_async_or_proxy) {
     REQUIRE_EQ(cfg.add_redirect_policy(make_test_fixed_redirect_policy()), 1u);
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     RouteEntry route{};
     route.fn = &h2_alloc_redirect_handler;
     h2_json_allocated = false;
@@ -8346,7 +8347,7 @@ TEST(redirect, h2_immediate_rejects_before_async_or_proxy) {
     h2_invoke_emit(
         dispatch, 1, &route, nullptr, 0, &cfg, synth, sizeof(synth) - 1, false, true, false);
 
-    CHECK_EQ(h2_staged_status(dispatch.resp, dispatch.resp_len, 1), 400u);
+    CHECK_EQ(h2_staged_status(dispatch.resp(), dispatch.resp_len, 1), 400u);
     CHECK(h2_json_allocated);
     CHECK_EQ(conn->json_arena.current, nullptr);
     CHECK_EQ(h2.async_stream, 0u);
@@ -8375,7 +8376,7 @@ TEST(http2, h2_failed_timer_suspension_releases_json_arena) {
     Http2Conn h2{};
     h2.init();
     h2.async_stream = 3;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     RouteEntry route{};
     route.fn = &h2_alloc_timer_handler;
     h2_json_allocated = false;
@@ -8385,7 +8386,7 @@ TEST(http2, h2_failed_timer_suspension_releases_json_arena) {
     h2_invoke_emit(
         dispatch, 1, &route, nullptr, 0, &cfg, synth, sizeof(synth) - 1, false, true, false);
     CHECK(h2_json_allocated);
-    CHECK_EQ(h2_staged_status(dispatch.resp, dispatch.resp_len, 1), 503u);
+    CHECK_EQ(h2_staged_status(dispatch.resp(), dispatch.resp_len, 1), 503u);
     CHECK_EQ(conn->json_arena.current, nullptr);
     loop.free_conn(*conn);
     json_pool.destroy();
@@ -8401,7 +8402,7 @@ TEST(http2, h2_timer_rearm_failure_closes_and_releases_json_arena) {
     conn->json_arena.backend.pool = &json_pool;
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     RouteEntry route{};
     route.fn = &h2_rearm_fail_timer_handler;
     h2_json_allocated = false;
@@ -11007,7 +11008,7 @@ TEST(http2, nonempty_response_uses_flow_controlled_data_owner) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 body[9000];
     for (u32 i = 0; i < sizeof(body); i++) body[i] = static_cast<u8>(i * 17 + 3);
@@ -11067,7 +11068,7 @@ TEST(http2, head_return_status_keeps_length_without_body_owners) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     RouteConfig cfg{};
     REQUIRE_EQ(cfg.add_response_body("representation", 14), 1u);
     JitDispatchOutcome outcome{};
@@ -11114,7 +11115,7 @@ TEST(http2, configured_205_body_is_suppressed) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 body[64];
     for (u32 i = 0; i < sizeof(body); i++) body[i] = static_cast<u8>(i + 1);
@@ -11153,7 +11154,7 @@ TEST(http2, flow_controlled_route_body_boundaries_and_window_resume) {
         h2.nstreams = 1;
         h2.streams[0] = {1, Http2StreamState::Open, INT32_MAX, INT32_MAX, true};
         h2.conn_send_window = INT32_MAX;
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->epoch_held = true;
         RouteConfig cfg{};
         REQUIRE_EQ(cfg.add_response_body_view(reinterpret_cast<const char*>(body), body_len), 1u);
@@ -11212,7 +11213,7 @@ TEST(http2, json_owned_body_survives_flow_control_stall_after_arena_release) {
     h2.nstreams = 1;
     h2.streams[0] = {1, Http2StreamState::Open, 0, 0, true};
     h2.conn_send_window = 0;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     const char json_bytes[] = "{\"ok\":true}";
     conn->json_arena.backend.pool = &pool;
@@ -11250,7 +11251,7 @@ TEST(http2, proxy_synth_owner_is_transactional_and_pinned) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     const u8 body[] = "proxy-body";
     memcpy(h2.pending_synth, body, sizeof(body) - 1);
@@ -11309,7 +11310,7 @@ TEST(http2, bodyless_then_owned_response_appends_transactionally) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 body[9000];
     memset(body, 'b', sizeof(body));
@@ -11402,7 +11403,7 @@ TEST(http2, proxy_finish_preserves_body_after_upstream_teardown) {
     h2.preface_seen = true;
     h2.our_settings_sent = true;
     h2.conn_send_window = 0;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 upstream[1024];
     const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nproxybody";
@@ -11509,7 +11510,7 @@ TEST(http2, cache_hit_finish_does_not_report_origin_passive_health) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
     h2.async_stream = 1;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->upstream_idx = 0;
     conn->upstream_backend_idx = 0;
     conn->upstream_episode = 1;
@@ -11548,7 +11549,7 @@ TEST(http2, connect_fail_502_commits_chain_headers_only_for_connect_failure) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
     h2.async_stream = 1;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static constexpr char kOrigin[] = "https://app.example.com";
     static char kLargeValue[481];
@@ -11611,7 +11612,7 @@ TEST(http2, ordinary_timeout_applies_committed_headers_only_before_response_byte
                          static_cast<i32>(kDefaultInitialWindowSize),
                          true};
         h2.async_stream = 1;
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->epoch_held = true;
         conn->resp_header_mutations[0] = {{"access-control-allow-origin", 27},
                                           {"https://app.example.com", 23},
@@ -11684,7 +11685,7 @@ TEST(http2, connect_fail_mutation_invalid_or_zero_count_overflow_is_500) {
                          static_cast<i32>(kDefaultInitialWindowSize),
                          true};
         h2.async_stream = 1;
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->epoch_held = true;
         conn->resp_header_mutation_overflow = overflow;
         if (invalid) {
@@ -11760,7 +11761,7 @@ TEST(http2, proxy_finish_bodyless_and_head_preserve_framing_and_epoch) {
         h2.async_stream = 1;
         h2.preface_seen = true;
         h2.our_settings_sent = true;
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->epoch_held = true;
         static u8 upstream[512];
         const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n";
@@ -11834,7 +11835,7 @@ TEST(http2, proxy_finish_guarded_failure_preserves_pending_synth) {
         h2.async_stream = 1;
         h2.preface_seen = true;
         h2.our_settings_sent = true;
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->epoch_held = true;
         conn->upstream_send_armed = send_armed;
         conn->h2_proxy_synth_quarantined = quarantined;
@@ -11915,10 +11916,9 @@ struct H2InitialSubmitCaptureLoop : SmallLoop {
 
     bool submit_send(Connection& conn, const u8* buf, u32 len) {
         submit_calls++;
-        if (conn.h2 != nullptr) {
-            saw_owner =
-                conn.h2->outbound_stream == 1 && conn.h2->outbound_body == conn.h2->pending_synth;
-            saw_proxy_source = conn.h2->outbound_source == H2OutboundBodySource::ProxySynth;
+        if (const Http2Conn* h2 = resolve_h2(conn)) {
+            saw_owner = h2->outbound_stream == 1 && h2->outbound_body == h2->pending_synth;
+            saw_proxy_source = h2->outbound_source == H2OutboundBodySource::ProxySynth;
         }
         Http2FrameHeader frame{};
         if (parse_frame_header(buf, len, &frame) == ParseStatus::Complete &&
@@ -11973,7 +11973,7 @@ TEST(http2, initial_owned_submit_failure_captures_proxy_body_headers) {
     h2.async_stream = 1;
     h2.preface_seen = true;
     h2.our_settings_sent = true;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 upstream[256];
     const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
@@ -12013,7 +12013,7 @@ TEST(http2, owned_response_submit_failures_release_owner_and_epoch) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 body[9000];
     memset(body, 0x3C, sizeof(body));
@@ -12049,7 +12049,7 @@ TEST(http2, owned_response_data_submit_failure_after_headers_cqe_closes) {
     h2.preface_seen = true;
     h2.our_settings_sent = true;
     h2.conn_send_window = 0;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 upstream[256];
     const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nproxybody";
@@ -12100,7 +12100,7 @@ TEST(http2, proxy_synth_capacity_boundary_is_exact) {
         h2.async_stream = 1;
         h2.preface_seen = true;
         h2.our_settings_sent = true;
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->epoch_held = true;
         static u8 upstream[Http2Conn::kBodySynthCap + 256];
         char header[96]{};
@@ -12137,9 +12137,10 @@ TEST(http2, rst_owner_clears_parked_flush_gate_but_preserves_staged_send_gate) {
     loop.setup();
     Connection conn{};
     conn.reset();
+    loop.setup_external_conns(&conn, 1);
     Http2Conn h2{};
     h2.init();
-    conn.h2 = &h2;
+    loop.bind_h2(conn, &h2);
     conn.send_armed = false;
     u8 response[32]{};
     H2Dispatch<SmallLoop> dispatch{&loop, &conn, response, sizeof(response), 0, false, false};
@@ -12212,7 +12213,7 @@ TEST(http2, rst_owner_processes_next_headers_after_parked_cancel) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     epoch.epoch.store(1, std::memory_order_release);
     static u8 upstream[256];
@@ -12310,7 +12311,7 @@ TEST(http2, window_update_owner_processes_next_headers_after_local_reset) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     epoch.epoch.store(1, std::memory_order_release);
     static u8 upstream[256];
@@ -12412,7 +12413,7 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
     const u32 conn_id = conn->id;
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
 
     u8 input[4096]{};
     u32 input_len = 0;
@@ -12500,7 +12501,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
     const u32 conn_id = conn->id;
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     const i32 initial_conn_window = h2.conn_send_window;
     const i32 initial_stream_window = kDefaultInitialWindowSize;
     u8 input[4096]{};
@@ -12679,7 +12680,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     const u32 conn_id = conn->id;
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     u8 input[4096]{};
     u32 input_len = kClientPrefaceLen;
     memcpy(input, kClientPreface, kClientPrefaceLen);
@@ -12806,7 +12807,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     const u32 rst_id = rst_conn->id;
     Http2Conn rst_h2{};
     rst_h2.init();
-    rst_conn->h2 = &rst_h2;
+    rst_loop.bind_h2(*rst_conn, &rst_h2);
     REQUIRE_EQ(rst_conn->recv_buf.write(input, reset_len), reset_len);
     rst_conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
     REQUIRE(rst_loop.submit_recv(*rst_conn));
@@ -12858,7 +12859,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
     const u32 conn_id = conn->id;
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
 
     u8 first[4096]{};
     u32 first_len = kClientPrefaceLen;
@@ -13086,7 +13087,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
     const u32 conn_id = conn->id;
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
 
     u8 first[4096]{};
     u32 first_len = kClientPrefaceLen;
@@ -13300,7 +13301,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
     const u32 conn_id = conn->id;
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
 
     u8 input[4096]{};
     u32 input_len = 0;
@@ -13396,7 +13397,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
     const u32 conn_id = conn->id;
     Http2Conn h2{};
     h2.init();
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
 
     u8 input[4096]{};
     u32 input_len = 0;
@@ -24395,7 +24396,7 @@ TEST(request_admission, h2_origin_connect_rejected_and_pending_owner_preserved) 
         h2.pending_stream = pending ? 1 : 0;
         h2.pending_synth[0] = 0xA5;
         h2.pending_synth_len = pending;
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->request_config = &config;
         const hpack::Header headers[] = {
             {{":method", 7}, {"CONNECT", 7}},
@@ -24457,7 +24458,7 @@ TEST(request_admission, h2_fragment_rejected_before_handler_or_upstream) {
         REQUIRE(conn != nullptr);
         Http2Conn h2{};
         h2.init();
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
         conn->request_config = &config;
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -24511,7 +24512,7 @@ TEST(request_admission, h2_pending_prepared_forward_fragment_keeps_owner) {
     h2.pending_stream = 1;
     h2.pending_synth[0] = 0xA5;
     h2.pending_synth_len = 1;
-    conn->h2 = &h2;
+    loop.bind_h2(*conn, &h2);
     const hpack::Header headers[] = {
         {{":method", 7}, {"GET", 3}},
         {{":scheme", 7}, {"https", 5}},
@@ -24566,7 +24567,7 @@ TEST(request_admission, h2_pending_prepared_forward_fragment_keeps_owner) {
         strict_h2.pending_stream = 1;
         strict_h2.pending_synth[0] = 0x5A;
         strict_h2.pending_synth_len = 1;
-        strict_conn->h2 = &strict_h2;
+        strict_loop.bind_h2(*strict_conn, &strict_h2);
         strict_conn->request_config = &strict_config;
         u8 strict_response[256]{};
         H2Dispatch<SmallLoop> strict_dispatch{
@@ -28804,7 +28805,7 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
         const u32 conn_id = conn->id;
         Http2Conn h2{};
         h2.init();
-        conn->h2 = &h2;
+        loop.bind_h2(*conn, &h2);
 
         u8 input[1024]{};
         u32 input_len = 0;
@@ -58130,9 +58131,9 @@ TEST(iouring_response_read_timer,
     conn.tls_active = true;
     CHECK_FALSE(loop->response_read_deadline_uses_precise_timer(conn));
     conn.tls_active = false;
-    conn.h2 = reinterpret_cast<Http2Conn*>(1);
+    conn.h2.slot_handle = H2Handle{0, 1};
     CHECK_FALSE(loop->response_read_deadline_uses_precise_timer(conn));
-    conn.h2 = nullptr;
+    conn.h2.reset();
     conn.request_policy_id = 0;
     CHECK_FALSE(loop->response_read_deadline_uses_precise_timer(conn));
     conn.request_policy_id = static_cast<u16>(RequestPolicyId::Http11FixedStrip);
@@ -58228,7 +58229,7 @@ TEST(iouring_response_read_timer,
     rejected_while([&] { conn.upstream_reused = true; }, [&] { conn.upstream_reused = false; });
     rejected_while([&] { conn.upstream_attempts = 2; }, [&] { conn.upstream_attempts = 1; });
     rejected_while([&] { conn.tls_active = true; }, [&] { conn.tls_active = false; });
-    rejected_while([&] { conn.h2 = reinterpret_cast<Http2Conn*>(1); }, [&] { conn.h2 = nullptr; });
+    rejected_while([&] { conn.h2.slot_handle = H2Handle{0, 1}; }, [&] { conn.h2.reset(); });
     rejected_while([&] { conn.response_mutations_snapshotted = true; },
                    [&] { conn.response_mutations_snapshotted = false; });
     rejected_while([&] { ++conn.response_read_deadline_upload.handler_generation; },
@@ -89026,13 +89027,26 @@ TEST(http2, proxy_forwardability_requires_scheme_and_usable_host) {
 
 TEST(http2, timer_suspend_reanchors_request_overrides) {
     struct EpochLoop {
+        Connection* bound_conn = nullptr;
+        Http2Conn* bound_h2 = nullptr;
         void epoch_enter() {}
+        [[nodiscard]] ConnHandle conn_handle_of(const Connection& c) {
+            bound_conn = const_cast<Connection*>(&c);
+            return ConnHandle{0, 1};
+        }
+        [[nodiscard]] Connection* resolve_conn(ConnHandle h) const {
+            return h == ConnHandle{0, 1} ? bound_conn : nullptr;
+        }
+        [[nodiscard]] Http2Conn* resolve_h2(H2Handle h) const {
+            return h == H2Handle{0, 1} ? bound_h2 : nullptr;
+        }
     } loop;
     Connection conn;
     conn.reset();
     Http2Conn h2;
     h2.init();
-    conn.h2 = &h2;
+    loop.bound_h2 = &h2;
+    conn.h2.slot_handle = H2Handle{0, 1};
 
     u8 synth[64]{};
     conn.req_path_overridden = true;
@@ -92637,7 +92651,7 @@ TEST(consistent_hash, grpc_invalid_key_is_trailers_only_with_protocol_status) {
         for (u16 status : {400, 503}) {
             Http2Conn h2{};
             h2.init();
-            conn->h2 = &h2;
+            loop.bind_h2(*conn, &h2);
             conn->forward_load_balance = {1, LoadBalancePolicy::ConsistentHash};
             conn->forward_load_balance.hash_status = status;
             conn->forward_load_balance.hash_grpc = true;
@@ -92684,7 +92698,7 @@ TEST(consistent_hash, grpc_invalid_key_is_trailers_only_with_protocol_status) {
             }
             CHECK(http_ok && grpc_ok && type_ok);
         }
-    conn->h2 = nullptr;
+    loop.unbind_h2(*conn);
 }
 
 namespace {

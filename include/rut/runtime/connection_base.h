@@ -1534,10 +1534,10 @@ struct ConnectionBase {
         // transfer its SlicePool pointer.
     }
 
-    // Per-connection HTTP/2 engine, lazily allocated from a per-shard pool when
-    // the connection switches to Http2; returned to the pool on close. Null for
-    // HTTP/1 connections (they pay nothing).
-    Http2Conn* h2;
+    // Per-connection HTTP/2 engine, lazily allocated from a per-shard SlabPool
+    // when the connection switches to Http2; returned to the pool on close.
+    // Empty for HTTP/1 connections (they pay nothing).
+    SlabSlot<Http2Conn> h2;
     SSL* tls;
 
     // --- io_uring TLS termination (event-loop-layer) ---
@@ -2470,7 +2470,7 @@ struct ConnectionBase {
         __builtin_memset(tls_server_name, 0, sizeof(tls_server_name));
         protocol = ConnProtocol::Http11;
         downstream_completed_request_count = 0;
-        h2 = nullptr;  // pool slot is released by free_conn_impl, not reset()
+        h2.reset();  // pool slot is released by free_conn_impl, not reset()
         tls = nullptr;
         // tls_engine.ssl is SSL_free'd by close_conn_impl before reset(); null
         // here purely for hygiene on slot reuse (no double-free).

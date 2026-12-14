@@ -155,6 +155,8 @@ constexpr jit::YieldKind yield_kind_from_event(IoEventType type) {
 // `ctx.state = out.next_state` and calling this function again after the
 // requested timer or event fires.
 //
+[[nodiscard]] inline JitDispatchOutcome decode_jit_handler_result(u64 packed);
+
 // Caller owns storage for `ctx`. If the handler reads wait result fields after
 // a resume, `ctx` must include the 8-byte-aligned frame slots advertised by
 // `slot_count`, and the same 8-byte-aligned storage must be reused across
@@ -178,6 +180,11 @@ inline JitDispatchOutcome invoke_jit_handler(jit::HandlerFn fn,
         // Ordinary handlers retain the original path without TLS binding work.
         packed = fn(conn, &ctx, req_data, req_len, arena);
     }
+    return decode_jit_handler_result(packed);
+}
+
+[[nodiscard]] inline JitDispatchOutcome decode_jit_handler_result(u64 packed) {
+    JitDispatchOutcome out{};
     const auto r = jit::HandlerResult::unpack(packed);
 
     switch (r.action) {
@@ -220,6 +227,34 @@ inline JitDispatchOutcome invoke_jit_handler(jit::HandlerFn fn,
             return out;
     }
     return out;  // unreachable; leaves Kind::Error
+}
+
+[[nodiscard]] inline JitDispatchOutcome invoke_jit_handler_h2(jit::HandlerFn fn,
+                                                              void* conn,
+                                                              jit::HandlerCtx& ctx,
+                                                              const u8* req_data,
+                                                              i64 req_len,
+                                                              void* arena,
+                                                              PasswordGateway* password_gateway,
+                                                              i64 password_stream_id,
+                                                              Http2Conn* password_h2) {
+    JitDispatchOutcome out{};
+    if (fn == nullptr) return out;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_req_len;
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_stream_id;
+    if (!bounded_req_len.try_set(req_len) || !bounded_stream_id.try_set(password_stream_id))
+        return out;
+
+    using AbiU32 = decltype(JitDispatchOutcome::timer_ms);
+    u64 packed = 0;
+    if (password_gateway != nullptr) {
+        PasswordHandlerScope password_scope(password_gateway, conn, bounded_stream_id.to<AbiU32>());
+        password_scope.bind_h2(password_h2);
+        packed = fn(conn, &ctx, req_data, bounded_req_len.to<AbiU32>(), arena);
+    } else {
+        packed = fn(conn, &ctx, req_data, bounded_req_len.to<AbiU32>(), arena);
+    }
+    return decode_jit_handler_result(packed);
 }
 
 }  // namespace rut

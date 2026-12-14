@@ -878,7 +878,7 @@ void tcp_health_and_recovery(rut::test::TestCase* _tc) {
         CHECK_EQ(probe->recv_buf.len(), 0u);
         CHECK_EQ(probe->upstream_recv_slice, nullptr);
         CHECK_FALSE(probe->h1_tls_transport);
-        CHECK_EQ(probe->h2, nullptr);
+        CHECK(probe->h2.empty());
         Socket peer;
         REQUIRE(rig.until([&] {
             if (peer.fd < 0)

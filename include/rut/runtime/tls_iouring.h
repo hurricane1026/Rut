@@ -109,13 +109,30 @@ enum class TlsFill : u8 {
     Fatal,     // crypto error or raw-send submission failure — caller closes
 };
 
+// Restricted-operator identity token for a logical TLS send source pointer.
+// Used strictly for witness identity comparison without retaining a raw pointer.
+struct TlsSendSourceToken {
+    uintptr_t addr = 0;
+
+    [[nodiscard]] static TlsSendSourceToken from_ptr(const u8* ptr) {
+        return TlsSendSourceToken{reinterpret_cast<uintptr_t>(ptr)};
+    }
+    [[nodiscard]] constexpr bool valid() const { return addr != 0; }
+    [[nodiscard]] friend constexpr bool operator==(TlsSendSourceToken a, TlsSendSourceToken b) {
+        return a.addr == b.addr;
+    }
+    [[nodiscard]] friend constexpr bool operator!=(TlsSendSourceToken a, TlsSendSourceToken b) {
+        return a.addr != b.addr;
+    }
+};
+
 // Synchronous witness for the one logical plaintext completion. It is copied
 // before the owner is detached and never retained as a reusable cache.
 struct TlsLogicalSendCompletionWitness {
     u32 generation = 0;
     i32 fd = -1;
     u32 handler_generation = 0;
-    const u8* src = nullptr;
+    TlsSendSourceToken src{};
     u32 len = 0;
 };
 
@@ -159,7 +176,7 @@ bool tls_finish_single_shot_send(Self* loop, Connection& c) {
     const TlsLogicalSendCompletionWitness witness{c.tls_send_owner_generation,
                                                   c.tls_send_owner_fd,
                                                   c.tls_send_owner_handler_generation,
-                                                  c.tls_send_src,
+                                                  TlsSendSourceToken::from_ptr(c.tls_send_src),
                                                   c.tls_send_len};
     const auto continuation = c.tls_pending_on_send;
     c.on_send = continuation;
@@ -464,7 +481,8 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
                       loop->pool.alloc_bulk();
                       loop->upstream_release(u16{});
                   }) {
-        if (c.h2 && c.h2->grpc.websocket_http1 && c.h2->grpc.tls_verified) {
+        if (const Http2Conn* h2 = resolve_h2(loop, c);
+            h2 && h2->grpc.websocket_http1 && h2->grpc.tls_verified) {
             // HTTP/1 peers wait for GET before writing anything. If the final
             // handshake flight owned on_send at grpc_tls_ready, its drain is
             // the only event that can start the pending opening request.
@@ -515,7 +533,7 @@ void tls_process(Self* loop, Connection& c) {
         c.tls_in_buf.consume(tls_engine_input_consumed(c.tls_engine));
         if (kSt == TlsOp::Error) {
             if constexpr (requires { loop->grpc_upstreams; }) {
-                if (c.h2 && c.h2->grpc.upstream)
+                if (const Http2Conn* h2 = resolve_h2(loop, c); h2 && h2->grpc.upstream)
                     grpc_record_handshake_result(loop, c, false, monotonic_us());
             }
             loop->close_conn(c);
@@ -554,14 +572,14 @@ void tls_process(Self* loop, Connection& c) {
             if (!c.h1_tls_transport || !c.tls_active) return;
         }
         if constexpr (requires { loop->grpc_upstreams; }) {
-            if (c.h2 && c.h2->grpc.upstream) {
-                if (!tls_client_peer_valid(c.tls_engine.ssl, !c.h2->grpc.websocket_http1)) {
+            if (const Http2Conn* h2 = resolve_h2(loop, c); h2 && h2->grpc.upstream) {
+                if (!tls_client_peer_valid(c.tls_engine.ssl, !h2->grpc.websocket_http1)) {
                     grpc_record_handshake_result(loop, c, false, monotonic_us());
                     loop->close_conn(c);
                     return;
                 }
                 grpc_tls_ready(loop, c);
-                if (!c.h2) return;
+                if (c.h2.empty()) return;
             }
         }
         // The handshake-completion flight just queued (above) may include the
@@ -609,9 +627,10 @@ void tls_process(Self* loop, Connection& c) {
             }
             if (st == TlsOp::WantRead) break;  // drained all complete records
             if (st == TlsOp::Closed) {
+                const Http2Conn* h2 = resolve_h2(loop, c);
                 const bool kBridge =
                     c.h1_tls_transport ||
-                    (c.h2 && (c.h2->grpc.websocket_http1 || c.h2->grpc.websocket_http1_downstream));
+                    (h2 && (h2->grpc.websocket_http1 || h2->grpc.websocket_http1_downstream));
                 if (c.recv_buf.len() == 0 && !kBridge && !(c.is_ws_terminate && c.ws_closing)) {
                     loop->close_conn(c);
                     return;
@@ -644,9 +663,10 @@ void tls_process(Self* loop, Connection& c) {
                 return;
             }
         }
-        if (saw_close_notify && c.h2 &&
-            (c.h2->grpc.websocket_http1 || c.h2->grpc.websocket_http1_downstream)) {
-            c.h2->grpc.websocket_http1_eof = true;
+        if (Http2Conn* h2 = resolve_h2(loop, c);
+            saw_close_notify && h2 &&
+            (h2->grpc.websocket_http1 || h2->grpc.websocket_http1_downstream)) {
+            h2->grpc.websocket_http1_eof = true;
             // A response can arrive before its opening-write CQE. Preserve the
             // parked send continuation; its completion invokes the adapter and
             // drains this plaintext prefix together with the remembered EOF.
@@ -958,9 +978,9 @@ void tls_recv(void* lp, Connection& c, IoEvent ev) {
             return;
         }
     }
-    if (ev.result == 0 && c.h2 &&
-        (c.h2->grpc.websocket_http1 || c.h2->grpc.websocket_http1_downstream) &&
-        c.h2->grpc.websocket_http1_eof && c.tls_pending_on_recv &&
+    if (const Http2Conn* h2 = resolve_h2(loop, c);
+        ev.result == 0 && h2 && (h2->grpc.websocket_http1 || h2->grpc.websocket_http1_downstream) &&
+        h2->grpc.websocket_http1_eof && c.tls_pending_on_recv &&
         c.tls_pending_on_recv != &tls_resume_pending_send_recv<Self>) {
         // A raced TCP FIN after a verified close_notify is a read half-close.
         // The bridge still owns the independent write side and its queued data.

@@ -55,10 +55,42 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     ConnGenerationTable conn_generations;
     Connection* external_conns = nullptr;
     i64 external_conns_count = 0;
+    static constexpr i64 kMaxExternalH2 = 8;
+    Http2Conn* external_h2[kMaxExternalH2]{};
+    i64 external_h2_gen[kMaxExternalH2]{};
     u32 free_stack[kMaxConns];
     u32 free_top = 0;
 
     ~SmallLoop() { conn_generations.destroy(); }
+
+    void bind_h2(Connection& c, Http2Conn* h2) {
+        unbind_h2(c);
+        if (h2 == nullptr) return;
+        for (i64 i = 0; i < kMaxExternalH2; ++i) {
+            if (external_h2[i] == nullptr) {
+                external_h2[i] = h2;
+                external_h2_gen[i] += 1;
+                c.h2.slot_handle = H2Handle{i, external_h2_gen[i]};
+                return;
+            }
+        }
+        RUT_TRAP("SmallLoop::bind_h2 slot table full");
+    }
+
+    void unbind_h2(Connection& c) {
+        const H2Handle h = c.h2.handle();
+        if (h.valid() && h.index >= 0 && h.index < kMaxExternalH2 &&
+            external_h2_gen[h.index] == h.gen) {
+            external_h2[h.index] = nullptr;
+        }
+        c.h2.reset();
+    }
+
+    [[nodiscard]] Http2Conn* resolve_h2_impl(H2Handle handle) const {
+        if (!handle.valid() || handle.index < 0 || handle.index >= kMaxExternalH2) return nullptr;
+        if (external_h2_gen[handle.index] != handle.gen) return nullptr;
+        return external_h2[handle.index];
+    }
 
     void setup_external_conns(Connection* storage, i64 count) {
         external_conns = storage;
@@ -192,6 +224,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         free_top = kMaxConns;
         external_conns = nullptr;
         external_conns_count = 0;
+        for (i64 i = 0; i < kMaxExternalH2; ++i) external_h2[i] = nullptr;
         conn_generations.destroy();
         if (!conn_generations.init(kMaxConns).has_value())
             RUT_TRAP("SmallLoop::setup failed to initialize conn_generations");
@@ -287,6 +320,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         c.ws_handshake_slice = nullptr;
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
+        unbind_h2(c);
         c.reset();
         const bool exhausted = conn_generations.release(cid);
         if (!exhausted) free_stack[free_top++] = cid;

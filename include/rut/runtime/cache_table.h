@@ -190,10 +190,10 @@ struct CacheRegistry {
     // redeclarations keep their birth and therefore their state.
     std::atomic<u32> birth_generations[kMaxInstances]{};
     std::atomic<u64> seed{0};  // 0 = unseeded sentinel
-    // Optional publication owner. Harness targets use this to withdraw only
-    // their own descriptors; an older target must not clear a newer target's
-    // publication when teardown order differs from activation order.
-    std::atomic<const void*> owner{nullptr};
+    // Optional publication owner token. Harness targets use this to withdraw
+    // only their own descriptors; an older target must not clear a newer
+    // target's publication when teardown order differs from activation order.
+    std::atomic<uintptr_t> owner{0};
     // Seqlocks require a single writer. Publication and owner-conditional
     // withdrawal share this lock so the owner check cannot race a replacement.
     std::atomic_flag writer_lock = ATOMIC_FLAG_INIT;
@@ -285,7 +285,7 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
         reg.identities[i].store(identities[i], std::memory_order_relaxed);
     }
     reg.count.store(count, std::memory_order_relaxed);
-    reg.owner.store(owner, std::memory_order_relaxed);
+    reg.owner.store(reinterpret_cast<uintptr_t>(owner), std::memory_order_relaxed);
     // Leave the odd state: even generation = descriptors consistent.
     reg.generation.store(prev_gen + 2, std::memory_order_release);
 }
@@ -304,7 +304,7 @@ inline bool cache_registry_unpublish_if_owner(const void* owner) {
     if (owner == nullptr) return false;
     auto& reg = cache_registry();
     cache_registry_lock_writer(reg);
-    if (reg.owner.load(std::memory_order_relaxed) != owner) {
+    if (reg.owner.load(std::memory_order_relaxed) != reinterpret_cast<uintptr_t>(owner)) {
         cache_registry_unlock_writer(reg);
         return false;
     }

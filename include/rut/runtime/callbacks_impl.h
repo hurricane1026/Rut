@@ -229,7 +229,8 @@ inline void record_passive_response_status(Loop* loop,
 
 template <typename Loop>
 inline void record_passive_timeout(Loop* loop, Connection& conn) {
-    const RouteConfig* health_config = conn.h2 ? conn.h2->async_cfg : conn.request_config;
+    const Http2Conn* h2 = resolve_h2(loop, conn);
+    const RouteConfig* health_config = h2 ? h2->async_cfg : conn.request_config;
     const auto* passive = passive_health_policy(health_config, conn.upstream_idx);
     if (passive && passive->enabled && conn.upstream_fd >= 0 && !conn.proxy_resp_started &&
         conn.passive_timeout_episode != conn.upstream_episode &&
@@ -1160,7 +1161,7 @@ inline bool exact_strict_local_response_base_request_shape_is_admitted(const Con
     // an unfinished handshake must not broaden the strict request domain.
     const bool transport_ready =
         !conn.tls_active || (conn.uses_iouring_tls() && conn.tls_handshake_complete);
-    return conn.protocol == ConnProtocol::Http11 && transport_ready && conn.h2 == nullptr &&
+    return conn.protocol == ConnProtocol::Http11 && transport_ready && conn.h2.empty() &&
            conn.req_strict_h1_complete &&
            conn.req_http_version == static_cast<u8>(HttpVersion::Http11) &&
            conn.req_path_canon.ptr != nullptr && !conn.req_target_has_fragment &&
@@ -1636,7 +1637,7 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
         conn.req_initial_send_len > conn.recv_buf.capacity() ||
         conn.protocol != ConnProtocol::Http11 ||
         (conn.tls_active && !response_read_deadline_tls_http11_engine_is_stable(conn)) ||
-        conn.h2 != nullptr || conn.req_method != static_cast<u8>(LogHttpMethod::Get) ||
+        !conn.h2.empty() || conn.req_method != u8(LogHttpMethod::Get) ||
         conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
         !response_read_deadline_default_persistence_is_stable(conn) ||
         conn.req_client_has_content_length || conn.req_client_has_transfer_encoding ||
@@ -10673,7 +10674,8 @@ void h2_proxy_teardown_upstream(Loop* loop, Connection& conn) {
 // so a caller-owned stack buffer is fine.
 template <typename Loop>
 void h2_proxy_flush(Loop* loop, Connection& conn, const u8* src, u32 resp_len) {
-    h2_clear_async(*conn.h2);
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (h2) h2_clear_async(*h2);
     h2_async_epoch_leave(loop, conn);  // proxy episode done — release the config epoch
     if (resp_len == 0) {
         loop->close_conn(conn);
@@ -10689,7 +10691,7 @@ void h2_proxy_flush(Loop* loop, Connection& conn, const u8* src, u32 resp_len) {
     conn.keep_alive = true;
     conn.transition_to_sending(&on_h2_sent<Loop>);
     if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
-        h2_clear_outbound(*conn.h2);
+        if (h2) h2_clear_outbound(*h2);
         loop->close_conn(conn);
     }
 }
@@ -10699,7 +10701,11 @@ void h2_proxy_flush(Loop* loop, Connection& conn, const u8* src, u32 resp_len) {
 template <typename Loop>
 void h2_proxy_fail(
     Loop* loop, Connection& conn, u16 status, bool connect_failure, bool ordinary_timeout = false) {
-    Http2Conn* h2 = conn.h2;
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (!h2) {
+        loop->close_conn(conn);
+        return;
+    }
     const u32 kStreamId = h2->async_stream;
     const bool decorate_timeout =
         ordinary_timeout && status == 504 && conn.failure_policy_id == 0 &&
@@ -10772,7 +10778,11 @@ void h2_proxy_finish(Loop* loop,
                      u32 hdr_end,
                      u32 body_len,
                      bool is_head) {
-    Http2Conn* h2 = conn.h2;
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (!h2) {
+        loop->close_conn(conn);
+        return;
+    }
     const u32 kStreamId = h2->async_stream;
     // If the upstream sent MORE headers than HttpResponseParser can hold, a later
     // Connection field naming an earlier (dropped) header is invisible to the
@@ -10962,8 +10972,12 @@ void h2_proxy_finish(Loop* loop,
 template <typename Loop>
 void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    if (ev.result > 0 || conn.upstream_recv_buf.len() > 0)
-        conn.h2->async_proxy_response_seen = true;
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (!h2) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (ev.result > 0 || conn.upstream_recv_buf.len() > 0) h2->async_proxy_response_seen = true;
     if (ev.result <= 0 && conn.upstream_recv_buf.len() == 0) {
         h2_proxy_fail(loop, conn, 502);
         return;
@@ -10988,8 +11002,9 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         if (!loop->submit_recv_upstream(conn)) h2_proxy_fail(loop, conn, 502);
         return;
     }
+    const Http2Conn* passive_h2 = resolve_h2(loop, conn);
     record_passive_response_status(
-        loop, conn.h2 ? conn.h2->async_cfg : conn.request_config, conn, resp.status_code);
+        loop, passive_h2 ? passive_h2->async_cfg : conn.request_config, conn, resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
     // Headers complete.
     const u32 kHdrEnd = parser.header_end;
@@ -11048,9 +11063,9 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     // and any response to a HEAD request (the synthesized request is in
     // pending_synth, still intact here). Reframe immediately instead of waiting on
     // a body a keep-alive upstream will never send.
-    const bool kHeadReq = conn.h2->async_synth_len >= 4 && conn.h2->pending_synth[0] == 'H' &&
-                          conn.h2->pending_synth[1] == 'E' && conn.h2->pending_synth[2] == 'A' &&
-                          conn.h2->pending_synth[3] == 'D';
+    const bool kHeadReq = h2->async_synth_len >= 4 && h2->pending_synth[0] == 'H' &&
+                          h2->pending_synth[1] == 'E' && h2->pending_synth[2] == 'A' &&
+                          h2->pending_synth[3] == 'D';
     if (resp.status_code == 204 || resp.status_code == 205 || resp.status_code == 304 || kHeadReq) {
         h2_proxy_finish(loop, conn, resp, kHdrEnd, 0, /*is_head=*/kHeadReq);
         return;
@@ -11121,7 +11136,11 @@ void h2_on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
     // header block). Treating a prefix as the whole request makes the backend stall
     // or parse a truncated request → the stream times out. Resubmit the remainder
     // until the full request is written, then read the response.
-    Http2Conn* h2 = conn.h2;
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (!h2) {
+        h2_proxy_fail(loop, conn, 502);
+        return;
+    }
     u32 next_sent = 0;
     if (add_overflow(h2->async_synth_sent, static_cast<u32>(ev.result), &next_sent) ||
         next_sent > h2->async_synth_len) {
@@ -11172,7 +11191,7 @@ void h2_on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
 template <typename Loop>
 void h2_on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    Http2Conn* h2 = conn.h2;
+    Http2Conn* h2 = resolve_h2(loop, conn);
     if (ev.result < 0) {
         record_passive_connect_result(loop, h2 ? h2->async_cfg : nullptr, conn, ev.result);
         // Retry only this stream's connect completion, before any request send.
@@ -11222,7 +11241,11 @@ void h2_on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
 // connects; any failure answers the stream (502/503) instead of stalling.
 template <typename Loop>
 void h2_proxy_begin(Loop* loop, Connection& conn) {
-    Http2Conn* h2 = conn.h2;
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (!h2) {
+        h2_proxy_fail(loop, conn, 502);
+        return;
+    }
     h2->async_proxy_response_seen = false;
     h2->async_synth_sent = 0;
     const RouteConfig* cfg = h2->async_cfg;
@@ -12886,7 +12909,8 @@ void ws_arm_shutdown_deadline(Loop* loop, Connection& conn) {
 
 template <typename Loop>
 bool ws_handle_timer_tick(Loop* loop, Connection& conn) {
-    if (conn.h2 && conn.h2->grpc.websocket_http1_downstream) return false;
+    if (const Http2Conn* h2 = resolve_h2(loop, conn); h2 && h2->grpc.websocket_http1_downstream)
+        return false;
     if (conn.ws_shutdown_deadline_armed) {
         const u32 kRemaining = ws_shutdown_deadline_remaining(conn, loop->timer.cursor);
         if (kRemaining == 0) {
@@ -12963,7 +12987,8 @@ bool ws_finish_tls_shutdown(Loop* loop, Connection& conn) {
                       loop->pool.alloc_bulk();
                       loop->upstream_release(u16{});
                   }) {
-        if (conn.h2 && (conn.h2->grpc.websocket_http1 || conn.h2->grpc.websocket_http1_downstream))
+        if (const Http2Conn* h2 = resolve_h2(loop, conn);
+            h2 && (h2->grpc.websocket_http1 || h2->grpc.websocket_http1_downstream))
             return h2ws_h1_tls_finished(loop, conn);
     }
     conn.ws_tls_shutdown_pending = false;
@@ -12994,11 +13019,12 @@ bool ws_drive_close(Loop* loop, Connection& conn) {
                       loop->pool.alloc_bulk();
                       loop->upstream_release(u16{});
                   }) {
-        if (conn.h2 && conn.h2->grpc.websocket_http1_downstream) {
+        const Http2Conn* h2 = resolve_h2(loop, conn);
+        if (h2 && h2->grpc.websocket_http1_downstream) {
             h1ws_h2_received<Loop>(loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});
             return true;
         }
-        if (conn.h2 && conn.h2->grpc.websocket_http1) {
+        if (h2 && h2->grpc.websocket_http1) {
             h2ws_h1_drive(loop, conn);
             return true;
         }
@@ -14240,7 +14266,7 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         conn.resp_header_mutation_count == 0 && conn.resp_header_mutation_pending_count == 0 &&
         !conn.resp_header_mutation_pending_overflow && !conn.resp_header_mutation_overflow &&
         conn.pipeline_depth == 0 && conn.pipeline_stash_len == 0 &&
-        conn.protocol == ConnProtocol::Http11 && !conn.tls_active && conn.h2 == nullptr &&
+        conn.protocol == ConnProtocol::Http11 && !conn.tls_active && conn.h2.empty() &&
         inspect_response_read_deadline_fixed_upload_request(
             conn,
             ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead,
@@ -14817,7 +14843,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
         if (loop == nullptr || conn.id >= connection_capacity_of(*loop) ||
             &loop->conns[conn.id] != &conn || conn.fd < 0 || config == nullptr ||
             conn.state != ConnState::Proxying || conn.protocol != ConnProtocol::Http11 ||
-            !tls_complete_get_owner || conn.h2 != nullptr || conn.req_start_us == 0 ||
+            !tls_complete_get_owner || !conn.h2.empty() || conn.req_start_us == 0 ||
             conn.epoch_held || conn.is_health_probe ||
             conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
             !conn.req_strict_h1_complete || conn.req_client_has_transfer_encoding ||
@@ -17033,8 +17059,9 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
+    const Http2Conn* passive_h2 = resolve_h2(loop, conn);
     record_passive_response_status(
-        loop, conn.h2 ? conn.h2->async_cfg : conn.request_config, conn, resp.status_code);
+        loop, passive_h2 ? passive_h2->async_cfg : conn.request_config, conn, resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
     if (conn.http_cache_token.generation) {
         i64 total = 0;

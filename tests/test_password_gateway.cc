@@ -451,22 +451,25 @@ TEST(password_gateway, h2_stream_binding_busy_context_and_reset_isolation) {
     h2->nstreams = 2;
     h2->streams[0] = {1, Http2StreamState::HalfClosedRemote, 65535, 65535, true};
     h2->streams[1] = {3, Http2StreamState::HalfClosedRemote, 65535, 65535, true};
-    conn->h2 = h2.get();
+    loop->bind_h2(*conn, h2.get());
     auto* ctx = conn->reset_jit_ctx();
     ctx->store_slot<u64>(0, 123456);
     CHECK(password_h2_generation(1) != 1u);
     {
-        PasswordHandlerScope unbound(&gateway, conn);
+        PasswordHandlerScope unbound(&gateway, conn, 0);
+        unbound.bind_h2(h2.get());
         CHECK(verify_password_for_request(conn, lit_str("password"), kRecord, 1000).status ==
               PasswordRequestStatus::Unavailable);
     }
     {
         PasswordHandlerScope scope(&gateway, conn, 1);
+        scope.bind_h2(h2.get());
         CHECK(verify_password_for_request(conn, lit_str("password"), kRecord, 1000).status ==
               PasswordRequestStatus::Pending);
         h2->async_stream = 1;
         {
             PasswordHandlerScope other(&gateway, conn, 3);
+            other.bind_h2(h2.get());
             CHECK(verify_password_for_request(conn, lit_str("wrong"), kRecord, 1000).status ==
                   PasswordRequestStatus::Unavailable);
         }
@@ -488,7 +491,7 @@ TEST(password_gateway, h2_stream_binding_busy_context_and_reset_isolation) {
     h2_on_reset_dispatch_cb<SmallLoop>(&dispatch, *h2, 1, Http2Error::Cancel);
     CHECK(h2->async_stream == 0);
     CHECK(gateway.active_requests() == 0);
-    conn->h2 = nullptr;
+    loop->unbind_h2(*conn);
     loop->close_conn(*conn);
     loop->password_gateway = nullptr;
 }

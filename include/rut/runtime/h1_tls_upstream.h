@@ -118,11 +118,13 @@ void h1_tls_refresh_timer(Loop* loop, Connection& owner) {
     if constexpr (requires { loop->timer.refresh(&owner, loop->upstream_timeout); }) {
         if (!owner.is_health_probe && owner.connect_timeout_episode == 0 &&
             !owner.response_header_timeout_armed && !owner.throttle_paused &&
-            !owner.ws_shutdown_deadline_armed)
+            !owner.ws_shutdown_deadline_armed) {
+            const Http2Conn* h2 = resolve_h2(loop, owner);
             loop->timer.refresh(&owner,
-                                owner.h2 && (owner.h2->grpc.active || owner.h2->grpc.upstream) ? 1
+                                h2 && (h2->grpc.active || h2->grpc.upstream) ? 1
                                 : owner.state == ConnState::Proxying ? loop->upstream_timeout
                                                                      : loop->keepalive_timeout);
+        }
     }
 }
 

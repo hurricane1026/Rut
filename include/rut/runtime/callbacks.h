@@ -280,12 +280,12 @@ bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn);
 // upstream side. Defined in callbacks_impl.h.
 template <typename Loop>
 void grpc_tls_ready(Loop* loop, Connection& conn);
-void grpc_record_handshake_result(Connection& conn, bool success, u64 now_us);
+void grpc_record_handshake_result(Connection& conn, Http2Conn* h2, bool success, u64 now_us);
 template <typename Loop>
 inline void grpc_record_handshake_result(Loop* loop, Connection& conn, bool success, u64 now_us) {
     const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
     if (current != conn.request_config) return;
-    grpc_record_handshake_result(conn, success, now_us);
+    grpc_record_handshake_result(conn, resolve_h2(loop, conn), success, now_us);
 }
 template <typename Loop>
 void grpc_tick(Loop* loop, Connection& conn);

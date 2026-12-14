@@ -43,8 +43,22 @@ struct LiveDnsShardSlot {
     LiveDnsSnapshot snapshot{};
     bool enabled = false;
 };
+struct LiveDnsConfigToken {
+    uintptr_t value = 0;
+
+    [[nodiscard]] static LiveDnsConfigToken from_config(const RouteConfig* cfg) {
+        return LiveDnsConfigToken{reinterpret_cast<uintptr_t>(cfg)};
+    }
+    [[nodiscard]] constexpr bool valid() const { return value != 0; }
+    [[nodiscard]] friend constexpr bool operator==(LiveDnsConfigToken a, LiveDnsConfigToken b) {
+        return a.value == b.value;
+    }
+    [[nodiscard]] friend constexpr bool operator!=(LiveDnsConfigToken a, LiveDnsConfigToken b) {
+        return a.value != b.value;
+    }
+};
 struct LiveDnsMessage {
-    const RouteConfig* config = nullptr;
+    LiveDnsConfigToken config{};
     u32 upstream = 0;
     LiveDnsSnapshot snapshot{};
     u64 next_refresh = 0;

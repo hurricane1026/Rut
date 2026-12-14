@@ -132,10 +132,11 @@ TEST(kqueue, grpc_io_completion_keeps_one_second_timer) {
     auto& conn = loop->conns[0];
     conn.reset();
     conn.id = 0;
-    Http2Conn h2;
-    h2.init();
-    h2.grpc.active = 1;
-    conn.h2 = &h2;
+    REQUIRE(loop->alloc_h2(conn));
+    Http2Conn* h2 = loop->resolve_h2(conn);
+    REQUIRE(h2 != nullptr);
+    h2->init();
+    h2->grpc.active = 1;
     conn.set_slots(&consume_recv, nullptr, nullptr, nullptr);
 
     // Seed the connection with the ordinary keepalive deadline. A gRPC I/O

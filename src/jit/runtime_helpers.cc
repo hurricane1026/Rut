@@ -1044,7 +1044,7 @@ void rut_helper_req_set_body(void* conn, const char* body, i64 len) {
         connection.req_body_override_failed = true;
         return;
     }
-    if (connection.h2 != nullptr) {
+    if (!connection.h2.empty()) {
         connection.req_body_override = {body, len};
         connection.req_body_overridden = true;
         return;
@@ -1075,7 +1075,7 @@ void rut_helper_req_set_owned_body(void* conn, const char* body, i64 len) {
         return;
     }
     if (narrowed) __builtin_memcpy(copy, body, narrowed);
-    if (connection.h2 != nullptr) {
+    if (!connection.h2.empty()) {
         connection.req_body_override = {copy, len};
         connection.req_body_overridden = true;
         return;

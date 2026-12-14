@@ -601,10 +601,10 @@ public:
     // CRTP implementation intentionally replaces the base fallback.
     // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
     bool alloc_h2_impl(Connection& c) {
-        if (c.h2) return true;  // already attached
+        if (!c.h2.empty()) return true;  // already attached
         auto lease = h2_pool.alloc_lease();
         if (!lease) return false;
-        c.h2 = lease.release_ownership();
+        c.h2.store(h2_pool, lease.transfer());
         return true;
     }
 
@@ -627,10 +627,8 @@ public:
         if (c.ws_u2c_msg) pool.free(c.ws_u2c_msg);
         if (c.ws_c2u_out) pool.free(c.ws_c2u_out);
         if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
-        if (c.h2) {
-            h2_clear_outbound(*c.h2);
-            h2_pool.free(h2_pool.handle_of(c.h2));
-        }
+        if (Http2Conn* h2 = c.h2.resolve(h2_pool)) h2_clear_outbound(*h2);
+        c.h2.release(h2_pool);
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
         if (!gen_exhausted) free_stack[free_top++] = cid;
@@ -830,7 +828,7 @@ public:
             if (entry.conn_id >= kMaxConns) continue;
             auto& c = conns[entry.conn_id];
             if (c.handler_gen != entry.handler_gen) continue;  // stale
-            if (c.h2 && c.h2->grpc.timer_deadline_us) {
+            if (const Http2Conn* h2 = c.h2.resolve(h2_pool); h2 && h2->grpc.timer_deadline_us) {
                 grpc_deadline_fired(this, c);
                 continue;
             }
@@ -945,15 +943,17 @@ public:
                             c->resume_event_kind = jit::YieldKind::Timer;
                             c->resume_event_result = 0;
                             resume_jit_handler<KqueueEventLoop>(this, *c);
-                        } else if (c->h2 && (c->h2->grpc.active || c->h2->grpc.upstream)) {
+                        } else if (const Http2Conn* h2 = c->h2.resolve(h2_pool);
+                                   h2 && (h2->grpc.active || h2->grpc.upstream)) {
                             grpc_tick<KqueueEventLoop>(this, *c);
                         } else if (c->state == ConnState::Proxying && !c->proxy_resp_started) {
                             // Upstream stalled before responding → 504. A genuine
                             // in-flight h2 proxy stream reframes as h2 (raw h1 504
                             // bytes would corrupt the stream); anything else uses
                             // the HTTP/1 path.
-                            if (c->protocol == ConnProtocol::Http2 && c->h2 != nullptr &&
-                                c->h2->async_stream != 0)
+                            if (const Http2Conn* h2 = c->h2.resolve(h2_pool);
+                                c->protocol == ConnProtocol::Http2 && h2 != nullptr &&
+                                h2->async_stream != 0)
                                 h2_proxy_timeout<KqueueEventLoop>(this, *c);
                             else
                                 respond_upstream_timeout<KqueueEventLoop>(this, *c);
@@ -976,13 +976,14 @@ public:
                     i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (u32 i = 0; i < kMaxConns; i++) {
-                        if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
-                            conns[i].h2 && conns[i].h2->grpc.active && !conns[i].h2->goaway_sent)
+                        if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
+                            conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader && h2 &&
+                            h2->grpc.active && !h2->goaway_sent)
                             on_h2_data<KqueueEventLoop>(
                                 this, conns[i], {i, 1, 0, 0, IoEventType::Recv, 0});
-                        if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
-                            !(conns[i].h2 && conns[i].h2->grpc.active) &&
-                            should_drain_close(i, start, now, period)) {
+                        if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
+                            conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
+                            !(h2 && h2->grpc.active) && should_drain_close(i, start, now, period)) {
                             this->close_conn(conns[i]);
                         }
                     }
@@ -1015,11 +1016,11 @@ public:
                         if (!conn.h1_tls_transport && !conn.response_header_timeout_armed &&
                             !conn.throttle_paused && !conn.is_health_probe &&
                             !conn.ws_shutdown_deadline_armed) {
-                            timer.refresh(
-                                &conn,
-                                conn.h2 && (conn.h2->grpc.active || conn.h2->grpc.upstream) ? 1
-                                : conn.state == ConnState::Proxying ? upstream_timeout
-                                                                    : keepalive_timeout);
+                            const Http2Conn* h2 = conn.h2.resolve(h2_pool);
+                            timer.refresh(&conn,
+                                          h2 && (h2->grpc.active || h2->grpc.upstream) ? 1
+                                          : conn.state == ConnState::Proxying ? upstream_timeout
+                                                                              : keepalive_timeout);
                         }
                         this->dispatch_event(conn, ev);
                     } else if (conn.pending_handler_fn) {

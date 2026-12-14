@@ -136,15 +136,34 @@ inline void h2_release_completed_jit_json(Connection& conn) {
     return ok;
 }
 
+template <typename Loop>
+[[nodiscard]] inline ConnHandle h2_conn_handle_of(Loop* loop, const Connection& c) {
+    if (loop == nullptr) return ConnHandle::invalid();
+    if constexpr (requires { loop->conn_handle_of(c); }) {
+        return loop->conn_handle_of(c);
+    } else {
+        return ConnHandle::invalid();
+    }
+}
+
+template <typename Loop>
+[[nodiscard]] inline Connection* h2_resolve_conn(Loop* loop, ConnHandle handle) {
+    if (loop == nullptr || !handle.valid()) return nullptr;
+    if constexpr (requires { loop->resolve_conn(handle); }) {
+        return loop->resolve_conn(handle);
+    } else {
+        return nullptr;
+    }
+}
+
 // Per-process() dispatch context, pointed at by Http2Conn::cb_ctx for the
 // duration of one process() call. Response frames produced by the on_headers
-// callback accumulate in `resp`.
+// callback accumulate in `resp_buf`.
 template <typename Loop>
 struct H2Dispatch {
     Loop* loop;
-    Connection* conn;
-    u8* resp;
-    i64 resp_cap;
+    ConnHandle conn_handle;
+    Buffer resp_buf;
     i64 resp_len;
     bool overflow;
     // Sticky for the duration of one Http2Conn::process() call. Callbacks may
@@ -169,12 +188,34 @@ struct H2Dispatch {
                bool overflow_,
                bool close_after_process_ = false)
         : loop(loop_),
-          conn(conn_),
-          resp(resp_),
-          resp_cap(resp_cap_),
+          conn_handle(conn_ ? h2_conn_handle_of(loop_, *conn_) : ConnHandle::invalid()),
+          resp_buf(resp_, resp_cap_ >= 0 ? resp_cap_ : 0),
           resp_len(resp_len_),
           overflow(overflow_),
           close_after_process(close_after_process_) {}
+
+    H2Dispatch(Loop* loop_,
+               ConnHandle conn_handle_,
+               u8* resp_,
+               i64 resp_cap_,
+               i64 resp_len_,
+               bool overflow_,
+               bool close_after_process_ = false)
+        : loop(loop_),
+          conn_handle(conn_handle_),
+          resp_buf(resp_, resp_cap_ >= 0 ? resp_cap_ : 0),
+          resp_len(resp_len_),
+          overflow(overflow_),
+          close_after_process(close_after_process_) {}
+
+    [[nodiscard]] Connection* conn() const { return h2_resolve_conn(loop, conn_handle); }
+    [[nodiscard]] Http2Conn* h2() const {
+        Connection* c = conn();
+        return c ? resolve_h2(loop, *c) : nullptr;
+    }
+    [[nodiscard]] u8* resp() { return resp_buf.write_ptr(); }
+    [[nodiscard]] const u8* resp() const { return resp_buf.data(); }
+    [[nodiscard]] i64 resp_cap() const { return resp_buf.capacity(); }
 };
 
 [[nodiscard]] inline GrpcExchange* grpc_find(Http2Conn&, Http2WireStreamId);
@@ -374,10 +415,13 @@ template <typename Loop>
                                            const RouteConfig* cfg) {
     range_int<1, UINT32_MAX + 1LL> length;
     if (!length.try_set(body_len) || nhdrs < 0) return false;
-    Http2Conn& h2 = *d.conn->h2;
-    if (!d.conn->epoch_held || h2.find_stream(stream_id) == nullptr) return false;
+    Connection* conn = d.conn();
+    Http2Conn* h2_ptr = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2_ptr) return false;
+    Http2Conn& h2 = *h2_ptr;
+    if (!conn->epoch_held || h2.find_stream(stream_id) == nullptr) return false;
     const bool queued = h2.outbound_stream != 0;
-    if (d.resp_len < 0 || d.resp_len > d.resp_cap) {
+    if (d.resp_len < 0 || d.resp_len > d.resp_cap()) {
         d.overflow = true;
         return false;
     }
@@ -391,7 +435,7 @@ template <typename Loop>
         body_len <= range_constant<SlicePool::kSliceSize>().value();
     SliceLease body_lease = [&]() -> SliceLease {
         if (!needs_jit_slice) return SliceLease{};
-        body_pool = d.conn->json_arena.backend.pool;
+        body_pool = conn->json_arena.backend.pool;
         if (body_pool == nullptr) return SliceLease{};
         return body_pool->alloc_lease();
     }();
@@ -416,7 +460,7 @@ template <typename Loop>
         }
     } else if (source == H2OutboundBodySource::ProxySynth) {
         if (body != h2.pending_synth || body_len > Http2Conn::kBodySynthCap ||
-            d.conn->h2_proxy_synth_quarantined) {
+            conn->h2_proxy_synth_quarantined) {
             if (body_lease) body_lease.release(*body_pool);
             return false;
         }
@@ -433,8 +477,8 @@ template <typename Loop>
     }
     if (!d.owned_hpack_pending) d.owned_hpack_after = h2.hpack_enc;
     auto& enc = d.owned_hpack_after;
-    const i64 n = http2_write_response_headers(d.resp + d.resp_len,
-                                               d.resp_cap - d.resp_len,
+    const i64 n = http2_write_response_headers(d.resp() + d.resp_len,
+                                               d.resp_cap() - d.resp_len,
                                                enc,
                                                stream_id,
                                                status,
@@ -493,7 +537,7 @@ template <typename Loop>
 template <typename Loop>
 inline void h2_commit_owned_hpack(H2Dispatch<Loop>& d) {
     if (!d.owned_hpack_pending) return;
-    d.conn->h2->hpack_enc = d.owned_hpack_after;
+    if (Http2Conn* h2 = d.h2()) h2->hpack_enc = d.owned_hpack_after;
     d.owned_hpack_pending = false;
 }
 
@@ -506,17 +550,22 @@ void h2_emit_response(H2Dispatch<Loop>& d,
                       const u8* body,
                       i64 body_len,
                       bool allow_fallback = true) {
-    auto enc = d.owned_hpack_pending ? d.owned_hpack_after : d.conn->h2->hpack_enc;
+    Http2Conn* h2 = d.h2();
+    if (!h2) {
+        d.overflow = true;
+        return;
+    }
+    auto enc = d.owned_hpack_pending ? d.owned_hpack_after : h2->hpack_enc;
     if (body_len != 0 || nhdrs < 0) {
         d.overflow = true;
         return;
     }
-    if (d.resp_len < 0 || d.resp_len > d.resp_cap) {
+    if (d.resp_len < 0 || d.resp_len > d.resp_cap()) {
         d.overflow = true;
         return;
     }
-    const i64 kN = http2_write_response(d.resp + d.resp_len,
-                                        d.resp_cap - d.resp_len,
+    const i64 kN = http2_write_response(d.resp() + d.resp_len,
+                                        d.resp_cap() - d.resp_len,
                                         enc,
                                         stream_id,
                                         status,
@@ -528,9 +577,9 @@ void h2_emit_response(H2Dispatch<Loop>& d,
         if (d.owned_hpack_pending)
             d.owned_hpack_after = enc;
         else
-            d.conn->h2->hpack_enc = enc;
+            h2->hpack_enc = enc;
         d.resp_len += kN;
-        h2_close_stream(d.conn->h2, stream_id);
+        h2_close_stream(h2, stream_id);
         return;
     }
     // The response didn't fit. If it isn't the first frame in the batch, or the
@@ -541,18 +590,18 @@ void h2_emit_response(H2Dispatch<Loop>& d,
         return;
     }
     // The fallback is the first frame, so the existing response length is zero.
-    enc = d.owned_hpack_pending ? d.owned_hpack_after : d.conn->h2->hpack_enc;
+    enc = d.owned_hpack_pending ? d.owned_hpack_after : h2->hpack_enc;
     const i64 kFallback =
-        http2_write_response(d.resp, d.resp_cap, enc, stream_id, 500, nullptr, 0, nullptr, 0);
+        http2_write_response(d.resp(), d.resp_cap(), enc, stream_id, 500, nullptr, 0, nullptr, 0);
     if (kFallback == 0)
         d.overflow = true;
     else {
         if (d.owned_hpack_pending)
             d.owned_hpack_after = enc;
         else
-            d.conn->h2->hpack_enc = enc;
+            h2->hpack_enc = enc;
         d.resp_len = kFallback;
-        h2_close_stream(d.conn->h2, stream_id);
+        h2_close_stream(h2, stream_id);
     }
 }
 
@@ -790,19 +839,22 @@ template <typename Loop>
                                          bool is_head,
                                          i64 content_length,
                                          bool replace_owned_async = false) {
-    Http2Conn& h2 = *d.conn->h2;
+    Connection* conn = d.conn();
+    Http2Conn* h2_ptr = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2_ptr) return false;
+    Http2Conn& h2 = *h2_ptr;
     if (h2.pending_stream != 0 || (h2.async_stream != 0 && !replace_owned_async)) return false;
 
     // The timer-resume path is converting the occupied async slot into a
     // deferred local response. Stabilize request-backed mutation values before
     // publishing any pending state so allocation failure cannot leave two live
     // owners of the same response.
-    if (replace_owned_async && d.conn->resp_header_mutation_count != 0 &&
-        (!d.loop->alloc_response_header_buf(*d.conn) ||
-         !d.conn->stabilize_response_mutations(h2.pending_synth, h2.async_synth_len)))
+    if (replace_owned_async && conn->resp_header_mutation_count != 0 &&
+        (!d.loop->alloc_response_header_buf(*conn) ||
+         !conn->stabilize_response_mutations(h2.pending_synth, h2.async_synth_len)))
         return false;
 
-    h2_async_epoch_enter(d.loop, *d.conn);
+    h2_async_epoch_enter(d.loop, *conn);
     h2.pending_stream = stream_id;
     h2.pending_has_content_length = true;
     h2.pending_content_length = content_length;
@@ -810,21 +862,21 @@ template <typename Loop>
     h2.pending_buffer_body = false;
     h2.pending_local_outcome = true;
     h2.pending_local_status = o.status_code;
-    h2.pending_load_balance = d.conn->forward_load_balance;
+    h2.pending_load_balance = conn->forward_load_balance;
     h2.pending_local_body_idx = o.response_body_idx;
     h2.pending_local_headers_idx = o.response_headers_idx;
     h2.pending_local_is_head = is_head;
     h2.pending_local_cfg = cfg;
     h2.pending_local_mutation_count = 0;
     h2.pending_local_mutation_overflow =
-        d.conn->resp_header_mutation_overflow || d.conn->resp_header_mutation_pending_overflow;
+        conn->resp_header_mutation_overflow || conn->resp_header_mutation_pending_overflow;
     h2.pending_local_mutation_bytes = 0;
-    for (u32 i = 0; i < d.conn->resp_header_mutation_count; i++) {
+    for (i64 i = 0; i < range_int{conn->resp_header_mutation_count}.value(); i++) {
         if (i >= 16) {
             h2.pending_local_mutation_overflow = true;
             break;
         }
-        const auto& src = d.conn->resp_header_mutations[i];
+        const auto& src = conn->resp_header_mutations[i];
         if (h2.pending_local_mutation_bytes > Http2Conn::kBodySynthCap) {
             h2.pending_local_mutation_overflow = true;
             break;
@@ -933,12 +985,14 @@ template <typename Loop>
                                            const RouteParam* params,
                                            i64 param_count,
                                            u16 static_status) {
-    Http2Conn* h2 = d.conn->h2;
+    Connection* conn = d.conn();
+    Http2Conn* h2 = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2) return false;
     // One deferred request at a time, AND none while a wait/proxy stream is
     // suspended: both reuse pending_synth, so a second would corrupt the first.
     // Also refuse while pending_synth is quarantined (a torn-down proxy episode's
     // io_uring upstream send still sources it until its CQE drains).
-    if (h2->pending_stream != 0 || h2->async_stream != 0 || d.conn->h2_proxy_synth_quarantined) {
+    if (h2->pending_stream != 0 || h2->async_stream != 0 || conn->h2_proxy_synth_quarantined) {
         h2_emit_status(d, stream_id, 503);
         return false;
     }
@@ -1037,11 +1091,12 @@ template <typename Loop>
                                              bool replace_owned_async = false) {
     range_int<0, range_constant<Http2Conn::kBodySynthCap>().value() + 1> length;
     if (!length.try_set(synth_len)) return false;
-    Http2Conn* h2 = d.conn->h2;
+    Connection* conn = d.conn();
+    Http2Conn* h2 = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2) return false;
     const bool async_conflict =
         h2->async_stream != 0 && (!replace_owned_async || h2->async_stream != stream_id);
-    if (h2->pending_stream != 0 || async_conflict || d.conn->h2_proxy_synth_quarantined)
-        return false;
+    if (h2->pending_stream != 0 || async_conflict || conn->h2_proxy_synth_quarantined) return false;
     for (i64 i = 0; i < length.value(); i++) h2->pending_synth[i] = synth[i];
     h2->pending_stream = stream_id;
     h2->pending_is_head = req.method == HttpMethod::HEAD;
@@ -1058,7 +1113,7 @@ template <typename Loop>
     h2->pending_route = nullptr;
     h2->pending_route_action = RouteAction::JitHandler;
     h2->pending_static_status = 200;
-    h2->pending_load_balance = d.conn->forward_load_balance;
+    h2->pending_load_balance = conn->forward_load_balance;
     h2->pending_forward_upstream_id = upstream_id;
     h2->pending_jit_fn = nullptr;
     h2->pending_route_param_count = 0;
@@ -1074,14 +1129,17 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
                      const JitDispatchOutcome& o,
                      const RouteConfig* cfg,
                      bool is_head) {
+    Connection* conn = d.conn();
+    Http2Conn* h2 = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2) return;
     struct JsonArenaRelease {
         Connection* conn;
         bool enabled;
         ~JsonArenaRelease() {
             if (enabled) h2_release_completed_jit_json(*conn);
         }
-    } json_release{d.conn, true};
-    const auto& hash = d.conn->forward_load_balance;
+    } json_release{conn, true};
+    const auto& hash = conn->forward_load_balance;
     if (hash.policy == LoadBalancePolicy::ConsistentHash && hash.hash_status != 1 &&
         hash.hash_grpc) {
         const hpack::Header headers[] = {
@@ -1093,12 +1151,12 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
     const u8* body = nullptr;
     u32 body_len = 0;
     if (o.response_body_idx == 0xffffu) {
-        if (!d.conn->jit_response_body_valid) {
+        if (!conn->jit_response_body_valid) {
             h2_emit_status(d, stream_id, 500);
             return;
         }
-        body = reinterpret_cast<const u8*>(d.conn->jit_response_body.ptr);
-        if (!d.conn->jit_response_body.len.to(&body_len)) {
+        body = reinterpret_cast<const u8*>(conn->jit_response_body.ptr);
+        if (!conn->jit_response_body.len.to(&body_len)) {
             h2_emit_status(d, stream_id, 500);
             return;
         }
@@ -1136,12 +1194,12 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             nhdrs = wrapping_add(range_int{nhdrs}.template to<u32>(), u32{1});
         }
     }
-    if (d.conn->resp_header_mutation_overflow) {
+    if (conn->resp_header_mutation_overflow) {
         h2_emit_status(d, stream_id, 500);
         return;
     }
-    for (u32 mi = 0; mi < d.conn->resp_header_mutation_count; mi++) {
-        const auto& mutation = d.conn->resp_header_mutations[mi];
+    for (i64 mi = 0; mi < range_int{conn->resp_header_mutation_count}.value(); mi++) {
+        const auto& mutation = conn->resp_header_mutations[mi];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
                                      mutation.name.len,
@@ -1182,13 +1240,13 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
     const bool bodyless_status =
         o.status_code < 200 || o.status_code == 204 || o.status_code == 205 || o.status_code == 304;
     if (body_len != 0 && !bodyless_status && is_head) {
-        hpack::Encoder staged = d.owned_hpack_pending ? d.owned_hpack_after : d.conn->h2->hpack_enc;
-        if (d.resp_len < 0 || d.resp_len > d.resp_cap) {
+        hpack::Encoder staged = d.owned_hpack_pending ? d.owned_hpack_after : h2->hpack_enc;
+        if (d.resp_len < 0 || d.resp_len > d.resp_cap()) {
             d.overflow = true;
             return;
         }
-        const i64 n = http2_write_head_response_headers(d.resp + d.resp_len,
-                                                        d.resp_cap - d.resp_len,
+        const i64 n = http2_write_head_response_headers(d.resp() + d.resp_len,
+                                                        d.resp_cap() - d.resp_len,
                                                         staged,
                                                         stream_id,
                                                         o.status_code,
@@ -1205,9 +1263,9 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         if (d.owned_hpack_pending)
             d.owned_hpack_after = staged;
         else
-            d.conn->h2->hpack_enc = staged;
+            h2->hpack_enc = staged;
         d.resp_len += n;
-        h2_close_stream(d.conn->h2, stream_id);
+        h2_close_stream(h2, stream_id);
     } else if (body_len != 0 && !bodyless_status) {
         if (!h2_stage_owned_response(d,
                                      stream_id,
@@ -1244,9 +1302,10 @@ void h2_async_epoch_enter(Loop* loop, Connection& conn) {
 }
 template <typename Loop>
 void h2_async_epoch_leave(Loop* loop, Connection& conn) {
-    if (conn.h2 != nullptr && (conn.h2->async_stream != 0 || conn.h2->pending_stream != 0 ||
-                               conn.h2->outbound_stream != 0 || conn.h2->queued_stream != 0 ||
-                               conn.h2->grpc.active != 0 || conn.h2->grpc.upstream))
+    if (const Http2Conn* h2 = resolve_h2(loop, conn);
+        h2 != nullptr &&
+        (h2->async_stream != 0 || h2->pending_stream != 0 || h2->outbound_stream != 0 ||
+         h2->queued_stream != 0 || h2->grpc.active != 0 || h2->grpc.upstream))
         return;
     if (conn.epoch_held) {
         loop->epoch_leave();
@@ -1313,24 +1372,26 @@ template <typename Loop>
                                     bool body_buffered_for_forward = false) {
     range_int<0, UINT32_MAX + 1LL> length;
     if (!length.try_set(synth_len)) return false;
-    Http2Conn* h2 = d.conn->h2;
+    Connection* conn = d.conn();
+    Http2Conn* h2 = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2) return false;
     // Refuse if a stream is already suspended OR a body-reading request is deferred
     // — both reuse pending_synth, so a second would corrupt the first's bytes — OR
     // while pending_synth is quarantined behind a draining io_uring upstream send.
     if (h2->async_stream != 0 || h2->pending_stream != 0 || h2->grpc.active != 0 ||
-        d.conn->h2_proxy_synth_quarantined)
+        conn->h2_proxy_synth_quarantined)
         return false;
     // Pin the config epoch BEFORE storing cfg/route — a backpressured flush of the
     // suspending batch could otherwise let a hot reload reclaim them while parked.
-    h2_async_epoch_enter(d.loop, *d.conn);
+    h2_async_epoch_enter(d.loop, *conn);
     h2->async_synth_len = h2_stash_synth(*h2, synth, synth_len).to<decltype(h2->async_synth_len)>();
     // Immediate dispatch uses a stack synth. Preserve every request-backed
     // pointer retained across the yield, not just the raw request bytes.
-    d.conn->reanchor_request_overrides(
+    conn->reanchor_request_overrides(
         synth, length.to<decltype(h2->async_synth_len)>(), h2->pending_synth);
-    d.conn->reanchor_response_mutations(
+    conn->reanchor_response_mutations(
         synth, length.to<decltype(h2->async_synth_len)>(), h2->pending_synth);
-    auto* ctx = d.conn->jit_ctx();
+    auto* ctx = conn->jit_ctx();
     for (u32 i = 0; i < ctx->route_param_count; i++) {
         auto& value = ctx->route_params[i].value;
         if (value == nullptr) continue;
@@ -1377,15 +1438,17 @@ template <typename Loop>
     range_int<0, UINT32_MAX + 1LL> route;
     if (!length.try_set(synth_len) || !ttl.try_set(cache_ttl) || !route.try_set(cache_route))
         return false;
-    Http2Conn* h2 = d.conn->h2;
+    Connection* conn = d.conn();
+    Http2Conn* h2 = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2) return false;
     // Refuse while another stream is suspended OR a body-reading request is
     // deferred — both reuse pending_synth (see h2_suspend_timer) — OR while
     // pending_synth is quarantined behind a draining io_uring upstream send.
     if (h2->async_stream != 0 || h2->pending_stream != 0 || h2->grpc.active != 0 ||
-        d.conn->h2_proxy_synth_quarantined)
+        conn->h2_proxy_synth_quarantined)
         return false;
     // Pin the config epoch before storing cfg/route (see h2_suspend_timer).
-    h2_async_epoch_enter(d.loop, *d.conn);
+    h2_async_epoch_enter(d.loop, *conn);
     h2->async_synth_len = h2_stash_synth(*h2, synth, synth_len).to<decltype(h2->async_synth_len)>();
     h2->async_stream = stream_id;
     h2->async_is_head = false;
@@ -1393,7 +1456,7 @@ template <typename Loop>
     h2->async_http_cache_ttl = ttl.to<decltype(h2->async_http_cache_ttl)>();
     h2->async_http_cache_route = route.to<decltype(h2->async_http_cache_route)>();
     h2->async_cfg = cfg;
-    h2->async_load_balance = d.conn->forward_load_balance;
+    h2->async_load_balance = conn->forward_load_balance;
     h2->async_upstream_id = upstream_id;
     h2->async_resp_len = 0;
     return true;
@@ -1439,12 +1502,15 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         h2_emit_status(d, stream_id, 500);
         return;
     }
+    Connection* conn = d.conn();
+    Http2Conn* h2 = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2) return;
     auto* passwords = request_password_gateway(d.loop);
-    if (passwords && d.conn->h2->async_stream != 0 && d.conn->h2->async_stream != stream_id) {
+    if (passwords && h2->async_stream != 0 && h2->async_stream != stream_id) {
         h2_emit_status(d, stream_id, 503);
         return;
     }
-    H2PasswordTaskGuard password_task{passwords, d.conn->id, stream_id};
+    H2PasswordTaskGuard password_task{passwords, conn->id, stream_id};
     bool retain_json = false;
     struct JsonLifetime {
         Connection* conn;
@@ -1452,23 +1518,23 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         ~JsonLifetime() {
             if (!*retain) h2_release_completed_jit_json(*conn);
         }
-    } json_lifetime{d.conn, &retain_json};
+    } json_lifetime{conn, &retain_json};
     if (route_requires_response_read_timeout_preflight_close(route, cfg)) {
         d.close_after_process = true;
         d.resp_len = 0;
         d.overflow = false;
         return;
     }
-    d.conn->forward_load_balance = {};
-    d.conn->json_arena.destroy();
-    d.conn->jit_response_body = {};
-    d.conn->jit_response_body_valid = false;
-    auto* ctx = d.conn->reset_jit_ctx();
-    d.conn->resp_header_mutation_pending_count = 0;
-    d.conn->resp_header_mutation_pending_overflow = false;
-    d.conn->resp_header_mutation_count = 0;
-    d.conn->resp_header_mutation_overflow = false;
-    if (d.conn->response_header_buf.valid()) d.conn->response_header_buf.reset();
+    conn->forward_load_balance = {};
+    conn->json_arena.destroy();
+    conn->jit_response_body = {};
+    conn->jit_response_body_valid = false;
+    auto* ctx = conn->reset_jit_ctx();
+    conn->resp_header_mutation_pending_count = 0;
+    conn->resp_header_mutation_pending_overflow = false;
+    conn->resp_header_mutation_count = 0;
+    conn->resp_header_mutation_overflow = false;
+    if (conn->response_header_buf.valid()) conn->response_header_buf.reset();
     ctx->state = 0;
     ctx->resume_event_kind = static_cast<u32>(jit::YieldKind::Timer);
     ctx->resume_event_result = 0;
@@ -1477,15 +1543,15 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         __builtin_memcpy(
             ctx->route_params, params, bounded_count.scaled_by<sizeof(RouteParam)>().to_u64());
 
-    JitDispatchOutcome kOutcome =
-        invoke_jit_handler(route->fn,
-                           d.conn,
-                           *ctx,
-                           synth,
-                           bounded_synth.to<decltype(Http2Conn::async_synth_len)>(),
-                           /*arena=*/nullptr,
-                           passwords,
-                           stream_id);
+    JitDispatchOutcome kOutcome = invoke_jit_handler_h2(route->fn,
+                                                        conn,
+                                                        *ctx,
+                                                        synth,
+                                                        bounded_synth.value(),
+                                                        /*arena=*/nullptr,
+                                                        passwords,
+                                                        stream_id,
+                                                        h2);
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
         if (kOutcome.policy_bundle_id != 0) {
             if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(kOutcome.policy_bundle_id)) {
@@ -1503,13 +1569,11 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
             return;
         }
     }
-    if (d.conn->target_transform_recorded &&
+    if (conn->target_transform_recorded &&
         (kOutcome.kind != JitDispatchOutcome::Kind::Forward || cfg == nullptr ||
-         !cfg->target_transform_id_is_valid(d.conn->target_transform_id) ||
-         cfg
-                 ->target_transforms[wrapping_sub(
-                     range_int{d.conn->target_transform_id}.template to<u32>(), u32{1})]
-                 .mode == ForwardTargetTransformMode::CleanPrefix)) {
+         !cfg->target_transform_id_is_valid(conn->target_transform_id) ||
+         cfg->target_transforms[range_int{conn->target_transform_id}.template to<i64>() - 1].mode ==
+             ForwardTargetTransformMode::CleanPrefix)) {
         h2_emit_status(d, stream_id, 400);
         return;
     }
@@ -1545,7 +1609,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         return;
     }
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
-        if (d.conn->req_path_overridden && !forward_target_valid(d.conn->req_path_override)) {
+        if (conn->req_path_overridden && !forward_target_valid(conn->req_path_override)) {
             h2_emit_status(d, stream_id, 400);
             return;
         }
@@ -1557,10 +1621,9 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         }
         if (kOutcome.response_policy_id != 0 &&
             (cfg == nullptr || !cfg->response_policy_id_is_valid(kOutcome.response_policy_id) ||
-             d.conn->resp_header_mutation_count != 0 ||
-             d.conn->resp_header_mutation_pending_count != 0 ||
-             d.conn->resp_header_mutation_pending_overflow ||
-             d.conn->resp_header_mutation_overflow)) {
+             conn->resp_header_mutation_count != 0 ||
+             conn->resp_header_mutation_pending_count != 0 ||
+             conn->resp_header_mutation_pending_overflow || conn->resp_header_mutation_overflow)) {
             h2_emit_status(d, stream_id, 400);
             return;
         }
@@ -1582,15 +1645,15 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
             h2_emit_status(d, stream_id, 400);
             return;
         }
-        const bool stable = d.conn->resp_header_mutation_count == 0 ||
-                            (d.loop->alloc_response_header_buf(*d.conn) &&
-                             d.conn->stabilize_response_mutations(
+        const bool stable = conn->resp_header_mutation_count == 0 ||
+                            (d.loop->alloc_response_header_buf(*conn) &&
+                             conn->stabilize_response_mutations(
                                  synth, bounded_synth.to<decltype(Http2Conn::async_synth_len)>()));
         u8 forward_synth[Http2Conn::kBodySynthCap];
         i64 forward_len = 0;
         const bool prepared =
             stable &&
-            h2_prepare_forward_request(*d.conn,
+            h2_prepare_forward_request(*conn,
                                        synth,
                                        bounded_synth.to<decltype(Http2Conn::async_synth_len)>(),
                                        forward_synth,
@@ -1606,7 +1669,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
             return;
         }
         if (cfg->upstreams[kOutcome.upstream_id].http2 ||
-            (d.conn->h2->find_stream(stream_id) && d.conn->h2->find_stream(stream_id)->websocket)) {
+            (h2->find_stream(stream_id) && h2->find_stream(stream_id)->websocket)) {
             if (!grpc_start_synth(d,
                                   stream_id,
                                   cfg,
@@ -1614,7 +1677,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                                   forward_synth,
                                   forward_len,
                                   !request_body_followed))
-                h2_emit_status(d, stream_id, h2_forward_failure_status(*d.conn->h2, stream_id));
+                h2_emit_status(d, stream_id, h2_forward_failure_status(*h2, stream_id));
             return;
         }
         const bool parked = open_request != nullptr
@@ -1637,14 +1700,13 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
             const u32 ttl = route ? route->http_cache_ttl : 0;
             range_int<0, __int128_t{UINT32_MAX} + 1> route_index;
             if (route && !route_index.try_set(route - cfg->routes)) route_index = {};
-            if (d.conn->h2->pending_stream == stream_id) {
-                d.conn->h2->pending_http_cache_ttl = ttl;
-                d.conn->h2->pending_http_cache_route =
-                    route_index.to<decltype(d.conn->h2->pending_http_cache_route)>();
+            if (h2->pending_stream == stream_id) {
+                h2->pending_http_cache_ttl = ttl;
+                h2->pending_http_cache_route =
+                    route_index.to<decltype(h2->pending_http_cache_route)>();
             } else {
-                d.conn->h2->async_http_cache_ttl = ttl;
-                d.conn->h2->async_http_cache_route =
-                    route_index.to<decltype(d.conn->h2->async_http_cache_route)>();
+                h2->async_http_cache_ttl = ttl;
+                h2->async_http_cache_route = route_index.to<decltype(h2->async_http_cache_route)>();
             }
         }
         return;
@@ -1675,7 +1737,9 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
 template <typename Loop>
 void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     if (d.close_after_process) return;
-    Http2Conn* h2 = d.conn->h2;
+    Connection* conn = d.conn();
+    Http2Conn* h2 = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2) return;
     if (h2->pending_overflow) {
         const bool kBuffered = h2->pending_buffer_body;
         h2_clear_pending(*h2);
@@ -1704,10 +1768,10 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         h2_clear_pending(*h2);
         // The parked outcome may own a dynamic JSON body; keep its arena alive
         // until h2_emit_outcome has staged the bytes.
-        h2_reset_request_mutations(*d.conn, false);
-        d.conn->forward_load_balance = load_balance;
+        h2_reset_request_mutations(*conn, false);
+        conn->forward_load_balance = load_balance;
         for (u32 i = 0; i < mutation_count; i++) {
-            auto& dst = d.conn->resp_header_mutations[i];
+            auto& dst = conn->resp_header_mutations[i];
             dst.name = {
                 reinterpret_cast<const char*>(
                     h2->pending_synth + range_int{mutations[i].name_offset}.template to<i64>()),
@@ -1718,8 +1782,8 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
                 mutations[i].value_len};
             dst.mode = static_cast<Connection::RespHeaderMutationMode>(mutations[i].mode);
         }
-        d.conn->resp_header_mutation_count = mutation_count;
-        d.conn->resp_header_mutation_overflow = mutation_overflow;
+        conn->resp_header_mutation_count = mutation_count;
+        conn->resp_header_mutation_overflow = mutation_overflow;
         JitDispatchOutcome outcome{};
         outcome.kind = JitDispatchOutcome::Kind::ReturnStatus;
         outcome.status_code = status;
@@ -1729,7 +1793,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
             h2_emit_status(d, stream_id, 500);
         else
             h2_emit_outcome(d, stream_id, outcome, cfg, is_head);
-        h2_reset_request_mutations(*d.conn);
+        h2_reset_request_mutations(*conn);
         return;
     }
 
@@ -1743,7 +1807,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         }
         const auto kSynthLen = bounded_synth.to<decltype(HttpParser::header_end)>();
         const RouteConfig* cfg = h2->pending_route_config;
-        d.conn->forward_load_balance = h2->pending_load_balance;
+        conn->forward_load_balance = h2->pending_load_balance;
         const u16 kUpstreamId = h2->pending_forward_upstream_id;
         const u32 kCacheTtl = h2->pending_http_cache_ttl;
         const u32 kCacheRoute = h2->pending_http_cache_route;
@@ -1848,9 +1912,11 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                          i64 nheaders,
                          bool end_stream) {
     if (d.close_after_process) return;
-    if (auto* stream = d.conn->h2->find_stream(stream_id))
-        stream->headers_received_us = monotonic_us();
-    const RouteConfig* config = d.conn->request_config;
+    Connection* conn = d.conn();
+    Http2Conn* h2_ptr = conn ? resolve_h2(d.loop, *conn) : nullptr;
+    if (!conn || !h2_ptr) return;
+    if (auto* stream = h2_ptr->find_stream(stream_id)) stream->headers_received_us = monotonic_us();
+    const RouteConfig* config = conn->request_config;
     const bool has_exact_inventory =
         config != nullptr && config->has_exact_strict_local_response_inventory();
     const bool has_strict_inventory =
@@ -1882,7 +1948,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
     // A prepared Forward waiting to learn whether its open request stream is
     // actually empty owns both pending_synth and the connection mutation log.
-    if (d.conn->h2->pending_prepared_forward) {
+    if (h2_ptr->pending_prepared_forward) {
         // Classify the new stream through a local request only.  In particular,
         // do not clear or consume the prepared stream's pending owner or the
         // connection-owned mutation log while deciding whether pre-route must
@@ -1916,7 +1982,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     // The mutation logs are connection-owned. Clear them at every new request
     // boundary once no suspended proxy owns them; a later plain proxy stream must
     // never inherit a completed JIT stream's mutations.
-    if (d.conn->h2->async_stream == 0) h2_reset_request_mutations(*d.conn);
+    if (h2_ptr->async_stream == 0) h2_reset_request_mutations(*conn);
     ParsedRequest req;
     Str protocol{};
     if (!h2_headers_to_request(headers, nheaders, &req, &protocol)) {
@@ -1931,7 +1997,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
     const bool kWebsocket = protocol.len.value() != 0;
     if (kWebsocket) {
-        auto& h2 = *d.conn->h2;
+        auto& h2 = *h2_ptr;
         if (!RUT_ENABLE_WEBSOCKET || !h2.our_settings.enable_connect_protocol || end_stream) {
             h2_emit_status(d, stream_id, 400);
             return;
@@ -1974,7 +2040,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     // firewall_allows_peer before route matching and 403s). Without this an h2
     // client bypasses a deny/default-deny rule and can reach a protected upstream
     // via the proxy route; enforce it here for every h2 route, before dispatch.
-    if (config && !config->firewall_allows_peer(d.conn->peer_addr, d.conn->peer_port)) {
+    if (config && !config->firewall_allows_peer(conn->peer_addr, conn->peer_port)) {
         h2_emit_status(d, stream_id, 403);
         return;
     }
@@ -2015,14 +2081,14 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         d.overflow = false;
         return;
     }
-    if (config->host_scope_count != 0 && !d.conn->capture_routing_host(req)) {
+    if (config->host_scope_count != 0 && !conn->capture_routing_host(req)) {
         h2_emit_status(d, stream_id, 400);
         return;
     }
     RouteParam params[kMaxRouteParams]{};
     u32 param_count = 0;
     const RouteEntry* route = config->match_canonical(
-        req.path_canon, kMethodKey, params, &param_count, kMaxRouteParams, d.conn->routing_host());
+        req.path_canon, kMethodKey, params, &param_count, kMaxRouteParams, conn->routing_host());
 
     if (!route) {
         // H2 serialization for configured unmatched policies is intentionally
@@ -2098,7 +2164,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             return;
         }
         RateLimitKeyInput key_in;
-        key_in.peer_addr = d.conn->peer_addr;
+        key_in.peer_addr = conn->peer_addr;
         key_in.req_buf = kRlLen ? rl_synth : nullptr;
         key_in.req_header_end = kRlLen;
         key_in.path = req.path.ptr;  // :path fallback for query keys on overflow
@@ -2125,7 +2191,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         return;
     }
 
-    if (kWebsocket) d.conn->h2->find_stream(stream_id)->websocket_route = route;
+    if (kWebsocket) h2_ptr->find_stream(stream_id)->websocket_route = route;
     switch (route->action) {
         case RouteAction::Static:
             if (!end_stream && req.has_content_length) {
@@ -2201,7 +2267,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         }
         case RouteAction::Proxy:
         default:
-            d.conn->forward_load_balance = {};
+            conn->forward_load_balance = {};
             if (route->upstream_id < config->upstream_count &&
                 (config->upstreams[route->upstream_id].http2 || kWebsocket)) {
                 if (!h2_proxy_request_forwardable(headers, nheaders)) {
@@ -2209,7 +2275,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                     return;
                 }
                 if (!grpc_start(d.loop,
-                                *d.conn,
+                                *conn,
                                 stream_id,
                                 config,
                                 route->upstream_id,
@@ -2217,7 +2283,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                                 nheaders,
                                 req,
                                 end_stream))
-                    h2_emit_status(d, stream_id, h2_forward_failure_status(*d.conn->h2, stream_id));
+                    h2_emit_status(d, stream_id, h2_forward_failure_status(*h2_ptr, stream_id));
                 return;
             }
             if (kWebsocket) {
@@ -2311,7 +2377,8 @@ void h2_on_data_cb(void* ctx,
                       d->loop->pool.alloc_bulk();
                   }) {
         if (auto* x = grpc_find(c, stream_id)) {
-            grpc_request_data(d->loop, *d->conn, *x, data, len, end_stream);
+            if (Connection* conn = d->conn())
+                grpc_request_data(d->loop, *conn, *x, data, len, end_stream);
             return;
         }
     }
@@ -2365,8 +2432,9 @@ inline void h2_on_reset_cb(void* ctx,
 template <typename Loop>
 void h2_on_reset_dispatch_cb(void* ctx, Http2Conn& c, Http2WireStreamId stream_id, Http2Error err) {
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
-    if (auto* passwords = request_password_gateway(d->loop))
-        passwords->cancel_request(d->conn->id, password_h2_generation(stream_id));
+    Connection* conn = d->conn();
+    if (auto* passwords = request_password_gateway(d->loop); passwords && conn)
+        passwords->cancel_request(conn->id, password_h2_generation(stream_id));
     if constexpr (requires {
                       d->loop->grpc_upstreams;
                       d->loop->pool.alloc_bulk();
@@ -2405,7 +2473,7 @@ void h2_on_reset_dispatch_cb(void* ctx, Http2Conn& c, Http2WireStreamId stream_i
     // released with the epoch. If this batch already staged response bytes, or
     // a send CQE is still outstanding, retain the gate until on_h2_sent clears it.
     if (kOutboundOwner && c.outbound_stream == 0 && c.queued_stream == 0 && d->resp_len == 0 &&
-        !d->conn->send_armed)
+        (!conn || !conn->send_armed))
         c.response_flush_pending = false;
 }
 
@@ -2422,7 +2490,8 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev);
 // the wait couldn't be scheduled faithfully → caller fails the connection.
 template <typename Loop>
 [[nodiscard]] bool h2_arm_async_timer(Loop* loop, Connection& conn) {
-    Http2Conn* h2 = conn.h2;
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (!h2) return false;
     conn.pending_handler_fn = h2->async_fn;
     conn.handler_state = h2->async_state;
     conn.pending_yield_kind = jit::YieldKind::Timer;
@@ -2442,7 +2511,12 @@ void h2_proxy_begin(Loop* loop, Connection& conn);
 template <typename Loop>
 void h2_begin_suspended_io(Loop* loop, Connection& conn) {
     h2_async_epoch_enter(loop, conn);
-    if (conn.h2->async_kind == H2AsyncKind::Proxy) {
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (!h2) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (h2->async_kind == H2AsyncKind::Proxy) {
         h2_proxy_begin<Loop>(loop, conn);
         return;
     }
@@ -2459,25 +2533,25 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
     const i64 kProgress = conn.send_progress;
     const i64 kResult = ev.result;
     if (kResult < 0 || kProgress > kSendLen || kResult > kSendLen - kProgress) {
-        if (conn.h2) h2_clear_outbound(*conn.h2);
+        if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
         loop->close_conn(conn);
         return;
     }
     const i64 kNext = kProgress + kResult;
     if (!range_int{kNext}.to(&conn.send_progress)) {
-        if (conn.h2) h2_clear_outbound(*conn.h2);
+        if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
         loop->close_conn(conn);
         return;
     }
     if (kNext < kSendLen) {
         if (kResult == 0) {
-            if (conn.h2) h2_clear_outbound(*conn.h2);
+            if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
             loop->close_conn(conn);
             return;
         }
         conn.transition_to_sending(&on_h2_sent<Loop>);
         if (!loop->submit_send(conn, conn.send_buf.data() + kNext, kSendLen - kNext)) {
-            if (conn.h2) h2_clear_outbound(*conn.h2);
+            if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
             loop->close_conn(conn);
         }
         return;
@@ -2485,20 +2559,19 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
 
     conn.send_progress = 0;
     conn.send_buf.reset();
-    if (conn.h2) h2ws_open_sessions(loop, conn);
-    if (conn.h2 && conn.h2->outbound_stream != 0) {
-        if (conn.h2->outbound_final_staged) {
-            const Http2WireStreamId stream_id = conn.h2->outbound_stream;
-            h2_close_stream(conn.h2, stream_id);
-            if (conn.h2->queued_stream != 0) {
-                h2_promote_queued(*conn.h2);
+    if (!conn.h2.empty()) h2ws_open_sessions(loop, conn);
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (h2 && h2->outbound_stream != 0) {
+        if (h2->outbound_final_staged) {
+            const Http2WireStreamId stream_id = h2->outbound_stream;
+            h2_close_stream(h2, stream_id);
+            if (h2->queued_stream != 0) {
+                h2_promote_queued(*h2);
                 H2PumpStatus queued_status = H2PumpStatus::Blocked;
-                const u32 queued_n = h2_pump_outbound(*conn.h2,
-                                                      conn.send_buf.write_ptr(),
-                                                      conn.send_buf.write_avail(),
-                                                      &queued_status);
+                const i64 queued_n = h2_pump_outbound(
+                    *h2, conn.send_buf.write_ptr(), conn.send_buf.write_avail(), &queued_status);
                 if (queued_status == H2PumpStatus::Invalid) {
-                    h2_clear_outbound(*conn.h2);
+                    h2_clear_outbound(*h2);
                     loop->close_conn(conn);
                     return;
                 }
@@ -2506,21 +2579,21 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
                 if (queued_n != 0) {
                     conn.transition_to_sending(&on_h2_sent<Loop>);
                     if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
-                        h2_clear_outbound(*conn.h2);
+                        h2_clear_outbound(*h2);
                         loop->close_conn(conn);
                     }
                     return;
                 }
             } else {
-                h2_clear_outbound(*conn.h2);
+                h2_clear_outbound(*h2);
                 h2_async_epoch_leave(loop, conn);
             }
         } else {
             H2PumpStatus pump_status = H2PumpStatus::Blocked;
             const u32 n = h2_pump_outbound(
-                *conn.h2, conn.send_buf.write_ptr(), conn.send_buf.write_avail(), &pump_status);
+                *h2, conn.send_buf.write_ptr(), conn.send_buf.write_avail(), &pump_status);
             if (pump_status == H2PumpStatus::Invalid) {
-                h2_clear_outbound(*conn.h2);
+                h2_clear_outbound(*h2);
                 loop->close_conn(conn);
                 return;
             }
@@ -2528,14 +2601,14 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
             if (n != 0) {
                 conn.transition_to_sending(&on_h2_sent<Loop>);
                 if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
-                    h2_clear_outbound(*conn.h2);
+                    h2_clear_outbound(*h2);
                     loop->close_conn(conn);
                 }
                 return;
             }
         }
     }
-    if (conn.h2 && conn.h2->outbound_stream == 0) conn.h2->response_flush_pending = false;
+    if (h2 && h2->outbound_stream == 0) h2->response_flush_pending = false;
     if (!conn.keep_alive) {  // engine signalled a connection error
         loop->close_conn(conn);
         return;
@@ -2544,7 +2617,7 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
     // start what it waits on — arm the resume timer, or open the upstream
     // connection — instead of reading more frames (one suspended stream at a
     // time, others queue until it resumes).
-    if (conn.h2 && conn.h2->async_stream != 0) {
+    if (h2 && h2->async_stream != 0) {
         h2_begin_suspended_io<Loop>(loop, conn);
         return;
     }
@@ -2553,7 +2626,7 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
     // A just-resumed stream may have left coalesced frames buffered (process()
     // stops consuming once a stream parks). Drain them now rather than blocking
     // on a socket read the client may never make — they were already received.
-    if (conn.h2 && (conn.recv_buf.len() > 0 || conn.h2->grpc.active || conn.h2->conn_recv_credit)) {
+    if (h2 && (conn.recv_buf.len() > 0 || h2->grpc.active || h2->conn_recv_credit)) {
         IoEvent synth{conn.id, 1, 0, 0, IoEventType::Recv, 0};
         on_h2_data<Loop>(static_cast<void*>(loop), conn, synth);
         return;
@@ -2567,12 +2640,13 @@ template <typename Loop>
 void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
     conn.send_progress = 0;
-    if (ev.result <= 0 || !conn.h2) {
+    Http2Conn* h2 = resolve_h2(loop, conn);
+    if (ev.result <= 0 || !h2) {
         loop->close_conn(conn);
         return;
     }
 
-    conn.h2->grpc.busy = true;
+    h2->grpc.busy = true;
     // Control frames the engine emits (SETTINGS/ACK/WINDOW_UPDATE/PING/GOAWAY).
     u8 ctrl[8192];
     // Response frames produced by the dispatch callback.
@@ -2601,13 +2675,13 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
 
     i64 ctrl_len = 0;
     if constexpr (requires { loop->is_draining(); }) {
-        if (loop->is_draining() && !conn.h2->goaway_sent) {
-            ctrl_len = write_goaway(ctrl, conn.h2->last_stream_id, Http2Error::NoError);
-            conn.h2->goaway_sent = true;
+        if (loop->is_draining() && !h2->goaway_sent) {
+            ctrl_len = write_goaway(ctrl, h2->last_stream_id, Http2Error::NoError);
+            h2->goaway_sent = true;
         }
     }
     i64 engine_written = 0;
-    Http2Result r = conn.h2->process(
+    Http2Result r = h2->process(
         conn.recv_buf.data(),
         conn.recv_buf.len(),
         ctrl + ctrl_len,
@@ -2616,7 +2690,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     ctrl_len += engine_written;
 
     if (d.close_after_process) {
-        h2_clear_outbound(*conn.h2);
+        h2_clear_outbound(*h2);
         loop->close_conn(conn);
         return;
     }
@@ -2625,7 +2699,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     // Compact unconsumed bytes (a partial trailing frame) to the front so the
     // next recv appends after them.
     if (r.consumed > conn.recv_buf.len()) {
-        h2_clear_outbound(*conn.h2);
+        h2_clear_outbound(*h2);
         loop->close_conn(conn);
         return;
     }
@@ -2644,7 +2718,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
 
     const bool kClose = r.close || d.overflow;
 
-    if (!kClose && conn.h2->grpc.active) {
+    if (!kClose && h2->grpc.active) {
         const i64 kStored = d.resp_len;
         const i64 kStorageCapacity = kRespStorageCap;
         if (kStored < 0 || kStored > kStorageCapacity) {
@@ -2657,30 +2731,30 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         const i64 kWireRoom = kSendCapacity > kUsed ? kSendCapacity - kUsed : 0;
         const i64 kStorageRoom = kStorageCapacity - kStored;
         const i64 kRoom = kStorageRoom < kWireRoom ? kStorageRoom : kWireRoom;
-        const i64 kProduced = grpc_pump_downstream(loop, conn, d.resp + kStored, kRoom);
+        const i64 kProduced = grpc_pump_downstream(loop, conn, resp + kStored, kRoom);
         if (kProduced < 0 || kProduced > kRoom) {
             loop->close_conn(conn);
             return;
         }
         d.resp_len += kProduced;
     }
-    conn.h2->grpc.busy = false;
+    h2->grpc.busy = false;
     if constexpr (requires {
                       loop->grpc_upstreams;
                       loop->pool.alloc_bulk();
                   }) {
-        if (conn.h2->grpc.timer_deadline_us) grpc_refresh_timer(loop, conn);
-        if (conn.h2->grpc.active == 0 && conn.h2->grpc.timer_deadline_us == 0 &&
-            conn.h2->outbound_stream == 0 && !conn.send_armed) {
+        if (h2->grpc.timer_deadline_us) grpc_refresh_timer(loop, conn);
+        if (h2->grpc.active == 0 && h2->grpc.timer_deadline_us == 0 && h2->outbound_stream == 0 &&
+            !conn.send_armed) {
             if constexpr (requires { loop->timer.refresh(&conn, loop->keepalive_timeout); })
                 loop->timer.refresh(&conn, loop->keepalive_timeout);
         }
     }
-    if (!kClose && conn.h2->outbound_stream != 0) {
+    if (!kClose && h2->outbound_stream != 0) {
         const i64 kStored = d.resp_len;
         const i64 kStorageCapacity = kRespStorageCap;
         if (kStored < 0 || kStored > kStorageCapacity) {
-            h2_clear_outbound(*conn.h2);
+            h2_clear_outbound(*h2);
             loop->close_conn(conn);
             return;
         }
@@ -2690,12 +2764,10 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         const i64 kWireRoom = kSendCapacity > kUsed ? kSendCapacity - kUsed : 0;
         const i64 kStorageRoom = kStorageCapacity - kStored;
         H2PumpStatus pump_status = H2PumpStatus::Blocked;
-        const i64 kN = h2_pump_outbound(*conn.h2,
-                                        d.resp + kStored,
-                                        kStorageRoom < kWireRoom ? kStorageRoom : kWireRoom,
-                                        &pump_status);
+        const i64 kN = h2_pump_outbound(
+            *h2, resp + kStored, kStorageRoom < kWireRoom ? kStorageRoom : kWireRoom, &pump_status);
         if (pump_status == H2PumpStatus::Invalid || kN > kStorageRoom) {
-            h2_clear_outbound(*conn.h2);
+            h2_clear_outbound(*h2);
             loop->close_conn(conn);
             return;
         }
@@ -2707,7 +2779,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     // resume timer is armed afterward — in on_h2_sent if there's output to send,
     // or right here if there isn't. Not entered on kClose: a closing connection
     // abandons the suspended handler rather than parking it.
-    if (conn.h2->async_stream != 0 && !kClose) {
+    if (h2->async_stream != 0 && !kClose) {
         if (ctrl_len == 0 && d.resp_len == 0) {
             h2_begin_suspended_io<Loop>(loop, conn);
             return;
@@ -2718,7 +2790,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         conn.keep_alive = true;
         conn.transition_to_sending(&on_h2_sent<Loop>);
         if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
-            h2_clear_outbound(*conn.h2);
+            h2_clear_outbound(*h2);
             loop->close_conn(conn);
         }
         return;
@@ -2729,8 +2801,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     // for a later DATA batch (keep it then), or a parked stream rides a close
     // (close_conn releases it). The leave is idempotent, so a later close_conn is
     // a harmless no-op.
-    if (conn.h2->async_stream == 0 && conn.h2->pending_stream == 0)
-        h2_async_epoch_leave(loop, conn);
+    if (h2->async_stream == 0 && h2->pending_stream == 0) h2_async_epoch_leave(loop, conn);
 
     // No output and a partial frame that fills the whole recv buffer => the peer
     // sent a frame larger than we can buffer. Fail closed.
@@ -2751,7 +2822,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     conn.keep_alive = !kClose;  // on_h2_sent closes the connection when false
     conn.transition_to_sending(&on_h2_sent<Loop>);
     if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len())) {
-        h2_clear_outbound(*conn.h2);
+        h2_clear_outbound(*h2);
         loop->close_conn(conn);
     }
 }
@@ -2760,17 +2831,22 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
 // Lazily allocates + initializes the engine once.
 template <typename Loop>
 void enter_h2(Loop* loop, Connection& conn, IoEvent ev) {
-    if (!conn.h2) {
+    if (conn.h2.empty()) {
         if (!loop->alloc_h2(conn)) {
             loop->close_conn(conn);
             return;
         }
-        conn.h2->cb_ctx = nullptr;
-        conn.h2->on_headers = nullptr;
-        conn.h2->on_data = nullptr;
-        conn.h2->on_reset = nullptr;
-        conn.h2->init();
-        conn.h2->our_settings.enable_connect_protocol = RUT_ENABLE_WEBSOCKET ? 1 : 0;
+        Http2Conn* h2 = resolve_h2(loop, conn);
+        if (!h2) {
+            loop->close_conn(conn);
+            return;
+        }
+        h2->cb_ctx = nullptr;
+        h2->on_headers = nullptr;
+        h2->on_data = nullptr;
+        h2->on_reset = nullptr;
+        h2->init();
+        h2->our_settings.enable_connect_protocol = RUT_ENABLE_WEBSOCKET ? 1 : 0;
     }
     conn.transition_to_reading_header(&on_h2_data<Loop>);
     on_h2_data<Loop>(static_cast<void*>(loop), conn, ev);
@@ -2785,7 +2861,7 @@ void enter_h2(Loop* loop, Connection& conn, IoEvent ev) {
 // starts the upstream directly. Event yields over h2 are not supported yet.
 template <typename Loop>
 void h2_resume_jit_handler(Loop* loop, Connection& conn) {
-    Http2Conn* h2 = conn.h2;
+    Http2Conn* h2 = resolve_h2(loop, conn);
     if (h2 == nullptr || h2->async_stream == 0) {
         loop->close_conn(conn);
         return;
@@ -2811,14 +2887,15 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         }
     } json_lifetime{&conn, &retain_json};
     conn.forward_load_balance = {};
-    JitDispatchOutcome kOutcome = invoke_jit_handler(conn.pending_handler_fn,
-                                                     static_cast<void*>(&conn),
-                                                     *ctx,
-                                                     h2->pending_synth,
-                                                     h2->async_synth_len,
-                                                     /*arena=*/nullptr,
-                                                     request_password_gateway(loop),
-                                                     kStreamId);
+    JitDispatchOutcome kOutcome = invoke_jit_handler_h2(conn.pending_handler_fn,
+                                                        &conn,
+                                                        *ctx,
+                                                        h2->pending_synth,
+                                                        h2->async_synth_len,
+                                                        /*arena=*/nullptr,
+                                                        request_password_gateway(loop),
+                                                        kStreamId,
+                                                        h2);
 
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
         if (kOutcome.policy_bundle_id != 0) {

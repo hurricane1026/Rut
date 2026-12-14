@@ -68,6 +68,8 @@ PasswordGateway* request_password_gateway(Loop* loop) {
     return nullptr;
 }
 
+struct Http2Conn;
+
 // Invocation-local binding, restored on every exit (including nested calls).
 // This binds an existing native HandlerFn without extending its ABI or storing
 // request context in shared global state. POD TLS pointers have no heap/dtor.
@@ -75,15 +77,16 @@ class PasswordHandlerScope {
 public:
     PasswordHandlerScope(PasswordGateway* gateway, void* connection, u32 stream_id = 0);
     ~PasswordHandlerScope();
+    void bind_h2(Http2Conn* h2);
     PasswordHandlerScope(const PasswordHandlerScope&) = delete;
     PasswordHandlerScope& operator=(const PasswordHandlerScope&) = delete;
 
 private:
     PasswordGateway* previous_gateway;
-    void* previous_connection;
     u32 previous_stream = 0;
     bool engaged = false;
     bool previous_pending = false;
+    bool pushed_scope = false;
     i32 previous_net_error = 0;
 };
 
