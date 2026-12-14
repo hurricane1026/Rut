@@ -32,7 +32,7 @@ TEST(uuid, rfc9562_version_variant_and_lowercase_vectors) {
 }
 
 TEST(uuid, failed_or_short_entropy_never_publishes_partial_output_or_retries) {
-    const i32 results[] = {-1, 0, 1, 15};
+    const i32 results[] = {-1, 0, 1, 15, 17};
     for (i32 result : results) {
         char text[kUuidTextLength];
         for (char& ch : text) ch = '!';
