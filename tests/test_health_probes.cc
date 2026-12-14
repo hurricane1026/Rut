@@ -1508,6 +1508,56 @@ TEST(health_probes, tls_dns_name_boundaries) {
     CHECK_FALSE(valid_probe_tls_name(lit_str("123.456")));
 }
 
+TEST(health_probes, upstream_tls_literal_bounds_and_profile) {
+    UpstreamTlsSpec spec{};
+    spec.enabled = false;
+    __builtin_memset(spec.ca, '\\', sizeof(spec.ca));
+    CHECK(valid_upstream_tls(spec));
+
+    spec = {};
+    spec.enabled = true;
+    __builtin_memcpy(spec.ca, "CA", 3);
+    __builtin_memcpy(spec.server_name, "123.456", 8);
+    CHECK(valid_upstream_tls(spec));
+    CHECK_FALSE(valid_probe_tls_name(lit_str("123.456")));
+    __builtin_memset(spec.server_name, 's', sizeof(spec.server_name));
+    CHECK_FALSE(valid_upstream_tls(spec));
+    __builtin_memcpy(spec.server_name, "123.456", 8);
+
+    __builtin_memset(spec.ca, 'a', sizeof(spec.ca));
+    CHECK_FALSE(valid_upstream_tls(spec));
+    spec.ca[255] = '\0';
+    CHECK(valid_upstream_tls(spec));
+    spec.ca[1] = '\n';
+    CHECK_FALSE(valid_upstream_tls(spec));
+    spec.ca[1] = '\\';
+    CHECK_FALSE(valid_upstream_tls(spec));
+    spec.ca[1] = 'a';
+
+    spec.cert[0] = 'c';
+    CHECK_FALSE(valid_upstream_tls(spec));
+    spec.key[0] = 'k';
+    CHECK(valid_upstream_tls(spec));
+    __builtin_memset(spec.cert, 'c', sizeof(spec.cert));
+    CHECK_FALSE(valid_upstream_tls(spec));
+    spec.cert[255] = '\0';
+    CHECK(valid_upstream_tls(spec));
+    __builtin_memset(spec.key, 'k', sizeof(spec.key));
+    CHECK_FALSE(valid_upstream_tls(spec));
+    spec.key[255] = '\0';
+    CHECK(valid_upstream_tls(spec));
+    __builtin_memcpy(spec.server_name, "123.456", 8);
+    spec.server_name[6] = '/';
+    CHECK_FALSE(valid_upstream_tls(spec));
+    spec.server_name[0] = '/';
+    CHECK_FALSE(valid_upstream_tls(spec));
+    __builtin_memset(spec.server_name, 's', 253);
+    spec.server_name[253] = '\0';
+    CHECK(valid_upstream_tls(spec));
+    spec.server_name[252] = '/';
+    CHECK_FALSE(valid_upstream_tls(spec));
+}
+
 TEST(health_probes, active_status_sets_validate_canonical_bits) {
     ActiveHealthStatuses statuses{};
     statuses.words[(200 - 200) / 64] |= u64{1} << ((200 - 200) % 64);
