@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
@@ -16,31 +17,33 @@ namespace rut {
     const u8* const end = s + length.value();
     while (s != end) {
         const u8 c = *s++;
-        u8 extra;
+        range_int<1, 4> extra;
         u32 cp;
         u32 min_cp;
         if (c < 0x80) {
             continue;
         } else if ((c & 0xE0) == 0xC0) {
-            extra = 1;
+            extra = range_int<1, 4>::constant<1>();
             cp = c & 0x1F;
             min_cp = 0x80;
         } else if ((c & 0xF0) == 0xE0) {
-            extra = 2;
+            extra = range_int<1, 4>::constant<2>();
             cp = c & 0x0F;
             min_cp = 0x800;
         } else if ((c & 0xF8) == 0xF0) {
-            extra = 3;
+            extra = range_int<1, 4>::constant<3>();
             cp = c & 0x07;
             min_cp = 0x10000;
         } else {
             return false;  // 0x80-0xBF lead, or 0xF8+ (5/6-byte forms)
         }
         if (end - s < extra) return false;  // truncated multibyte sequence
-        for (u8 k = 0; k < extra; ++k) {
+        checked_index_range<3> continuation_slots;
+        if (!checked_index_range<3>::try_make(extra.value(), &continuation_slots)) return false;
+        for ([[maybe_unused]] const auto slot : continuation_slots) {
             const u8 cc = *s++;
             if ((cc & 0xC0) != 0x80) return false;  // not a continuation byte
-            // RUT_INTEGER_RANGE: at most three shifts follow a lead of at most five bits.
+            // RUT_INTEGER_RANGE: lead payload <=31; three six-bit shifts stay below 2^23.
             cp = (cp << 6) | (cc & 0x3F);
         }
         // Reject overlong encodings, code points beyond Unicode, and surrogates.
