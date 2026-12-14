@@ -57,8 +57,9 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, combined_timer_and_rate_layout_uses_version_47) {
-    CHECK_EQ(native::kVersion, 47u);
+TEST(native_program, jwe_policy_layout_uses_version_48) {
+    CHECK_EQ(native::kVersion, 48u);
+    CHECK_NE(47u, native::kVersion);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
@@ -4642,5 +4643,5 @@ TEST(native_program, raw_string_slots_reject_negative_before_copy) {
         metadata_len,
         metadata_bytes.get(),
         [&](auto visit) { return native::visit_all_metadata_string_slots(*config, visit); },
-        416);
+        420);  // Includes the four nested JWE configuration views.
 }

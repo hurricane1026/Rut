@@ -21,18 +21,25 @@ fields are rejected rather than ignored. The absolute key path identifies exactl
 with no group or other permission bits. The final path component cannot be a
 symlink. Protect the containing directories and deployment environment. Invalid,
 missing or incorrectly permissioned key files prevent program loading. Replace
-configuration and reload to rotate the key; old in-flight readers retain their
-own generation. The compiler validates the public policy without reading the
-CEK. Native artifacts contain the path and public policy, not the file contents.
+the file and deploy a new gateway process to rotate the key. Drain older
+instances while they retain their own generation. The CLI does not reload these
+keys on SIGHUP. The compiler validates the public policy without reading the CEK.
+Native artifacts carry only the path and public policy for this binding.
+Recompile existing artifacts for native format version 48.
 
 Only a five-segment compact JWE is accepted: the encrypted-key segment must be
 empty, and the protected JSON object must have exactly `alg: "dir"`,
 `enc: "A256GCM"` and `cty: "JWT"`. The protected segment's original encoded
 bytes are AES-GCM additional authenticated data. Base64url must be canonical
 and unpadded; the IV is exactly 12 bytes and authentication tag exactly 16.
-Tokens are at most 35000 bytes, decoded header at most 1024 bytes and ciphertext
+The core accepts at most 35000 token bytes, decoded header at most 1024 bytes and ciphertext
 at most 24576 bytes. Unknown headers, algorithms, compression, key selectors,
 noncanonical input and additional segments fail closed.
+
+Use a dedicated HTTPS listener. The example requires TLS and one Authorization
+header. Its `bearerToken` extractor accepts at most 24 KiB of token bytes.
+The HTTP header limits on the listener and any intermediaries can reduce the
+usable size further. Keep headers and decrypted identities out of logs.
 
 Authentication of the GCM tag completes before the plaintext is interpreted.
 The plaintext must be a compact RS256 JWS with an approved `kid`, protected

@@ -825,8 +825,11 @@ struct RouteConfig {
 
     bool add_es256_configuration(Str value);
     bool activate_rs256(u32 shard) const {
-        return (rs256_configuration_count == 0 || (rs256 && rs256->activate(shard))) &&
-               (jwe_configuration_count == 0 || (jwe && jwe->activate(shard)));
+        // A failed remote verifier must not prevent independent local keys
+        // from being initialized on the same shard.
+        const bool rsa_ready = rs256_configuration_count == 0 || (rs256 && rs256->activate(shard));
+        const bool jwe_ready = jwe_configuration_count == 0 || (jwe && jwe->activate(shard));
+        return rsa_ready && jwe_ready;
     }
     bool activate_es256(u32 shard) const {
         return es256_configuration_count == 0 || (es256 && es256->activate(shard));

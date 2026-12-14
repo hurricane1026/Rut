@@ -2,7 +2,9 @@
 #include "rut/runtime/jwe_gcm.h"
 #include "rut/runtime/jwe_nested.h"
 #include "rut/runtime/jwe_policy.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/public_key.h"
+#include "rut/runtime/route_table.h"
 #include "test.h"
 
 #include <openssl/crypto.h>
@@ -164,7 +166,14 @@ TEST(jwe_nested, cold_file_load_and_shard_owned_generations) {
     const Str views[] = {{configuration, count}};
     REQUIRE(policies.load(views, 1));
     REQUIRE(policies.activate(0));
-    REQUIRE(policies.activate(1));
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(1).has_value());
+    RouteConfig& mixed = configs[0];
+    mixed.rs256_configuration_count = 1;  // Independent verifier unavailable.
+    mixed.jwe = &policies;
+    REQUIRE(mixed.add_jwe_configuration(views[0]));
+    CHECK(!mixed.activate_rs256(1));
+    // The aggregate result is false but shard 1 can still serve JWE.
     REQUIRE(unlink(path) == 0);
     char subject[64];
     i64 length = 0;

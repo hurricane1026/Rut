@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import select
 import time
+import ssl
 import subprocess
 import tempfile
 
@@ -21,7 +22,9 @@ KEY = bytes.fromhex('0db9a67ef2d38c051478a22a93f905d1c2eea01b77770b49d6ecf635ca2
 @contextmanager
 def gateway(args, source, env, token):
     process = subprocess.Popen([args.server, '0', str(source), '--backend', args.backend,
-                                '--shards', '2', '--no-pin', '--drain', '0'],
+                                '--shards', '2', '--no-pin', '--drain', '0', '--h2',
+                                '--tls-cert', str(args.testdata / 'localhost_cert.pem'),
+                                '--tls-key', str(args.testdata / 'localhost_key.pem')],
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     output = b''
     try:
@@ -61,12 +64,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--server', required=True)
     parser.add_argument('--source', required=True, type=Path)
-    parser.add_argument('--testdata', required=True)
+    parser.add_argument('--testdata', required=True, type=Path)
     parser.add_argument('--backend', choices=('epoll', 'io_uring'), required=True)
     args = parser.parse_args()
+    h1 = ssl.create_default_context(cafile=str(args.testdata / 'localhost_cert.pem'))
+    h2 = ssl.create_default_context(cafile=str(args.testdata / 'localhost_cert.pem'))
+    h2.set_alpn_protocols(['h2'])
     fixtures = (Path(__file__).parent / 'jwe_nested_fixtures.h').read_text()
-    token = re.search(r'kJwe_e2e\[\] = "([^"]+)";', fixtures).group(1)
-    jwks = json.loads(re.search(r'kJweJwks\[\] = R"json\((.*?)\)json";', fixtures).group(1))
+    literal = fixtures.split('kJwe_e2e[] =', 1)[1].split(';', 1)[0]
+    token = ''.join(re.findall(r'"([A-Za-z0-9_.-]+)"', literal))
+    assert token.count('.') == 4
+    jwks = json.loads(re.search(r'kJweJwks\[\] =\s*R"json\((.*?)\)json";', fixtures).group(1))
     with tempfile.TemporaryDirectory(prefix='rut-jwe-') as tmp:
         root = Path(tmp)
         key = root / 'cek'
@@ -98,9 +106,9 @@ def main():
             def request(value, expected, version='h1'):
                 headers = [('Authorization', 'Bearer ' + value)]
                 if version == 'h2':
-                    status, body = h2_request(port, '/private', headers)
+                    status, body = h2_request(port, '/private', headers, tls_context=h2)
                 else:
-                    with closing(http.client.HTTPConnection('localhost', port, timeout=5)) as conn:
+                    with closing(http.client.HTTPSConnection('localhost', port, timeout=5, context=h1)) as conn:
                         conn.request('GET', '/private', headers=dict(headers))
                         response = conn.getresponse()
                         status, body = response.status, response.read()
@@ -126,7 +134,7 @@ def main():
         key.write_bytes(wrong)
         key.chmod(0o600)
         with gateway(args, source, env, token) as port:
-            with closing(http.client.HTTPConnection('localhost', port, timeout=5)) as conn:
+            with closing(http.client.HTTPSConnection('localhost', port, timeout=5, context=h1)) as conn:
                 conn.request('GET', '/private', headers={'Authorization': 'Bearer ' + token})
                 response = conn.getresponse()
                 assert response.status == 401 and b'alice' not in response.read()
