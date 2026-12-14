@@ -20,7 +20,7 @@ import threading
 import time
 
 from auth_h2_fixture import frame, request as h2_request, string
-from test_keycloak_roles import MODULUS, signed
+from test_keycloak_roles import MODULUS, encode, signed
 
 
 def unpack_der(data, position):
@@ -155,6 +155,12 @@ route GET "/reissue" {
         assert b'PRIVATE KEY' not in invalid_key.stdout
         key.chmod(0o600)
         modulus, exponent = public_numbers(key)
+        # Two approved kids with independent fixture keys. A valid signature
+        # under one key must never satisfy the other kid.
+        alternate = encode(modulus.to_bytes((modulus.bit_length() + 7) // 8, 'big')).decode()
+        assert alternate != MODULUS
+        trust['kids'].append('alternate')
+        trust['jwks']['keys'].append(dict(kid='alternate', kty='RSA', alg='RS256', n=alternate, e='AQAB'))
         program = root / 'gateway.rut'
         example = Path(__file__).resolve().parent.parent / 'examples/jwt-rs256-reissue.rut'
         program.write_text(example.read_text() + '\n' + source)
@@ -251,8 +257,15 @@ route GET "/reissue" {
                 for invalid in (dict(base, scope='write'), dict(base, iss='wrong'),
                                 dict(base, cnf=dict(jkt='bound')), dict(base, exp=now - 1)):
                     assert request('/reissue', signed(invalid))[0] == 503
-                wrong_type = signed(base, dict(alg='RS256', kid='current', typ='other'))
-                assert request('/reissue', wrong_type)[0] == 503
+                for header in (dict(alg='RS256', kid='current', typ='other'),
+                               dict(alg='RS256', kid='alternate', typ='JWT'),
+                               dict(alg='HS256', kid='current', typ='JWT'),
+                               dict(alg='ES256', kid='current', typ='JWT'),
+                               dict(alg='none', kid='current', typ='JWT')):
+                    rejected_token = signed(base, header)
+                    for use_h2 in (False, True):
+                        status, body = request('/reissue', rejected_token, http2=use_h2)
+                        assert status == 503 and rejected_token.encode() not in body
                 broken = incoming[:-1] + ('A' if incoming[-1] != 'A' else 'B')
                 assert request('/reissue', broken)[0] == 503
                 # Abandon pending HTTP/1 and HTTP/2 requests. Subsequent calls
@@ -303,7 +316,11 @@ route GET "/reissue" {
                     process.kill()
                     process.wait()
                     raise
-                assert process.returncode == 0, log.read_text()
+                assert process.returncode == 0
+            output_text = log.read_bytes()
+            assert b'PRIVATE KEY' not in output_text and b'Bearer ' not in output_text
+            assert incoming.encode() not in output_text and example_token not in output_text
+            assert all(issued not in output_text for _, issued in results)
         # A compiled signing route without a configured key must fail closed.
         program.write_text(source)
         missing_log = root / 'missing.log'

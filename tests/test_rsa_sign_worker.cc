@@ -88,6 +88,25 @@ TEST(rsa_sign_worker, verifies_and_consumes) {
     worker.stop();
 }
 
+TEST(rsa_sign_worker, reject_ec_signing_keys) {
+    Fixture fixture;
+    REQUIRE(fixture.ready);
+    const char* curves[] = {"prime256v1", "secp384r1"};
+    for (const char* curve : curves) {
+        EVP_PKEY* key = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", curve);
+        REQUIRE(key);
+        FILE* file = fopen(fixture.path, "w");
+        const bool written =
+            file && PEM_write_PrivateKey(file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1;
+        EVP_PKEY_free(key);
+        REQUIRE(file);
+        REQUIRE(fclose(file) == 0);
+        REQUIRE(written);
+        RsaSigningKey signer;
+        CHECK(!signer.load(fixture.path));
+    }
+}
+
 TEST(rsa_sign_worker, admission_cancel_and_key_permissions) {
     Fixture fixture;
     REQUIRE(fixture.ready);
