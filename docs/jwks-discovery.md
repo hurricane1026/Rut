@@ -340,8 +340,29 @@ missing TLS trust file prevents remote activation.
 The DNS-over-HTTPS fixtures cover binary POST, resolver hostname and CA checks,
 chunked and fixed-length bodies, HTTP and DNS rejection, cache expiry and
 recovery with rotated keys for both algorithms. Full OIDC workflows remain open
-under #1077.
+under #1066.
 New-kid admission is opt-in and limited to algorithm-matching
 entries from the authenticated set; it does not expand the destination or
 algorithm trust boundary. A discovery origin with a rotating DNS name is not part
 of the separately configured fixed-address profile.
+
+The running-shard control test uses a native test handler to verify tokens,
+holds a fixed-address TLS key refresh during `Shard::reload_config`, sends
+simultaneous unknown-kid HTTP requests, and
+checks cancellation of the old connection, cold activation of a separate
+endpoint and replacement key, and retirement after the shard is stopped and
+joined. It covers RS256 and ES256 on epoll and io_uring. A separate ES256
+case suspends a real request across timer continuations, adopts a new key
+configuration, handles new requests and advances the shard epoch before
+resuming the old request. The resumed handler reads the connection's pinned
+configuration and verifies the old key while rejecting the replacement key.
+New requests use the replacement configuration. The old owner remains alive
+until the shard is stopped and joined. Epoch progress does not prove that old
+readers have quiesced.
+
+The ES256 cases also hold TCP DNS, DoH and UDP lookups during adoption on both
+backends. The old TCP and DoH connections close. A late reply to the retired
+UDP query cannot activate the replacement verifier or trigger either origin
+while the new resolver is blocked. Only the replacement key works once the new
+lookup and HTTPS fetch complete. These tests use the shard API. They leave CLI
+route reload and general online reclamation of outstanding requests open.

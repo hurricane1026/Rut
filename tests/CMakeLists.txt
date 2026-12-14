@@ -1848,7 +1848,7 @@ target_include_directories(test_fault_injection PRIVATE
 add_test(NAME test_fault_injection COMMAND test_fault_injection)
 set_tests_properties(test_fault_injection PROPERTIES LABELS "unit")
 
-add_executable(test_shard_control test_shard_control.cc)
+add_executable(test_shard_control test_shard_control.cc test_shard_jwks_reload.cc)
 target_link_libraries(test_shard_control rut_runtime Threads::Threads)
 target_include_directories(test_shard_control PRIVATE
     ${PROJECT_SOURCE_DIR}/include
