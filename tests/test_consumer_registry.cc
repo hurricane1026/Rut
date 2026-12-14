@@ -92,6 +92,162 @@ TEST(consumer_registry, snapshot_capacity_and_ambiguous_secrets) {
         view(
             R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]},{"id":"b","enabled":true,"groups":[]}],"credentials":[{"id":"k1","consumerId":"a","method":"header","secret":"shared","enabled":true},{"id":"k2","consumerId":"b","method":"header","secret":"shared","enabled":false}]})")));
 }
+
+TEST(consumer_registry, schema_counter_and_label_boundaries) {
+    json::Document document;
+    char bytes[32768];
+    for (u32 count = 64; count <= 65; ++count) {
+        u32 length = static_cast<u32>(snprintf(
+            bytes,
+            sizeof(bytes),
+            R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[)"));
+        for (u32 i = 0; i < count; ++i)
+            length += static_cast<u32>(snprintf(
+                bytes + length,
+                sizeof(bytes) - length,
+                R"(%s{"id":"k%u","consumerId":"a","method":"header","secret":"k%u","enabled":true,"groups":[],"notBefore":0,"expiresAt":0})",
+                i ? "," : "",
+                i,
+                i));
+        length += static_cast<u32>(snprintf(bytes + length, sizeof(bytes) - length, "]}"));
+        CHECK(consumer_registry_valid(document, {bytes, length}) == (count == 64));
+    }
+
+    const Str valid_eight_fields = lit_str(
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["g0","g1","g2","g3","g4","g5","g6","g7","g8","g9","g10","g11","g12","g13","g14","g15"]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"key","enabled":true,"groups":["g0","g1","g2","g3","g4","g5","g6","g7","g8","g9","g10","g11","g12","g13","g14","g15"],"notBefore":0,"expiresAt":0}]})");
+    CHECK(consumer_registry_valid(document, valid_eight_fields));
+    CHECK(!consumer_registry_valid(
+        document,
+        lit_str(
+            R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["g0","g1","g2","g3","g4","g5","g6","g7","g8","g9","g10","g11","g12","g13","g14","g15","g16"]}],"credentials":[]})")));
+    CHECK(!consumer_registry_valid(
+        document,
+        lit_str(
+            R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"key","enabled":true,"groups":[],"notBefore":0,"expiresAt":0,"groups":[]}]})")));
+
+    char id64[66];
+    char group128[130];
+    __builtin_memset(id64, 'a', 64);
+    __builtin_memset(group128, 'g', 128);
+    id64[64] = 0;
+    group128[128] = 0;
+    const int label_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"%s","enabled":true,"groups":["%s"]}],"credentials":[{"id":"k","consumerId":"%s","method":"header","secret":"key","enabled":true,"groups":["%s"]}]})",
+        id64,
+        group128,
+        id64,
+        group128);
+    CHECK(consumer_registry_valid(document, {bytes, label_length}));
+    id64[0] = ' ';
+    id64[64] = 0;
+    const int first_bad_id_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"%s","enabled":true,"groups":["%s"]}],"credentials":[{"id":"k","consumerId":"%s","method":"header","secret":"key","enabled":true,"groups":["%s"]}]})",
+        id64,
+        group128,
+        id64,
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, first_bad_id_length}));
+    id64[0] = 'a';
+    id64[63] = ' ';
+    const int last_bad_id_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"%s","enabled":true,"groups":["%s"]}],"credentials":[{"id":"k","consumerId":"%s","method":"header","secret":"key","enabled":true,"groups":["%s"]}]})",
+        id64,
+        group128,
+        id64,
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, last_bad_id_length}));
+    id64[63] = 'a';
+    id64[64] = 'a';
+    id64[65] = 0;
+    const int oversized_label_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"%s","enabled":true,"groups":[]}],"credentials":[]})",
+        id64);
+    CHECK(!consumer_registry_valid(document, {bytes, oversized_label_length}));
+    group128[0] = ' ';
+    group128[128] = 0;
+    const int first_bad_group_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["%s"]}],"credentials":[]})",
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, first_bad_group_length}));
+    group128[0] = 'g';
+    group128[127] = ' ';
+    const int last_bad_group_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["%s"]}],"credentials":[]})",
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, last_bad_group_length}));
+    group128[127] = 'g';
+    group128[128] = 'g';
+    group128[129] = 0;
+    const int oversized_group_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["%s"]}],"credentials":[]})",
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, oversized_group_length}));
+}
+
+TEST(consumer_registry, valid_custom_document_exceeds_default_node_budget) {
+    static json::Node nodes[4096];
+    static char bytes[32768];
+    static char scratch[32768];
+    static char other[32768];
+    json::Document document;
+    document.configure({32768, 4096, 64}, nodes, scratch, other);
+    u32 length = static_cast<u32>(snprintf(bytes, sizeof(bytes), R"({"version":1,"consumers":[)"));
+    for (u32 consumer = 0; consumer < 32; ++consumer) {
+        length += static_cast<u32>(snprintf(bytes + length,
+                                            sizeof(bytes) - length,
+                                            "%s{\"id\":\"c%u\",\"enabled\":true,\"groups\":[",
+                                            consumer ? "," : "",
+                                            consumer));
+        for (u32 group = 0; group < 16; ++group)
+            length += static_cast<u32>(snprintf(
+                bytes + length, sizeof(bytes) - length, "%s\"g%u\"", group ? "," : "", group));
+        length += static_cast<u32>(snprintf(bytes + length, sizeof(bytes) - length, "]}"));
+    }
+    length +=
+        static_cast<u32>(snprintf(bytes + length, sizeof(bytes) - length, "],\"credentials\":["));
+    for (u32 credential = 0; credential < 64; ++credential) {
+        length += static_cast<u32>(
+            snprintf(bytes + length,
+                     sizeof(bytes) - length,
+                     "%s{\"id\":\"k%u\",\"consumerId\":\"c%u\",\"method\":\"header\",\"secret\":"
+                     "\"key%u\",\"enabled\":true,\"groups\":[",
+                     credential ? "," : "",
+                     credential,
+                     credential % 32,
+                     credential));
+        for (u32 group = 0; group < 16; ++group)
+            length += static_cast<u32>(snprintf(
+                bytes + length, sizeof(bytes) - length, "%s\"g%u\"", group ? "," : "", group));
+        length += static_cast<u32>(
+            snprintf(bytes + length, sizeof(bytes) - length, "],\"notBefore\":0,\"expiresAt\":0}"));
+    }
+    length += static_cast<u32>(snprintf(bytes + length, sizeof(bytes) - length, "]}"));
+    REQUIRE(length < sizeof(bytes));
+    REQUIRE(document.parse({bytes, length}));
+    CHECK(document.count > json::kMaxNodes);
+    CHECK(consumer_registry_valid(document, {bytes, length}));
+    static char output_bytes[1024];
+    json::Writer output{output_bytes, sizeof(output_bytes)};
+    REQUIRE(consumer_registry_authenticate(
+        document, {bytes, length}, lit_str("header"), lit_str("key63"), output));
+    CHECK(contains({output_bytes, output.len}, lit_str(R"("consumerId":"c31")")));
+    CHECK(contains({output_bytes, output.len}, lit_str(R"("credentialId":"k63")")));
+}
+
 TEST(consumer_registry, mtls_fingerprints_are_public_pins_and_method_is_separated) {
     constexpr Str kFirst =
         lit_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
