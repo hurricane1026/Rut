@@ -1,0 +1,76 @@
+HTTP/1 upstream request policy serialization
+
+Base 5cbee11abb5f77263da3be8e2982aeccda9d4066
+Scope include/rut/runtime/callbacks_impl.h and tests/test_network.cc
+
+apply_request_policy now uses the parser's ordered field array. Request
+parsing rejects excess entries. A bounded count tracks the processed
+fields through kMaxHeaders and a separate bounded slot indexes the array.
+ID1 and ID2 use the parser's OWS-trimmed value. ID3 validates the original
+field positions, colon and CRLF during a dry run and trims only spaces.
+Both passes share the same serializer and use the smaller buffer capacity.
+The preserve-host path (ID4) still delegates to its own implementation.
+
+The endpoint is already in network order. The four address bytes, optional
+port and Content-Length use format_integer. This removes three local digit
+stacks, the authority buffer and the separate decimal length estimator.
+The signed parser length is checked before computing the request end.
+The declared body and buffered successor move together. Only the body
+contributes to the rewritten initial send length. Coalesced requests
+retain their byte comparison against the original successor.
+
+Inventory comparison
+The multiset key includes file, column, trimmed source and diagnostic text.
+Identical positions are matched first to distinguish repeated expressions.
+All 29 removed positions were in apply_request_policy. There were 11
+increments, two decrements, seven additions, four subtractions and five
+compound additions. No positions were added. callbacks_impl.h dropped
+from 124 to 95. Historical member steps remain at 251 (196 ++ and 55 --).
+The overall inventory went from 2,900 to 2,871 positions, including seven
+proof annotations and 2,864 unannotated candidates awaiting classification.
+No gate, exemption or baseline changed.
+
+Local verification on Linux, Clang 22.1.8, Debug, JIT and eBPF disabled
+The integer policy ran 103,308 guard cases and checked 144 production
+compile commands and 321 commands for casts. Parameter coverage saw
+353 files with three platform-specific kqueue exclusions. See run-policy.sh
+and final-policy.log for the exact flags, coverage and diagnostic totals.
+
+The four parser, auth and upgrade suites, 203 selected network tests and
+six io_uring and TLS integration tests passed (489 tests, 20,900 checks).
+JIT-dependent integration tests were unavailable in this configuration.
+The runtime ELF test, fixed-width type checks, changed-region clang-format
+and git diff --check passed.
+
+The two new tests ran with ASan, UBSan and bounds checks under signed and
+unsigned char (79 checks per mode). They exercise the final header slot,
+port 80 omission, mixed decimal widths, the longest IPv4 and port spelling,
+space-only and tab values, exact capacity and one-byte-short scratch. The
+latter case checks that no scratch bytes were written by ID3 preflight.
+
+For each char mode, compare.py ran the base and current implementations
+on the same 16,384 generated requests. It compared return values, lengths
+and receive bytes and checked scratch cleanup and successor preservation.
+Inputs vary field count through parser overflow, whitespace, duplicate
+fields, capacities, addresses, ports, bodies and coalesced successors.
+All four streams matched (6,288,864 bytes each). Success counts were
+5,182 of 5,462 for ID1, 5,132 of 5,461 for ID2 and 3,847 of 5,461 for
+ID3, including 1,297 validated ID3 cases with a successor. Instrumentation
+covers the focused test and probe translation units. The linked native
+libraries were not rebuilt with sanitizers.
+
+Local timing
+Median thread CPU ns per iteration, nine alternating runs of 10,000
+iterations on one pinned CPU. The -O3 signed-char harness includes reset,
+copying, metadata capture and policy application with Debug runtime
+libraries. Field counts exclude Host and Content-Length. These component
+measurements do not establish production throughput or CI duration.
+
+Case                            Base    Current   Change
+ID1 GET, 8 fields           13221.08   12641.48    -4.4%
+ID2 POST, 8 fields          15496.71   15021.37    -3.1%
+ID3 GET, 8 fields           13405.71   13053.89    -2.6%
+ID3 GET, 56 fields          70566.57   69114.23    -2.1%
+
+The host was shared with other processes. Small deltas can reflect noise.
+The archive contains the harness and all individual timing samples.

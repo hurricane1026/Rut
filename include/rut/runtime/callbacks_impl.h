@@ -9552,262 +9552,148 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         conn.response_read_deadline_upload.raw_total_length == conn.req_initial_send_len &&
         conn.req_initial_send_len < len;
     const auto original_request_end = conn.response_read_deadline_upload.raw_total_length;
-    const u32 original_successor_len =
-        coalesced_phase1 ? wrapping_sub(range_int{len}.template to<u32>(),
-                                        range_int{original_request_end}.template to<u32>())
-                         : 0;
     HttpParser parser;
     ParsedRequest req;
     parser.reset();
-    if (parser.parse(data, len, &req) != ParseStatus::Complete) return false;
-    const u32 body_len = req.has_content_length ? req.content_length : 0;
-    const u8* end = data + range_int{parser.header_end}.template to<i64>();
-    const u8* line_end = data;
-    while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
-    const u8* path_ptr = reinterpret_cast<const u8*>(req.path.ptr);
-    if ((line_end - data) + 1 >= range_int{parser.header_end}.template to<i64>() ||
-        path_ptr < data || path_ptr + req.path.len.value() > line_end)
+    if (parser.parse(data, len, &req) != ParseStatus::Complete || req.header_count > kMaxHeaders)
         return false;
-    const bool trim_sp_preserve_htab = request_policy_trims_sp_preserves_htab(policy_id);
-    u64 measured_id3_length = 0;
 
-    // ID3 is measured completely before scratch is touched.  This proves the
-    // parser-owned raw boundaries and both destination capacities up front.
-    // Its exact profile forbids a read-ahead suffix, except the validated
-    // coalesced phase-1 successor, which is copied verbatim like ID1's.
-    if (trim_sp_preserve_htab) {
-        if ((len != parser.header_end &&
-             !(coalesced_phase1 && parser.header_end == original_request_end)) ||
-            req.header_count > kMaxHeaders || req.has_content_length || req.chunked ||
-            req.method != HttpMethod::GET || body_len != 0)
-            return false;
-        auto decimal_len = [](u32 value) {
-            u32 n = 1;
-            while (value >= 10) {
-                value /= 10;
-                ++n;
-            }
-            return n;
+    constexpr auto one = range_constant<1>();
+    constexpr auto two = range_constant<2>();
+    const auto total = range_int{len};
+    const auto header = range_int{parser.header_end};
+    Http1BufferExtent body;
+    if (req.has_content_length && !body.try_set(req.content_length)) return false;
+    Http1BufferExtent request_end;
+    if (!request_end.try_set_at_most(header + body, total) ||
+        (coalesced_phase1 && request_end != original_request_end))
+        return false;
+    const auto suffix = (total - request_end).max(range_constant<0>());
+    const bool retain_tabs = request_policy_trims_sp_preserves_htab(policy_id);
+    if (retain_tabs && ((suffix != 0 && !coalesced_phase1) || req.has_content_length ||
+                        req.chunked || req.method != HttpMethod::GET))
+        return false;
+
+    // The parser validated the space, eight-byte version and CRLF after the raw target.
+    Http1BufferExtent method, target, prefix, first_field;
+    if (!method.try_set(reinterpret_cast<const u8*>(req.path.ptr) - data) ||
+        !target.try_set(req.path.len.value()) || !prefix.try_set_at_most(method + target, header) ||
+        !first_field.try_set_at_most(prefix + range_constant<11>(), header - two))
+        return false;
+
+    const bool cl_after_host = request_policy_places_content_length_after_host(policy_id);
+    Http1BufferExtent send_capacity, recv_capacity;
+    if (!send_capacity.try_set(conn.send_buf.capacity()) ||
+        !recv_capacity.try_set(conn.recv_buf.capacity()))
+        return false;
+    const auto capacity = send_capacity.min(recv_capacity);
+    // ID3 must check every raw span and both capacities before writing scratch.
+    // Use the same serializer for its dry run and for the actual wire bytes.
+    auto serialize = [&](bool measure, Http1BufferExtent& written) {
+        auto append = [&](const void* bytes, i64 length) {
+            Http1BufferExtent size;
+            if (!size.try_set(length) || !written.try_set_at_most(written + size, capacity))
+                return false;
+            return measure || size == conn.send_buf.write(bytes, length);
         };
-        const u32 ip = ntohl(endpoint.sin_addr.s_addr);
-        const u8 octets[4] = {static_cast<u8>(ip >> 24),
-                              static_cast<u8>(ip >> 16),
-                              static_cast<u8>(ip >> 8),
-                              static_cast<u8>(ip)};
-        i64 measured = (path_ptr - data) + req.path.len.value() + 1 + 8 + 2;
-        measured += 6 + 2;
-        for (u8 oi = 0; oi < 4; ++oi) {
-            if (oi != 0) ++measured;
-            measured += range_int{decimal_len(octets[oi])}.template to<i64>();
-        }
-        const u16 port = ntohs(endpoint.sin_port);
-        if (port != 80) measured += 1 + range_int{decimal_len(port)}.template to<i64>();
-        const u8* measured_hs = line_end + 2;
-        const u8* measured_header_end = end - 2;
-        u32 measured_index = 0;
-        while (measured_hs < measured_header_end) {
-            const u8* measured_le = measured_hs;
-            while (measured_le + 1 < end && !(measured_le[0] == '\r' && measured_le[1] == '\n'))
-                ++measured_le;
-            if (measured_le + 1 >= end || measured_index >= req.header_count) return false;
-            const u8* colon = measured_hs;
-            while (colon < measured_le && *colon != ':') ++colon;
-            range_int<0, __int128_t{UINT32_MAX} + 1> name_span;
-            if (!name_span.try_set(colon - measured_hs)) return false;
-            const auto name_len = name_span.to<decltype(UINT32_MAX)>();
-            const Header& parsed_header = req.headers[measured_index++];
-            // Match the parser spans to boundaries already found in this buffer.
-            if (colon == measured_hs || colon == measured_le ||
-                parsed_header.name.len.value() != name_len ||
-                parsed_header.name.ptr != reinterpret_cast<const char*>(measured_hs) ||
-                parsed_header.raw_value.ptr != reinterpret_cast<const char*>(colon + 1) ||
-                range_int(parsed_header.raw_value.len.value()).value() != measured_le - (colon + 1))
-                return false;
-            const bool drop =
-                request_policy_name_eq(measured_hs, name_len, "content-length", 14) ||
-                request_policy_name_eq(measured_hs, name_len, "host", 4) ||
-                request_policy_name_eq(measured_hs, name_len, "connection", 10) ||
-                request_policy_name_eq(measured_hs, name_len, "keep-alive", 10) ||
-                request_policy_name_eq(measured_hs, name_len, "te", 2) ||
-                request_policy_name_eq(measured_hs, name_len, "expect", 6) ||
-                request_policy_name_eq(measured_hs, name_len, "upgrade", 7) ||
-                request_policy_name_eq(measured_hs, name_len, "transfer-encoding", 17);
-            if (!drop) {
-                i64 value_start = 0;
-                i64 value_end = parsed_header.raw_value.len.value();
-                while (value_start < value_end && parsed_header.raw_value.ptr[value_start] == ' ')
-                    ++value_start;
-                while (value_end > value_start && parsed_header.raw_value.ptr[value_end - 1] == ' ')
-                    --value_end;
-                measured +=
-                    range_int{name_len}.template to<i64>() + 2 + value_end - value_start + 2;
-            }
-            measured_hs = measured_le + 2;
-        }
-        measured += 2;
-        if (measured_index != req.header_count || measured < 0 ||
-            measured > static_cast<i64>(conn.send_buf.capacity()) ||
-            measured > static_cast<i64>(conn.recv_buf.capacity()))
+        auto decimal = [&](i64 value) {
+            char digits[kFormatIntegerBufferSize];
+            const Str text = format_integer(value, digits);
+            return text.len != 0 && append(text.ptr, text.len.value());
+        };
+        auto content_length = [&]() {
+            return append("Content-Length: ", 16) && decimal(body.value()) && append("\r\n", 2);
+        };
+        if (!append(data, prefix.value()) || !append(" ", 1) ||
+            !append(request_policy_version(policy_id), 8) || !append("\r\nHost: ", 8))
             return false;
-        measured_id3_length = static_cast<u64>(measured);
-    }
-
-    auto append = [&](const u8* p, i64 length) {
-        range_int<0, __int128_t{UINT32_MAX} + 1> size;
-        if (!size.try_set(length)) return false;
-        const u32 n = size.to<u32>();
-        if (conn.send_buf.len() > conn.send_buf.capacity() ||
-            range_int{n}.template to<i64>() >
-                (conn.send_buf.capacity()) - range_int{conn.send_buf.len()}.template to<i64>())
-            return false;
-        return conn.send_buf.write(p, n) == n;
-    };
-    auto append_lit = [&](const char* p, u32 n) {
-        return append(reinterpret_cast<const u8*>(p), n);
-    };
-    auto append_dec = [&](u32 value) {
-        char digits[10];
-        i64 n = 0;
-        do {
-            digits[n++] = last_decimal_digit(value);
-            value /= 10;
-        } while (value != 0);
-        for (i64 i = n; i > 0; i--) {
-            if (!append(reinterpret_cast<const u8*>(&digits[i - 1]), 1)) return false;
+        // sin_addr is already in wire order, including on little-endian hosts.
+        u8 octets[4];
+        static_assert(sizeof(endpoint.sin_addr.s_addr) == sizeof(octets));
+        __builtin_memcpy(octets, &endpoint.sin_addr.s_addr, sizeof(octets));
+        bool first = true;
+        for (const auto octet : octets) {
+            if ((!first && !append(".", 1)) || !decimal(octet)) return false;
+            first = false;
         }
-        return true;
-    };
+        const auto port = ntohs(endpoint.sin_port);
+        if ((port != 80 && (!append(":", 1) || !decimal(port))) || !append("\r\n", 2) ||
+            (cl_after_host && req.has_content_length && !content_length()))
+            return false;
 
-    conn.send_buf.reset();
-    const i64 method_prefix = path_ptr - data;
-    if (!append(data, method_prefix) || !append(path_ptr, req.path.len.value()) ||
-        !append_lit(" ", 1) || !append_lit(request_policy_version(policy_id), 8) ||
-        !append_lit("\r\n", 2))
-        return false;
-
-    char authority[32];
-    i64 authority_len = 0;
-    const u32 ip = ntohl(endpoint.sin_addr.s_addr);
-    const u8 octets[4] = {static_cast<u8>(ip >> 24),
-                          static_cast<u8>(ip >> 16),
-                          static_cast<u8>(ip >> 8),
-                          static_cast<u8>(ip)};
-    for (i64 oi = 0; oi < 4; oi++) {
-        if (oi != 0) authority[authority_len++] = '.';
-        u32 v = octets[oi];
-        char digits[3];
-        i64 dn = 0;
-        do {
-            digits[dn++] = last_decimal_digit(v);
-            v /= 10;
-        } while (v != 0);
-        while (dn > 0) authority[authority_len++] = digits[--dn];
-    }
-    const u16 port = ntohs(endpoint.sin_port);
-    if (port != 80) {
-        authority[authority_len++] = ':';
-        char digits[5];
-        i64 dn = 0;
-        u32 v = port;
-        do {
-            digits[dn++] = last_decimal_digit(v);
-            v /= 10;
-        } while (v != 0);
-        while (dn > 0) authority[authority_len++] = digits[--dn];
-    }
-    if (!append_lit("Host: ", 6) ||
-        !append(reinterpret_cast<const u8*>(authority), static_cast<u32>(authority_len)) ||
-        !append_lit("\r\n", 2))
-        return false;
-    const bool content_length_after_host =
-        request_policy_places_content_length_after_host(policy_id);
-    if (content_length_after_host && req.has_content_length &&
-        (!append_lit("Content-Length: ", 16) || !append_dec(body_len) || !append_lit("\r\n", 2)))
-        return false;
-
-    const u8* hs = line_end + 2;
-    const u8* header_end = end - 2;
-    u32 parsed_header_index = 0;
-    while (hs < header_end) {
-        const u8* le = hs;
-        while (le + 1 < end && !(le[0] == '\r' && le[1] == '\n')) le++;
-        const u8* colon = hs;
-        while (colon < le && *colon != ':') colon++;
-        range_int<0, __int128_t{UINT32_MAX} + 1> name_span;
-        if (!name_span.try_set(colon - hs)) return false;
-        const auto name_len = name_span.to<decltype(UINT32_MAX)>();
-        const bool is_cl = request_policy_name_eq(hs, name_len, "content-length", 14);
-        const bool drop = is_cl || request_policy_name_eq(hs, name_len, "host", 4) ||
-                          request_policy_name_eq(hs, name_len, "connection", 10) ||
-                          request_policy_name_eq(hs, name_len, "keep-alive", 10) ||
-                          request_policy_name_eq(hs, name_len, "te", 2) ||
-                          request_policy_name_eq(hs, name_len, "expect", 6) ||
-                          request_policy_name_eq(hs, name_len, "upgrade", 7) ||
-                          request_policy_name_eq(hs, name_len, "transfer-encoding", 17);
-        if (is_cl && !content_length_after_host) {
-            if (!append_lit("Content-Length: ", 16) || !append_dec(body_len) ||
-                !append_lit("\r\n", 2))
+        auto cursor = first_field;
+        range_int<0, kMaxHeaders + 1> count;
+        while (count < req.header_count) {
+            range_int<0, kMaxHeaders> slot;
+            if (!slot.try_set(count.value()) || !count.try_set((slot + one).value())) return false;
+            const auto& field = slot.at(req.headers);
+            Http1BufferExtent name, raw;
+            if (!name.try_set(field.name.len.value()) || !raw.try_set(field.raw_value.len.value()))
                 return false;
-        } else if (!drop) {
-            const u8* value_start = colon + 1;
-            const u8* value_end = le;
-            if (trim_sp_preserve_htab) {
-                if (parsed_header_index >= req.header_count) return false;
-                const Header& parsed_header = req.headers[parsed_header_index];
-                if (parsed_header.name.len.value() != name_len ||
-                    parsed_header.name.ptr != reinterpret_cast<const char*>(hs) ||
-                    parsed_header.raw_value.ptr != reinterpret_cast<const char*>(value_start) ||
-                    range_int(parsed_header.raw_value.len.value()).value() !=
-                        value_end - value_start)
+            const auto* key = reinterpret_cast<const u8*>(field.name.ptr);
+            if (measure) {
+                const auto colon = cursor + name;
+                const auto start = colon + one;
+                const auto cr = start + raw;
+                if (name == 0 || key != data + cursor.index() ||
+                    !cursor.try_set_at_most(cr + two, header - two) || data[colon.index()] != ':' ||
+                    reinterpret_cast<const u8*>(field.raw_value.ptr) != data + start.index() ||
+                    data[cr.index()] != '\r' || data[(cr + one).index()] != '\n')
                     return false;
-                while (value_start < value_end && *value_start == ' ') value_start++;
-                while (value_end > value_start && value_end[-1] == ' ') value_end--;
-            } else {
-                while (value_start < le && (*value_start == ' ' || *value_start == '\t'))
-                    value_start++;
-                while (value_end > value_start && (value_end[-1] == ' ' || value_end[-1] == '\t'))
-                    value_end--;
             }
-            if (!append(hs, name_len) || !append_lit(": ", 2) ||
-                !append(value_start, static_cast<u32>(static_cast<i64>(value_end - value_start))) ||
-                !append_lit("\r\n", 2))
+            auto named = [&](Str expected) {
+                return http_header_name_eq_ci(
+                    field.name.ptr, name.value(), expected.ptr, expected.len.value());
+            };
+            if (named(lit_str("content-length"))) {
+                if (!cl_after_host && !content_length()) return false;
+                continue;
+            }
+            if (named(lit_str("host")) || named(lit_str("connection")) ||
+                named(lit_str("keep-alive")) || named(lit_str("te")) || named(lit_str("expect")) ||
+                named(lit_str("upgrade")) || named(lit_str("transfer-encoding")))
+                continue;
+
+            Str value = field.value;
+            if (retain_tabs) {
+                Http1BufferExtent begin;
+                auto end = raw;
+                const char* p = field.raw_value.ptr;
+                while (begin < end.value() && p[begin.index()] == ' ')
+                    begin = (begin + one).min(end);
+                while (end > begin.value()) {
+                    const auto previous = end.max(one) - one;
+                    if (p[previous.index()] != ' ') break;
+                    end = previous;
+                }
+                value = {p + begin.index(), (end - begin).max(range_constant<0>())};
+            }
+            if (!append(key, name.value()) || !append(": ", 2) ||
+                !append(value.ptr, value.len.value()) || !append("\r\n", 2))
                 return false;
         }
-        hs = le + 2;
-        parsed_header_index++;
-    }
-    if (!append_lit("\r\n", 2)) return false;
-    const u32 new_header_len = conn.send_buf.len();
-    if (trim_sp_preserve_htab &&
-        measured_id3_length != (range_int{new_header_len} + range_int{body_len}).to_u64())
+        return (!measure || cursor + two == header.value()) && append("\r\n", 2);
+    };
+
+    Http1BufferExtent measured, new_header, initial, output;
+    if (retain_tabs && !serialize(true, measured)) return false;
+    conn.send_buf.reset();
+    if (!serialize(false, new_header) || (retain_tabs && measured != new_header.value()) ||
+        !initial.try_set_at_most(new_header + body, capacity) ||
+        !output.try_set_at_most(initial + suffix, capacity))
         return false;
-    const u32 body_start = parser.header_end;
-    const i64 request_end_wide =
-        range_int{body_start}.template to<i64>() + range_int{body_len}.template to<i64>();
-    if (request_end_wide < 0 || request_end_wide > range_int{len}.template to<i64>()) return false;
-    const u32 request_end = static_cast<u32>(request_end_wide);
-    if (request_policy_trims_sp_preserves_htab(policy_id) && len != request_end &&
-        !coalesced_phase1)
+    const auto tail = (total - header).max(range_constant<0>());
+    if (tail != conn.send_buf.write(data + header.index(), tail.value()) ||
+        output != conn.send_buf.len())
         return false;
-    if (!append(data + range_int{body_start}.template to<i64>(), body_len) ||
-        !append(data + range_int{request_end}.template to<i64>(),
-                wrapping_sub(range_int{len}.template to<u32>(),
-                             range_int{request_end}.template to<u32>())))
+    if (coalesced_phase1 && __builtin_memcmp(conn.send_buf.data() + initial.index(),
+                                             data + request_end.index(),
+                                             suffix.to_u64()) != 0)
         return false;
-    if (coalesced_phase1 &&
-        (request_end != original_request_end || conn.send_buf.len() < original_successor_len ||
-         __builtin_memcmp(conn.send_buf.data() + range_int{conn.send_buf.len()}.template to<i64>() -
-                              range_int{original_successor_len}.template to<i64>(),
-                          data + range_int{original_request_end}.template to<i64>(),
-                          original_successor_len) != 0))
-        return false;
-    if (conn.send_buf.len() > conn.recv_buf.capacity()) return false;
     conn.reset_request_receive_buffer();
-    if (conn.recv_buf.write(conn.send_buf.data(), conn.send_buf.len()) != conn.send_buf.len())
-        return false;
-    conn.req_header_end = new_header_len;
-    conn.req_initial_send_len = wrapping_add(range_int{new_header_len}.template to<u32>(),
-                                             range_int{body_len}.template to<u32>());
+    if (output != conn.recv_buf.write(conn.send_buf.data(), output.value())) return false;
+    conn.req_header_end = new_header.to<decltype(conn.req_header_end)>();
+    conn.req_initial_send_len = initial.value();
     conn.req_size = conn.req_initial_send_len;
     conn.req_keep_alive = true;
     conn.request_policy_id = policy_id;

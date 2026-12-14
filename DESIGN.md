@@ -3317,6 +3317,17 @@ requires exactly the original five strip names; `host: .preserve` (ID4)
 rejects `content_length_position`/`retained_header_value` and requires
 `header_names`/`forwarded_proto` plus all six strip names.
 
+`host: .upstream` (ID1/ID2/ID3) serializes the request from the parser's
+ordered field views. ID1 and ID2 use the OWS-trimmed values. ID3 checks
+each raw name, colon, value and CRLF against the parsed header boundary
+and trims only spaces, preserving tabs. ID3 runs the same serializer in
+measurement mode before writing scratch. Both passes use the smaller of
+the receive and scratch capacities. The serializer formats IPv4 octets
+in network order, omits port 80 and uses the shared integer formatter
+for octets, ports and Content-Length. The initial send covers the new
+header and declared body. Buffered successor bytes stay beyond that
+boundary and count toward the total capacity check.
+
 `host: .preserve` (ID4) additionally: drops every header nominated by the
 client's `Connection` header value (RFC 7230-style hop-by-hop stripping, not
 just the fixed `strip_headers` list) except `te` and the protected names

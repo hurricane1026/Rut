@@ -5665,6 +5665,67 @@ TEST(request_policy, body_response_admitted_accepts_preserve_host_lowercase) {
     CHECK(request_policy_body_response_admitted(conn));
 }
 
+TEST(request_policy, retained_exact_capacity_and_full_ipv4_authority) {
+    constexpr char request[] = "GET / HTTP/1.1\r\nHost: x\r\nX:   \t  \r\nY:   \r\n\r\n";
+    constexpr char expected[] =
+        "GET / HTTP/1.1\r\nHost: 255.255.255.255:65535\r\nX: \t\r\nY: \r\n\r\n";
+    Connection conn{};
+    u8 recv[sizeof(expected)]{};
+    u8 scratch[sizeof(expected)]{};
+    conn.bind_request_receive_buffer(recv, sizeof(expected) - 1);
+    conn.send_slice = scratch;
+    conn.send_buf.bind(scratch, sizeof(expected) - 2);
+    REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
+    capture_request_metadata(conn);
+    conn.response_read_deadline_profile =
+        ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero;
+    conn.response_read_deadline_buffering = ForwardResponseBufferingMode::CompleteContentLength;
+    conn.response_read_deadline_method = conn.req_method;
+    conn.response_read_deadline_route_method = kRouteMethodGet;
+    conn.response_read_deadline_seconds = 60;
+    conn.response_read_deadline_state = ResponseReadDeadlineState::Preflight;
+    sockaddr_in endpoint{};
+    endpoint.sin_addr.s_addr = htonl(UINT32_MAX);
+    endpoint.sin_port = htons(UINT16_MAX);
+    constexpr auto policy = kStrictId3SuccessorDefaultSecondPolicy;
+    CHECK_FALSE(apply_request_policy(conn, endpoint, policy));
+    CHECK_EQ(conn.recv_buf.len(), sizeof(request) - 1);
+    CHECK_EQ(__builtin_memcmp(recv, request, sizeof(request)), 0);
+    constexpr u8 untouched[sizeof(expected)]{};
+    CHECK_EQ(__builtin_memcmp(scratch, untouched, sizeof(scratch)), 0);
+    conn.send_buf.bind(scratch, sizeof(expected) - 1);
+    REQUIRE(apply_request_policy(conn, endpoint, policy));
+    CHECK_EQ(conn.recv_buf.len(), sizeof(expected) - 1);
+    CHECK_EQ(conn.req_header_end, sizeof(expected) - 1);
+    CHECK_EQ(__builtin_memcmp(recv, expected, sizeof(expected)), 0);
+    CHECK_EQ(conn.send_buf.len(), 0u);
+}
+
+TEST(request_policy, last_header_and_default_port) {
+    constexpr char prefix[] = "GET / HTTP/1.1\r\nHost: 0.10.99.100\r\n";
+    constexpr char field[] = "X: value\r\n";
+    u8 recv[1024]{}, scratch[1024]{}, original[1024]{};
+    Connection conn{};
+    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    conn.send_slice = scratch;
+    conn.send_buf.bind(scratch, sizeof(scratch));
+    REQUIRE_EQ(conn.recv_buf.write(prefix, sizeof(prefix) - 1), sizeof(prefix) - 1);
+    for (i64 i = 1; i < kMaxHeaders; ++i)
+        REQUIRE_EQ(conn.recv_buf.write(field, sizeof(field) - 1), sizeof(field) - 1);
+    REQUIRE_EQ(conn.recv_buf.write("\r\n", 2), 2u);
+    const auto size = conn.recv_buf.len();
+    __builtin_memcpy(original, recv, size);
+    capture_request_metadata(conn);
+    sockaddr_in endpoint{};
+    endpoint.sin_addr.s_addr = htonl(0x000a6364u);
+    endpoint.sin_port = htons(80);
+    constexpr u16 fixed_strip = 1;
+    REQUIRE(apply_request_policy(conn, endpoint, fixed_strip));
+    CHECK_EQ(conn.recv_buf.len(), size);
+    CHECK_EQ(conn.req_header_end, size);
+    CHECK_EQ(__builtin_memcmp(recv, original, size), 0);
+}
+
 TEST(request_policy, content_length_after_host_exact_wire_and_fail_closed_boundaries) {
     static constexpr u16 kLegacy = static_cast<u16>(RequestPolicyId::Http11FixedStrip);
     static constexpr u16 kAfterHost =
