@@ -135,24 +135,29 @@ def gateway(args, store, idp, cert):
         for module in ('middleware', 'clients'):
             shutil.copytree(args.source.parent / module, root / module)
         with registry_gateway(args, source, env, 'server-tls', startup_timeout=70) as gateway_port:
+            for module in ('middleware', 'clients'):
+                shutil.rmtree(root / module)
             yield gateway_port
 
 
 def exercise(args, store, idp, cert, port):
     issuer, metadata, _, tls, _ = idp
-    status, response, _ = exchange(port, tls, 'POST', '/oidc/login', GUARDS)
-    assert status == 303, status
-    location = response['Location']
-    url = urllib.parse.urlsplit(location)
-    assert location.startswith(metadata['authorization_endpoint'] + '?')
-    query = urllib.parse.parse_qs(url.query, strict_parsing=True)
-    assert query['client_id'] == [CLIENT] and query['redirect_uri'] == [REDIRECT]
-    assert query['response_type'] == ['code'] and query['code_challenge_method'] == ['S256']
-    assert query['state'] and query['nonce'] and query['code_challenge']
-    flow = response.get_all('Set-Cookie')
-    assert len(flow) == 1 and flow[0].startswith(FLOW + '=')
-    flow_jar = {FLOW: flow[0].split(';', 1)[0].split('=', 1)[1]}
 
+    def start():
+        status, response, _ = exchange(port, tls, 'POST', '/oidc/login', GUARDS)
+        assert status == 303, status
+        location = response['Location']
+        assert location.startswith(metadata['authorization_endpoint'] + '?')
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query, strict_parsing=True)
+        assert query['client_id'] == [CLIENT] and query['redirect_uri'] == [REDIRECT]
+        assert query['response_type'] == ['code'] and query['code_challenge_method'] == ['S256']
+        assert query['state'] and query['nonce'] and query['code_challenge']
+        flow = response.get_all('Set-Cookie')
+        assert len(flow) == 1 and flow[0].startswith(FLOW + '=')
+        flow_jar = {FLOW: flow[0].split(';', 1)[0].split('=', 1)[1]}
+        return location, query, flow_jar
+
+    location, query, flow_jar = start()
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                          urllib.request.HTTPSHandler(context=tls),
@@ -169,32 +174,37 @@ def exercise(args, store, idp, cert, port):
     except urllib.error.HTTPError as reply:
         assert reply.code in (302, 303), reply.code
         callback = reply.headers['Location']
-    assert callback.startswith(REDIRECT + '?'), (urllib.parse.urlsplit(callback)._replace(query='', fragment='').geturl(), sorted(urllib.parse.parse_qs(urllib.parse.urlsplit(callback).query)))
-    callback_url = urllib.parse.urlsplit(callback)
-    returned = urllib.parse.parse_qs(callback_url.query, strict_parsing=True)
-    assert set(returned) == {'state', 'code', 'iss', 'session_state'}
-    assert returned['state'] == query['state'] and returned['code'] and returned['iss'] == [issuer]
-    path = callback_url.path + '?' + callback_url.query
-    assert exchange(port, tls, 'GET', path, [])[0] == 401
-    assert exchange(port, tls, 'GET', path + '&state=duplicate', cookie(flow_jar))[0] == 401
-    fields = urllib.parse.parse_qsl(callback_url.query, strict_parsing=True)
-    for invalid in ([pair for pair in fields if pair[0] not in ('iss', 'session_state')],
-                    [(key, 'https://wrong.invalid' if key == 'iss' else value) for key, value in fields]):
-        invalid_path = callback_url.path + '?' + urllib.parse.urlencode(invalid)
-        assert exchange(port, tls, 'GET', invalid_path, cookie(flow_jar))[0] == 401
-    status, response, body = exchange(port, tls, 'GET', path, cookie(flow_jar))
-    assert status == 303, (status, body)
-    assert response['Location'] == ORIGIN + '/'
-    cookies = {v.split('=', 1)[0]: v.split(';', 1)[0].split('=', 1)[1]
-               for v in response.get_all('Set-Cookie')}
-    assert set(cookies) == {FLOW, ENROLL} and cookies[FLOW] == ''
-    claims(cookies[ENROLL], 'enroll')
-    assert exchange(port, tls, 'GET', path, cookie(flow_jar))[0] == 401
+
+    def redeem(callback, query, flow_jar):
+        assert callback.startswith(REDIRECT + '?'), (urllib.parse.urlsplit(callback)._replace(query='', fragment='').geturl(), sorted(urllib.parse.parse_qs(urllib.parse.urlsplit(callback).query)))
+        callback_url = urllib.parse.urlsplit(callback)
+        returned = urllib.parse.parse_qs(callback_url.query, strict_parsing=True)
+        assert set(returned) == {'state', 'code', 'iss', 'session_state'}
+        assert returned['state'] == query['state'] and returned['code'] and returned['iss'] == [issuer]
+        path = callback_url.path + '?' + callback_url.query
+        assert exchange(port, tls, 'GET', path, [])[0] == 401
+        assert exchange(port, tls, 'GET', path + '&state=duplicate', cookie(flow_jar))[0] == 401
+        fields = urllib.parse.parse_qsl(callback_url.query, strict_parsing=True)
+        for invalid in ([pair for pair in fields if pair[0] not in ('iss', 'session_state')],
+                        [(key, 'https://wrong.invalid' if key == 'iss' else value) for key, value in fields]):
+            invalid_path = callback_url.path + '?' + urllib.parse.urlencode(invalid)
+            assert exchange(port, tls, 'GET', invalid_path, cookie(flow_jar))[0] == 401
+        status, response, body = exchange(port, tls, 'GET', path, cookie(flow_jar))
+        assert status == 303, (status, body)
+        assert response['Location'] == ORIGIN + '/'
+        cookies = {v.split('=', 1)[0]: v.split(';', 1)[0].split('=', 1)[1]
+                   for v in response.get_all('Set-Cookie')}
+        assert set(cookies) == {FLOW, ENROLL} and cookies[FLOW] == ''
+        claims(cookies[ENROLL], 'enroll')
+        assert exchange(port, tls, 'GET', path, cookie(flow_jar))[0] == 401
+        return returned['code'][0], cookies[ENROLL]
+
+    code, ticket = redeem(callback, query, flow_jar)
     session_args = argparse.Namespace(**vars(args), replicated=False)
     session_args.source = args.source.with_name('browser-session-login.rut')
     with browser(session_args, store) as session:
-        pair = session('/session', {ENROLL: cookies[ENROLL]})
-        session('/session', {ENROLL: cookies[ENROLL]}, expected=401)
+        pair = session('/session', {ENROLL: ticket})
+        session('/session', {ENROLL: ticket}, expected=401)
         session('/private', pair, expected=200)
         refreshed = session('/refresh', pair)
         assert all(pair[name] != refreshed[name] for name in (ACCESS, REFRESH))
@@ -203,6 +213,27 @@ def exercise(args, store, idp, cert, port):
         session('/logout', refreshed)
         session('/private', refreshed, expected=401)
         session('/refresh', refreshed, expected=401)
+
+        # Rut logout does not clear the provider's cookies. A fresh authorization
+        # must redirect straight back without presenting a second login form.
+        next_location, next_query, next_flow = start()
+        assert next_query['state'] != query['state'] and next_flow != flow_jar
+        try:
+            with opener.open(next_location, timeout=10) as reply:
+                reply.read()
+            raise AssertionError('Keycloak presented a page instead of reusing SSO')
+        except urllib.error.HTTPError as reply:
+            assert reply.code in (302, 303), reply.code
+            next_callback = reply.headers['Location']
+        next_code, next_ticket = redeem(next_callback, next_query, next_flow)
+        assert next_code != code and next_ticket != ticket
+        new_pair = session('/session', {ENROLL: next_ticket})
+        assert claims(new_pair[ACCESS], 'access')['jti'].split('.')[0] != \
+            claims(refreshed[ACCESS], 'access')['jti'].split('.')[0]
+        session('/private', new_pair, expected=200)
+        session('/private', refreshed, expected=401)
+        session('/refresh', refreshed, expected=401)
+        session('/private', new_pair, expected=200)
 
 
 def main():

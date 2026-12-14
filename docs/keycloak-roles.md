@@ -162,8 +162,12 @@ provider availability to the separate remote-JWKS coverage.
 `ctest --test-dir build -R test_keycloak_browser --output-on-failure` starts
 the same pinned Keycloak image with the project's loopback TLS certificate and
 a confidential client requiring S256 PKCE. It drives the real Keycloak login
-form, verifies the callback and one-time enrollment, and exercises local browser
-session rotation and logout on epoll and io_uring. The OIDC configuration selects
+form using an HTTP client and cookie jar, verifies the callback and one-time
+enrollment, and exercises local browser session rotation and logout on epoll and
+io_uring. After local logout it reuses the Keycloak cookies for a second
+authorization without another login form, then creates an independent local
+session while the old one remains revoked. This is HTTP-level automation, not
+a browser engine test of JavaScript, rendering or browser cookie enforcement. The OIDC configuration selects
 `callbackProfile: "keycloak"` and requires the ID token payload type `ID`; the
 signature policy requires JOSE type `JWT`. A pinned local Redis container
 stores the session state. Both containers require Docker. The refresh and logout
