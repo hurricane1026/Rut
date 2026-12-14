@@ -168,11 +168,55 @@ TEST(webhook, bounded_scatter_hash_and_request_allocations) {
             for (u32 i = 0; i < left; ++i) CHECK_EQ(contiguous[i], split[i]);
         }
     }
+    char scatter_input[16];
+    Str scatter_parts[16];
+    for (u32 i = 0; i < 16; ++i) {
+        scatter_input[i] = static_cast<char>('A' + i);
+        scatter_parts[i] = {scatter_input + i, 1};
+    }
+    u8 scatter_contiguous[64], scatter_split[64], scatter_changed[64];
+    for (HashAlgorithm algorithm : algorithms) {
+        const bool modes[] = {false, true};
+        for (bool keyed : modes) {
+            REQUIRE(hash_digest(algorithm,
+                                {scatter_input, sizeof(scatter_input)},
+                                kKey,
+                                keyed,
+                                scatter_contiguous,
+                                64,
+                                left));
+            REQUIRE(hash_digest_parts(
+                algorithm, scatter_parts, 16, kKey, keyed, scatter_split, 64, right));
+            CHECK_EQ(left, right);
+            CHECK(__builtin_memcmp(scatter_contiguous, scatter_split, left) == 0);
+            scatter_input[15] = 'z';
+            REQUIRE(hash_digest_parts(
+                algorithm, scatter_parts, 16, kKey, keyed, scatter_changed, 64, right));
+            CHECK_EQ(left, right);
+            CHECK(__builtin_memcmp(scatter_split, scatter_changed, left) != 0);
+            scatter_input[15] = 'P';
+
+            const Str empty_part[] = {{}};
+            u8 empty_null[64], empty_one[64];
+            u32 empty_null_len = 0, empty_one_len = 0;
+            REQUIRE(hash_digest_parts(
+                algorithm, nullptr, 0, kKey, keyed, empty_null, 64, empty_null_len));
+            REQUIRE(hash_digest_parts(
+                algorithm, empty_part, 1, kKey, keyed, empty_one, 64, empty_one_len));
+            CHECK_EQ(empty_null_len, empty_one_len);
+            CHECK(__builtin_memcmp(empty_null, empty_one, empty_null_len) == 0);
+        }
+    }
+    right = 123;
     CHECK(!hash_digest_parts(HashAlgorithm::Sha256, nullptr, 1, kKey, true, split, 64, right));
     CHECK_EQ(right, 0u);
+    right = 123;
     CHECK(!hash_digest_parts(HashAlgorithm::Sha256, parts, 17, kKey, true, split, 64, right));
+    CHECK_EQ(right, 0u);
     const Str invalid[] = {{nullptr, 1}};
+    right = 123;
     CHECK(!hash_digest_parts(HashAlgorithm::Sha256, invalid, 1, kKey, true, split, 64, right));
+    CHECK_EQ(right, 0u);
 }
 TEST(webhook, maximum_sizes_and_clock_arithmetic) {
     static char body[kMaxHashInputBytes];
