@@ -71,6 +71,7 @@ def main():
     parser.add_argument('--server', required=True)
     parser.add_argument('--backend', choices=('epoll', 'io_uring'), required=True)
     parser.add_argument('--testdata', type=Path, required=True)
+    parser.add_argument('--opt', choices=(0, 2), type=int, default=2)
     args = parser.parse_args()
     trust = dict(issuer='source', audience='gateway', requiredType='JWT', kids=['current'],
                  jwks=dict(keys=[dict(kid='current', kty='RSA', alg='RS256', n=MODULUS, e='AQAB')]))
@@ -119,7 +120,7 @@ route GET "/reissue" {
             assert rejected.returncode != 0 and b'failed' in rejected.stdout.lower(), rejected.stdout
         log = root / 'gateway.log'
         command = [args.server, '0', str(program), '--backend', args.backend, '--shards', '2',
-                   '--no-pin', '--drain', '0', '--h2', '--tls-cert',
+                   '--no-pin', '--drain', '0', '--opt', str(args.opt), '--h2', '--tls-cert',
                    str(args.testdata / 'localhost_cert.pem'), '--tls-key',
                    str(args.testdata / 'localhost_key.pem'), '--jwt-signing-key-file', str(key),
                    '--jwt-signing-key-id', 'key-1']
