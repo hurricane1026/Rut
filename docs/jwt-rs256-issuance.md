@@ -38,8 +38,8 @@ deadline and realtime expiry are checked before publishing the signed result.
 A source token with proof-of-possession binding is unsupported by this profile.
 
 Start `rut` with `--jwt-signing-key-file PATH --jwt-signing-key-id ID`. The
-file must be a regular, owner-only file owned by the effective user; symlinks,
-encrypted keys and files over 16 KiB are rejected. The key must be an RSA
+file must be a regular, owner-only file owned by the effective user; a symlink
+at the final path component, encrypted keys and files over 16 KiB are rejected. The key must be an RSA
 private key of 2048–4096 bits with exponent 65537. It is loaded once before
 shards start and retained immutably by their workers. `ID` must match the
 trusted policy's `kid`. Private material and the path are not part of the Rut

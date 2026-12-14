@@ -47,7 +47,7 @@ public:
 
     // Cold startup only. path must name a regular owner-only file owned by the
     // effective uid, containing an unencrypted RSA 2048..4096 bit PEM key with
-    // exponent 65537. Symlinks and files over 16 KiB are rejected.
+    // exponent 65537. Final-component symlinks and files over 16 KiB are rejected.
     [[nodiscard]] core::Expected<void, Error> start(const char* path);
     // Retains a reference to an already-loaded immutable startup key. The owner
     // can be released after start; never replace a worker's active key.
