@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 
 namespace rut {
 
@@ -37,7 +38,8 @@ public:
                 done_ = true;
                 return *this;
             }
-            if (!index_.try_set(next.value())) __builtin_trap();
+            if (!index_.try_set(next.value()))
+                RUT_TRAP("checked index range iterator invariant violated");
             return *this;
         }
 

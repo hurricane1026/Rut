@@ -52,7 +52,7 @@ inline bool consistent_hash_digest(Str key, u8 type, Str seed_text, u8 (&digest)
     return ok;
 }
 
-using ConsistentHashCost = range_int<1, i64{65} * (i64{1} << 32)>;
+using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967'296LL>().value()>;
 
 inline ConsistentHashCost consistent_hash_cost(u64 hash) {
     if (hash == 0) hash = 1;
