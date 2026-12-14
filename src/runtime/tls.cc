@@ -336,7 +336,10 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     const char* client_ca_path,
     const char* client_crl_path,
     bool verify_crl_issuer,
-    bool reload_client_crl) {
+    bool reload_client_crl,
+    const char* client_ocsp_path) {
+    if (client_ocsp_path && (client_crl_path || !client_ca_path))
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     if ((client_crl_path && !client_ca_path) || (verify_crl_issuer && !client_crl_path) ||
         (reload_client_crl && !client_crl_path))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
@@ -385,6 +388,8 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     if (kRequireClientCertificate) {
         if (client_ca_path[0] == '\0' ||
             SSL_CTX_load_verify_locations(ssl_ctx, client_ca_path, nullptr) != 1 ||
+            (client_ocsp_path &&
+             !load_client_ocsp(SSL_CTX_get_cert_store(ssl_ctx), client_ocsp_path, nullptr)) ||
             (client_crl_path && !load_client_crl(SSL_CTX_get_cert_store(ssl_ctx),
                                                  client_crl_path,
                                                  verify_crl_issuer || reload_client_crl,
@@ -394,7 +399,9 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
             BIO_meth_free(socket_bio_method);
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
         }
-        SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+        SSL_CTX_set_verify(ssl_ctx,
+                           SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                           client_ocsp_path ? verify_client_ocsp : nullptr);
         // This profile has startup-static CA trust and no session/renegotiation
         // path that could inherit authentication from an earlier handshake.
         SSL_CTX_set_session_cache_mode(ssl_ctx, SSL_SESS_CACHE_OFF);
@@ -441,9 +448,10 @@ void release_tls_client_store(X509_STORE* store) {
     X509_STORE_free(store);
 }
 
-[[nodiscard]] X509_STORE* reload_tls_client_crl(TlsServerContext* ctx,
-                                                const char* path,
-                                                X509_STORE* previous) {
+[[nodiscard]] X509_STORE* reload_tls_client_store(TlsServerContext* ctx,
+                                                  const char* path,
+                                                  X509_STORE* previous,
+                                                  bool ocsp) {
     if (!ctx || !ctx->ssl_ctx) return nullptr;
     X509_STORE* original = SSL_CTX_get_cert_store(ctx->ssl_ctx);
     if (!original) return nullptr;
@@ -459,7 +467,7 @@ void release_tls_client_store(X509_STORE* store) {
             previous_crl = X509_OBJECT_get0_X509_CRL(object);
         }
     }
-    if (!previous_crl) ok = false;
+    if (ocsp == (previous_crl != nullptr)) ok = false;
     X509_STORE* candidate = X509_STORE_new();
     if (!candidate) ok = false;
     STACK_OF(X509_OBJECT)* objects = X509_STORE_get1_objects(original);
@@ -469,7 +477,9 @@ void release_tls_client_store(X509_STORE* store) {
         if (X509_OBJECT_get_type(object) == X509_LU_X509)
             ok = X509_STORE_add_cert(candidate, X509_OBJECT_get0_X509(object)) == 1;
     }
-    if (ok) ok = load_client_crl(candidate, path, true, true, previous_crl);
+    if (ok)
+        ok = ocsp ? load_client_ocsp(candidate, path, previous)
+                  : load_client_crl(candidate, path, true, true, previous_crl);
     if (objects) sk_X509_OBJECT_pop_free(objects, X509_OBJECT_free);
     sk_X509_OBJECT_pop_free(old_objects, X509_OBJECT_free);
     if (!ok) {
