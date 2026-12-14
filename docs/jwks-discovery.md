@@ -351,7 +351,14 @@ holds a fixed-address TLS key refresh during `Shard::reload_config`, sends
 simultaneous unknown-kid HTTP requests, and
 checks cancellation of the old connection, cold activation of a separate
 endpoint and replacement key, and retirement after the shard is stopped and
-joined. It covers RS256 and ES256 on epoll and io_uring.
+joined. It covers RS256 and ES256 on epoll and io_uring. A separate ES256
+case suspends a real request across timer continuations, adopts a new key
+configuration, handles new requests and advances the shard epoch before
+resuming the old request. The resumed handler reads the connection's pinned
+configuration and verifies the old key while rejecting the replacement key.
+New requests use the replacement configuration. The old owner remains alive
+until the shard is stopped and joined. Epoch progress does not prove that old
+readers have quiesced.
 
 The ES256 cases also hold TCP DNS, DoH and UDP lookups during adoption on both
 backends. The old TCP and DoH connections close. A late reply to the retired

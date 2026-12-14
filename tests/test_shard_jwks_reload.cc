@@ -390,6 +390,10 @@ struct HandlerState {
     Policies* old_owner = nullptr;
     Policies* new_owner = nullptr;
     Str old_policy{}, new_policy{}, old_token{}, new_token{}, unknown_token{};
+    const RouteConfig* old_config = nullptr;
+    std::atomic<bool> held_entered{false}, held_release{false}, held_verified{false};
+    std::atomic<bool> held_wrong_config{false};
+    std::atomic<i64> held_resumes{0};
 };
 template <typename Policies>
 HandlerState<Policies>* handler_state = nullptr;
@@ -408,6 +412,47 @@ u64 verify_handler(void*, jit::HandlerCtx*, const u8* request, HandlerByteCount 
     const bool ok = owner->verify(
         0, policy, document, token, 2000000000, payload, sizeof(payload), &payload_length);
     return jit::HandlerResult::make_status(ok ? 200 : 401).pack();
+}
+
+// The actual connection's request_config, rather than the live shard config or
+// a test-selected verifier, owns the policy used after each timer continuation.
+u64 held_es256_handler(void* raw, jit::HandlerCtx* ctx, const u8*, HandlerByteCount, void*) {
+    auto& state = *handler_state<Es256Policies>;
+    auto& connection = *reinterpret_cast<Connection*>(raw);
+    const RouteConfig* config = connection.request_config;
+    if (config != state.old_config || !config || !config->es256 ||
+        config->es256_configuration_count != 1) {
+        state.held_wrong_config.store(true, std::memory_order_release);
+        return jit::HandlerResult::make_status(500).pack();
+    }
+    if (ctx->state == 0)
+        state.held_entered.store(true, std::memory_order_release);
+    else
+        state.held_resumes.fetch_add(1, std::memory_order_acq_rel);
+    if (!state.held_release.load(std::memory_order_acquire))
+        return jit::HandlerResult::make_yield_payload(7, jit::YieldKind::Timer, 10).pack();
+    json::Document document;
+    char payload[8192];
+    i64 length = 0;
+    const Str policy = config->es256_configurations[0];
+    const bool old_ok = config->es256->verify(connection.shard_id,
+                                              policy,
+                                              document,
+                                              state.old_token,
+                                              2000000000,
+                                              payload,
+                                              sizeof(payload),
+                                              &length);
+    const bool new_ok = config->es256->verify(connection.shard_id,
+                                              policy,
+                                              document,
+                                              state.new_token,
+                                              2000000000,
+                                              payload,
+                                              sizeof(payload),
+                                              &length);
+    state.held_verified.store(old_ok && !new_ok, std::memory_order_release);
+    return jit::HandlerResult::make_status(old_ok && !new_ok ? 200 : 500).pack();
 }
 
 struct OpenFds {
@@ -477,8 +522,12 @@ bool configure(RouteConfig& before,
 }
 
 template <typename Fixture, typename Policies, typename Loop>
-void exercise_reload(
-    rut::test::TestCase* _tc, bool may_skip, bool dns = false, bool doh = false, bool udp = false) {
+void exercise_reload(rut::test::TestCase* _tc,
+                     bool may_skip,
+                     bool dns = false,
+                     bool doh = false,
+                     bool udp = false,
+                     bool held = false) {
     Fixture old_key, new_key;
     REQUIRE(old_key.init());
     REQUIRE(new_key.init());
@@ -559,6 +608,7 @@ void exercise_reload(
     REQUIRE(after_storage.init(1));
     auto* before = before_storage.data();
     auto* after = after_storage.data();
+    state.old_config = before;
     REQUIRE(configure(*before, *after, old_owner, new_owner, old_policy, new_policy));
     REQUIRE(before->add_static("/generation", kRouteMethodGet, 200));
     REQUIRE(after->add_static("/generation", kRouteMethodGet, 204));
@@ -566,6 +616,10 @@ void exercise_reload(
     for (const char* path : paths) {
         REQUIRE(before->add_jit_handler(path, 'G', &verify_handler<Policies, false>));
         REQUIRE(after->add_jit_handler(path, 'G', &verify_handler<Policies, true>));
+    }
+    if (held) {
+        REQUIRE(before->add_jit_handler("/held", 'G', &held_es256_handler));
+        REQUIRE(after->add_jit_handler("/held", 'G', &verify_handler<Policies, true>));
     }
     RunningShard<Loop> running;
     auto listen = create_listen_socket(0);
@@ -590,6 +644,18 @@ void exercise_reload(
     }
     REQUIRE(first_ready);
     CHECK_EQ(http_status(port, "/new"), 401);
+    OpenFds held_client;
+    u64 held_epoch = 0;
+    if (held) {
+        held_client.fds[0] = connect_to(port);
+        REQUIRE(held_client.fds[0] >= 0);
+        constexpr char request[] = "GET /held HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+        REQUIRE(send_all(held_client.fds[0], request, sizeof(request) - 1));
+        for (i64 i = 0; i < 500 && !state.held_entered.load(std::memory_order_acquire); ++i)
+            usleep(10000);
+        REQUIRE(state.held_entered.load(std::memory_order_acquire));
+        held_epoch = running.shard.epoch.epoch.load(std::memory_order_acquire);
+    }
     if (dns) {
         for (i64 i = 0; i < 500 && !old_resolver.holding.load(std::memory_order_acquire); ++i)
             usleep(10000);
@@ -681,6 +747,25 @@ void exercise_reload(
     }
     CHECK_EQ(http_status(port, "/old"), 401);
     CHECK_EQ(http_status(port, "/unknown"), 401);
+    if (held) {
+        CHECK_EQ(http_status(port, "/held"), 200);  // New traffic uses the new handler and key.
+        CHECK(running.shard.epoch.epoch.load(std::memory_order_acquire) > held_epoch);
+        const i64 prior_resumes = state.held_resumes.load(std::memory_order_acquire);
+        for (i64 i = 0;
+             i < 500 && state.held_resumes.load(std::memory_order_acquire) == prior_resumes;
+             ++i)
+            usleep(10000);
+        REQUIRE(state.held_resumes.load(std::memory_order_acquire) > prior_resumes);
+        CHECK_FALSE(state.held_wrong_config.load(std::memory_order_acquire));
+        pollfd ready{held_client.fds[0], POLLIN, 0};
+        CHECK_EQ(poll(&ready, 1, 0), 0);
+        state.held_release.store(true, std::memory_order_release);
+        REQUIRE_EQ(response_status(held_client.fds[0]), 200);
+        CHECK(state.held_verified.load(std::memory_order_acquire));
+        CHECK_FALSE(state.held_wrong_config.load(std::memory_order_acquire));
+        CHECK_EQ(http_status(port, "/old"), 401);
+        CHECK_EQ(http_status(port, "/new"), 200);
+    }
     // Join the shard before reclaiming the old generation. Receiving a reply
     // does not itself prove that the server has completed all close callbacks.
     // This establishes shutdown quiescence, not a general online RCU proof.
@@ -738,5 +823,16 @@ TEST(shard_control, udp_dns_reload_running_epoll) {
 TEST(shard_control, udp_dns_reload_running_iouring) {
     exercise_reload<test::Es256Fixture, Es256Policies, IoUringEventLoop>(
         _tc, true, true, false, true);
+}
+#endif
+
+TEST(shard_control, held_jwks_request_reload_epoll) {
+    exercise_reload<test::Es256Fixture, Es256Policies, RealLoop>(
+        _tc, false, false, false, false, true);
+}
+#ifdef __linux__
+TEST(shard_control, held_jwks_request_reload_iouring) {
+    exercise_reload<test::Es256Fixture, Es256Policies, IoUringEventLoop>(
+        _tc, true, false, false, false, true);
 }
 #endif
