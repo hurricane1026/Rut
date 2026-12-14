@@ -1143,7 +1143,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
             "onClose: { closed in "
             "guard closed.code == 1006 && !closed.wasClean else { return } "
             "let key = closed.connection.remoteAddr "
-            "closedCounts.set(key, closedCounts.get(key).or(0) + 1) } }\n"
+            "closedCounts.set(key, closedCounts.get(key).or(0) &+ 1) } }\n"
             "route \"/required\" { return websocket(chat, subprotocol: \"chat\") "
             "{ message in message.forward() } }\n"
             "route GET \"/health\" { return 204 }\n"
@@ -1529,7 +1529,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
             "onClose: { closed in "
             "guard closed.code == 1000 && closed.upstreamCode == 1000 && closed.wasClean "
             "else { return } let key = closed.connection.remoteAddr "
-            "closedCounts.set(key, closedCounts.get(key).or(0) + 1) } }\n"
+            "closedCounts.set(key, closedCounts.get(key).or(0) &+ 1) } }\n"
             "route GET \"/deny\" { return 403 }\n"
             "route GET \"/closed\" { if closedCounts.get(req.remoteAddr).or(0) == 1 "
             "{ return 204 } else { return 500 } }\n",
