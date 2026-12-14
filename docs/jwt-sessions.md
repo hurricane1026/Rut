@@ -388,7 +388,7 @@ routes off it. Browser refresh families have their own keys and lifecycle.
 | Authority | Unit of revocation | When a gateway sees the change |
 | --- | --- | --- |
 | Local JWT policy | Configured issuer and token ID, where the policy checks `jti` | When the gateway adopts the updated policy |
-| Online permit owner | Namespace and SHA-256 of the exact signed compact JWT | On the next GET against the same authoritative writer |
+| Online permit owner | Namespace and SHA-256 of the exact signed compact JWT | On the next lookup against the same authoritative writer |
 | [OAuth authorization server](oauth-revocation.md) | The token or grant recognized by the server | According to that server's revocation and introspection policy |
 
 ### Deployment
@@ -398,7 +398,17 @@ Configure `JWT_SECRET`, `JWT_PREVIOUS_SECRET` (empty disables it), `JWT_ISSUER`,
 Point every gateway's `REDIS_ENDPOINT` at the same writable Redis 7.2+ primary
 over verified TLS. Use the same `REDIS_DATABASE` and restrict the service
 account (`REDIS_USERNAME`, `REDIS_PASSWORD`) to that namespace and AUTH,
-SELECT, GET, SET, WAITAOF and RESET. Serve clients over HTTPS.
+SELECT, GETEX, SET, WAITAOF and RESET. Grant GETEX before upgrading the
+replicated permit example. Keep `replica-read-only yes` on all standbys.
+Serve clients over HTTPS.
+
+The replicated profile sends [GETEX](https://redis.io/docs/latest/commands/getex/)
+with only the permit key. Redis classifies this as a write, even without expiry
+options. It preserves the existing expiry on the writer. A read-only replica
+can return an active permit via GET but rejects GETEX. A command error,
+including READONLY or a missing ACL grant, produces 503. There is no fallback
+to GET or a separate role check. Other permit profiles retain their existing
+command contracts.
 
 The tested topology has one primary and one replica, AOF enabled on both,
 `appendfsync always`, `noeviction`, aligned clocks, intact persistent volumes
@@ -429,14 +439,21 @@ RESET and release. The response reader allows four receives of up to
 * If a missed write could leave an active permit behind or the replica's
   history is uncertain, fence old gateways and
   [switch namespaces](#recovery-after-losing-authoritative-state) before
-  serving traffic. The gateway cannot detect a stale read or automatically
-  select a safe writer.
+  serving traffic. A writable former primary or stale promoted node can
+  still serve old data. GETEX cannot identify the elected writer or establish
+  that a promoted node contains the latest history.
 
 Run `ctest --test-dir build -R '^test_jwt_session_replicated_' --output-on-failure`.
 TLS wire tests cover in-flight reads, partial acknowledgements, malformed
-frames and cleanup failures at O0 and O2. The pinned Redis tests use two
+frames and cleanup failures at O0 and O2. A held GETEX returns its already-read
+active value after confirmed logout; the current `/private` request can finish,
+but the next HTTP/1.1 request or HTTP/2 stream on the same TLS connection
+performs a new GETEX and returns 401. Another exact token remains valid. This
+wire fixture observes a held Redis reply and the example route; it does not
+prove cancellation of business work already admitted by another handler. The pinned Redis tests use two
 gateway processes and exercise capacity exhaustion, replica loss, crash
-recovery, controlled promotion, restored redundancy, expiry and a stale permit
+recovery, controlled promotion, restored redundancy, unchanged permit expiry,
+a misdirected read against a read-only replica, missing GETEX permission and a stale permit
 isolated by a new namespace. Both Linux backends run after removal of the
 Rut sources.
 

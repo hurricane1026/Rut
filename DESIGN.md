@@ -12201,6 +12201,9 @@ lease, using the bounded replica reader shared with replay claims. Only
 SET OK, one local and at least one replica fsync, then successful cleanup
 publish 204. Failure returns 503 even if the write took effect. Every shard
 and gateway reads the same fenced writer without a positive permit cache.
+The lookup uses GETEX with no expiry options. Redis checks write eligibility
+on the lookup itself, so a read-only replica returns an error and Rut denies
+the request with 503. Deployments must still fence all stale writable nodes.
 The deployment promotes a known acknowledging replica or starts a fresh
 namespace if history is uncertain. Already-admitted requests can finish.
 

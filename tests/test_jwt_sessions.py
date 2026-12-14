@@ -38,7 +38,8 @@ def permit_key(token, namespace=NAMESPACE):
 
 
 class Peer:
-    def __init__(self, certificates, tls, *, eval_reply=None, replicated=False):
+    def __init__(self, certificates, tls, *, eval_reply=None, replicated=False, permit_command=b"GET"):
+        self.permit_command = permit_command
         self.replicated = replicated
         self.permit_read = threading.Event()
         self.release_permit = threading.Event()
@@ -128,7 +129,7 @@ class Peer:
                         assert arguments == [b"SELECT", b"1"]
                         database = 1 if user and mode != "select-error" else 0
                         reply = b"+OK\r\n" if database else b"-ERR database fixture\r\n"
-                    elif command == b"GET":
+                    elif command == self.permit_command:
                         assert user == "gateway" and database == 1
                         assert len(arguments) == 2 and arguments[1].startswith(NAMESPACE.encode() + b":")
                         assert re.fullmatch(rb"[0-9a-f]{64}", arguments[1][-64:])

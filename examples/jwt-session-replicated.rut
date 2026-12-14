@@ -13,6 +13,15 @@ func replicatedPermitStatus(_ result: RedisSessionResult) -> i32 {
     }
 }
 
+// Redis classifies GETEX as a write even without expiry options. A read-only
+// replica rejects the same command that reads the permit, without a prior role probe.
+func replicatedPermitRead(_ connection: TcpConnection, _ username: Bytes, _ password: Bytes, _ database: i32, _ key: Bytes) -> RedisSessionResult {
+    let initialized = redisInitialize(connection, username, password, database)
+    guard redisInitializeSucceeded(initialized) else { redisSessionFromInitialize(initialized) }
+    let reply = redisGetEx(connection, key, RedisGetExpiry.unchanged)
+    redisSessionFinish(connection, redisSessionFromGet(reply))
+}
+
 route GET "/private" {
     let token = bearerToken(req.authorization.or("")).or("")
     let document = jwt_session.documentHs256(token, env("JWT_SECRET"), env("JWT_PREVIOUS_SECRET"),
@@ -21,7 +30,7 @@ route GET "/private" {
     let database = parseInt(env("REDIS_DATABASE")).or(-1)
     let opening = tcp(env("REDIS_ENDPOINT"), 1000)
     guard let connection = opening else { return 503 }
-    let result = redisSessionGet(connection, Bytes(env("REDIS_USERNAME")),
+    let result = replicatedPermitRead(connection, Bytes(env("REDIS_USERNAME")),
         Bytes(env("REDIS_PASSWORD")), database, key)
     let active = jwt_session.requireActiveStatus(replicatedPermitStatus(result))
     guard let subject = json.string(json.get(document, "/sub").or(document)) else { return 503 }
