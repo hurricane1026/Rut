@@ -38,11 +38,10 @@ static constexpr u32 u32_lit(char a, char b, char c, char d) {
 
 static constexpr u64 u64_lit(const char* s) {
     u64 v = 0;
-    for (i64 i = 0; i < 8; i++) {
-        range_int<0, 8> position;
-        if (!position.try_set(i)) RUT_TRAP("HTTP token index exceeds eight bytes");
+    for (range_int<0, 8> position;;) {
         // position in [0,7] bounds the shift to [0,56].
         v |= range_int{byte_value(s[position.index()])}.to_u64() << position.scaled_by<8>().value();
+        if (!position.try_set((position + range_constant<1>()).value())) break;
     }
     return v;
 }
@@ -169,28 +168,27 @@ using Offset = simd::ScanExtent;
 }
 
 struct FieldCursor {
-    const u8* data;
     Offset length;
     Offset pos{};
 
     [[nodiscard]] bool more() const { return pos < length.value(); }
-    [[nodiscard]] u8 current() const { return data[pos.index()]; }
+    [[nodiscard]] u8 current(const u8* data) const { return data[pos.index()]; }
     void advance() { pos = (pos + range_constant<1>()).min(length); }
-    void skip_ows() {
-        while (more() && is_ows(current())) advance();
+    void skip_ows(const u8* data) {
+        while (more() && is_ows(current(data))) advance();
     }
 
     // Connection and the legacy chunked flag accept both commas and OWS
     // as separators. Strict Transfer-Encoding classification is separate.
-    [[nodiscard]] bool word(Offset* start) {
-        while (more() && (is_ows(current()) || current() == ',')) advance();
+    [[nodiscard]] bool word(const u8* data, Offset* start) {
+        while (more() && (is_ows(current(data)) || current(data) == ',')) advance();
         *start = pos;
-        while (more() && !is_ows(current()) && current() != ',') advance();
+        while (more() && !is_ows(current(data)) && current(data) != ',') advance();
         return pos != start->value();
     }
 
     template <size_t N>
-    [[nodiscard]] bool matches(Offset start, const char (&literal)[N]) const {
+    [[nodiscard]] bool matches(const u8* data, Offset start, const char (&literal)[N]) const {
         constexpr i64 kSize = N - 1;
         return pos - start == kSize && str_ci_eq(data + start.index(), literal);
     }
@@ -206,46 +204,46 @@ static inline bool is_transfer_coding_token_char(u8 c) {
 // fields are deliberately unsupported. The legacy `chunked` bit is parsed
 // separately below; HTTP/1 dispatch admits only the classified final-chunked
 // subset and rejects unsupported or ambiguous framing before routing.
-[[nodiscard]] inline RequestTransferEncoding classify_transfer_encoding(FieldCursor cursor) {
+[[nodiscard]] inline RequestTransferEncoding classify_transfer_encoding(const u8* data,
+                                                                        FieldCursor cursor) {
     for (;;) {
-        cursor.skip_ows();
+        cursor.skip_ows(data);
         const auto start = cursor.pos;
-        while (cursor.more() && is_transfer_coding_token_char(cursor.current())) cursor.advance();
+        while (cursor.more() && is_transfer_coding_token_char(cursor.current(data)))
+            cursor.advance();
         if (cursor.pos == start.value()) return RequestTransferEncoding::Unsupported;
-        const bool chunked = cursor.matches(start, "chunked");
-        cursor.skip_ows();
+        const bool chunked = cursor.matches(data, start, "chunked");
+        cursor.skip_ows(data);
         if (!cursor.more())
             return chunked ? RequestTransferEncoding::FinalChunked
                            : RequestTransferEncoding::Unsupported;
-        if (chunked || cursor.current() != ',') return RequestTransferEncoding::Unsupported;
+        if (chunked || cursor.current(data) != ',') return RequestTransferEncoding::Unsupported;
         cursor.advance();
     }
 }
 
-inline void match_upgrade(FieldCursor cursor, ParsedRequest* req) {
+inline void match_upgrade(const u8* data, FieldCursor cursor, ParsedRequest* req) {
     while (cursor.more()) {
-        cursor.skip_ows();
+        cursor.skip_ows(data);
         const auto start = cursor.pos;
-        while (cursor.more() && cursor.current() != ',') cursor.advance();
-        const auto end = trim_end(cursor.data, start, cursor.pos);
+        while (cursor.more() && cursor.current(data) != ',') cursor.advance();
+        const auto end = trim_end(data, start, cursor.pos);
         if (end > start.value()) req->has_upgrade_header = true;
-        if (end - start == 9 && str_ci_eq(cursor.data + start.index(), "websocket"))
+        if (end - start == 9 && str_ci_eq(data + start.index(), "websocket"))
             req->upgrade_is_websocket = true;
         if (cursor.more()) cursor.advance();
     }
 }
 
 template <bool Response, typename Message>
-[[nodiscard]] inline bool apply_semantic_header(const u8* name,
-                                                i64 name_len,
-                                                FieldCursor value,
-                                                Message* msg) {
+[[nodiscard]] inline bool apply_semantic_header(
+    const u8* name, i64 name_len, const u8* value_data, FieldCursor value, Message* msg) {
     const u8 first = name[0] | 0x20;
     if (first == 'c' && name_len == 14 && str_ci_eq(name + 1, "ontent-length")) {
         // The integer parser accepts signs. HTTP Content-Length permits only digits.
         i64 parsed = 0;
-        if (!value.more() || value.current() < '0' || value.current() > '9' ||
-            !parse_integer<true>({reinterpret_cast<const char*>(value.data), value.length},
+        if (!value.more() || value.current(value_data) < '0' || value.current(value_data) > '9' ||
+            !parse_integer<true>({reinterpret_cast<const char*>(value_data), value.length},
                                  &parsed))
             return false;
         const auto next = range_int{msg->content_length_count} + range_constant<1>();
@@ -260,35 +258,36 @@ template <bool Response, typename Message>
         msg->has_content_length = true;
     } else if (first == 'c' && name_len == 10 && str_ci_eq(name + 1, "onnection")) {
         Offset start;
-        while (value.word(&start)) {
-            if (value.matches(start, "close")) {
+        while (value.word(value_data, &start)) {
+            if (value.matches(value_data, start, "close")) {
                 msg->connection_close = true;
                 msg->keep_alive = false;
                 if constexpr (!Response) msg->upgrade = false;
                 break;
             }
-            if (value.matches(start, "keep-alive")) {
+            if (value.matches(value_data, start, "keep-alive")) {
                 if (Response || !msg->connection_close) msg->keep_alive = true;
             } else if constexpr (!Response) {
-                if (!msg->connection_close && value.matches(start, "upgrade")) msg->upgrade = true;
+                if (!msg->connection_close && value.matches(value_data, start, "upgrade"))
+                    msg->upgrade = true;
             }
         }
     } else if (first == 't' && name_len == 17 && str_ci_eq(name + 1, "ransfer-encoding")) {
         if constexpr (!Response) {
             msg->transfer_encoding = msg->transfer_encoding == RequestTransferEncoding::Unparsed
-                                         ? classify_transfer_encoding(value)
+                                         ? classify_transfer_encoding(value_data, value)
                                          : RequestTransferEncoding::Unsupported;
         }
         Offset start;
-        while (value.word(&start)) {
-            if (value.matches(start, "chunked")) {
+        while (value.word(value_data, &start)) {
+            if (value.matches(value_data, start, "chunked")) {
                 msg->chunked = true;
                 break;
             }
         }
     } else if constexpr (!Response) {
         if (first == 'u' && name_len == 7 && str_ci_eq(name + 1, "pgrade"))
-            match_upgrade(value, msg);
+            match_upgrade(value_data, value, msg);
     }
     return true;
 }
@@ -301,7 +300,7 @@ template <bool Response, typename Message>
 template <bool Response, typename Message, typename End>
 [[nodiscard]] inline ParseStatus parse_headers(
     const u8* buf, Offset length, Offset pos, Message* msg, End* header_end) {
-    range_int<0, kMaxHeaders + 1> count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> count;
     for (;;) {
         const auto after_pair = pos + range_constant<2>();
         if (UNLIKELY(after_pair > length.value())) return ParseStatus::Incomplete;
@@ -320,9 +319,9 @@ template <bool Response, typename Message, typename End>
         Offset raw;
         if (UNLIKELY(!raw.try_set((colon + range_constant<1>()).value()) || raw >= length.value()))
             return incomplete_or_error(buf, length);
-        FieldCursor field{buf, length, raw};
-        if (LIKELY(field.current() == ' ')) field.advance();
-        field.skip_ows();
+        FieldCursor field{length, raw};
+        if (LIKELY(field.current(buf) == ' ')) field.advance();
+        field.skip_ows(buf);
         if (UNLIKELY(!field.more())) return incomplete_or_error(buf, length);
 
         const auto start = field.pos;
@@ -349,7 +348,7 @@ template <bool Response, typename Message, typename End>
             return ParseStatus::Error;
         }
         if (!apply_semantic_header<Response>(
-                name_ptr, name_len.value(), {value_ptr, value_len}, msg))
+                name_ptr, name_len.value(), value_ptr, {value_len}, msg))
             return ParseStatus::Error;
         if (!pos.try_set((lf + range_constant<1>()).value())) return ParseStatus::Error;
     }
@@ -505,8 +504,8 @@ template <bool Response, typename Message, typename End>
     if (buf[12] != ' ' && buf[12] != '\r') return ParseStatus::Error;
     Offset reason = range_constant<12>();
     if (buf[12] == ' ') reason = range_constant<13>();
-    FieldCursor line{buf, scan_length, reason};
-    while (line.more() && line.current() != '\r') line.advance();
+    FieldCursor line{scan_length, reason};
+    while (line.more() && line.current(buf) != '\r') line.advance();
     const auto lf = line.pos + range_constant<1>();
     if (UNLIKELY(lf >= len)) return ParseStatus::Incomplete;
     if (UNLIKELY(buf[lf.index()] != '\n')) return ParseStatus::Error;

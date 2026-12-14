@@ -379,9 +379,9 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                 host = request.headers[i].value;
         hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
         char names[Http2Conn::kHeaderScratchCap];
-        using NameBytes = range_int<0, Http2Conn::kHeaderScratchCap + 1>;
+        using NameBytes = range_int<0, __int128_t{Http2Conn::kHeaderScratchCap} + 1>;
         NameBytes used;
-        range_int<5, Http2Conn::kMaxHeadersPerReq + 1> n;
+        range_int<5, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> n;
         hs[0] = {lit_str(":method"), lit_str("CONNECT")};
         hs[1] = {lit_str(":protocol"), lit_str("websocket")};
         hs[2] = {lit_str(":scheme"),

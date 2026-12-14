@@ -267,7 +267,7 @@ private:
         FreeCount next;
         if (!next.try_set((position + range_constant<1>()).value()))
             RUT_TRAP("UpstreamPool free count exceeds capacity");
-        position.min(range_constant<kMaxConns - 1>()).at(free_stack) = slot;
+        position.min(range_constant<__int128_t{kMaxConns} - 1>()).at(free_stack) = slot;
         free_top = next.to<decltype(free_top)>();
     }
 

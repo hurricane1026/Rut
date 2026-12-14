@@ -136,14 +136,11 @@ u32 ws_write_header(u8* out,
         offset = 4;
     } else {
         out[1] = bounded_remainder<256>(mask_bit | 127).to<u8>();
-        for (i64 i = 0; i < 8; ++i) {
-            range_int<0, 8> byte_index;
-            if (!byte_index.try_set(i)) RUT_TRAP("WebSocket length index exceeds eight bytes");
-            const auto kPosition = range_constant<2>() + byte_index;
-            const auto kShift = (range_constant<7>() - byte_index).scaled_by<8>();
-            // The loop bounds the shift count to [0, 56].
-            out[kPosition.index()] = bounded_remainder<256>(payload_len >> kShift.value()).to<u8>();
-        }
+        u64 wire_length = payload_len;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        wire_length = __builtin_bswap64(wire_length);
+#endif
+        __builtin_memcpy(out + 2, &wire_length, sizeof(wire_length));
         offset = 10;
     }
     if (masked) {

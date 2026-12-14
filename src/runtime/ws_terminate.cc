@@ -42,7 +42,7 @@ struct WsFrameRead {
     StrLength next;
 
     [[nodiscard]] bool prepare(const WsWindow& input,
-                               range_int<0, kWsMaxHeaderSize + 1> header,
+                               range_int<0, __int128_t{kWsMaxHeaderSize} + 1> header,
                                WsBufferedBytes payload,
                                WsBufferedBytes previous) {
         StrLength available;
@@ -477,7 +477,7 @@ namespace {
     const i64 output_len = (suffix_offset + suffix_count).value();
     WsBufferedBytes wire_payload;
     if (!wire_payload.try_set(output_len)) return false;
-    range_int<2, kWsMaxHeaderSize + 1> header;
+    range_int<2, __int128_t{kWsMaxHeaderSize} + 1> header;
     WsWindow output;
     StrLength next;
     if (!header.try_set(
@@ -872,7 +872,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
         }
 
         // Control payloads are small and processed whole; data payloads can span reads.
-        range_int<0, kWsMaxHeaderSize + 1> header;
+        range_int<0, __int128_t{kWsMaxHeaderSize} + 1> header;
         WsFrameRead read;
         if ((!st.partial_data_frame && !header.try_set(h.header_len)) ||
             !read.prepare(input, header, frame_payload, st.partial_payload_len))
@@ -1309,7 +1309,7 @@ WsClosingRead ws_read_closing(
             st.assembler.accumulated_len > remaining_wire.value())
             return WsClosingRead::Error;
         st.compressed_message = kCompressed;
-        range_int<0, kWsMaxHeaderSize + 1> header_size;
+        range_int<0, __int128_t{kWsMaxHeaderSize} + 1> header_size;
         WsFrameRead read;
         if ((!st.partial_data_frame && !header_size.try_set(header.header_len)) ||
             !read.prepare(input, header_size, frame_payload, st.partial_payload_len))

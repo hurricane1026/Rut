@@ -181,7 +181,7 @@ namespace {
         !range_int(c.our_settings.initial_window_size).to(&recv_window))
         return nullptr;
     Http2Stream* s = nullptr;
-    range_int<0, Http2Conn::kMaxStreams + 1> count;
+    range_int<0, __int128_t{Http2Conn::kMaxStreams} + 1> count;
     if (!count.try_set(c.nstreams)) return nullptr;
     for (u32 i = 0; i < c.nstreams; i++) {
         if (c.streams[i].state == Http2StreamState::Closed && c.streams[i].recv_unconsumed == 0) {
@@ -596,7 +596,7 @@ template <size_t N>
     req->transfer_encoding = RequestTransferEncoding::None;
     if (n < 0 || (n != 0 && hs == nullptr)) return false;
 
-    range_int<0, kMaxHeaders + 1> count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> count;
     auto append = [&] [[nodiscard]] (Str name, Str value) {
         const auto slot = count;
         if (!count.try_set((slot + range_constant<1>()).value())) return false;

@@ -444,6 +444,16 @@ void default_parameter_is_not_a_proof(i64 n = 0) {
     ++n;  // expected-warning {{integer arithmetic needs a range proof}}
 }
 
+void default_parameter_bound_is_not_a_proof(i64 n, const i64 bound = 0) {
+    if (n <= bound) ++n;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void default_parameter_loop_bound_is_not_a_proof(const i64 bound = 0) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    for (i64 i = 0; i <= bound; ++i) {
+    }
+}
+
 void endpoint_inequality_steps(i64 up, i64 down) {
     if (up != INT64_MAX) ++up;
     if (down != INT64_MIN) --down;
@@ -874,6 +884,13 @@ __int128 escaped_member(WidePair pair) {
         return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
     }
     return 0;
+}
+
+void escape_sibling(__int128*);
+__int128 escaped_sibling_member(WidePair pair) {
+    if (pair.hi == kWideMin) return 0;
+    escape_sibling(&pair.lo);
+    return -pair.hi;  // expected-warning {{integer arithmetic needs a range proof}}
 }
 
 __int128 mutated_member(WidePair pair) {

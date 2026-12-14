@@ -121,7 +121,7 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
         return false;
     *out = request;
     out->header_count = 0;
-    range_int<0, kMaxHeaders + 1> count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> count;
     auto append = [&] [[nodiscard]] (const Header& header) {
         const auto slot = count;
         if (!count.try_set((slot + range_constant<1>()).value())) return false;
@@ -235,7 +235,7 @@ bool ws_h2_open(GrpcExchange& exchange) {
 }
 
 namespace {
-using OutputBytes = range_int<0, SlicePool::kBulkSliceSize + 1>;
+using OutputBytes = range_int<0, __int128_t{SlicePool::kBulkSliceSize} + 1>;
 struct OutputWindow {
     OutputBytes offset;
     OutputBytes remaining;

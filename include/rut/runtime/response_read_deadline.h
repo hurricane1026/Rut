@@ -183,9 +183,9 @@ classify_complete_content_length_response(const ParsedResponse& response) {
     if (response.status_code != 206) return classification;
 
     Str content_range{};
-    range_int<0, kMaxHeaders + 1> header_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
     if (!header_count.try_set(response.header_count)) return classification;
-    range_int<0, kMaxHeaders + 1> content_range_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> content_range_count;
     range_int<0, kMaxHeaders> index;
     while (index < header_count.value()) {
         const Header& header = index.at(response.headers);
@@ -252,7 +252,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     if (out == nullptr) return false;
     *out = {};
     static constexpr char kName[] = "Content-Type";
-    range_int<0, kMaxHeaders + 1> header_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
     if (!header_count.try_set(response.header_count)) return false;
     range_int<0, 3> count;
     range_int<0, kMaxHeaders> index;
@@ -305,10 +305,10 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     static constexpr Str kContentTypeName{"Content-Type", 12};
     if (response_policy_hides_header(policy, kContentTypeName) && content_type.count != 0)
         return false;
-    range_int<0, kMaxHeaders + 1> header_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
     if (!header_count.try_set(parsed.header_count)) return false;
-    range_int<0, kMaxHeaders + 1> server_count;
-    range_int<0, kMaxHeaders + 1> connection_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> server_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> connection_count;
     range_int<0, kMaxHeaders> index;
     while (index < header_count.value()) {
         const Header& header = index.at(parsed.headers);
@@ -864,12 +864,12 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         parsed.chunked || parsed.headers_truncated ||
         parser.header_end != c.response_header_buf.len())
         return false;
-    range_int<0, kMaxHeaders + 1> header_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
     if (!header_count.try_set(parsed.header_count)) return false;
-    range_int<0, kMaxHeaders + 1> server_count;
-    range_int<0, kMaxHeaders + 1> date_count;
-    range_int<0, kMaxHeaders + 1> content_type_count;
-    range_int<0, kMaxHeaders + 1> connection_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> server_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> date_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> content_type_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> connection_count;
     range_int<0, kMaxHeaders> index;
     while (index < header_count.value()) {
         const Header& header = index.at(parsed.headers);

@@ -873,8 +873,9 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             if (cast->getSubExpr()->getType()->isIntegerType() &&
                 step_bound_range(cast->getSubExpr(), &source, depth + 1) && fits(source, limits))
                 *out = source;
-        } else if (const auto* var = variable(expr);
-                   var && var->hasInit() && !var->getType().isVolatileQualified()) {
+        } else if (const auto* var = variable(expr); var && !isa<ParmVarDecl>(var) &&
+                                                     var->hasInit() &&
+                                                     !var->getType().isVolatileQualified()) {
             bool stable = var->getType().isConstQualified();
             if (!stable && var->hasLocalStorage() && !var->isStaticLocal()) {
                 const auto* function = enclosing_function(context, *expr);
@@ -1172,9 +1173,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 return member && !member->isArrow() && isa<FieldDecl>(member->getMemberDecl());
             }
             bool VisitMemberExpr(const MemberExpr* member) {
-                if (member->getMemberDecl() != target.second ||
-                    variable(member->getBase()) != target.first)
-                    return true;
+                if (variable(member->getBase()) != target.first) return true;
                 return read_only_value(context, member);
             }
         };

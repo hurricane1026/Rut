@@ -93,11 +93,11 @@ struct SlabPool {
             return core::make_unexpected(gen_rc.error());
         }
 
-        constexpr i64 kCapacity = Cap;
-        for (i64 i = 0; i < kCapacity; i++) {
-            range_int<0, 0x100000000LL> slot;
-            if (!slot.try_set(i)) RUT_TRAP("SlabPool index exceeds its capacity");
-            free_stack[slot.index()] = slot.template to<decltype(free_top)>();
+        if constexpr (Cap > 0) {
+            for (range_int<0, Cap> slot;;) {
+                free_stack[slot.index()] = slot.template to<decltype(free_top)>();
+                if (!slot.try_set((slot + range_constant<1>()).value())) break;
+            }
         }
         return {};
     }

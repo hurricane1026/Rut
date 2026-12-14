@@ -177,11 +177,11 @@ i64 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* outpu
     if (!agreement.enabled || !output || capacity < 0 || agreement.server_window < 8 ||
         agreement.server_window > 15 || agreement.client_window < 8 || agreement.client_window > 15)
         return 0;
-    constexpr auto max_length = sizeof(
-                                    "permessage-deflate; server_no_context_takeover"
-                                    "; client_no_context_takeover; server_max_window_bits=15"
-                                    "; client_max_window_bits=15") -
-                                1;
+    constexpr i64 max_length = sizeof(
+                                   "permessage-deflate; server_no_context_takeover"
+                                   "; client_no_context_takeover; server_max_window_bits=15"
+                                   "; client_max_window_bits=15") -
+                               1;
     using Length = range_int<0, max_length + 1>;
     Length written;
     auto append = [&] [[nodiscard]] (Str text) {

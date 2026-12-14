@@ -364,8 +364,8 @@ inline bool backend_initially_ready(const UpstreamTarget& target, u16 uid, u32 i
 
 namespace detail {
 using BackendSlot = range_int<0, UpstreamTarget::kMaxBackends>;
-using BackendCount = range_int<1, UpstreamTarget::kMaxBackends + 1>;
-using BackendWeightTotal = range_int<0, UpstreamTarget::kMaxBackends * UINT16_MAX + 1>;
+using BackendCount = range_int<1, __int128_t{UpstreamTarget::kMaxBackends} + 1>;
+using BackendWeightTotal = range_int<0, __int128_t{UpstreamTarget::kMaxBackends} * UINT16_MAX + 1>;
 static_assert(UpstreamTarget::kMaxBackends == 8);
 
 [[nodiscard]] constexpr u8 backend_bit(BackendSlot slot) {
@@ -527,33 +527,41 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     if (!rotation.start(count, cursor)) return count;
     const auto pool_size = rotation.count;
     u8 ready = 0, healthy = 0;
-    for (i64 step = 0; step < pool_size.value(); ++step) {
+    for (detail::BackendSlot step; step.value() < pool_size.value();) {
         const auto slot = rotation.take();
         const auto i = slot.to<decltype(count)>();
         const auto bit = detail::backend_bit(slot);
-        if (weights[slot.index()] == 0 || (excluded_backends & bit) != 0 ||
-            !backend_initially_ready(target, uid, i))
-            continue;
-        ready |= bit;
-        if (!backend_ejected(uid, i, now)) healthy |= bit;
+        if (weights[slot.index()] != 0 && (excluded_backends & bit) == 0 &&
+            backend_initially_ready(target, uid, i)) {
+            ready |= bit;
+            if (!backend_ejected(uid, i, now)) healthy |= bit;
+        }
+        if (!step.try_set((step + range_constant<1>()).value())) break;
     }
     const u8 candidates = strict || healthy != 0 ? healthy : ready;
     u8 eligible = 0;
     u32 best = count;
-    for (i64 step = 0; step < pool_size.value(); ++step) {
+    for (detail::BackendSlot step; step.value() < pool_size.value();) {
         const auto slot = rotation.take();
         const auto bit = detail::backend_bit(slot);
-        if ((candidates & bit) == 0) continue;
-        const auto i = slot.to<decltype(count)>();
-        // Compare exact active/weight ratios without division or narrowing.
-        if (spec.policy == LoadBalancePolicy::LeastRequests && best != count) {
-            const auto lhs = range_int{state.active[uid][i]} * range_int{weights[best]};
-            const auto rhs = range_int{state.active[uid][best]} * range_int{weights[i]};
-            if (lhs.value() > rhs.value()) continue;
-            if (lhs.value() < rhs.value()) eligible = 0;
+        if ((candidates & bit) != 0) {
+            const auto i = slot.to<decltype(count)>();
+            bool keep = true;
+            // Compare exact active/weight ratios without division or narrowing.
+            if (spec.policy == LoadBalancePolicy::LeastRequests && best != count) {
+                const auto lhs = range_int{state.active[uid][i]} * range_int{weights[best]};
+                const auto rhs = range_int{state.active[uid][best]} * range_int{weights[i]};
+                if (lhs.value() > rhs.value())
+                    keep = false;
+                else if (lhs.value() < rhs.value())
+                    eligible = 0;
+            }
+            if (keep) {
+                eligible |= bit;
+                best = i;
+            }
         }
-        eligible |= bit;
-        best = i;
+        if (!step.try_set((step + range_constant<1>()).value())) break;
     }
     if (eligible == 0) return count;  // No fallback can reactivate weight zero.
     if (spec.policy == LoadBalancePolicy::ConsistentHash)
@@ -567,18 +575,20 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     detail::BackendWeightTotal total;
     best = count;
     u16 next_cursor = 0;
-    for (i64 step = 0; step < pool_size.value(); ++step) {
+    for (detail::BackendSlot step; step.value() < pool_size.value();) {
         const auto slot = rotation.take();
-        if ((eligible & detail::backend_bit(slot)) == 0) continue;
-        const auto i = slot.to<decltype(count)>();
-        const auto weight = range_int{weights[i]};
-        if (!(range_int{current[i]} + weight).to(&current[i]) ||
-            !total.try_set((total + weight).value()))
-            return count;
-        if (best == count || current[i] > current[best]) {
-            best = i;
-            next_cursor = rotation.next.to<u16>();
+        if ((eligible & detail::backend_bit(slot)) != 0) {
+            const auto i = slot.to<decltype(count)>();
+            const auto weight = range_int{weights[i]};
+            if (!(range_int{current[i]} + weight).to(&current[i]) ||
+                !total.try_set((total + weight).value()))
+                return count;
+            if (best == count || current[i] > current[best]) {
+                best = i;
+                next_cursor = rotation.next.to<u16>();
+            }
         }
+        if (!step.try_set((step + range_constant<1>()).value())) break;
     }
     if (best == count || !(range_int{current[best]} - total).to(&current[best])) return count;
     cursor = next_cursor;
@@ -675,13 +685,14 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
     }
     const auto header_count = range_int{target.hc_headers.count};
     range_int<0, kMaxRequest.value() + 1> required = kFixed + path_bytes + host_bytes;
-    for (i64 i = 0; i < header_count.value(); ++i) {
-        const auto& entry = target.hc_headers.entries[i];
-        range_int<0, ActiveHealthHeaders::kMaxName + 1> name;
-        range_int<0, ActiveHealthHeaders::kMaxValue + 1> value;
+    for (range_int<0, ActiveHealthHeaders::kMaxCount> i; i.value() < header_count.value();) {
+        const auto& entry = i.at(target.hc_headers.entries);
+        range_int<0, __int128_t{ActiveHealthHeaders::kMaxName} + 1> name;
+        range_int<0, __int128_t{ActiveHealthHeaders::kMaxValue} + 1> value;
         if (!name.try_set(entry.name_len) || !value.try_set(entry.value_len) ||
             !required.try_set((required + name + value + kSeparators).value()))
             return false;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     if (required > buf.write_avail()) return false;
     buf.append_up_to_capacity(reinterpret_cast<const u8*>(kGet), sizeof(kGet) - 1);
@@ -692,12 +703,13 @@ inline bool build_probe_request(Connection& conn, const UpstreamTarget& target, 
     buf.append_up_to_capacity(reinterpret_cast<const u8*>(kProto), sizeof(kProto) - 1);
     buf.append_up_to_capacity(reinterpret_cast<const u8*>(hostname), host_bytes.value());
     buf.append_up_to_capacity(reinterpret_cast<const u8*>(kTail), sizeof(kTail) - 1);
-    for (i64 i = 0; i < header_count.value(); ++i) {
-        const auto& entry = target.hc_headers.entries[i];
+    for (range_int<0, ActiveHealthHeaders::kMaxCount> i; i.value() < header_count.value();) {
+        const auto& entry = i.at(target.hc_headers.entries);
         buf.append_up_to_capacity(reinterpret_cast<const u8*>(entry.name), entry.name_len);
         buf.append_up_to_capacity(reinterpret_cast<const u8*>(kColon), sizeof(kColon) - 1);
         buf.append_up_to_capacity(reinterpret_cast<const u8*>(entry.value), entry.value_len);
         buf.append_up_to_capacity(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     buf.append_up_to_capacity(reinterpret_cast<const u8*>(kCrLf), sizeof(kCrLf) - 1);
     return true;
@@ -4607,7 +4619,7 @@ inline bool collect_effective_response_headers(const Connection& conn,
     };
     if (static_set_index != 0 && cfg != nullptr &&
         static_set_index <= cfg->response_header_set_count) {
-        range_int<1, RouteConfig::kMaxResponseHeaderSets + 1> set;
+        range_int<1, __int128_t{RouteConfig::kMaxResponseHeaderSets} + 1> set;
         if (!set.try_set(static_set_index)) return false;
         const auto& ref = cfg->response_header_sets[(set - range_constant<1>()).index()];
         if (ref.count > capacity || ref.count > RouteConfig::kMaxHeadersPerSet ||
@@ -4637,14 +4649,12 @@ inline bool collect_effective_response_headers(const Connection& conn,
             // Compact in source order. The write cursor never overtakes the read cursor.
             const auto previous = count;
             count = {};
-            for (i64 i = 0; i < previous.value(); ++i) {
-                const auto& field = out[i];
-                if (http_header_name_eq_ci(field.key_data,
-                                           field.key_len,
-                                           mutation.name.ptr,
-                                           mutation.name.len.value()))
-                    continue;
-                if (!append(field)) return false;
+            for (range_int<0, max_fields.value()> i; i.value() < previous.value();) {
+                const auto& field = out[i.index()];
+                const bool matched = http_header_name_eq_ci(
+                    field.key_data, field.key_len, mutation.name.ptr, mutation.name.len.value());
+                if (!matched && !append(field)) return false;
+                if (!i.try_set((i + range_constant<1>()).value())) break;
             }
         }
         if (!remove && !append({mutation.name.ptr,
@@ -4657,18 +4667,25 @@ inline bool collect_effective_response_headers(const Connection& conn,
 }
 
 inline bool response_mutation_survives(const Connection& conn, u32 index) {
-    if (index >= conn.resp_header_mutation_count ||
-        conn.resp_header_mutation_count > Connection::kMaxRespHeaderMutations)
+    range_int<0, __int128_t{Connection::kMaxRespHeaderMutations} + 1> count;
+    range_int<0, Connection::kMaxRespHeaderMutations> current_index;
+    if (!count.try_set(conn.resp_header_mutation_count) || !current_index.try_set(index) ||
+        current_index.value() >= count.value())
         return false;
-    const auto& current = conn.resp_header_mutations[index];
+    const auto& current = current_index.at(conn.resp_header_mutations);
     if (current.mode == Connection::RespHeaderMutationMode::Remove) return false;
-    const auto count = range_int{conn.resp_header_mutation_count};
-    for (i64 i = (range_int{index} + range_constant<1>()).value(); i < count.value(); ++i) {
-        const auto& later = conn.resp_header_mutations[i];
-        if (later.mode != Connection::RespHeaderMutationMode::Add &&
-            http_header_name_eq_ci(
-                current.name.ptr, current.name.len.value(), later.name.ptr, later.name.len.value()))
-            return false;
+    range_int<0, Connection::kMaxRespHeaderMutations> i;
+    if (i.try_set((current_index + range_constant<1>()).value())) {
+        while (i.value() < count.value()) {
+            const auto& later = i.at(conn.resp_header_mutations);
+            if (later.mode != Connection::RespHeaderMutationMode::Add &&
+                http_header_name_eq_ci(current.name.ptr,
+                                       current.name.len.value(),
+                                       later.name.ptr,
+                                       later.name.len.value()))
+                return false;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
     }
     return true;
 }
@@ -4695,27 +4712,27 @@ namespace detail {
 // Connection options are comma-delimited. Trim only outer OWS and skip empty
 // items. Internal whitespace does not split an option into two nominations.
 struct ConnectionOptions {
-    const u8* data = nullptr;
-    Http1BufferExtent length;
+    Http1BufferExtent start{};
+    Http1BufferExtent end{};
     Http1BufferExtent pos{};
 
-    [[nodiscard]] bool next(Str* token) {
+    [[nodiscard]] bool next(const u8* data, Str* token) {
         constexpr auto one = range_constant<1>();
-        while (pos < length.value() && (data[pos.index()] == ',' || header_ows(data[pos.index()])))
-            pos = (pos + one).min(length);
-        if (pos == length.value()) return false;
-        const auto start = pos;
-        while (pos < length.value() && data[pos.index()] != ',') pos = (pos + one).min(length);
-        const auto end = trim_header_end(data, start, pos);
-        *token = {reinterpret_cast<const char*>(data + start.index()),
-                  (end - start).max(range_constant<0>())};
+        while (pos < end.value() && (data[pos.index()] == ',' || header_ows(data[pos.index()])))
+            pos = (pos + one).min(end);
+        if (pos == end.value()) return false;
+        const auto item_start = pos;
+        while (pos < end.value() && data[pos.index()] != ',') pos = (pos + one).min(end);
+        const auto item_end = trim_header_end(data, item_start, pos);
+        *token = {reinterpret_cast<const char*>(data + item_start.index()),
+                  (item_end - item_start).max(range_constant<0>())};
         return true;
     }
 
-    [[nodiscard]] bool nominates(Str name) const {
+    [[nodiscard]] bool nominates(const u8* data, Str name) const {
         auto options = *this;
         Str token;
-        while (options.next(&token))
+        while (options.next(data, &token))
             if (http_header_name_eq_ci(token.ptr, token.len.value(), name.ptr, name.len.value()))
                 return true;
         return false;
@@ -4734,11 +4751,10 @@ struct ForwardField {
 // Scan the entire wire block, including fields beyond the semantic parser's
 // retained array. Raw lines include their CRLF so unchanged fields copy exactly.
 struct ForwardHeaderCursor {
-    const u8* data;
     Http1BufferExtent length;
     Http1BufferExtent pos{};
 
-    [[nodiscard]] bool line(Str* raw, Http1BufferExtent* end) {
+    [[nodiscard]] bool line(const u8* data, Str* raw, Http1BufferExtent* end) {
         const auto start = pos;
         if (!end->try_set(simd::scan_header_value(data, start, length))) return false;
         const auto lf = *end + range_constant<1>();
@@ -4750,18 +4766,18 @@ struct ForwardHeaderCursor {
         return true;
     }
 
-    [[nodiscard]] bool field(ForwardField* out) {
+    [[nodiscard]] bool field(const u8* data, ForwardField* out) {
         const auto start = pos;
         Http1BufferExtent end;
-        if (!line(&out->raw, &end)) return false;
+        if (!line(data, &out->raw, &end)) return false;
         auto colon = start;
         while (colon < end.value() && data[colon.index()] != ':')
             colon = (colon + range_constant<1>()).min(end);
         if (colon == end.value()) return false;
         const auto name_end = trim_header_end(data, start, colon);
         out->name = {out->raw.ptr, (name_end - start).max(range_constant<0>())};
-        const auto value = colon + range_constant<1>();
-        out->value = {data + value.index(), (end - value).max(range_constant<0>())};
+        const auto value = (colon + range_constant<1>()).min(end);
+        out->value = {value, end, value};
         return true;
     }
 };
@@ -4775,28 +4791,28 @@ struct ForwardHeaderCursor {
     constexpr auto two = range_constant<2>();
     constexpr auto zero = range_constant<0>();
     const auto* data = upstream.data();
+    auto* bytes = const_cast<u8*>(data);
     if (header < 4 || header + body > upstream.len() ||
         __builtin_memcmp(data + (header - range_constant<4>()).max(zero).index(), "\r\n\r\n", 4))
         return false;
     const auto blank = (header - two).max(zero);
-    ForwardHeaderCursor cursor{data, header};
+    ForwardHeaderCursor cursor{header};
     Str status;
     Http1BufferExtent end;
-    if (!cursor.line(&status, &end)) return false;
+    if (!cursor.line(data, &status, &end)) return false;
     while (cursor.pos < blank.value()) {
         ForwardField field;
-        if (!cursor.field(&field)) return false;
+        if (!cursor.field(data, &field)) return false;
         if (!field.is_connection()) continue;
         const auto& value = field.value;
-        Http1BufferExtent start;
-        while (start < value.length.value() && value.data[start.index()] == ' ')
-            start = (start + range_constant<1>()).min(value.length);
+        auto start = value.start;
+        while (start < value.end.value() && bytes[start.index()] == ' ')
+            start = (start + range_constant<1>()).min(value.end);
         constexpr auto close_size = range_constant<5>();
         const auto after = start + close_size;
-        if (after > value.length.value()) break;
-        auto* bytes = const_cast<u8*>(value.data);
+        if (after > value.end.value()) break;
         __builtin_memcpy(bytes + start.index(), "close", close_size.to_u64());
-        __builtin_memset(bytes + after.index(), ' ', (value.length - after).max(zero).to_u64());
+        __builtin_memset(bytes + after.index(), ' ', (value.end - after).max(zero).to_u64());
         return false;
     }
 
@@ -4862,34 +4878,37 @@ inline bool build_h1_forward_response_headers(Connection& conn,
     const auto end = (length - range_constant<2>()).max(range_constant<0>());
     if (data[end.index()] != '\r' || data[(end + range_constant<1>()).index()] != '\n')
         return false;
-    detail::ForwardHeaderCursor fields{data, end};
+    detail::ForwardHeaderCursor fields{end};
     Str status;
     Http1BufferExtent status_end;
-    if (!fields.line(&status, &status_end)) return false;
+    if (!fields.line(data, &status, &status_end)) return false;
 
     // Most responses have zero or one Connection field. Retain the first
     // value and rescan only the suffix containing additional nominations.
     detail::ConnectionOptions first;
+    bool has_first = false;
     auto extra = fields;
     extra.pos = end;
     auto scan = fields;
     while (scan.pos < end.value()) {
         const auto before = scan;
         detail::ForwardField field;
-        if (!scan.field(&field)) return false;
+        if (!scan.field(data, &field)) return false;
         if (conn.resp_status == 101 || !field.is_connection()) continue;
-        if (!first.data)
+        if (!has_first) {
             first = field.value;
-        else if (extra.pos == end.value())
+            has_first = true;
+        } else if (extra.pos == end.value()) {
             extra = before;
+        }
     }
     auto upstream_connection_nominates = [&](Str name) {
-        if (first.nominates(name)) return true;
+        if (has_first && first.nominates(data, name)) return true;
         auto cursor = extra;
         while (cursor.pos < end.value()) {
             detail::ForwardField field;
-            if (!cursor.field(&field)) return false;
-            if (field.is_connection() && field.value.nominates(name)) return true;
+            if (!cursor.field(data, &field)) return false;
+            if (field.is_connection() && field.value.nominates(data, name)) return true;
         }
         return false;
     };
@@ -4936,12 +4955,12 @@ inline bool build_h1_forward_response_headers(Connection& conn,
     auto write_connection = [&](const detail::ForwardField& field) {
         auto options = field.value;
         Str token;
-        while (options.next(&token)) {
+        while (options.next(data, &token)) {
             if (!nominated_mutation(token)) continue;
             // Only normalize separators if the list actually needs editing.
             options = field.value;
             bool emitted = false;
-            while (options.next(&token)) {
+            while (options.next(data, &token)) {
                 if (nominated_mutation(token)) continue;
                 const auto prefix = emitted ? lit_str(", ") : lit_str("Connection: ");
                 if (!write(prefix.ptr, prefix.len.value()) || !write(token.ptr, token.len.value()))
@@ -4957,7 +4976,7 @@ inline bool build_h1_forward_response_headers(Connection& conn,
     if (!write(status.ptr, status.len.value())) return false;
     while (fields.pos < end.value()) {
         detail::ForwardField field;
-        if (!fields.field(&field)) return false;
+        if (!fields.field(data, &field)) return false;
         if (base_suppressed(field.name.ptr, field.name.len.value())) continue;
         if (field.is_connection()) {
             if (!write_connection(field)) return false;
@@ -8630,7 +8649,7 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     if (line_end + 1 >= end) return RequestPolicyBodyState::Invalid;
 
-    range_int<0, kMaxHeaders + 1> cl_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> cl_count;
     bool has_te = false;
     bool has_expect = false;
     bool has_upgrade = false;
@@ -8644,7 +8663,7 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
     // `request_policy_connection_nomination_is_protected`) are tracked/
     // checked here too, for the same reason as the Host check below (Codex
     // sweep-12 review, PR #696).
-    range_int<0, kMaxHeaders + 1> xfp_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> xfp_count;
     bool seen_inline_request_header[kInlineRequestHeaderTableSize] = {};
     bool inline_request_header_duplicated[kInlineRequestHeaderTableSize] = {};
     // ID4 (host: .preserve) only: tracked here, ahead of any Waiting-
@@ -8656,7 +8675,7 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
     // policy`'s own Pass 1 performs, done here early enough to preempt
     // `Waiting` (Codex sweep-11 review, PR #696, following the sweep-10 TLS
     // guard's pattern for the identical class of issue).
-    range_int<0, kMaxHeaders + 1> host_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> host_count;
     const u8* host_value_start = nullptr;
     u32 host_value_len = 0;
     const u8* hs = line_end + 2;
@@ -9074,8 +9093,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     // name_nominated` below) instead rescan the request's Connection
     // field(s) directly, bounding total work by the request's own header
     // bytes rather than a fixed token count.
-    range_int<0, kMaxHeaders + 1> host_count;
-    range_int<0, kMaxHeaders + 1> xfp_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> host_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> xfp_count;
     const u8* host_value_start = nullptr;
     u32 host_value_len = 0;
     // Whether any physical `TE` field's comma-separated value contains a
@@ -9604,15 +9623,16 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
     } scratch_guard{conn};
 
     const u8* data = conn.recv_buf.data();
-    const u32 len = conn.recv_buf.len();
+    const auto len = conn.recv_buf.len();
+    const auto total = range_int{len};
+    const auto original_request_end =
+        range_int{conn.response_read_deadline_upload.raw_total_length};
     const bool coalesced_phase1 =
         conn.response_read_deadline_state == ResponseReadDeadlineState::Validated &&
         conn.response_read_deadline_profile ==
             ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-        conn.response_read_deadline_upload.raw_total_length != 0 &&
-        conn.response_read_deadline_upload.raw_total_length == conn.req_initial_send_len &&
-        conn.req_initial_send_len < len;
-    const auto original_request_end = conn.response_read_deadline_upload.raw_total_length;
+        original_request_end != 0 && original_request_end == conn.req_initial_send_len &&
+        conn.req_initial_send_len < total.value();
     HttpParser parser;
     ParsedRequest req;
     parser.reset();
@@ -9621,13 +9641,12 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
 
     constexpr auto one = range_constant<1>();
     constexpr auto two = range_constant<2>();
-    const auto total = range_int{len};
     const auto header = range_int{parser.header_end};
     Http1BufferExtent body;
     if (req.has_content_length && !body.try_set(req.content_length)) return false;
     Http1BufferExtent request_end;
     if (!request_end.try_set_at_most(header + body, total) ||
-        (coalesced_phase1 && request_end != original_request_end))
+        (coalesced_phase1 && request_end != original_request_end.value()))
         return false;
     const auto suffix = (total - request_end).max(range_constant<0>());
     const bool retain_tabs = request_policy_trims_sp_preserves_htab(policy_id);
@@ -9683,7 +9702,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             return false;
 
         auto cursor = first_field;
-        range_int<0, kMaxHeaders + 1> count;
+        range_int<0, __int128_t{kMaxHeaders} + 1> count;
         while (count < req.header_count) {
             range_int<0, kMaxHeaders> slot;
             if (!slot.try_set(count.value()) || !count.try_set((slot + one).value())) return false;
@@ -10523,8 +10542,9 @@ inline bool h2_drop_response_header(Str name) {
 // the HTTP/2 client (RFC 7230 §6.1 / RFC 7540 §8.1.2.2). Tokens are comma
 // separated, case-insensitive, with optional surrounding whitespace.
 inline bool h2_name_in_connection_tokens(Str connection_value, Str name) {
-    detail::ConnectionOptions options{reinterpret_cast<const u8*>(connection_value.ptr), {}};
-    return options.length.try_set(connection_value.len.value()) && options.nominates(name);
+    detail::ConnectionOptions options{};
+    return options.end.try_set(connection_value.len.value()) &&
+           options.nominates(reinterpret_cast<const u8*>(connection_value.ptr), name);
 }
 
 // Close the upstream side and release its resources (fd, concurrency slot,
@@ -10614,7 +10634,7 @@ void h2_proxy_fail(
     if (((connect_failure && status == 502) || decorate_timeout) &&
         (conn.resp_header_mutation_count != 0 || conn.resp_header_mutation_overflow)) {
         hpack::Header headers[Connection::kMaxRespHeaderMutations];
-        range_int<0, Connection::kMaxRespHeaderMutations + 1> header_count;
+        range_int<0, __int128_t{Connection::kMaxRespHeaderMutations} + 1> header_count;
         bool valid = !conn.resp_header_mutation_overflow &&
                      conn.resp_header_mutation_count <= Connection::kMaxRespHeaderMutations;
         for (u32 mi = 0; mi < conn.resp_header_mutation_count && valid; mi++) {
@@ -10707,7 +10727,8 @@ void h2_proxy_finish(Loop* loop,
         }
         http_cache_complete(conn, conn.upstream_recv_buf.data(), total_len);
     }
-    constexpr auto kMaxForwardHeaders = kMaxHeaders + Connection::kMaxRespHeaderMutations;
+    constexpr i64 kMaxForwardHeaders =
+        __int128_t{kMaxHeaders} + Connection::kMaxRespHeaderMutations;
     hpack::Header hdrs[kMaxForwardHeaders];
     range_int<0, kMaxForwardHeaders + 1> nhdrs;
     auto append = [&](Str name, Str value) {
@@ -13835,7 +13856,7 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
                    : (req.upgrade || upgrade_value_nonempty)))
         return false;
     decltype(req.header_count) host_count = 0;
-    range_int<0, kMaxHeaders + 1> connection_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> connection_count;
     // Set only for ID4 when the single `Connection` header carries a
     // case-insensitive `close` token among its comma-separated,
     // OWS-trimmed tokens (each of which -- other than a genuine `upgrade`

@@ -1245,17 +1245,17 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
             const auto previous = nhdrs;
             nhdrs = {};
-            for (i64 i = 0; i < previous.value(); ++i) {
-                const auto& header = hdrs[i];
-                if (http_header_name_eq_ci(header.name.ptr,
-                                           header.name.len.value(),
-                                           mutation.name.ptr,
-                                           mutation.name.len.value()))
-                    continue;
-                if (!append_header(header.name, header.value)) {
+            for (range_int<0, kMaxEffectiveHeaders> i; i.value() < previous.value();) {
+                const auto& header = i.at(hdrs);
+                const bool matched = http_header_name_eq_ci(header.name.ptr,
+                                                            header.name.len.value(),
+                                                            mutation.name.ptr,
+                                                            mutation.name.len.value());
+                if (!matched && !append_header(header.name, header.value)) {
                     h2_emit_status(d, stream_id, 500);
                     return;
                 }
+                if (!i.try_set((i + range_constant<1>()).value())) break;
             }
         }
         if (!remove &&
@@ -1799,15 +1799,22 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
             h2->pending_local_mutation_overflow ||
             h2->pending_local_mutation_count > Connection::kMaxRespHeaderMutations;
         const u8 saved_mutation_count = h2->pending_local_mutation_count;
-        const i64 mutation_count = mutation_overflow ? 0 : saved_mutation_count;
+        range_int<0, __int128_t{Connection::kMaxRespHeaderMutations} + 1> mutation_count;
+        if (!mutation_overflow && !mutation_count.try_set(saved_mutation_count))
+            RUT_TRAP("HTTP/2 pending mutation count exceeds capacity");
         Http2Conn::PendingRespMutation mutations[Connection::kMaxRespHeaderMutations];
-        for (i64 i = 0; i < mutation_count; ++i) mutations[i] = h2->pending_local_mutations[i];
+        for (range_int<0, Connection::kMaxRespHeaderMutations> i;
+             i.value() < mutation_count.value();) {
+            i.at(mutations) = i.at(h2->pending_local_mutations);
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
         h2_clear_pending(*h2);
         // The parked outcome may own a dynamic JSON body; keep its arena alive
         // until h2_emit_outcome has staged the bytes.
         h2_reset_request_mutations(*conn, false);
         conn->forward_load_balance = load_balance;
-        for (range_int<0, Connection::kMaxRespHeaderMutations> i; i.value() < mutation_count;) {
+        for (range_int<0, Connection::kMaxRespHeaderMutations> i;
+             i.value() < mutation_count.value();) {
             auto& dst = conn->resp_header_mutations[i.index()];
             dst.name = {reinterpret_cast<const char*>(
                             h2->pending_synth +

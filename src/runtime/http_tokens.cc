@@ -11,11 +11,11 @@
 namespace rut {
 namespace {
 
-using TokenPosition = range_int<0, kMaxHttpTokenListBytes + 1>;
+using TokenPosition = range_int<0, __int128_t{kMaxHttpTokenListBytes} + 1>;
 using OriginPosition = range_int<0, 2049>;
 struct Tokens {
     Str values[kMaxHttpTokenListItems];
-    range_int<0, kMaxHttpTokenListItems + 1> count;
+    range_int<0, __int128_t{kMaxHttpTokenListItems} + 1> count;
 };
 bool parse_tokens(Str text, Tokens& tokens) {
     TokenPosition length;

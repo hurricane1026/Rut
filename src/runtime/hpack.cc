@@ -95,18 +95,17 @@ struct HuffTrie {
 [[nodiscard]] consteval HuffTrie build_trie() {
     static_assert(kMaxNodes <= INT16_MAX && kSymCount <= INT16_MAX);
     HuffTrie t{};
-    for (i64 i = 0; i < kMaxNodes; i++) {
-        t.child[i][0] = -1;
-        t.child[i][1] = -1;
-        t.sym[i] = -1;
+    for (range_int<0, kMaxNodes> i;;) {
+        t.child[i.index()][0] = -1;
+        t.child[i.index()][1] = -1;
+        t.sym[i.index()] = -1;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     t.node_count = 1;  // node 0 = root
-    for (i64 s = 0; s < kSymCount; s++) {
-        range_int<0, kSymCount> bounded_symbol;
-        if (!bounded_symbol.try_set(s)) RUT_TRAP("HPACK Huffman symbol exceeds its signed range");
-        const i16 symbol = bounded_symbol.to<i16>();
-        const u32 kCode = kHuff[s].code;
-        auto remaining = range_int{kHuff[s].bits};
+    for (range_int<0, kSymCount> s;;) {
+        const i16 symbol = s.to<i16>();
+        const HuffmanCodeBits kCode = s.at(kHuff).code;
+        auto remaining = range_int{s.at(kHuff).bits};
         i16 node = 0;
         while (remaining.value() > 0) {
             remaining = (remaining - range_constant<1>()).max(range_int<0, 1>{});
@@ -125,6 +124,7 @@ struct HuffTrie {
             node = t.child[node][kBit.index()];
         }
         t.sym[node] = symbol;
+        if (!s.try_set((s + range_constant<1>()).value())) break;
     }
     return t;
 }
@@ -150,27 +150,37 @@ struct HuffFsm {
 
 [[nodiscard]] constexpr HuffFsm build_fsm() {
     HuffFsm f{};
-    constexpr i64 kNodeCap = range_constant<kMaxNodes>().value();
-    for (i64 n = 0; n < kNodeCap; n++) {
-        f.pad_ok[n] = 0;
-        for (i64 v = 0; v < 16; v++) {
-            f.next[n][v] = 0;
-            f.sym[n][v] = kNoHuffmanByte;
-            f.fail[n][v] = 0;
+    for (range_int<0, kMaxNodes> n;;) {
+        auto& sym_row = f.sym[n.index()];
+        for (range_int<0, 16> v;;) {
+            sym_row[v.index()] = kNoHuffmanByte;
+            if (!v.try_set((v + range_constant<1>()).value())) break;
         }
+        if (!n.try_set((n + range_constant<1>()).value())) break;
     }
-    for (i64 n = 0; n < kTrie.node_count; n++) {
-        range_int<0, kMaxNodes> node_index;
-        if (!node_index.try_set(n)) RUT_TRAP("HPACK Huffman state exceeds its node capacity");
-        for (i64 v = 0; v < 16; v++) {
-            i16 cur = node_index.to<i16>();
+    range_int<0, kMaxNodes + 1> node_count;
+    if (!node_count.try_set(kTrie.node_count))
+        RUT_TRAP("HPACK Huffman state exceeds its node capacity");
+    constexpr range_int<0, 4> kNibbleBits[] = {
+        range_int<0, 4>::constant<3>(),
+        range_int<0, 4>::constant<2>(),
+        range_int<0, 4>::constant<1>(),
+        range_int<0, 4>::constant<0>(),
+    };
+    for (range_int<0, kMaxNodes> n; n.value() < node_count.value();) {
+        const auto ni = n.index();
+        auto& next_row = f.next[ni];
+        auto& sym_row = f.sym[ni];
+        auto& fail_row = f.fail[ni];
+        const i16 start_node = n.to<i16>();
+        for (range_int<0, 16> v;;) {
+            const auto vi = v.index();
+            const u64 v_bits = v.to_u64();
+            i16 cur = start_node;
             u16 emitted = kNoHuffmanByte;
             u8 failed = 0;
-            for (i64 b = 3; b >= 0; b--) {
-                range_int<0, 4> bit;
-                if (!bit.try_set(b)) RUT_TRAP("HPACK nibble index exceeds four bits");
-                const auto digit = bounded_remainder<2>(
-                    range_int{v}.max(range_constant<0>()).to_u64() >> bit.value());
+            for (const auto bit : kNibbleBits) {
+                const auto digit = bounded_remainder<2>(v_bits >> bit.value());
                 cur = kTrie.child[cur][digit.index()];
                 if (cur < 0) break;  // unreachable: code is complete
                 if (kTrie.sym[cur] >= 0) {
@@ -181,19 +191,22 @@ struct HuffFsm {
                     cur = 0;  // back to root for the remaining bits
                 }
             }
-            f.next[n][v] = cur;
-            f.sym[n][v] = emitted;
-            f.fail[n][v] = failed;
+            next_row[vi] = cur;
+            sym_row[vi] = emitted;
+            fail_row[vi] = failed;
+            if (!v.try_set((v + range_constant<1>()).value())) break;
         }
+        if (!n.try_set((n + range_constant<1>()).value())) break;
     }
     // Valid padding states: root and each node along the all-ones (EOS) prefix
     // at depth 1..7.
     f.pad_ok[0] = 1;
     i16 node = 0;
-    for (i64 depth = 1; depth <= 7; depth++) {
+    for (range_int<1, 8> depth;;) {
         node = kTrie.child[node][1];
         if (node < 0) break;
         f.pad_ok[node] = 1;
+        if (!depth.try_set((depth + range_constant<1>()).value())) break;
     }
     return f;
 }
@@ -263,26 +276,31 @@ constexpr u8 kLowBits[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
 static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
 
 [[nodiscard]] i64 huffman_encoded_len(const u8* src, i64 len) {
-    if (len < 0 || len > kMaxHuffmanInput || (len != 0 && !src)) return -1;
+    range_int<0, kMaxHuffmanInput + 1> input_remaining;
+    if (!input_remaining.try_set(len) || (len != 0 && !src)) return -1;
     constexpr auto kBudget = range_constant<INT64_MAX - 7>();
     StrLength remaining = kBudget;
     // Amortize the budget check over eight independent table lookups.
-    while (len >= 8) {
+    while (input_remaining >= 8) {
         const auto group = range_int{kHuff[src[0]].bits} + range_int{kHuff[src[1]].bits} +
                            range_int{kHuff[src[2]].bits} + range_int{kHuff[src[3]].bits} +
                            range_int{kHuff[src[4]].bits} + range_int{kHuff[src[5]].bits} +
                            range_int{kHuff[src[6]].bits} + range_int{kHuff[src[7]].bits};
         if (!remaining.try_set((remaining - group).value())) return -1;
         src += 8;
-        len -= 8;
+        if (!input_remaining.try_set((input_remaining - range_constant<8>()).value())) return -1;
     }
-    for (i64 i = 0; i < len; ++i)
-        if (!remaining.try_set((remaining - range_int{kHuff[src[i]].bits}).value())) return -1;
+    for (range_int<0, 7> i; i.value() < input_remaining.value();) {
+        if (!remaining.try_set((remaining - range_int{kHuff[src[i.index()]].bits}).value()))
+            return -1;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
     return huffman_encoded_bytes_from_bits((kBudget - remaining).value());
 }
 
 [[nodiscard]] i64 huffman_encode(u8* out, const u8* src, i64 len) {
-    if (len < 0 || len > kMaxHuffmanInput || (len != 0 && (!src || !out))) return -1;
+    range_int<0, kMaxHuffmanInput + 1> input_len;
+    if (!input_len.try_set(len) || (len != 0 && (!src || !out))) return -1;
     // Only the low pending bits of the previous octet are live. Retaining
     // one byte bounds every append even for a 30-bit Huffman code.
     u8 carry = 0;
@@ -294,8 +312,8 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         out[slot.index()] = byte;
         return true;
     };
-    for (i64 i = 0; i < len; ++i) {
-        const auto entry = kHuff[src[i]];
+    for (range_int<0, kMaxHuffmanInput> i; i.value() < input_len.value();) {
+        const auto entry = kHuff[src[i.index()]];
         // The table assertion proves the width fits in five bits.
         const auto width = bounded_remainder<32>(entry.bits);
         const u64 acc = (range_int{carry}.to_u64() << width.value()) | entry.code;
@@ -306,6 +324,7 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         }
         pending = bounded_remainder<8>(bits.to_u64());
         carry = bounded_remainder<256>(acc).to<u8>();
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     if (pending != 0) {
         const auto pad = range_constant<8>() - pending;
@@ -491,7 +510,7 @@ void dyn_clear(DynamicTable& d) {
 }
 
 [[nodiscard]] bool dyn_evict_oldest(DynamicTable& d) {
-    range_int<1, DynamicTable::kMaxEntries + 1> entries;
+    range_int<1, __int128_t{DynamicTable::kMaxEntries} + 1> entries;
     if (!entries.try_set(d.nent) || d.byte_used > DynamicTable::kByteCap) return false;
     const auto& oldest = d.ents[0];
     const auto payload = range_int(oldest.nlen) + range_int(oldest.vlen);
@@ -502,20 +521,16 @@ void dyn_clear(DynamicTable& d) {
     if (!next_used.try_set((range_int(d.byte_used) - payload).value()) ||
         !(range_int(d.table_size) - cost).to(&next_size))
         return false;
-    for (i64 i = 1; i < range_int{d.nent}; ++i) {
-        range_int<1, DynamicTable::kMaxEntries> position;
-        if (!position.try_set(i)) {
-            dyn_clear(d);
-            return false;
-        }
-        auto entry = d.ents[position.index()];
+    for (range_int<1, DynamicTable::kMaxEntries> position; position.value() < entries.value();) {
+        auto entry = position.at(d.ents);
         if (!(range_int(entry.off) - payload).to(&entry.off)) {
             // The metadata was inconsistent. Drop the partial compaction and
             // report failure so the caller stops using this HPACK context.
             dyn_clear(d);
             return false;
         }
-        d.ents[(position - range_constant<1>()).index()] = entry;
+        (position - range_constant<1>()).at(d.ents) = entry;
+        if (!position.try_set((position + range_constant<1>()).value())) break;
     }
     __builtin_memmove(d.buf, d.buf + payload.index(), next_used.to_u64());
     d.byte_used = next_used.to<decltype(d.byte_used)>();
@@ -537,7 +552,7 @@ void dyn_clear(DynamicTable& d) {
 [[nodiscard]] bool dyn_add(DynamicTable& d, Str name, Str value) {
     if (!valid_str_carrier(name) || !valid_str_carrier(value)) return false;
     constexpr auto kByteCap = range_constant<DynamicTable::kByteCap>();
-    using TableBytes = range_int<0, DynamicTable::kByteCap + 1>;
+    using TableBytes = range_int<0, __int128_t{DynamicTable::kByteCap} + 1>;
     TableBytes name_length, value_length;
     // Oversized entries clear the table before any source bytes are read.
     if (!name_length.try_set(name.len.value()) || !value_length.try_set(value.len.value())) {
@@ -608,25 +623,20 @@ constexpr auto kFirstDynamicIndex =
 }
 
 [[nodiscard]] i64 static_find_full(Str name, Str value) {
-    for (i64 slot = 0; slot < kStaticCount; ++slot) {
-        const auto& entry = kStatic[slot];
-        if (str_eq(name, entry.name, entry.nlen) && str_eq(value, entry.value, entry.vlen)) {
-            range_int<0, kStaticCount> position;
-            if (!position.try_set(slot)) RUT_TRAP("HPACK static index exceeds its table capacity");
-            return (position + range_constant<1>()).value();
-        }
+    for (range_int<0, kStaticCount> slot;;) {
+        const auto& entry = slot.at(kStatic);
+        if (str_eq(name, entry.name, entry.nlen) && str_eq(value, entry.value, entry.vlen))
+            return (slot + range_constant<1>()).value();
+        if (!slot.try_set((slot + range_constant<1>()).value())) break;
     }
     return 0;
 }
 
 [[nodiscard]] i64 static_find_name(Str name) {
-    for (i64 slot = 0; slot < kStaticCount; ++slot) {
-        const auto& entry = kStatic[slot];
-        if (str_eq(name, entry.name, entry.nlen)) {
-            range_int<0, kStaticCount> position;
-            if (!position.try_set(slot)) RUT_TRAP("HPACK static index exceeds its table capacity");
-            return (position + range_constant<1>()).value();
-        }
+    for (range_int<0, kStaticCount> slot;;) {
+        const auto& entry = slot.at(kStatic);
+        if (str_eq(name, entry.name, entry.nlen)) return (slot + range_constant<1>()).value();
+        if (!slot.try_set((slot + range_constant<1>()).value())) break;
     }
     return 0;
 }
@@ -636,30 +646,35 @@ constexpr auto kMaxDynamicEntries =
 
 [[nodiscard]] i64 dyn_find_full(const DynamicTable& d, Str name, Str value) {
     const auto count = range_int{d.nent}.min(kMaxDynamicEntries);
-    for (i64 remaining = count.to<i64>(); remaining > 0; --remaining) {
-        range_int<1, __int128_t{DynamicTable::kMaxEntries} + 1> current;
-        if (!current.try_set(remaining)) RUT_TRAP("HPACK dynamic index exceeds its table capacity");
-        const auto& entry = d.ents[(current - range_constant<1>()).index()];
+    if (count == 0) return 0;
+    range_int<0, DynamicTable::kMaxEntries> slot;
+    if (!slot.try_set((count - range_constant<1>()).value())) return 0;
+    for (;;) {
+        const auto& entry = slot.at(d.ents);
         const auto offset = range_int{entry.off};
         const Str entry_name{reinterpret_cast<const char*>(d.buf + offset.index()), entry.nlen};
         const Str entry_value{
             reinterpret_cast<const char*>(d.buf + (offset + range_int{entry.nlen}).index()),
             entry.vlen};
         if (entry_name.eq(name) && entry_value.eq(value))
-            return (kFirstDynamicIndex + count - current).value();
+            return (kFirstDynamicIndex + (count - slot) - range_constant<1>()).value();
+        if (!slot.try_decrement()) break;
     }
     return 0;
 }
 
 [[nodiscard]] i64 dyn_find_name(const DynamicTable& d, Str name) {
     const auto count = range_int{d.nent}.min(kMaxDynamicEntries);
-    for (i64 remaining = count.to<i64>(); remaining > 0; --remaining) {
-        range_int<1, __int128_t{DynamicTable::kMaxEntries} + 1> current;
-        if (!current.try_set(remaining)) RUT_TRAP("HPACK dynamic index exceeds its table capacity");
-        const auto& entry = d.ents[(current - range_constant<1>()).index()];
+    if (count == 0) return 0;
+    range_int<0, DynamicTable::kMaxEntries> slot;
+    if (!slot.try_set((count - range_constant<1>()).value())) return 0;
+    for (;;) {
+        const auto& entry = slot.at(d.ents);
         const Str entry_name{reinterpret_cast<const char*>(d.buf + range_int{entry.off}.index()),
                              entry.nlen};
-        if (entry_name.eq(name)) return (kFirstDynamicIndex + count - current).value();
+        if (entry_name.eq(name))
+            return (kFirstDynamicIndex + (count - slot) - range_constant<1>()).value();
+        if (!slot.try_decrement()) break;
     }
     return 0;
 }

@@ -907,7 +907,7 @@ def main():
                     ROOT / 'scripts/clang/mixed_sign_compare_cases.cc'], check=True)
     uaf_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-pointer-gate']
     for char_flags in ((), ('-funsigned-char',)):
-        subprocess.run([args.clang, *char_flags, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+        verify_fixture([args.clang, *char_flags, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                         str(args.plugin.resolve()), *uaf_verify_check, '-Xclang', '-verify',
                         '-isystem', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/uaf_pointer_gate_cases.cc'], check=True)

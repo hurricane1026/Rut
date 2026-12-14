@@ -189,16 +189,16 @@ struct RateLimitRuleSet {
 // separately-supplied request path (RateLimitKeyInput::path) only when its
 // producer marks that path trusted (for example a validated HTTP/2 :path).
 inline bool rate_limit_needs_req_buf(const RateLimitRuleSet& rs) {
-    range_int<0, kMaxRateLimitRules + 1> rule_count;
+    range_int<0, __int128_t{kMaxRateLimitRules} + 1> rule_count;
     if (!rule_count.try_set(rs.count)) return true;
-    range_int<0, kMaxRateLimitRules + 1> i;
+    range_int<0, __int128_t{kMaxRateLimitRules} + 1> i;
     while (i < rule_count.value()) {
         range_int<0, kMaxRateLimitRules> slot;
         if (!slot.try_set(i.value())) return true;
         const RateLimitKeySpec& k = slot.at(rs.rules).key;
-        range_int<0, kMaxRateLimitKeyComponents + 1> component_count;
+        range_int<0, __int128_t{kMaxRateLimitKeyComponents} + 1> component_count;
         if (!component_count.try_set(k.count)) return true;
-        range_int<0, kMaxRateLimitKeyComponents + 1> j;
+        range_int<0, __int128_t{kMaxRateLimitKeyComponents} + 1> j;
         while (j < component_count.value()) {
             range_int<0, kMaxRateLimitKeyComponents> component;
             if (!component.try_set(j.value())) return true;
