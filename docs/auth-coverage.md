@@ -1865,7 +1865,7 @@ validates every array element. Invalid selectors produce 503, wrong token type
 or owner 401, and missing/malformed/nonmatching groups 403. It adds no grant,
 provider API, builtin, dependency or live account lookup. Native two-backend
 HTTP/1+HTTP/2 tests cover O0/O2 after source/module unlink; they do not establish
-full live Casdoor conformance. A pinned v4.27.1 provider fixture also exercises issuance and selected authorization outcomes on both backends. JWT-Standard's `UserStandard` lacks groups and is
+full live Casdoor conformance. A pinned v4.27.1 provider fixture also exercises issuance and selected authorization outcomes on both backends. A separate local HTTPS JWKS fixture composes Keycloak role and Casdoor group decisions with RSA key rotation, configured revocation snapshots, cache expiry and recovery on both backends; it does not exercise live-provider key management. JWT-Standard's `UserStandard` lacks groups and is
 outside this adapter. See [the contract](casdoor-access-token.md).
 
 ### Inbound mTLS leaf CRL checking

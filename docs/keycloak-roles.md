@@ -155,4 +155,34 @@ direct access grants to obtain real access, ID and refresh tokens. The Rut route
 tests static approved RS256 keys, independent role namespaces, the expected
 resource audience, realm isolation and rejection of ID and refresh tokens over
 HTTP/1.1 and HTTP/2. Docker is required. This fixture leaves key rotation and
-provider availability to the separate remote-JWKS coverage.
+provider availability to the independent local fixture described below.
+
+## Local key lifecycle matrix
+
+`test_idp_remote_jwks` runs this adapter against an independent loopback HTTPS
+JWKS origin and locally signed Keycloak-shaped claims. On epoll and io_uring,
+HTTP/1.1 and HTTP/2 exercise overlapping and removed RSA signing keys, the
+role gate, configured `revokedJtis` and `issuedAfter`, cold and warm provider failure, cache
+expiry and recovery, and an authoritative empty key set. The fixture uses
+separate test keys and the local test TLS certificate. Its revocation controls
+are trusted Rut policy snapshots; they do not call a provider revocation API.
+The HTTPS origin simulates provider availability and does not establish live
+Keycloak key-rotation, logout or administrative revocation conformance.
+
+## Live browser login fixture
+
+`ctest --test-dir build -R test_keycloak_browser --output-on-failure` starts
+the same pinned Keycloak image with the project's loopback TLS certificate and
+a confidential client requiring S256 PKCE. It drives the real Keycloak login
+form using an HTTP client and cookie jar, verifies the callback and one-time
+enrollment, and exercises local browser session rotation and logout on epoll and
+io_uring. After local logout it reuses the Keycloak cookies for a second
+authorization without another login form, then creates an independent local
+session while the old one remains revoked. This is HTTP-level automation, not
+a browser engine test of JavaScript, rendering or browser cookie enforcement. The OIDC configuration selects
+`callbackProfile: "keycloak"` and requires the ID token payload type `ID`; the
+signature policy requires JOSE type `JWT`. A pinned local Redis container
+stores the session state. Both containers require Docker. The refresh and logout
+operations affect Rut's local session; they do not refresh a Keycloak token or
+terminate the Keycloak SSO session. The fixture pins the provider signing key
+at gateway startup and does not test remote key rotation.
