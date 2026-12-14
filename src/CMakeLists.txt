@@ -162,6 +162,7 @@ add_library(rut_runtime STATIC
     runtime/hash.cc
     runtime/password.cc
     runtime/password_worker.cc
+    runtime/rsa_sign_worker.cc
     runtime/password_gateway.cc
     runtime/auth.cc
     runtime/consumer_registry.cc

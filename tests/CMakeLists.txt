@@ -1123,6 +1123,18 @@ target_include_directories(test_http_cache PRIVATE ${PROJECT_SOURCE_DIR}/testing
 add_test(NAME test_http_cache COMMAND test_http_cache)
 set_tests_properties(test_http_cache PROPERTIES LABELS "unit;http-cache")
 
+add_executable(test_rsa_sign_worker test_rsa_sign_worker.cc)
+target_link_libraries(test_rsa_sign_worker rut_runtime)
+if(NOT RUT_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_link_options(test_rsa_sign_worker PRIVATE -nostdlib++)
+elseif(NOT RUT_SANITIZE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_target_properties(test_rsa_sign_worker PROPERTIES LINKER_LANGUAGE C)
+endif()
+target_include_directories(test_rsa_sign_worker PRIVATE ${PROJECT_SOURCE_DIR}/testing)
+target_compile_definitions(test_rsa_sign_worker PRIVATE RUT_TESTDATA_DIR="${RUT_TLS_TESTDATA_DIR}")
+add_test(NAME test_rsa_sign_worker COMMAND test_rsa_sign_worker)
+set_tests_properties(test_rsa_sign_worker PROPERTIES LABELS "unit;auth" TIMEOUT 30)
+
 add_executable(test_hash test_hash.cc)
 target_link_libraries(test_hash rut_runtime)
 target_include_directories(test_hash PRIVATE ${PROJECT_SOURCE_DIR}/testing)
