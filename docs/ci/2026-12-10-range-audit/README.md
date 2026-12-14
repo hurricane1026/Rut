@@ -1,9 +1,9 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[HTTP/1 header rewriting](response-rewrite-ranges.txt) with 69 positions
-closed, leaving 2,935 arithmetic inventory entries (7 proof annotations and
-2,928 unannotated candidates). Counts are unique diagnostic source positions,
+[HTTP/1 request rewriting](request-rewrite-ranges.txt) with 35 positions
+closed, leaving 2,900 arithmetic inventory entries (7 proof annotations and
+2,893 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
 Historical member-step tracking now has 251 remaining positions (196 `++`,
@@ -30,6 +30,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [request-rewrite-ranges](request-rewrite-ranges.txt) | [tar.gz](request-rewrite-ranges.tar.gz) | [JSON](request-rewrite-ranges-manifest.json) |
 | [response-rewrite-ranges](response-rewrite-ranges.txt) | [tar.gz](response-rewrite-ranges.tar.gz) | [JSON](response-rewrite-ranges-manifest.json) |
 | [request-progress-ranges](request-progress-ranges.txt) | [tar.gz](request-progress-ranges.tar.gz) | [JSON](request-progress-ranges-manifest.json) |
 | [backend-ranges](backend-ranges.txt) | [tar.gz](backend-ranges.tar.gz) | [JSON](backend-ranges-manifest.json) |

@@ -1153,6 +1153,91 @@ TEST(header_validation, failure_policy_rejects_negative_string_lengths) {
     CHECK_FALSE(failure_policy_safe_body({max_body, kMaxFailurePolicyBodyLen + 1}));
 }
 
+TEST(request_rewrite, exact_capacity_preserves_body_and_pipeline) {
+    constexpr char original[] =
+        "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabcGET /next";
+    constexpr char expected[] =
+        "POST /long HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\nX: v\r\n\r\nabcGET /next";
+    u8 bytes[sizeof(expected)]{};
+    Connection conn{};
+    conn.bind_request_receive_buffer(bytes, sizeof(expected) - 1);
+    REQUIRE_EQ(conn.recv_buf.write(original, sizeof(original) - 1), sizeof(original) - 1);
+    conn.req_initial_send_len = sizeof(original) - sizeof("GET /next");
+    conn.req_header_end = sizeof(original) - sizeof("abcGET /next");
+    conn.req_path_overridden = true;
+    conn.req_path_override = lit_str("/long");
+    REQUIRE(rewrite_request_line_path(conn));
+    conn.req_header_override_count = 1;
+    conn.req_header_overrides[0] = {lit_str("X"), lit_str("v")};
+    REQUIRE(apply_request_header_overrides(conn));
+    CHECK_EQ(conn.req_initial_send_len,
+             range_constant<sizeof(expected) - sizeof("GET /next")>().value());
+    CHECK_EQ(conn.req_header_end, sizeof(expected) - sizeof("abcGET /next"));
+    CHECK_EQ(conn.recv_buf.len(), sizeof(expected) - 1);
+    CHECK_EQ(__builtin_memcmp(bytes, expected, sizeof(expected)), 0);
+    conn.req_header_overrides[0].value = lit_str("vv");
+    CHECK_FALSE(apply_request_header_overrides(conn));
+    conn.req_path_override = lit_str("/longer");
+    CHECK_FALSE(rewrite_request_line_path(conn));
+    CHECK_EQ(__builtin_memcmp(bytes, expected, sizeof(expected)), 0);
+    CHECK_EQ(conn.req_initial_send_len,
+             range_constant<sizeof(expected) - sizeof("GET /next")>().value());
+    CHECK_EQ(conn.req_header_end, sizeof(expected) - sizeof("abcGET /next"));
+    CHECK_EQ(conn.recv_buf.len(), sizeof(expected) - 1);
+}
+
+TEST(request_rewrite, invalid_boundaries_and_borrowed_path_leave_bytes_unchanged) {
+    constexpr char request[] = "GET /original HTTP/1.1\r\nHost: x\r\n\r\n";
+    Connection conn{};
+    u8 bytes[128]{};
+    conn.bind_request_receive_buffer(bytes, sizeof(bytes));
+    REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
+    conn.req_header_end = conn.recv_buf.len();
+    conn.req_initial_send_len = conn.recv_buf.len();
+    conn.req_path_overridden = true;
+    conn.req_path_override = {reinterpret_cast<const char*>(bytes + 4), 4};
+    CHECK_FALSE(rewrite_request_line_path(conn));
+    conn.req_path_override = lit_str("/x");
+    conn.req_initial_send_len = INT64_MAX;
+    CHECK_FALSE(rewrite_request_line_path(conn));
+    conn.req_initial_send_len = 0;
+    conn.req_header_end = UINT32_MAX;
+    CHECK_FALSE(rewrite_request_line_path(conn));
+    CHECK_EQ(__builtin_memcmp(bytes, request, sizeof(request)), 0);
+    conn.req_header_end = conn.recv_buf.len();
+    REQUIRE(rewrite_request_line_path(conn));
+    CHECK_EQ(conn.req_initial_send_len, 0);
+    CHECK_EQ(conn.req_header_end, conn.recv_buf.len());
+}
+
+TEST(request_rewrite, last_override_slot_and_excess_count) {
+    Connection conn{};
+    u8 bytes[256]{};
+    conn.bind_request_receive_buffer(bytes, sizeof(bytes));
+    constexpr char request[] = "GET / HTTP/1.1\r\nHost: h\r\nX: old\r\n\r\n";
+    REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
+    conn.req_header_end = conn.recv_buf.len();
+    conn.req_initial_send_len = conn.recv_buf.len();
+    for (auto& field : conn.req_header_overrides) field = {lit_str("X"), lit_str("set")};
+    conn.req_header_overrides[15].value = lit_str("added");
+    conn.req_header_append_mask = 0x8000;
+    conn.req_header_override_count = 17;
+    CHECK_FALSE(apply_request_header_overrides(conn));
+    CHECK_EQ(__builtin_memcmp(bytes, request, sizeof(request)), 0);
+    conn.req_header_override_count = 16;
+    REQUIRE(apply_request_header_overrides(conn));
+    constexpr char appended[] = "GET / HTTP/1.1\r\nHost: h\r\nX: set\r\nX: added\r\n\r\n";
+    CHECK_EQ(conn.recv_buf.len(), sizeof(appended) - 1);
+    CHECK_EQ(__builtin_memcmp(bytes, appended, sizeof(appended) - 1), 0);
+    conn.req_header_append_mask = 0;
+    conn.req_header_remove_mask = 0x8000;
+    conn.req_header_overrides[15].value = {};
+    REQUIRE(apply_request_header_overrides(conn));
+    constexpr char removed[] = "GET / HTTP/1.1\r\nHost: h\r\n\r\n";
+    CHECK_EQ(conn.recv_buf.len(), sizeof(removed) - 1);
+    CHECK_EQ(__builtin_memcmp(bytes, removed, sizeof(removed) - 1), 0);
+}
+
 TEST(set_header, replaces_all_duplicate_client_fields) {
     SmallLoop loop;
     loop.setup();

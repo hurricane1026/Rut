@@ -7515,46 +7515,27 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         conn.state == ConnState::Proxying && conn.upstream_send_armed &&
         conn.on_upstream_send == &on_request_body_sent<Loop> && !conn.upstream_abandoned &&
         conn.req_initial_send_len >= 0 && conn.req_initial_send_len <= conn.recv_buf.len();
-    if (intermediate_body_send_owner) {
-        const u8* suffix =
-            conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
-        decltype(conn.req_header_end) suffix_len = 0;
-        if (!range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
-                &suffix_len)) {
-            loop->close_conn(conn);
-            return;
-        }
-        bool complete_suffix = false;
-        if (conn.req_body_mode == BodyMode::ContentLength) {
-            complete_suffix = conn.req_body_remaining <= suffix_len;
-        } else if (conn.req_body_mode == BodyMode::Chunked) {
-            ChunkedParser probe = conn.req_chunk_parser;
-            u32 pos = 0;
-            while (pos < suffix_len && probe.state != ChunkedParser::State::Complete) {
-                i64 consumed = 0, out_start = 0, out_len = 0;
-                const ChunkStatus status =
-                    probe.feed(suffix + range_int{pos}.template to<i64>(),
-                               wrapping_sub(range_int{suffix_len}.template to<u32>(),
-                                            range_int{pos}.template to<u32>()),
-                               &consumed,
-                               &out_start,
-                               &out_len);
-                range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
-                if (!consumed_bytes.try_set(consumed) ||
-                    !(range_int{pos} + consumed_bytes).to(&pos)) {
-                    break;
-                }
-
-                if (status == ChunkStatus::Error || consumed == 0) break;
-            }
-            complete_suffix = probe.state == ChunkedParser::State::Complete;
-        }
-        if (complete_suffix) {
-            conn.req_body_lossy_successor = true;
-            conn.keep_alive = false;
-            if (!pause_recv_for_lossy_request_successor(loop, conn)) loop->close_conn(conn);
-            return;
-        }
+    // Probe only the bytes beyond the in-flight send. The completion callback
+    // still owns the live parser and must advance it exactly once.
+    auto suffix_completes_body = [&]() {
+        Http1BufferExtent initial, suffix;
+        if (!initial.try_set(conn.req_initial_send_len) ||
+            !suffix.try_set((range_int{conn.recv_buf.len()} - initial).value()))
+            return false;
+        if (conn.req_body_mode == BodyMode::ContentLength) return suffix >= conn.req_body_remaining;
+        if (conn.req_body_mode != BodyMode::Chunked) return false;
+        ChunkedParser probe = conn.req_chunk_parser;
+        if (probe.state == ChunkedParser::State::Complete) return true;
+        Http1BufferExtent consumed;
+        return scan_request_chunks(
+                   probe, conn.recv_buf.data() + initial.index(), suffix, &consumed) ==
+               ChunkStatus::Done;
+    };
+    if (intermediate_body_send_owner && suffix_completes_body()) {
+        conn.req_body_lossy_successor = true;
+        conn.keep_alive = false;
+        if (!pause_recv_for_lossy_request_successor(loop, conn)) loop->close_conn(conn);
+        return;
     }
     // The final request-body send owns completion of the origin response even
     // when recv_buf contains only a partial or empty response prefix. Preserve
@@ -7600,42 +7581,11 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         return;
     }
     if (initial_request_send_owner<Loop>(conn) && conn.req_body_mode == BodyMode::Chunked &&
-        conn.req_initial_send_len >= 0 && conn.req_initial_send_len <= conn.recv_buf.len()) {
-        ChunkedParser probe = conn.req_chunk_parser;
-        const u8* suffix =
-            conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
-        decltype(conn.req_header_end) suffix_len = 0;
-        if (!range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
-                &suffix_len)) {
-            loop->close_conn(conn);
-            return;
-        }
-        u32 pos = 0;
-        while (pos < suffix_len && probe.state != ChunkedParser::State::Complete) {
-            i64 consumed = 0, out_start = 0, out_len = 0;
-            const ChunkStatus status =
-                probe.feed(suffix + range_int{pos}.template to<i64>(),
-                           wrapping_sub(range_int{suffix_len}.template to<u32>(),
-                                        range_int{pos}.template to<u32>()),
-                           &consumed,
-                           &out_start,
-                           &out_len);
-            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
-            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
-                break;
-            }
-
-            if (status == ChunkStatus::Error || consumed == 0) break;
-        }
-        if (probe.state == ChunkedParser::State::Complete) {
-            // Keep the live parser at the pre-CQE boundary. The completion
-            // callback must forward the exact suffix through the real parser;
-            // the probe only classifies whether the suffix completes this body.
-            conn.req_body_lossy_successor = true;
-            conn.keep_alive = false;
-            if (!pause_recv_for_lossy_request_successor(loop, conn)) loop->close_conn(conn);
-            return;
-        }
+        suffix_completes_body()) {
+        conn.req_body_lossy_successor = true;
+        conn.keep_alive = false;
+        if (!pause_recv_for_lossy_request_successor(loop, conn)) loop->close_conn(conn);
+        return;
     }
     // The initial send may have completed in an earlier CQE in this batch. A
     // later lossy recv then belongs solely to a pipelined successor while the
@@ -7750,61 +7700,113 @@ void resume_request_body_tls_overflow(Loop* loop, Connection& conn) {
     respond_request_body_overflow<Loop>(loop, conn);
 }
 
-// forward(set_path:) — rewrite the request-line path in recv_buf in place from
-// conn.req_path_override before forwarding upstream. The path lives at the front
-// of the request (inside the initial-forward chunk), so the buffered bytes after
-// it (remaining headers + any buffered body) shift by the length delta, and both
-// recv_buf's length and req_initial_send_len are adjusted to match. No-ops on a
-// malformed request line or if the rewritten request would exceed the buffer.
+namespace detail {
+// Moving the tail invalidates any source borrowed from the same slice.
+[[nodiscard]] inline bool request_edit_source_stable(const Connection& conn, Str source) {
+    if (source.len == 0) return true;
+    uintptr_t buffer_end = 0, source_end = 0;
+    return source.ptr &&
+           raw_byte_span_address_end(conn.recv_slice.data(), conn.recv_buf.capacity(), &buffer_end) &&
+           raw_byte_span_address_end(source.ptr, source.len.value(), &source_end) &&
+           (reinterpret_cast<uintptr_t>(source.ptr) >= buffer_end ||
+            source_end <= reinterpret_cast<uintptr_t>(conn.recv_slice.data()));
+}
+
+// Replace [start, end) inside the request header. Move the entire remaining
+// slice, including any buffered body, pipelined request or WebSocket frame.
+// The caller writes the inserted bytes only after all boundaries are checked.
+[[nodiscard]] inline bool splice_request_span(Connection& conn,
+                                              Http1BufferExtent start,
+                                              Http1BufferExtent end,
+                                              Http1BufferExtent inserted) {
+    const auto total = range_int{conn.recv_buf.len()};
+    const auto header = range_int{conn.req_header_end};
+    Http1BufferExtent initial;
+    if (!conn.recv_slice || start > end.value() || end > total.value() || header > total.value() ||
+        (header != 0 && end > header.value()) || !initial.try_set(conn.req_initial_send_len) ||
+        initial > total.value())
+        return false;
+
+    const auto delta = inserted - (end - start);
+    Http1BufferExtent next_total, next_header, destination;
+    if (!next_total.try_set((total + delta).value()) || next_total > conn.recv_buf.capacity() ||
+        !destination.try_set_at_most(start + inserted, next_total) ||
+        (header != 0 && !next_header.try_set((header + delta).value())))
+        return false;
+    if (initial > start.value() && !initial.try_set((initial + delta).value())) return false;
+    if (destination != end.value()) {
+        const auto tail = (total - end).max(range_constant<0>());
+        __builtin_memmove(
+            conn.recv_slice.data() + destination.index(), conn.recv_slice.data() + end.index(), tail.to_u64());
+    }
+    conn.recv_buf.set_len(next_total.value());
+    conn.req_header_end = next_header.to<decltype(conn.req_header_end)>();
+    conn.req_initial_send_len = initial.value();
+    return true;
+}
+
+// Advance one line at a time. A partial final line cannot borrow its LF
+// from the body or a coalesced frame.
+struct RequestField {
+    Http1BufferExtent start, end;
+
+    [[nodiscard]] bool find(const u8* data,
+                            Http1BufferExtent from,
+                            Http1BufferExtent limit,
+                            Str name) {
+        constexpr auto one = range_constant<1>();
+        Http1BufferExtent name_length;
+        if (!name_length.try_set(name.len.value())) return false;
+        end = from;
+        while ((end + name_length) < limit.value()) {
+            start = end;
+            const auto remaining = (limit - start).max(range_constant<0>());
+            const auto* lf = reinterpret_cast<const u8*>(
+                __builtin_memchr(data + start.index(), '\n', remaining.to_u64()));
+            if (!lf || !end.try_set(lf - data)) return false;
+            const auto colon = start + name_length;
+            end = (end + one).min(limit);
+            if (colon < end.value() && data[colon.index()] == ':' &&
+                http_header_name_eq_ci(reinterpret_cast<const char*>(data + start.index()),
+                                       name.len.value(),
+                                       name.ptr,
+                                       name.len.value()))
+                return true;
+        }
+        return false;
+    }
+};
+}  // namespace detail
+
+// The method and version stay in place relative to the rewritten target.
 inline bool rewrite_request_line_path(Connection& conn) {
     if (!conn.req_path_overridden) return true;
-    if (!forward_target_valid(conn.req_path_override)) return false;
-    u8* buf = conn.recv_slice.data();
-    const i64 total = range_int{conn.recv_buf.len()}.value();
-    range_int<0> bounded_initial;
-    if (buf == nullptr || total == 0 || !bounded_initial.try_set(conn.req_initial_send_len) ||
-        bounded_initial.value() > total)
+    const Str path = conn.req_path_override;
+    if (!conn.recv_slice || !detail::request_edit_source_stable(conn, path) ||
+        !forward_target_valid(path))
         return false;
-    // Request line: METHOD SP PATH SP VERSION CRLF — locate the two spaces.
-    i64 i = 0;
-    while (i < total && buf[i] != ' ' && buf[i] != '\r' && buf[i] != '\n') i++;
-    if (i >= total || buf[i] != ' ') return false;
-    const i64 path_start = i + 1;
-    i64 j = path_start;
-    while (j < total && buf[j] != ' ' && buf[j] != '\r' && buf[j] != '\n') j++;
-    if (j >= total || buf[j] != ' ') return false;
-    const i64 old_len = j - path_start;
-    const auto new_len = conn.req_path_override.len;
-    if (new_len.value() == 0) return false;
-    const i64 delta = new_len.value() - old_len;
-    const i64 capacity = conn.recv_buf.capacity();
-    if (delta > 0 && total + delta > capacity) return false;
-    range_int<0> tail_length, new_total, tail_destination;
-    if (!tail_length.try_set(total - j) || !new_total.try_set(total + delta) ||
-        !tail_destination.try_set(j + delta) || new_total.value() > capacity ||
-        tail_destination.value() > new_total.value())
-        return false;
-    if (delta != 0) {
-        __builtin_memmove(buf + tail_destination.index(), buf + j, tail_length.to_u64());
-    }
-    conn.clear_raw_request_target_witness();
-    __builtin_memcpy(buf + path_start, conn.req_path_override.ptr, new_len.to_u64());
-    conn.recv_buf.set_len(new_total.value());
-    // The path sits at the front of the request, so every absolute offset past
-    // it shifts by delta: the initial-forward length AND req_header_end (which
-    // the ContentLength body-streaming path uses to locate later body bytes in
-    // recv_buf — see on_*_request_body_recvd). Leaving req_header_end stale
-    // would mis-frame a streaming POST body. req_path/req_path_canon become
-    // stale views here but are not read after routing.
-    if (delta != 0) {
-        if (conn.req_initial_send_len > 0) {
-            const i64 adj = bounded_initial.value() + delta;
-            conn.req_initial_send_len = adj > 0 ? adj : 0;
+    const auto total = range_int{conn.recv_buf.len()};
+    auto* buf = conn.recv_slice.data();
+    Http1BufferExtent pos;
+    constexpr auto one = range_constant<1>();
+    auto find_space = [&]() {
+        while (pos < total.value()) {
+            const auto c = buf[pos.index()];
+            if (c == ' ') return true;
+            if (c == '\r' || c == '\n') return false;
+            pos = (pos + one).min(total);
         }
-        const i64 he = range_int{conn.req_header_end}.value() + delta;
-        decltype(conn.req_header_end) next_header_end = 0;
-        conn.req_header_end = (he > 0 && range_int{he}.to(&next_header_end)) ? next_header_end : 0;
-    }
+        return false;
+    };
+    if (!find_space()) return false;
+    pos = (pos + one).min(total);
+    const auto start = pos;
+    range_int<1, kMaxForwardTargetBytes + 1> length;
+    if (!find_space() || !length.try_set(path.len.value()) ||
+        !detail::splice_request_span(conn, start, pos, length))
+        return false;
+    conn.clear_raw_request_target_witness();
+    __builtin_memcpy(buf + start.index(), path.ptr, length.to_u64());
     return true;
 }
 
@@ -7833,114 +7835,27 @@ inline bool rewrite_request_line_path(Connection& conn) {
 inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_body_override_failed) return false;
     if (conn.req_header_override_count == 0 && !conn.req_header_override_overflow) return true;
-    if (conn.req_header_override_overflow) return false;
-    u8* buf = conn.recv_slice.data();
-    if (buf == nullptr) return false;
-
-    // Validate every resulting extent before moving any bytes. The buffer may
-    // include pipelined bytes beyond the header; the splice preserves them.
-    auto splice =
-        [&](i64 pos, i64 old_span, const Str& name, const Str& val, bool write_line) -> bool {
-        using Extent = range_int<0, __int128_t{UINT32_MAX} + 1>;
-        Extent total, capacity, start, removed, initial, header_end, inserted;
-        i64 line_len = 0;
-        if (!total.try_set(conn.recv_buf.len()) || !capacity.try_set(conn.recv_buf.capacity()) ||
-            !start.try_set(pos) || !removed.try_set(old_span) ||
-            !initial.try_set(conn.req_initial_send_len) ||
-            !header_end.try_set(conn.req_header_end) || initial.value() > total.value() ||
-            header_end.value() > total.value() ||
-            !request_header_override_line_length(name.len.value(), val.len.value(), &line_len) ||
-            !inserted.try_set(write_line ? line_len : 0))
-            return false;
-        Extent tail_src, tail_destination, tail_length, new_total, new_header, new_initial;
-        if (!tail_src.try_set((start + removed).value()) || tail_src.value() > total.value() ||
-            tail_src.value() > header_end.value() ||
-            !tail_length.try_set((total - tail_src).value()) ||
-            !tail_destination.try_set((start + inserted).value()) ||
-            !new_total.try_set((total - removed + inserted).value()) ||
-            new_total.value() > capacity.value() ||
-            !new_header.try_set((header_end - removed + inserted).value()) ||
-            new_header.value() > new_total.value())
-            return false;
-        const auto initial_after = initial - removed + inserted;
-        if (initial.value() > start.value()) {
-            if (!new_initial.try_set(initial_after.value() > 0 ? initial_after.value() : 0))
-                return false;
-        } else if (!new_initial.try_set(initial.value())) {
-            return false;
-        }
-        if (new_initial.value() > new_total.value()) return false;
-        if (tail_destination.value() != tail_src.value())
-            __builtin_memmove(
-                buf + tail_destination.index(), buf + tail_src.index(), tail_length.to_u64());
-        if (write_line) {
-            i64 p = start.value();
-            for (i64 i = 0; i < name.len.value(); i++) buf[p++] = byte_value(name.ptr[i]);
-            buf[p++] = ':';
-            buf[p++] = ' ';
-            for (i64 i = 0; i < val.len.value(); i++) buf[p++] = byte_value(val.ptr[i]);
-            buf[p++] = '\r';
-            buf[p++] = '\n';
-        }
-        conn.recv_buf.set_len(new_total.value());
-        conn.req_header_end = new_header.to<decltype(conn.req_header_end)>();
-        conn.req_initial_send_len = new_initial.value();
-        return true;
-    };
-
-    // Search only within the parsed header, preserving duplicate order.
-    auto find_field = [&](const Str& name, i64 from, i64* fs, i64* fe) -> bool {
-        const i64 total = conn.recv_buf.len();
-        const i64 hend = conn.req_header_end;
-        if (hend < 4 || hend > total || from < 0) return false;
-        i64 hstart = 0;
-        while (hstart < hend && buf[hstart] != '\n') hstart++;
-        if (hstart >= hend) return false;
-        hstart++;
-        const i64 hbody = hend - 2;
-        for (i64 i = from < hstart ? hstart : from; i < hbody;) {
-            const i64 ls = i;
-            i64 colon = ls;
-            while (colon < hbody && buf[colon] != ':' && buf[colon] != '\n') colon++;
-            i64 le = ls;
-            while (le < hbody && buf[le] != '\n') le++;
-            if (le < hbody) le++;
-            if (colon < hbody && buf[colon] == ':' &&
-                http_header_name_eq_ci(reinterpret_cast<const char*>(buf + ls),
-                                       colon - ls,
-                                       name.ptr,
-                                       name.len.value())) {
-                *fs = ls;
-                *fe = le;
-                return true;
-            }
-            i = le;
-        }
+    if (conn.req_header_override_overflow ||
+        conn.req_header_override_count > Connection::kMaxReqHeaderOverrides)
         return false;
-    };
+    u8* buf = conn.recv_slice.data();
+    const auto header = range_int{conn.req_header_end};
+    if (!buf || header < 4 || header > conn.recv_buf.len()) return false;
+    constexpr auto one = range_constant<1>();
+    constexpr auto two = range_constant<2>();
+    Http1BufferExtent first;
+    while (first < header.value() && buf[first.index()] != '\n') first = (first + one).min(header);
+    if (!first.try_set_at_most(first + one, header - two)) return false;
 
-    // Bytes that lie inside recv_buf's storage. A recorded value (or name) pointing
-    // here — e.g. a request-derived value recorded straight through RIR — would be
-    // shifted/overwritten by the in-place rewrite below before it's serialized, so
-    // we can't apply it safely and must fail closed rather than forward a corrupted
-    // header. (DSL set_header values are string literals in stable JIT constant
-    // memory, so they never alias recv_buf and this never trips for compiled .rut.)
-    const uintptr_t kBufLo = reinterpret_cast<uintptr_t>(buf);
-    uintptr_t kBufHi = 0;
-    if (!raw_byte_span_address_end(buf, conn.recv_buf.capacity(), &kBufHi)) return false;
-    auto aliases_recv_buf = [&](const Str& s) {
-        if (s.ptr == nullptr) return false;
-        const uintptr_t p = reinterpret_cast<uintptr_t>(s.ptr);
-        uintptr_t end = 0;
-        if (!raw_byte_span_address_end(s.ptr, s.len.value(), &end)) return true;
-        return p < kBufHi && end > kBufLo;
-    };
-
-    for (u32 oi = 0; oi < conn.req_header_override_count; oi++) {
-        const Str name = conn.req_header_overrides[oi].name;
-        const Str val = conn.req_header_overrides[oi].value;
-        const bool append = (conn.req_header_append_mask & (1u << oi)) != 0;
-        const bool remove = (conn.req_header_remove_mask & (1u << oi)) != 0;
+    static_assert(Connection::kMaxReqHeaderOverrides == 16);
+    const auto count = range_int{conn.req_header_override_count};
+    for (range_int<0, Connection::kMaxReqHeaderOverrides> slot; slot < count.value();) {
+        const auto& field = slot.at(conn.req_header_overrides);
+        const Str name = field.name;
+        const Str val = field.value;
+        const auto mask = 1u << slot.value();
+        const bool append = (conn.req_header_append_mask & mask) != 0;
+        const bool remove = (conn.req_header_remove_mask & mask) != 0;
         if (remove && (append || val.len.value() != 0)) return false;
         // Validate at the choke point before any byte reaches the wire. The DSL
         // parser already validates literals at compile time, but overrides recorded
@@ -7948,46 +7863,39 @@ inline bool apply_request_header_overrides(Connection& conn) {
         // value carrying CR/LF or other control bytes (header injection), or a
         // reserved framing name (Content-Length/Transfer-Encoding/Connection) must
         // fail the request closed, never be forwarded.
-        if (name.ptr == nullptr || (val.len.value() != 0 && val.ptr == nullptr)) return false;
-        if (validate_response_header(name.ptr, name.len, val.ptr, val.len) !=
-            HttpHeaderValidation::Ok)
+        Http1BufferExtent name_len, value_len, line_len;
+        i64 size = 0;
+        if (!request_header_override_line_length(name.len.value(), val.len.value(), &size) ||
+            !line_len.try_set(size) || !name_len.try_set(name.len.value()) ||
+            !value_len.try_set(val.len.value()) || !name.ptr ||
+            !detail::request_edit_source_stable(conn, name) ||
+            !detail::request_edit_source_stable(conn, val) ||
+            validate_response_header(name.ptr, name.len, val.ptr, val.len) !=
+                HttpHeaderValidation::Ok)
             return false;
-        if (aliases_recv_buf(name) || aliases_recv_buf(val)) return false;
 
-        const i64 total = conn.recv_buf.len();
-        const i64 hend = conn.req_header_end;
-        // A configured override must be applied; if the request has no usable parsed
-        // header block (e.g. a lenient request line that set no req_header_end) we
-        // can't place it, so fail closed instead of forwarding without it.
-        if (hend < 4 || hend > total) return false;
-
-        i64 line_len = 0;
-        if (!request_header_override_line_length(name.len.value(), val.len.value(), &line_len))
-            return false;
-        i64 fs = 0, fe = 0, search_from = 0;
-        if (remove) {
-            while (find_field(name, search_from, &fs, &fe)) {
-                if (!splice(fs, fe - fs, name, val, false)) return false;
-                search_from = fs;
-            }
-            continue;
+        auto limit = [&]() {
+            return (range_int{conn.req_header_end} - two).max(range_constant<0>());
+        };
+        auto search = first;
+        detail::RequestField match;
+        if (!remove) {
+            if (append || !match.find(buf, first, limit(), name)) match.start = match.end = limit();
+            if (!search.try_set((match.start + line_len).value()) ||
+                !detail::splice_request_span(conn, match.start, match.end, line_len))
+                return false;
+            const auto colon = match.start + name_len;
+            const auto value = colon + two;
+            __builtin_memcpy(buf + match.start.index(), name.ptr, name_len.to_u64());
+            __builtin_memcpy(buf + colon.index(), ": ", 2);
+            if (value_len != 0) __builtin_memcpy(buf + value.index(), val.ptr, value_len.to_u64());
+            __builtin_memcpy(buf + (value + value_len).index(), "\r\n", 2);
         }
-        if (append) {
-            const i64 hbody = range_int{conn.req_header_end}.value() - 2;
-            if (!splice(hbody, 0, name, val, true)) return false;
-            continue;
+        while (!append && match.find(buf, search, limit(), name)) {
+            if (!detail::splice_request_span(conn, match.start, match.end, {})) return false;
+            search = match.start;
         }
-        if (find_field(name, 0, &fs, &fe)) {
-            if (!splice(fs, fe - fs, name, val, true)) return false;
-            search_from = fs + line_len;
-        } else {
-            const i64 hbody = range_int{conn.req_header_end}.value() - 2;
-            if (!splice(hbody, 0, name, val, true)) return false;
-            search_from = hbody + line_len;
-        }
-        while (find_field(name, search_from, &fs, &fe)) {
-            if (!splice(fs, fe - fs, name, val, false)) return false;
-        }
+        if (!slot.try_set((slot + one).value())) break;
     }
     return true;
 }
@@ -8001,45 +7909,16 @@ inline bool apply_request_header_overrides(Connection& conn) {
 inline void strip_ws_extensions(Connection& conn) {
     u8* buf = conn.recv_slice.data();
     if (buf == nullptr) return;
-    static constexpr char kHdr[] = "sec-websocket-extensions:";
-    static constexpr i64 kHdrLen = sizeof(kHdr) - 1;
-    // Restrict scanning to the parsed header; any coalesced frame is opaque.
-    const i64 total = range_int{conn.recv_buf.len()}.value();
-    i64 limit = conn.req_header_end > 0 ? range_int{conn.req_header_end}.value() : total;
-    if (limit > total) limit = total;
-    i64 length = total;
-    i64 i = 0;
-    while (i + kHdrLen <= limit) {
-        bool match = true;
-        for (i64 j = 0; j < kHdrLen; j++) {
-            if (ascii_lower(buf[i + j]) != byte_value(kHdr[j])) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            i64 line_end = i;
-            while (line_end < limit && buf[line_end] != '\n') line_end++;
-            if (line_end == limit) return;  // never consume bytes beyond the header block
-            line_end++;                     // include the LF
-            const i64 removed = line_end - i;
-            range_int<0, __int128_t{UINT32_MAX} + 1> tail;
-            if (!tail.try_set(length - line_end)) return;
-            __builtin_memmove(buf + i, buf + line_end, tail.to_u64());
-            length -= removed;
-            conn.recv_buf.set_len(length);
-            limit -= removed;
-            if (conn.req_initial_send_len > i)
-                conn.req_initial_send_len =
-                    conn.req_initial_send_len > removed ? conn.req_initial_send_len - removed : 0;
-            if (conn.req_header_end > i) {
-                const i64 header_length = range_int{conn.req_header_end}.value() - removed;
-                if (!range_int{header_length}.to(&conn.req_header_end)) return;
-            }
-            continue;  // re-check at i (the next field) for duplicates
-        }
-        while (i < limit && buf[i] != '\n') i++;
-        if (i < limit) i++;
+    constexpr auto name = lit_str("sec-websocket-extensions");
+    Http1BufferExtent search;
+    detail::RequestField match;
+    for (;;) {
+        const auto total = range_int{conn.recv_buf.len()};
+        const auto limit = conn.req_header_end ? range_int{conn.req_header_end}.min(total) : total;
+        if (!match.find(buf, search, limit, name) ||
+            !detail::splice_request_span(conn, match.start, match.end, {}))
+            return;
+        search = match.start;
     }
 }
 #endif

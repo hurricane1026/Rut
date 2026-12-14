@@ -781,6 +781,19 @@ after saturation. Both directions reject signs before calling the shared
 integer parser. Strict request transfer-coding classification remains
 separate from the legacy chunked token flag.
 
+HTTP/1 path replacement, header overrides and WebSocket extension removal
+share one bounded edit of a half-open byte span. When a parsed header end
+is available, it bounds the edit. Each edit checks the resulting receive
+length, destination, header end and initial send length before moving the
+tail. The tail includes buffered body bytes, pipelined requests and opaque
+upgrade frames. Replacement bytes must remain valid across the move and
+cannot alias the receive slice. Each override commits separately. A later
+failure stops forwarding and does not roll back prior overrides.
+
+During an in-flight upload, the overflow handler inspects only the suffix
+beyond the pending send. It probes chunk completion on a parser copy so
+the send completion callback retains ownership of live parser progress.
+
 HTTP/1 response rewriting scans the complete upstream header span, including
 fields beyond the parser's retained array. The final blank line must end at
 the supplied boundary. The first pass validates line boundaries and retains
