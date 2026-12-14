@@ -92,7 +92,8 @@ def revoke(port, value, expected=204, version='HTTP/1.1', *, path='/logout-durab
 def wire(args, root):
     path = '/logout-replicated' if args.replicated else '/logout-durable'
     logout = partial(revoke, path=path)
-    peer = Peer(Path(args.testdata), args.tls, replicated=args.replicated)
+    peer = Peer(Path(args.testdata), args.tls, replicated=args.replicated,
+                permit_command=b'GETEX' if args.replicated else b'GET')
     try:
         with gateway(args, peer, root) as port:
             first, other = token(), token(nonce='other')
@@ -127,7 +128,7 @@ def wire(args, root):
                     assert logout_response[0] == 404
                 with peer.lock:
                     assert len(peer.commands) == before
-                # Hold a GET after the authority took its snapshot, then
+                # Hold a GETEX after the authority took its snapshot, then
                 # confirm logout on another connection before releasing it.
                 inflight = token(nonce='in-flight')
                 with peer.lock:
@@ -181,7 +182,7 @@ class SessionStore(DurableStore):
         super().start()
         # Test ACL changes are in-memory; reinstall after every crash/restart.
         assert self.command(b'ACL', b'SETUSER', b'gateway',
-                            ('~' + NAMESPACE + ':*').encode(), b'+get') == b'OK'
+                            ('~' + NAMESPACE + ':*').encode(), b'+get', b'+getex') == b'OK'
 
 
 def replicated_recovery(args, root):
@@ -194,8 +195,23 @@ def replicated_recovery(args, root):
             first, other = token(), token(nonce='other')
             for value in (first, other):
                 assert primary.command(b'SET', permit_key(value), b'active', b'EX', b'240') == b'OK'
+            expires = primary.command(b'PEXPIRETIME', permit_key(first))
+            assert expires > 0
+            assert primary.command(b'ACL', b'SETUSER', b'gateway', b'-getex') == b'OK'
+            assert exchange(reader, 'HTTP/1.1', first)[0] == 503
+            assert primary.command(b'ACL', b'SETUSER', b'gateway', b'+getex', b'-get') == b'OK'
             assert exchange(reader, 'HTTP/1.1', first)[0] == 200
-            logout(writer, first)
+            assert primary.command(b'PEXPIRETIME', permit_key(first)) == expires
+            # The replica has a readable active permit. A gateway misdirected
+            # there must fail closed before and after the writer revokes it.
+            deadline = time.monotonic() + 5
+            while replica.command(b'GET', permit_key(first)) != b'active':
+                assert time.monotonic() < deadline
+                time.sleep(.025)
+            with gateway(args, replica, root) as misdirected:
+                assert exchange(misdirected, 'HTTP/1.1', first)[0] == 503
+                logout(writer, first)
+                assert exchange(misdirected, 'HTTP/1.1', first)[0] == 503
             assert exchange(reader, 'HTTP/1.1', first)[0] == 401
             assert exchange(reader, 'HTTP/1.1', other)[0] == 200
             key = permit_key(first)

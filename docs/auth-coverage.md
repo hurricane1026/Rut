@@ -36,7 +36,7 @@ whether a competing open-source edition includes them.
 | SAML / CAS | Pending | Full SP flow, signed assertions/tickets, audience/destination/time checks, XML entity restrictions, signature wrapping and replay protection |
 | Keycloak / Casdoor | Default access-token claim adapters implemented | Keycloak realm/client role gates, realm-or-client policy and exact authorized-party binding, plus Casdoor v4.27.1 DefaultJWT exact owner/tokenType, qualified-group alternatives and deny override compose with verified RS256; native two-backend HTTP/1 + HTTP/2 matrices and pinned Casdoor provider-issued DefaultJWT integration. See [Keycloak roles](keycloak-roles.md) and [Casdoor access-token policy](casdoor-access-token.md). Live-provider conformance, OIDC/browser login and provider management remain separate. |
 | Casbin / Wolf RBAC | **Bounded profiles** | Fixed Casbin domain-RBAC decision adapter with revision binding and optional real-Casbin model oracle; [Wolf 0.8.0 fixed-route access check](wolf-authorization.md) with same-domain HS256 key, app and identity binding. Generic Casbin models, Wolf token wrappers, dynamic resources, source-IP audit and policy management remain open. |
-| Shared identity / sessions | Bounded online HS256 token permits: exact-token SHA-256 keys, mandatory authenticated Redis GET on every request, fail-closed missing/error/cleanup paths, trusted fixed-subject/scoped issuance with atomic NX/EXAT enrollment, online read/write scope authorization, current/previous HS256 verification with current-only signing, idempotent self-service exact-token logout, local and [replicated AOF logout](jwt-sessions.md#replicated-exact-token-logout), verified TLS and controlled promotion | Automatic writer fencing, arbitrary replica selection and distributed consensus. See [JWT sessions](jwt-sessions.md). |
+| Shared identity / sessions | Bounded online HS256 token permits: exact-token SHA-256 keys, mandatory authenticated Redis lookup on every request, fail-closed missing/error/cleanup paths, trusted fixed-subject/scoped issuance with atomic NX/EXAT enrollment, online read/write scope authorization, current/previous HS256 verification with current-only signing, idempotent self-service exact-token logout, local and [replicated AOF logout](jwt-sessions.md#replicated-exact-token-logout), verified TLS and controlled promotion | Automatic writer fencing, arbitrary replica selection and distributed consensus. See [JWT sessions](jwt-sessions.md). |
 | Browser sessions | [Cookie exchange](../examples/browser-session-exchange.rut) for an enrolled bearer and [fixed-account password login](browser-session-login.md) with one-time enrollment, host-bound cookies, same-origin checks, [signing key rollover](browser-session-login.md#rotate-signing-keys), paired renewal, family logout, [fixed-account logout across devices](browser-session-login.md#sign-out-all-devices) and [optional replica AOF confirmation](browser-session-login.md#persistence-and-recovery) | Automatic failover, provider sessions, OIDC logout and multi-account administration |
 | Refresh credentials | [Single-family rotation](refresh-family.md), absolute family expiry, atomic reuse revocation and explicit family logout. The browser profile manages both credentials in a single family record. | The standalone bearer profile requires external enrollment. |
 
@@ -1805,7 +1805,8 @@ available. See [the durability boundary](jwt-sessions.md#local-aof-durable-logou
 replica/failover consensus and cancellation of admitted work remain outside it.
 
 The [replicated profile](jwt-sessions.md#replicated-exact-token-logout) adds
-a separate `POST /logout-replicated` route. Two gateways read one writer.
+a separate `POST /logout-replicated` route. Both gateways use GETEX without
+expiry options. A read-only replica or missing GETEX permission produces 503.
 Pinned Redis tests verify expiry and exact-token isolation after controlled
 promotion, 503 when replica confirmation is unavailable, and a fresh namespace
 after loss of a revocation. Automatic failover remains deployment-owned.
@@ -1831,7 +1832,7 @@ two replicated profiles. Each runs on epoll and io_uring.
 | --- | --- | --- |
 | Missing acknowledgement or failed cleanup | `test_jwt_session_replicated_*_wire_tls_opt*` checks 503 and in-flight reads | `test_browser_login_replicated_wire_*` checks 503 without issuing or clearing cookies, including a nil script result |
 | Revocation, expiry, capacity and restart | `test_jwt_session_replicated_*_live_tls` verifies isolation of tokens sharing a subject and ID | `test_browser_login_replicated_live_*` verifies both digests, reuse and logout tombstones and the original family deadline |
-| Promotion and stale state | The live test isolates a missed logout with a fresh permit namespace | The live test rotates the namespace and both signing keys after a missed logout and ticket consumption |
+| Promotion and stale state | The live test rejects reads from a read-only replica and isolates a missed logout with a fresh permit namespace | The live test rotates the namespace and both signing keys after a missed logout and ticket consumption |
 
 ### Keycloak role claim adapter
 

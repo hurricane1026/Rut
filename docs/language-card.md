@@ -4733,7 +4733,9 @@ rollback and in-flight cancellation. See [durable logout](jwt-sessions.md#local-
 ### Replicated JWT logout
 
 The separate [replicated permit example](../examples/jwt-session-replicated.rut)
-checks the online permit at `GET /private`. Its only logout route,
+checks the online permit at `GET /private` using GETEX without expiry options.
+Grant GETEX to the service account. A read-only replica or missing permission
+returns a gateway 503 without falling back to GET. Its only logout route,
 `POST /logout-replicated`, requires the signed-expiry tombstone and
 same-connection `WAITAOF 1 1 1500` with both primary and replica confirmation.
 Cleanup must finish before 204. An uncertain write returns 503. The deployment
