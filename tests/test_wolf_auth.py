@@ -145,7 +145,6 @@ def main():
             (root / 'middleware').mkdir()
             shutil.copyfile(examples / 'middleware/wolf.rut', root / 'middleware/wolf.rut')
             source = (examples / 'wolf-auth.rut').read_text().replace(':9000"', f':{upstream.server_port}"')
-            source = source.replace('listen :8080\n', '')
             source += '''
 route GET "/untrusted" {
     guard let token = req.uniqueHeader("X-RBAC-Token") else { return 401 }
@@ -165,9 +164,14 @@ route GET "/untrusted" {
             program.write_text(source)
             env = dict(os.environ, WOLF_TOKEN_KEY=key, WOLF_ENDPOINT=json.dumps(endpoint),
                        WOLF_UNTRUSTED=json.dumps(dict(endpoint, serverName='wrong.invalid')))
+            client = ssl.create_default_context(cafile=endpoint['caFile'])
+            h2 = ssl.create_default_context(cafile=endpoint['caFile'])
+            h2.set_alpn_protocols(['h2'])
             with log.open('wb') as output:
                 process = subprocess.Popen([args.server, '0', str(program), '--backend', args.backend,
-                                            '--shards', '2', '--no-pin', '--drain', '0'],
+                                            '--shards', '2', '--no-pin', '--drain', '0', '--h2',
+                                            '--tls-cert', endpoint['caFile'],
+                                            '--tls-key', str(Path(args.testdata) / 'localhost_key.pem')],
                                            env=env, stdout=output, stderr=subprocess.STDOUT)
                 try:
                     port = None
@@ -188,7 +192,7 @@ route GET "/untrusted" {
                     shutil.rmtree(root / 'middleware')
 
                     def call(value=None, extra=None):
-                        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                        connection = http.client.HTTPSConnection('localhost', port, timeout=5, context=client)
                         headers = dict(extra or {})
                         if value is not None: headers['X-RBAC-Token'] = value
                         connection.request('GET', '/report', headers=headers)
@@ -210,12 +214,14 @@ route GET "/untrusted" {
                     bad = [None, '', sign(dict(base, appid='other-app'), key),
                            sign(dict(base, version=1), key), sign(dict(base, exp=now-1), key),
                            sign(dict(base, iat=now+60), key), sign(dict(base, id=0), key),
-                           sign(dict(base, username=''), key), sign(dict(base, exp='invalid'), key),
+                           sign(dict(base, username=''), key), sign(dict(base, username='x y'), key),
+                           sign(dict(base, username='x' * 257), key), 'x' * 2049, sign(dict(base, exp='invalid'), key),
                            sign(base, key, 'HS384'), sign(base, os.urandom(32).hex())]
                     sensitive_tokens.extend(value for value in bad if value)
                     for value in bad: assert call(value) == 401
                     # Duplicate headers cannot select one arbitrary token.
-                    raw = socket.create_connection(('127.0.0.1', port), timeout=5)
+                    raw = client.wrap_socket(socket.create_connection(('127.0.0.1', port), timeout=5),
+                                             server_hostname='localhost')
                     request = ('GET /report HTTP/1.1\r\nHost: localhost\r\nX-RBAC-Token: ' + token +
                                '\r\nX-RBAC-Token: ' + token + '\r\nConnection: close\r\n\r\n')
                     raw.sendall(request.encode())
@@ -245,12 +251,12 @@ route GET "/untrusted" {
                         assert call(token) == 503, fault
                         with lock: assert len(state['upstream']) == 1
                     with lock: state['fault'] = ''
-                    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                    connection = http.client.HTTPSConnection('localhost', port, timeout=5, context=client)
                     connection.request('GET', '/untrusted', headers={'X-RBAC-Token': token})
                     response = connection.getresponse()
                     assert response.status == 503
                     response.read(); connection.close()
-                    assert h2_request(port, '/report', [('x-rbac-token', token)]) == (204, b'')
+                    assert h2_request(port, '/report', [('x-rbac-token', token)], tls_context=h2) == (204, b'')
                     # Timeout and downstream disconnect never forward a late allow.
                     with lock: state['fault'] = 'hold'
                     entered.clear(); release.clear(); finished.clear()
@@ -259,7 +265,8 @@ route GET "/untrusted" {
                     release.set(); assert finished.wait(5)
                     with lock: state['fault'] = 'hold'
                     entered.clear(); release.clear()
-                    raw = socket.create_connection(('127.0.0.1', port), timeout=5)
+                    raw = client.wrap_socket(socket.create_connection(('127.0.0.1', port), timeout=5),
+                                             server_hostname='localhost')
                     raw.sendall(('GET /report HTTP/1.1\r\nHost: localhost\r\nX-RBAC-Token: ' + token + '\r\n\r\n').encode())
                     assert entered.wait(5)
                     raw.close(); time.sleep(.2)

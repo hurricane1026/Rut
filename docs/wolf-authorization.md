@@ -25,8 +25,8 @@ requires `action` and `resName`. The request body here is
 
 The configured peer must be the intended Wolf service or a trusted TLS
 terminator protecting it. No client-selected endpoint, plaintext fallback,
-redirect or automatic retry is used. The client-facing listener also needs TLS
-(e.g. `--tls-cert` and `--tls-key`); otherwise the Wolf bearer token is exposed.
+redirect or automatic retry is used. The sample accepts tokens only over inbound TLS.
+Use `rut 8443 examples/wolf-auth.rut --tls-cert server.pem --tls-key server-key.pem`.
 The sample removes the original token, Authorization and Cookie before
 forwarding and replaces `X-Wolf-User` with the checked username. Wolf's
 response fields and headers are not copied implicitly. Other client headers
@@ -45,8 +45,8 @@ its lockfile pins `jsonwebtoken` 8.5.1. This profile requires HS256 and uses
 `0 < iat <= now < exp` with `exp > iat`. A clock failure fails closed. This
 is stricter than merely accepting every token the server accepts; clock skew,
 other algorithms, token versions and alternative token formats are unsupported.
-The configured key must meet Rut's HS256 bounds (32–4096 bytes); the raw token
-is at most 2048 bytes and the username at most 256 bytes.
+This profile requires a key of 32–4096 bytes and a token of at most 2048 bytes.
+Usernames must match `[A-Za-z0-9_.@-]{1,256}` before use in an HTTP header.
 
 After that local check, the same raw token is sent to Wolf for its online token
 and permission checks. Only HTTP 200 with a JSON object containing exact
@@ -61,7 +61,9 @@ Query strings on `/report` are forwarded unchanged and are not part of Wolf's
 resource selector; use this sample only if all query variants have the same
 permission meaning.
 
-**Trust boundary:** `WOLF_TOKEN_KEY` is Wolf's signing secret. Sharing it gives
+**Trust boundary**
+
+ `WOLF_TOKEN_KEY` is Wolf's signing secret. Sharing it gives
 the gateway the cryptographic ability to mint tokens and must be limited to the
 same Wolf signing trust domain. It is not a verifier-only public key. Treat
 configuration, environment, compiled native artifacts, crash dumps and backups

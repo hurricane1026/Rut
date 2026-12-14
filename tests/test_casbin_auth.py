@@ -133,7 +133,6 @@ def main():
             for name in ('auth.rut', 'casbin.rut'):
                 shutil.copyfile(examples / 'middleware' / name, root / 'middleware' / name)
             source = (examples / 'casbin-auth.rut').read_text().replace(':9000"', f':{upstream.server_port}"')
-            source = source.replace('listen :8080\n', '')
             # This test-only route exposes selector combinations to the matrix.
             # Production routes must derive them from trusted authentication and policy.
             source += '''
@@ -162,9 +161,14 @@ route GET "/untrusted" {
             program.write_text(source)
             env = dict(os.environ, RUT_API_KEY='local-secret', CASBIN_ENDPOINT=json.dumps(endpoint),
                        CASBIN_UNTRUSTED=json.dumps(dict(endpoint, serverName='wrong.invalid')))
+            client = ssl.create_default_context(cafile=endpoint['caFile'])
+            h2 = ssl.create_default_context(cafile=endpoint['caFile'])
+            h2.set_alpn_protocols(['h2'])
             with log.open('wb') as output:
                 process = subprocess.Popen([args.server, '0', str(program), '--backend', args.backend,
-                                            '--shards', '2', '--no-pin', '--drain', '0'],
+                                            '--shards', '2', '--no-pin', '--drain', '0', '--h2',
+                                            '--tls-cert', endpoint['caFile'],
+                                            '--tls-key', str(Path(args.testdata) / 'localhost_key.pem')],
                                            env=env, stdout=output, stderr=subprocess.STDOUT)
                 try:
                     port = None
@@ -186,7 +190,7 @@ route GET "/untrusted" {
                     shutil.rmtree(root / 'middleware')
 
                     def call(path, data=None, headers=None):
-                        c = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                        c = http.client.HTTPSConnection('localhost', port, timeout=5, context=client)
                         c.request('POST' if data is not None else 'GET', path,
                                   body=json.dumps(data) if data is not None else None, headers=headers or {})
                         response = c.getresponse()
@@ -219,7 +223,7 @@ route GET "/untrusted" {
                     h2_input = dict(subject='alice', tenant='tenant-a', resource='report',
                                     action='read', revision='policy-v1')
                     assert h2_request(port, '/probe', [], body=json.dumps(h2_input).encode(),
-                                      method='POST') == (204, b'')
+                                      method='POST', tls_context=h2) == (204, b'')
                     assert call('/report', headers={'Authorization': 'Bearer local-secret',
                                                    'X-Consumer-ID': 'forged'}) == 204
                     with lock:
@@ -262,7 +266,8 @@ route GET "/untrusted" {
                     with lock: state['fault'] = 'hold'
                     entered.clear()
                     release.clear()
-                    raw = socket.create_connection(('127.0.0.1', port), timeout=5)
+                    raw = client.wrap_socket(socket.create_connection(('127.0.0.1', port), timeout=5),
+                                             server_hostname='localhost')
                     raw.sendall(b'GET /report HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer local-secret\r\n\r\n')
                     assert entered.wait(5)
                     raw.close()

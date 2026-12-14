@@ -1,7 +1,13 @@
 import "middleware/wolf.rut"
 
-listen :8080
 upstream backend at "127.0.0.1:9000"
+
+func reportToken() -> str {
+    guard req.isTls else { nil }
+    guard let token = req.uniqueHeader("X-RBAC-Token") else { nil }
+    guard Bytes(token).count > 0 && Bytes(token).count <= 2048 else { nil }
+    token
+}
 
 // WOLF_TOKEN_KEY is shared only within the Wolf signing trust domain.
 // Configure WOLF_ENDPOINT as verified HTTPS to /wolf/rbac/access_check.
@@ -9,8 +15,10 @@ upstream backend at "127.0.0.1:9000"
 route GET "/report" {
     req.remove("Authorization")
     req.remove("Cookie")
-    guard let token = req.uniqueHeader("X-RBAC-Token") else { return 401 }
-    let pendingClaims = jwtDecode(token, env("WOLF_TOKEN_KEY"), "HS256")
+    guard let token = reportToken() else { return 401 }
+    let signingKey = env("WOLF_TOKEN_KEY")
+    guard Bytes(signingKey).count >= 32 && Bytes(signingKey).count <= 4096 else { return 503 }
+    let pendingClaims = jwtDecode(token, signingKey, "HS256")
     guard let claims = pendingClaims else { return 401 }
     guard wolf.claimsValid(claims, "reports-app") else { return 401 }
     guard let request = wolf.request(token) else { return 503 }

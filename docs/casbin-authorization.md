@@ -63,12 +63,9 @@ forwarded unchanged and are **not** part of the authorization selector; use it
 only when the upstream treats every query as the same authorized `report/read`
 operation. Bind a stricter route or validate the query if it changes access.
 
-The sample API key is a bearer credential: protect the client-facing listener
-with TLS, for example `rut examples/casbin-auth.rut --tls-cert server.pem
---tls-key server-key.pem`, or place it behind an independently trusted TLS
-terminator on a protected transport. Never expose the example's cleartext
-listener to untrusted networks. The adapter transport and downstream listener
-are separately configured.
+The sample accepts the API key only over inbound TLS. Start the listener
+with `rut 8443 examples/casbin-auth.rut --tls-cert server.pem --tls-key server-key.pem`.
+The adapter's TLS policy is independent of the listener configuration.
 
 ## Policy revisions and failure
 

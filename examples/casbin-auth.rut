@@ -1,14 +1,18 @@
 import "middleware/auth.rut"
 import "middleware/casbin.rut"
 
-listen :8080
 upstream backend at "127.0.0.1:9000"
+
+func reportCredential() -> str {
+    guard req.isTls else { nil }
+    req.authorization
+}
 
 // Tenant, resource, action, model and policy revision are trusted route policy.
 // CASBIN_ENDPOINT selects a configuration-owned verified HTTPS adapter.
 // Supply --tls-cert and --tls-key for the client-facing bearer credential.
 route GET "/report" {
-    let identity = auth.apiKey(req.authorization.or(""), env("RUT_API_KEY"), "alice", "primary")
+    let identity = auth.apiKey(reportCredential().or(""), env("RUT_API_KEY"), "alice", "primary")
     guard let request = casbin.request(identity.consumerId, "tenant-a", "report", "read", "policy-v1") else { return 503 }
     let pending = httpCall(env("CASBIN_ENDPOINT"), request, 1000)
     guard let reply = pending else { return 503 }

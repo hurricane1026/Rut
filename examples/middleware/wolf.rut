@@ -8,7 +8,7 @@ func claimsValid(_ claims: Json, _ app: str) -> bool {
     let id = json.int(json.get(claims, "/id").or(claims)).or(0)
     let username = json.string(json.get(claims, "/username").or(claims)).or("")
     let appid = json.string(json.get(claims, "/appid").or(claims)).or("")
-    app != "" && appid == app && id > 0 && username != "" && Bytes(username).count <= 256 &&
+    app != "" && appid == app && id > 0 && username.matches(re"^[A-Za-z0-9_.@-]{1,256}$") &&
         version == 2 && issued > 0 && issued <= now && expires > now && expires > issued
 }
 
