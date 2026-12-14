@@ -25,20 +25,56 @@ the following additional configuration.
 
 | Setting | Required value |
 | --- | --- |
-| `OIDC_ISSUER` | A separate HTTPS origin without a path or trailing slash |
-| `OIDC_DISCOVERY`, `OIDC_TOKEN` | Fixed verified HTTPS `httpCall` policy JSON with explicit port, matching serverName, pinned address and CA, and paths `/.well-known/openid-configuration` and `/token` respectively |
+| `OIDC_ISSUER` | A fixed HTTPS issuer URL or the provider JSON below |
+| `OIDC_DISCOVERY`, `OIDC_TOKEN` | Fixed verified HTTPS `httpCall` policy JSON with explicit port, matching serverName, pinned address and CA, and exact discovery and token paths |
 | `OIDC_CLIENT`, `OIDC_SECRET` | Confidential client ID and secret for client_secret_basic, each 1–256 printable ASCII bytes |
-| `OIDC_ID_POLICY` | [Static RS256 policy](language-card.md#rs256-protected-token-type-policy) with issuer equal to `OIDC_ISSUER`, audience equal to `OIDC_CLIENT`, `requiredType` set to `JWT`, approved kids and embedded public JWKS |
+| `OIDC_ID_POLICY` | [RS256 policy](language-card.md#rs256-protected-token-type-policy) with the exact issuer URL, audience equal to `OIDC_CLIENT`, `requiredType` set to `JWT`, and static or remote public JWKS |
 | `OIDC_SUBJECT` | Exact, nonempty IdP subject allowed to enroll as the fixed local subject |
 | `OIDC_FLOW_SECRET` | Independent random 32–4096 byte signing key dedicated to this provider, client, mapping and application |
 
 Register exactly `BROWSER_ORIGIN/oidc/callback` as the redirect URI. Require
 single-use codes and S256 PKCE at the provider. This profile expects a
 provider that separates ID and resource tokens by type or signing trust
-and issues a single string audience for ID tokens. The only accepted
-discovery values are the configured issuer and its exact `/authorize`,
-`/token` and `/jwks` URLs. Discovery cannot install keys, change the
-network destinations or select a return URL.
+and issues a single string audience for ID tokens.
+
+### Choose one provider at load time
+
+The plain URL form of `OIDC_ISSUER` keeps the original suffixes `/authorize`,
+`/token` and `/jwks`. For a provider with different paths, set the **same
+variable** to a JSON object. For example, a deployment with a realm can use
+
+```json
+{
+  "issuer": "https://id.example/realms/shop",
+  "authorization": "https://id.example/realms/shop/protocol/openid-connect/auth",
+  "token": "https://id.example/realms/shop/protocol/openid-connect/token",
+  "jwks": "https://id.example/realms/shop/protocol/openid-connect/certs",
+  "callbackProfile": "keycloak",
+  "idTokenClaimType": "ID"
+}
+```
+
+Keep the issuer on a dedicated origin. Use HTTPS URLs without query,
+fragment, trailing slash or dot segments. Configure the discovery GET for
+the issuer URL followed by `/.well-known/openid-configuration`. For the
+example above, the path is `/realms/shop/.well-known/openid-configuration`.
+The token POST policy must point to the exact configured token URL. The
+HTTPS policies carry the explicit port, server name, address and CA file.
+Discovery must confirm all four URLs before Rut issues a browser redirect.
+It cannot select the network address, install keys or change the return URL.
+
+Use the issuer **URL** in the ID policy, including the realm path. For
+[remote key refresh](jwks-discovery.md), set `remoteJwks.serverName`,
+`port` and `path` to the configured JWKS URL. Each shard needs an
+authenticated fetch before verification can succeed. The last accepted
+keys expire at the configured maximum age. Keep the approved kid list
+unless the deployment explicitly delegates new kid admission to the
+trusted endpoint.
+
+The optional `idTokenClaimType` setting accepts only `ID` and requires
+that exact `typ` in the verified **payload**. The protected header still
+requires `typ=JWT`. The optional `callbackProfile` setting selects the
+four-parameter callback described below. Omit both for the original profile.
 
 ## Browser flow
 
@@ -50,8 +86,12 @@ network destinations or select a return URL.
    Its signed ID is the state. Separate SHA-256 inputs over the full cookie
    derive the nonce and the 64-character verifier. Only the S256 challenge
    travels in the authorization request.
-2. The provider returns exactly `code` and `state` in either order. The code
-   is 1–512 unreserved ASCII characters. Extra fields, encoding, duplicates,
+2. By default the provider returns exactly `code` and `state` in either order.
+   With `callbackProfile` set to `keycloak`, require exactly one each of
+   `code`, `state`, `session_state` and `iss`, in any order. The issuer must
+   equal the configured issuer URL encoded with `oauthFormComponent`.
+   The code and session state are 1–512 unreserved ASCII characters each.
+   Missing or additional fields, duplicates,
    a mismatched state or a missing unique flow cookie fail. A Redis
    `SET NX EX 601` under `<namespace>:oidc:<SHA-256 of state>` must succeed
    and pass local WAITAOF before any code exchange. The connection closes
@@ -80,7 +120,7 @@ Keep clocks aligned and all gateways on the same non-evicting AOF writer.
 On possible claim loss, remove the old flow key on **every** gateway before
 resuming service. Follow the browser recovery procedure for lost family state.
 
-Replace the provider policy with overlapping approved public keys before
+For static JWKS, replace the provider policy with overlapping approved keys before
 changing the provider signer. Retire old keys once old ID tokens are no
 longer acceptable. Replacing the flow secret cancels in-flight logins.
 Change it when changing provider, client or account mapping. For local

@@ -1,0 +1,93 @@
+import "browser_origin.rut"
+
+func providerField(_ doc: Json, _ path: str) -> str {
+    json.string(json.get(doc, path).or(doc)).or("")
+}
+
+// A plain issuer preserves the fixed-provider profile. The JSON form pins each
+// provider URL independently; none is taken from discovery or browser input.
+func issuer() -> str {
+    guard let doc = json.parse(env("OIDC_ISSUER")) else { env("OIDC_ISSUER") }
+    providerField(doc, "/issuer")
+}
+
+func providerUrl(_ name: str, _ suffix: str) -> str {
+    guard let doc = json.parse(env("OIDC_ISSUER")) else { issuer() + suffix }
+    providerField(doc, name)
+}
+
+func validUrl(_ url: str) -> bool {
+    url.matches(re"^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$") &&
+        !url.contains("/../") && !url.hasSuffix("/..") && !url.contains("/./") && !url.hasSuffix("/.")
+}
+
+func endpointMatches(_ config: str, _ url: str) -> bool {
+    guard let doc = json.parse(config) else { false }
+    guard let port = json.int(json.get(doc, "/port").or(doc)) else { false }
+    guard let number = formatInt(port) else { false }
+    let base = "https://" + providerField(doc, "/serverName")
+    let path = providerField(doc, "/path")
+    base + ":" + number + path == url || (port == 443 && base + path == url)
+}
+
+func remoteMatches(_ policy: Json, _ url: str) -> bool {
+    guard let remote = json.get(policy, "/remoteJwks") else { false }
+    guard let port = json.int(json.get(remote, "/port").or(remote)) else { false }
+    guard let number = formatInt(port) else { false }
+    let base = "https://" + providerField(remote, "/serverName")
+    let path = providerField(remote, "/path")
+    base + ":" + number + path == url || (port == 443 && base + path == url)
+}
+
+func keycloakCallback() -> bool {
+    guard let doc = json.parse(env("OIDC_ISSUER")) else { false }
+    providerField(doc, "/callbackProfile") == "keycloak"
+}
+
+func validCallbackConfig() -> bool {
+    guard let doc = json.parse(env("OIDC_ISSUER")) else { true }
+    json.get(doc, "/callbackProfile") == nil || keycloakCallback()
+}
+
+func validIdTypeConfig() -> bool {
+    guard let doc = json.parse(env("OIDC_ISSUER")) else { true }
+    json.get(doc, "/idTokenClaimType") == nil || providerField(doc, "/idTokenClaimType") == "ID"
+}
+
+func validIdType(_ claims: Json) -> bool {
+    guard let doc = json.parse(env("OIDC_ISSUER")) else { true }
+    json.get(doc, "/idTokenClaimType") == nil || providerField(claims, "/typ") == "ID"
+}
+
+func configured() -> bool {
+    guard let policy = json.parse(env("OIDC_ID_POLICY")) else { false }
+    let key = env("OIDC_FLOW_SECRET")
+    let origin = env("BROWSER_ORIGIN")
+    let trustedIssuer = issuer()
+    let authorization = providerUrl("/authorization", "/authorize")
+    let token = providerUrl("/token", "/token")
+    let jwks = providerUrl("/jwks", "/jwks")
+    validCallbackConfig() && validIdTypeConfig() && browser_origin.validOrigin(origin) && origin.hasPrefix("https://") &&
+        validUrl(trustedIssuer) && validUrl(authorization) && validUrl(token) && validUrl(jwks) &&
+        !trustedIssuer.hasPrefix(origin + "/") && origin != trustedIssuer &&
+        endpointMatches(env("OIDC_DISCOVERY"), trustedIssuer + "/.well-known/openid-configuration") &&
+        endpointMatches(env("OIDC_TOKEN"), token) &&
+        (json.get(policy, "/remoteJwks") == nil || remoteMatches(policy, jwks)) &&
+        providerField(policy, "/issuer") == trustedIssuer && providerField(policy, "/audience") == env("OIDC_CLIENT") &&
+        providerField(policy, "/requiredType") == "JWT" &&
+        (json.get(policy, "/jwks/keys/0") != nil || json.get(policy, "/remoteJwks") != nil) &&
+        Bytes(key).count >= 32 && Bytes(key).count <= 4096 && key != env("REFRESH_SECRET") &&
+        key != env("JWT_SECRET") && env("JWT_SECRET") != env("REFRESH_SECRET") &&
+        Bytes(env("JWT_SECRET")).count >= 32 && Bytes(env("JWT_SECRET")).count <= 4096 &&
+        Bytes(env("REFRESH_SECRET")).count >= 32 && Bytes(env("REFRESH_SECRET")).count <= 4096 &&
+        env("OIDC_SUBJECT") != "" && env("PASSWORD_SUBJECT") != "" &&
+        Bytes(env("PASSWORD_SUBJECT")).count <= 128 && env("JWT_SESSION_NAMESPACE") != "" &&
+        Bytes(env("JWT_SESSION_NAMESPACE")).count <= 128
+}
+
+func discovered(_ doc: Json) -> bool {
+    providerField(doc, "/issuer") == issuer() &&
+        providerField(doc, "/authorization_endpoint") == providerUrl("/authorization", "/authorize") &&
+        providerField(doc, "/token_endpoint") == providerUrl("/token", "/token") &&
+        providerField(doc, "/jwks_uri") == providerUrl("/jwks", "/jwks")
+}

@@ -4143,7 +4143,10 @@ request-owned storage.
 
 The [fixed-provider login](oidc-login.md) combines these functions with
 verified HTTPS discovery, a signed callback cookie, a single-use Redis
-claim and RS256 ID-token verification. Its enrollment ticket feeds the
+claim and RS256 ID-token verification. The provider module accepts a
+plain issuer or a pinned endpoint object in `OIDC_ISSUER`. The latter can
+select the Keycloak callback shape and ID payload type. Static and remote
+JWKS use the same trusted issuer. The enrollment ticket feeds the
 [local session routes](browser-session-login.md).
 
 ### OAuth2 introspection composition

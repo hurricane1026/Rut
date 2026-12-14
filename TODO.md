@@ -916,6 +916,8 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
   redirected bytes, cleansed scratch and private atomic no-replace record files.
 - [x] [Fixed-provider OIDC code login](docs/oidc-login.md) with PKCE S256,
   durable state consumption and local session enrollment.
+- [x] [OIDC realm and endpoint configuration](docs/oidc-login.md#choose-one-provider-at-load-time)
+  with an explicit callback profile and optional remote JWKS refresh.
 - [ ] Multi-provider onboarding, IdP token refresh and federated logout.
 - [x] [Fixed-account browser sessions](docs/browser-session-login.md) with
   one-time enrollment, paired access and refresh rotation, reuse revocation,
