@@ -1,10 +1,30 @@
 # CI and integer-range audit evidence
 
-The whole-project audit remains active. The latest completed batch is
-[MIR block plans and loop indices](mir-counts.txt) with 213 positions
-closed, leaving 2,056 arithmetic inventory entries (7 proof annotations and
-2,049 unannotated candidates). Counts are unique diagnostic source positions,
-not vulnerabilities or template instantiations.
+## 2026-12-14 scoped checkpoint
+
+The current scoped checkpoint is [324dbbe3 evidence](checkpoint-2026-12-14.md)
+with machine-readable provenance in [checkpoint-2026-12-14.json](checkpoint-2026-12-14.json).
+It records 27 selected, ancestor-verified batches at checkpoint
+`324dbbe3bfbb1fbe3d45a2d1a842b8c82364f248`, against baseline
+`ff50da930a10c334c92752ac39ffa6dfb770779f`. The report is intentionally
+scoped: lexical inventories are not vulnerability counts, and historical test
+reports are not represented as a fresh full-project or CI rerun.
+
+## Historical inventory snapshot
+
+The following paragraphs are historical report statements, not current
+checkpoint totals. The member-step counts and empty-inventory statements below
+are attributed to their historical reports and matcher limits. The [MIR block
+plans and loop indices](mir-counts.txt) report
+was verified at base `4c28b5bebf05e524b93f31ef3de6ce023a24bad7` as 2269
+positions before its later 2056 inventory update. The checkpoint does not
+claim a current whole-project remaining count: counts are unique diagnostic
+source positions, not vulnerabilities or template instantiations.
+
+The compiler pilot at the checkpoint is limited to tuple argument/metadata
+slots, forward-preflight block/timeout counting, and flat struct-field
+equality traversal. The `expand_hir_flat_shape` raw-shape loop remains
+pending; generic lookup groups are also outside this checkpoint.
 
 Historical member-step tracking now has 250 remaining positions (195 `++`,
 55 `--`). The historical verification/model purpose group is zero. Other
