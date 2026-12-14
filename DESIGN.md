@@ -5604,82 +5604,43 @@ route {
 ### 3.10 OpenResty/Kong/APISIX Feature Coverage
 
 Evaluation of how our DSL covers features from the OpenResty ecosystem (Kong, APISIX, and common Lua patterns).
+For the audited 140-item mapping against actual compiler/codegen/runtime evidence and the converged implementation roadmap, see [docs/kong-mapping.md](docs/kong-mapping.md) and [docs/kong-plan.md](docs/kong-plan.md).
 
-#### Partial coverage (current implementation)
+#### Covered Today (verified in compiler, JIT, and runtime)
 
-| Feature | Current boundary |
-|---------|------------------|
-| Request ID / Correlation ID | A direct route-let initializer can generate `uuid() -> str?` and forward an unwrapped ID with `req.set` or `req.add`. Generation inside helpers remains pending. |
+| Feature Category | Current Implemented Capability |
+|---|---|
+| HTTP/1.1 & HTTP/2 ingress | Downstream HTTP/1.1 & HTTP/2; fixed-endpoint H1 HTTPS forwarding (`forward(up, load_balance: .roundRobin, .leastRequests, or .consistentHash)`); static backend weights; upstream connection pool |
+| Native gRPC proxy | Implemented over h2c or TLS/mTLS upstream (`protocol: .http2`), trailers, `grpc-timeout`, metrics & access logs |
+| WebSocket proxy | Passthrough `websocket(up)`, bounded fragmented frame inspection, and message-level `message.forward(text)` / `message.forward(bytes)` payload replacement |
+| Host routing and bounded profiles | `@host("...") route` scopes, fixed-endpoint `httpCall`, and bounded Redis/OAuth/JWT-session/durable-replay `.rut` profiles |
+| Request & header mutation | `req.set` / `req.add` / `req.remove` (including request-owned dynamic header values), `ReqSetPath`, `ReqSetBody`, `ReqSetHash`, `ReqHeaderAll` / `ReqQueryAll` / `ReqUniqueCookie`, `uuid() -> str?` |
+| Static / literal auth & crypto | `auth` helpers (API Key, Basic, rotating key, multi-auth pair, anonymous fallback, static Consumer groups), `constantTimeEqual`, MD5/SHA/HMAC, GitHub & Standard Webhooks, `SignedRequestValid`, HS256/384/512, RS256 & ES256 JWKS (`jwtHasGroup`), `ReqTlsClientCertSha256`, `req.remove` credential stripping |
+| Rate limiting & state | Built-in `@rateLimit` (shard/global GCRA, up to 4 stacked rules, `Retry-After`) and Rut GCRA over lossy `Cache<IP, i64>` (`examples/ratelimit.rut`) with `CacheNotify` |
+| Public HTTP response cache | `@cache(ttl:)` for anonymous public GETs (64 entries/shard, ≤16KB wire size) |
+| CORS & local responses | Unified `middleware/cors.rut` policy (`chain before/after`, failure/timeout/cache-hit decoration), `chain after` response-header mutations, `response(status, body:)`, and H1 cleartext `redirect({...})` serialization with `authority: .requestHost`, `port: .actualListener`, and `query: .preserveRaw` |
+| Strings, JSON & loops | `StrSplit`, `StrTransform`, `StrTrim*`, `StrRegexMatch`/`Replace`/`Capture`, `IpParse`/`IpInCidr`, bounded RFC 8259 JSON ops with configurable limits, handler-local `var`, verified bounded range loops, compile-time static loops, and bounded `Array` |
+| Time, randomness & indexed reads | `time.nowUnix()`, `randomBytes(n)`, indexed header/query reads, timer-body guards/loop control, and pure `fnv32`/`fnv64` builtins |
+| Upstream HA & DNS | Active HTTP/HTTPS health probes (`epoll`/`io_uring`/`kqueue`), passive failure thresholds, startup DNS snapshots and opted-in runtime single-address DNS refresh, fixed-endpoint TCP/TLS/UDP clients ([docs/net-clients.md](docs/net-clients.md)) |
+| Observability & hot reload | Built-in `/metrics` (Prometheus), `accessLog`, RCU `CompiledConfig` swap |
 
-#### Fully Covered (built-in)
+#### Partial Coverage / Pending Primitives (see [docs/kong-plan.md](docs/kong-plan.md))
 
-| Feature Category | DSL Capability |
-|-----------------|----------------|
-| JWT auth | `jwtDecode(tok, secret)` built-in (HS256/384/512), `jwtVerifyRs256(tok, policy)` / `jwtVerifyEs256(tok, policy)` with trusted JWKS, and `jwtHasGroup(claims, required)` for verified claims; other asymmetric algorithms and `jwtEncode` are roadmap |
-| HMAC auth | `hmacSha256()` built-in |
-| Basic auth | `base64` decode + string compare |
-| API key auth | header/query access + compare |
-| Forward auth | native HTTP calls to auth service |
-| IP restriction | `req.remoteAddr.in(CIDR)` native |
-| UA restriction | `req.userAgent.contains()` |
-| CORS | `guard` + header assignment |
-| Rate limiting | `@rateLimit` or Rut GCRA over `Cache<K, i64>` (`examples/ratelimit.rut`) |
-| Request size limiting | `req.contentLength` comparison |
-| Header add/remove/modify | `req.Header = val` / `= nil` |
-| URL rewriting | `req.path` assignment |
-| Response header rewrite | `let resp = forward(x, load_balance: .roundRobin, buffered: true); resp.Header = val` |
-| Response body rewrite | `let resp = forward(x, load_balance: .roundRobin, buffered: true); resp.body = ...` |
-| Request termination (maintenance) | `return 503` |
-| Canary release / A/B testing | conditional routing + `fnv32` hash |
-| Blue-green deployment | `env()` + conditional proxy |
-| Traffic mirroring | `fire` keyword (fire-and-forget HTTP) |
-| Circuit breaker | `upstream { breaker: ... }` |
-| Retry with backoff | `upstream { retry: ... }` |
-| Response caching | runtime auto (RFC 7234) + `LRU` state type for custom logic |
-| Stale-while-revalidate | runtime auto (Cache-Control headers) |
-| Cache purge | `LRU.delete(key)` or runtime API |
-| Streaming proxy | `forward(upstream, load_balance: .roundRobin, streaming: true)` |
-| WebSocket proxy | `websocket(upstream)` |
-| Access logging | automatic — runtime always logs every request |
-| Prometheus metrics | `metrics()` built-in |
-| Distributed tracing | auto-instrumentation + `X-Debug` |
-| Health checks | `upstream { health: ... }` |
-| Dynamic log level | `/internal/log-level` endpoint |
-| Structured logging | `log.info/warn/error()` |
-| Hot reload | JIT recompile + atomic swap |
+| Feature | Current Boundary / Remaining Gap |
+|---|---|
+| Buffered response / body rewrite | Existing `httpCall` binds status/headers/body; generalized response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, and `chain after` on `wait`/`for` routes remain pending (`S2.1`–`S2.3`) |
+| Async outbound HTTP / `fire` / dynamic `tcp` | Fixed-endpoint sequential `httpCall` exists in codegen/runtime; async response handles, `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
+| Remaining scalar / crypto primitives | `aesGcm`, `jwtSign`, RSA-OAEP and related key-handling remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, and configurable JSON/AST limits are merged |
+| Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
+| Exact state & distributed limits | Lossy `Cache<IP, i64>` and fixed `@rateLimit` remain; a bounded Redis client/replay profile exists, while strict `Hash`, `LRU`, `Set<CIDR>`, `Gauge`, and gateway-cache integration remain pending (`S3.1`) |
+| Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
+| Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/JWT/session/replay profiles exist; OIDC discovery/refresh, runtime key/config reload beyond existing policy, Remote-JWKS stale/failover boundaries, JWE, LDAP, SAML/CAS, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
 
-#### Covered via HTTP Calls (no special syntax needed)
-
-| Feature | Approach |
-|---------|----------|
-| OAuth2 / OIDC | HTTP calls to Keycloak/Auth0/Okta |
-| LDAP auth | HTTP call to LDAP-HTTP bridge |
-| OPA authorization | HTTP call to OPA endpoint |
-| Token introspection | HTTP call to OAuth2 introspection endpoint |
-| External logging (Kafka, Splunk, etc.) | `fire` to HTTP log collector |
-| Webhook delivery | `fire post` to webhook URLs |
-| Feature flags | HTTP call to flag service |
-
-#### Phase 2+ (needs HTTP/2 or protocol support)
-
-| Feature | Requirement |
-|---------|------------|
-| Native gRPC proxy | Implemented over h2c or TLS/mTLS upstream; see §3.4.1 |
-| gRPC-REST transcoding | HTTP/2 + protobuf definitions |
-| gRPC-Web | HTTP/2 + gRPC-Web protocol |
-| HTTP/2 upstream | Implemented for native gRPC over h2c or TLS/mTLS |
-| mTLS (client certs) | OpenSSL client cert validation |
-| Dynamic SSL / ACME | ACME protocol + cert management |
-
-#### Out of Scope
+#### Out of Scope (permanently replaced by Rut modules)
 
 | Feature | Reason |
-|---------|--------|
-| L4 TCP/UDP proxy | This is an L7 HTTP gateway |
-| MQTT/Dubbo/Redis protocol proxy | Custom protocol handling |
-| Developer portal | Admin UI, separate project |
-| Database-backed config | etcd/Postgres, separate concern |
-| Multi-language plugin SDK | We have one language + extern FFI |
+|---|---|
+| Multi-language plugin SDKs / Lua / Wasm binary compatibility | Rut compiles all gateway logic from `.rut` modules through a single toolchain; no external-language plugin runner or Wasm runtime will be added |
 
 ---
 
