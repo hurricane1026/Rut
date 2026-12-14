@@ -4809,6 +4809,8 @@ invalid JSON/schema or request-derived configuration rejects compilation/loading
 The exact configuration string `@live` selects the standalone gateway's
 [private registry](consumer-registry.md#live-file-publication). The control thread
 validates that file at startup and on SIGHUP. An unbound reference denies access.
+On Linux, the optional [supervisor channel](consumer-registry.md#supervisor-administration-on-linux)
+reports counts and supports a generation-checked reload of that same path.
 The helper returns only request-owned `consumerId`, `credentialId`, `method` and `groups`.
 Authentication failure is nil; group authorization stays explicit. Pass singleton
 request header accessors; duplicates do not become guest access. No query/body

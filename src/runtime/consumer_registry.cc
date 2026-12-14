@@ -299,6 +299,16 @@ void set_shard_consumers(const ConsumerFile* file) {
     return shard_consumers ? shard_consumers->view() : Str{};
 }
 
+[[nodiscard]] bool consumer_registry_counts(Str configuration, ConsumerCounts& counts) {
+    json::Document scratch;
+    Registry registry;
+    const bool ok = load(scratch, configuration, registry);
+    if (ok) counts = {registry.consumer_count, registry.credential_count};
+    rut_crypto_clear_v1(&scratch, sizeof(scratch));
+    rut_crypto_clear_v1(&registry, sizeof(registry));
+    return ok;
+}
+
 bool consumer_registry_valid(json::Document& document, Str configuration) {
     Registry registry;
     return load(document, configuration, registry);

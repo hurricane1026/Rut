@@ -5,6 +5,7 @@
 #include "rut/platform/write.h"
 #include "rut/runtime/access_log_startup.h"
 #include "rut/runtime/connection_capacity.h"
+#include "rut/runtime/consumer_admin.h"
 #include "rut/runtime/consumer_file.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/format_integer.h"
@@ -51,6 +52,7 @@ using namespace rut;
 namespace {
 const char* consumer_file_path = nullptr;
 const char* reload_client_crl_path = nullptr;
+ConsumerAdmin consumer_admin;
 
 [[nodiscard]] bool read_consumers(ConsumerFile& target) {
     if (!read_private(consumer_file_path, target)) return false;
@@ -1163,12 +1165,15 @@ template <typename EventLoopType>
                 adopting = false;
                 spare_consumers->signers->clear();
                 rut_crypto_clear_v1(spare_consumers->data, sizeof(spare_consumers->data));
+                consumer_admin.adopted(active_consumers->view());
                 write_str("Consumer registry active on all shards\n");
             }
         }
+        if (consumer_admin.attached() && consumer_admin.request(adopting || reload_requested))
+            reload_requested = true;
         if (reload_requested && !adopting) {
             reload_requested = false;
-            if (read_consumers(*spare_consumers)) {
+            if (consumer_admin.can_advance() && read_consumers(*spare_consumers)) {
                 ConsumerFile* previous = active_consumers;
                 active_consumers = spare_consumers;
                 spare_consumers = previous;
@@ -1177,6 +1182,7 @@ template <typename EventLoopType>
             } else {
                 spare_consumers->signers->clear();
                 rut_crypto_clear_v1(spare_consumers->data, sizeof(spare_consumers->data));
+                consumer_admin.rejected();
                 write_str("Consumer registry reload rejected\n");
             }
         }
@@ -1281,7 +1287,7 @@ int main(int argc, char** argv) {
     //                      [--tls-cert PATH] [--tls-key PATH] [--tls-client-ca PATH]
     //                      [--tls-client-crl PATH] [--tls-client-crl-verify-issuer]
     //                      [--tls-client-crl-reload]
-    //                      [--consumer-registry-file PATH]
+    //                      [--consumer-registry-file PATH [--consumer-admin-fd FD]]
     //                      [--access-log PATH | --access-log-syslog ENDPOINT]
     //                      [--access-log-syslog-format rfc3164|rfc5424]
     //                      [--access-log-compress] [--access-log-path-only]
@@ -1433,6 +1439,19 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 config_path = argv[++i];
+                continue;
+            } else if (str_eq(argv[i], "--consumer-admin-fd")) {
+                range_int<0, 2147483648LL> parsed;
+                const char* value = argv[++i];
+                if (!is_all_digits(value)) return 1;
+                for (const char* p = value; *p; ++p)
+                    if (!append_cli_digit(parsed, *p)) return 1;
+                if (!consumer_admin.attach(parsed.to<int>())) {
+                    write_str(
+                        "--consumer-admin-fd requires a connected Unix seqpacket socket on "
+                        "Linux\n");
+                    return 1;
+                }
                 continue;
             } else if (str_eq(argv[i], "--consumer-registry-file")) {
                 if (consumer_file_path || !argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
@@ -1642,6 +1661,7 @@ int main(int argc, char** argv) {
                 str_eq(argv[i], "--access-log") || str_eq(argv[i], "--access-log-level") ||
                 str_eq(argv[i], "--access-log-syslog") ||
                 str_eq(argv[i], "--access-log-syslog-format") || str_eq(argv[i], "--opt") ||
+                str_eq(argv[i], "--consumer-admin-fd") ||
                 str_eq(argv[i], "--consumer-registry-file") ||
                 str_eq(argv[i], "--max-connections-per-shard") ||
                 str_eq(argv[i], "--upstream-keepalive-pool-size")) {
@@ -1675,6 +1695,10 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    if (consumer_admin.attached() && (!consumer_file_path || ebpf_plan_requested)) {
+        write_str("--consumer-admin-fd requires a live Consumer registry\n");
+        return 1;
+    }
     if (consumer_file_path || tls_client_crl_reload) {
         // All later workers inherit the mask. Only the control thread consumes SIGHUP.
         sigset_t reload_set;
