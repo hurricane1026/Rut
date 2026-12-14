@@ -5653,7 +5653,7 @@ Evaluation of how our DSL covers features from the OpenResty ecosystem (Kong, AP
 | Feature | Approach |
 |---------|----------|
 | OAuth2 / OIDC | HTTP calls to Keycloak/Auth0/Okta |
-| LDAP auth | Bounded fixed-directory LDAPS simple Bind; search and advanced directory profiles remain pending |
+| LDAP auth | Fixed-directory LDAPS simple Bind and optional direct group membership via a base-object search |
 | OPA authorization | HTTP call to OPA endpoint |
 | Token introspection | HTTP call to OAuth2 introspection endpoint |
 | External logging (Kafka, Splunk, etc.) | `fire` to HTTP log collector |
@@ -12486,5 +12486,9 @@ The [LDAPS example](docs/ldaps-login.md) uses ordinary Rut TCP/TLS and BER
 helpers for a single fixed-directory LDAPv3 name/password Bind. It confines
 request-selected usernames to a safe RDN component, rejects empty passwords,
 validates the complete bounded BindResponse and always closes the connection.
-Search, StartTLS, SASL, arbitrary DN escaping and directory/group mapping remain
-separate work.
+The separate group login profile reuses this exact Bind. Only after success
+does it issue an LDAPv3 base-object search for a fixed group with a member
+equality assertion on the bound DN. The caller cannot select a group, alias,
+attribute or search scope. A matching entry and a successful SearchResultDone
+are both required before returning a username. Neither profile uses service
+credentials, pooling, retries, StartTLS or a directory SDK.

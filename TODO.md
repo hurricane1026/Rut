@@ -765,7 +765,7 @@ canonical spelling for common gateway tasks.
 - [ ] 先以 Rut 模块交付 API Key、Basic、HMAC、JWT/JWE、ACL、外部授权、Webhook 校验。
 - [ ] 补齐 OIDC/OAuth2 内省、会话、密钥/JWKS 轮转、上游 Token、CAS、SAML 与
   Keycloak/Casdoor/OPA/Casbin/Wolf 协议适配；区分认证、授权及身份提供方职责。
-- [ ] LDAP 搜索、StartTLS 和目录/组映射仍待完成；固定目录 LDAPS simple Bind 已由 Rut 协议模块提供，不使用 HTTP 桥接。
+- [ ] LDAP 的 StartTLS、通用搜索和嵌套组映射仍待完成。Rut 已提供固定目录 LDAPS simple Bind 和绑定后单组成员查询。
 - [ ] 客户端证书映射、mTLS 授权、ACME、OCSP 与证书轮转策略使用 Rut；
   TLS/证书密码操作继续使用底座的受审计原语。
 - [ ] 用 Rut 实现 JSON Schema/OpenAPI 校验、CSRF、结构威胁限制和基础注入规则；

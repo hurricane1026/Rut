@@ -63,6 +63,9 @@ def read_frame(sock):
 
 
 class Directory(socketserver.BaseRequestHandler):
+    def bound(self, peer, dn):
+        pass
+
     def handle(self):
         try:
             with self.server.tls.wrap_socket(self.request, server_side=True) as peer:
@@ -103,6 +106,8 @@ class Directory(socketserver.BaseRequestHandler):
                     response = b'\x30\x81' + response[1:]
                 for octet in response:
                     peer.sendall(bytes([octet]))
+                if code == 0:
+                    self.bound(peer, dn)
         except (ssl.SSLError, OSError, EOFError):
             pass
 
@@ -113,8 +118,8 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 @contextmanager
-def directory(certdir):
-    with Server(('127.0.0.1', 0), Directory) as server:
+def directory(certdir, handler=Directory):
+    with Server(('127.0.0.1', 0), handler) as server:
         server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.tls.load_cert_chain(certdir / 'localhost_cert.pem', certdir / 'localhost_key.pem')
         server.calls, server.mode, server.started = [], '', threading.Event()
@@ -131,7 +136,8 @@ def directory(certdir):
 def checked_gateway(args, source, environment, secret):
     certdir = Path(args.testdata)
     command = [args.server, '0', str(source), '--backend', args.backend, '--shards', '2',
-               '--no-pin', '--drain', '0', '--h2', '--tls-cert', str(certdir / 'localhost_cert.pem'),
+               '--no-pin', '--drain', '0', '--h2', '--opt', str(getattr(args, 'opt', 2)),
+               '--tls-cert', str(certdir / 'localhost_cert.pem'),
                '--tls-key', str(certdir / 'localhost_key.pem')]
     process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     startup = b''
