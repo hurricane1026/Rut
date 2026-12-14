@@ -3,9 +3,13 @@
 #include "rut/common/types.h"
 #include <atomic>
 
+struct x509_store_st;
+using X509_STORE = x509_store_st;
+
 namespace rut {
 
 struct ConsumerFile;
+void set_shard_tls_client_store(X509_STORE* store);
 void set_shard_consumers(const ConsumerFile* file);
 class PasswordGateway;
 struct RouteConfig;  // forward declare
@@ -27,12 +31,17 @@ static inline CaptureRing* kCaptureDisable = reinterpret_cast<CaptureRing*>(1);
 struct alignas(64) ShardControlBlock {
     // One publisher waits for all slots to clear before reusing the previous buffer.
     std::atomic<const ConsumerFile*> pending_consumers{nullptr};
+    std::atomic<X509_STORE*> pending_tls_client_store{nullptr};
     std::atomic<const RouteConfig*> pending_config{nullptr};
     std::atomic<void*> pending_jit{nullptr};
     std::atomic<PasswordGateway*> pending_password_gateway{nullptr};
     std::atomic<CaptureRing*> pending_capture{nullptr};
 
     void adopt_consumers() {
+        if (auto* store = pending_tls_client_store.load(std::memory_order_acquire)) {
+            set_shard_tls_client_store(store);
+            pending_tls_client_store.store(nullptr, std::memory_order_release);
+        }
         if (auto* file = pending_consumers.load(std::memory_order_acquire)) {
             set_shard_consumers(file);
             // Publication is consumed between dispatch batches, after the last

@@ -50,6 +50,7 @@ using namespace rut;
 
 namespace {
 const char* consumer_file_path = nullptr;
+const char* reload_client_crl_path = nullptr;
 
 [[nodiscard]] bool read_consumers(ConsumerFile& target) {
     if (!read_private(consumer_file_path, target)) return false;
@@ -789,7 +790,7 @@ template <typename EventLoopType>
     sigemptyset(&wait_set);
     sigaddset(&wait_set, SIGINT);
     sigaddset(&wait_set, SIGTERM);
-    if (consumer_file_path) sigaddset(&wait_set, SIGHUP);
+    if (consumer_file_path || reload_client_crl_path) sigaddset(&wait_set, SIGHUP);
     pthread_sigmask(SIG_BLOCK, &wait_set, nullptr);
 
     if (source_live_fd != nullptr) {
@@ -992,6 +993,16 @@ template <typename EventLoopType>
     };
     bool adopting = consumer_file_path != nullptr;
     bool reload_requested = false;
+    struct CrlStores {
+        X509_STORE* active = nullptr;
+        X509_STORE* retired = nullptr;
+        ~CrlStores() {
+            release_tls_client_store(active);
+            release_tls_client_store(retired);
+        }
+    } crl_stores;
+    bool crl_adopting = false;
+    bool crl_reload_requested = false;
     if (adopting) publish_consumers();
 
     // Spawn shard threads
@@ -1083,7 +1094,7 @@ template <typename EventLoopType>
         sig = -1;
         if (sigpending(&pending) == 0 &&
             (sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM) ||
-             (consumer_file_path && sigismember(&pending, SIGHUP)))) {
+             ((consumer_file_path || reload_client_crl_path) && sigismember(&pending, SIGHUP)))) {
             const int error = sigwait(&wait_set, &sig);
             if (error != 0) {
                 sig = -1;
@@ -1109,6 +1120,36 @@ template <typename EventLoopType>
             return {RunShardsOutcomeKind::Failure};
         }
         if (consumer_file_path && sig == SIGHUP) reload_requested = true;
+        if (reload_client_crl_path && sig == SIGHUP) crl_reload_requested = true;
+        const i64 kCrlShardCount = shard_count;
+        if (crl_adopting) {
+            bool pending_adoption = false;
+            for (i64 i = 0; i < kCrlShardCount; ++i) {
+                if (shards[i].control.pending_tls_client_store.load(std::memory_order_acquire))
+                    pending_adoption = true;
+            }
+            if (!pending_adoption) {
+                crl_adopting = false;
+                release_tls_client_store(crl_stores.retired);
+                crl_stores.retired = nullptr;
+                write_str("TLS client CRL active on all shards\n");
+            }
+        }
+        if (crl_reload_requested && !crl_adopting) {
+            crl_reload_requested = false;
+            X509_STORE* candidate =
+                reload_tls_client_crl(tls_server, reload_client_crl_path, crl_stores.active);
+            if (candidate) {
+                crl_stores.retired = crl_stores.active;
+                crl_stores.active = candidate;
+                for (i64 i = 0; i < kCrlShardCount; ++i)
+                    shards[i].control.pending_tls_client_store.store(candidate,
+                                                                     std::memory_order_release);
+                crl_adopting = true;
+            } else {
+                write_str("TLS client CRL reload rejected\n");
+            }
+        }
         if (adopting) {
             bool pending_adoption = false;
             for (i64 i = 0; i < kConsumerShardCount; ++i) {
@@ -1195,6 +1236,7 @@ int main(int argc, char** argv) {
     const char* tls_client_ca_path = nullptr;
     const char* tls_client_crl_path = nullptr;
     bool tls_client_crl_verify_issuer = false;
+    bool tls_client_crl_reload = false;
     const char* config_path = nullptr;
     ListenerSpec source_listener{};
     bool source_listener_present = false;
@@ -1233,6 +1275,7 @@ int main(int argc, char** argv) {
     //                      [--max-connections-per-shard N] [--upstream-keepalive-pool-size N]
     //                      [--tls-cert PATH] [--tls-key PATH] [--tls-client-ca PATH]
     //                      [--tls-client-crl PATH] [--tls-client-crl-verify-issuer]
+    //                      [--tls-client-crl-reload]
     //                      [--consumer-registry-file PATH]
     //                      [--access-log PATH | --access-log-syslog ENDPOINT]
     //                      [--access-log-syslog-format rfc3164|rfc5424]
@@ -1582,6 +1625,7 @@ int main(int argc, char** argv) {
         }
         if (str_eq(argv[i], "--access-log-path-only")) cli_access_log_path_only = true;
         if (str_eq(argv[i], "--tls-client-crl-verify-issuer")) tls_client_crl_verify_issuer = true;
+        if (str_eq(argv[i], "--tls-client-crl-reload")) tls_client_crl_reload = true;
         if (str_eq(argv[i], "--h2")) offer_h2 = true;
         if (str_eq(argv[i], "--metrics")) serve_metrics = true;
         // Catch flags that require a value but appear as the last argument.
@@ -1617,7 +1661,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (tls_cert_path || tls_key_path || tls_client_ca_path || tls_client_crl_path ||
-            tls_client_crl_verify_issuer || offer_h2) {
+            tls_client_crl_verify_issuer || tls_client_crl_reload || offer_h2) {
             write_str(
                 "eBPF plan diagnostics use source listener metadata; TLS/h2 CLI options are "
                 "unsupported\n");
@@ -1626,12 +1670,13 @@ int main(int argc, char** argv) {
 #endif
     }
 
-    if (consumer_file_path) {
+    if (consumer_file_path || tls_client_crl_reload) {
         // All later workers inherit the mask. Only the control thread consumes SIGHUP.
         sigset_t reload_set;
         sigemptyset(&reload_set);
         sigaddset(&reload_set, SIGHUP);
-        if (!config_path || pthread_sigmask(SIG_BLOCK, &reload_set, nullptr) != 0) {
+        if ((consumer_file_path && !config_path) ||
+            pthread_sigmask(SIG_BLOCK, &reload_set, nullptr) != 0) {
             write_str("Consumer registry requires a program and a reload signal\n");
             return 1;
         }
@@ -1690,6 +1735,11 @@ int main(int argc, char** argv) {
         write_str("--tls-client-crl-verify-issuer requires --tls-client-crl\n");
         return 1;
     }
+    if (tls_client_crl_reload && !tls_client_crl_path) {
+        write_str("--tls-client-crl-reload requires --tls-client-crl\n");
+        return 1;
+    }
+    if (tls_client_crl_reload) reload_client_crl_path = tls_client_crl_path;
 
     TlsServerContext* tls_server = nullptr;
     if (tls_cert_path && tls_key_path) {
@@ -1698,7 +1748,8 @@ int main(int argc, char** argv) {
                                                     offer_h2,
                                                     tls_client_ca_path,
                                                     tls_client_crl_path,
-                                                    tls_client_crl_verify_issuer);
+                                                    tls_client_crl_verify_issuer,
+                                                    tls_client_crl_reload);
         if (!tls_result) {
             write_error("Failed to initialize TLS", tls_result.error());
             return 1;

@@ -59,7 +59,8 @@ bool crl(X509* issuer,
          bool next_present = true,
          bool wrong_issuer = false,
          bool delta = false,
-         bool partitioned = false) {
+         bool partitioned = false,
+         long crl_number = -1) {
     X509_CRL* list = X509_CRL_new();
     ASN1_TIME* last = ASN1_TIME_adj(nullptr, time(nullptr), 0, last_offset);
     ASN1_TIME* next = ASN1_TIME_adj(nullptr, time(nullptr), 0, next_offset);
@@ -90,6 +91,12 @@ bool crl(X509* issuer,
         ASN1_INTEGER* number = ASN1_INTEGER_new();
         ok = number && ASN1_INTEGER_set(number, 1) == 1 &&
              X509_CRL_add1_ext_i2d(list, NID_delta_crl, number, 1, 0) == 1;
+        ASN1_INTEGER_free(number);
+    }
+    if (ok && crl_number >= 0) {
+        ASN1_INTEGER* number = ASN1_INTEGER_new();
+        ok = number && ASN1_INTEGER_set(number, crl_number) == 1 &&
+             X509_CRL_add1_ext_i2d(list, NID_crl_number, number, 0, 0) == 1;
         ASN1_INTEGER_free(number);
     }
     if (ok && partitioned) {
@@ -229,7 +236,7 @@ int main(int argc, char** argv) {
     if (argc == 4) {
         const time_t kDeadline = time(nullptr) + 30;
         ok = ok && strcmp(argv[3], "--short") == 0 &&
-             crl(issuer, key, argv[2], "short.pem", false, -60, 30);
+             crl(issuer, key, argv[2], "short.pem", false, -60, 30, true, false, false, false, 1);
         if (ok) printf("%lld\n", static_cast<long long>(kDeadline));
     } else if (ok) {
         EVP_PKEY* other = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
@@ -237,6 +244,66 @@ int main(int argc, char** argv) {
              client(issuer, key, 2, argv[2], "second.pem") &&
              crl(issuer, key, argv[2], "revoked.pem") &&
              crl(issuer, key, argv[2], "clear.pem", false) &&
+             crl(issuer,
+                 key,
+                 argv[2],
+                 "reload-clear.pem",
+                 false,
+                 -60,
+                 3600,
+                 true,
+                 false,
+                 false,
+                 false,
+                 1) &&
+             crl(issuer,
+                 key,
+                 argv[2],
+                 "reload-revoked.pem",
+                 true,
+                 -30,
+                 3600,
+                 true,
+                 false,
+                 false,
+                 false,
+                 2) &&
+             crl(issuer,
+                 key,
+                 argv[2],
+                 "reload-old-time.pem",
+                 false,
+                 -90,
+                 3600,
+                 true,
+                 false,
+                 false,
+                 false,
+                 3) &&
+             crl(issuer,
+                 other,
+                 argv[2],
+                 "reload-bad-signature.pem",
+                 false,
+                 -20,
+                 3600,
+                 true,
+                 false,
+                 false,
+                 false,
+                 3) &&
+             crl(issuer,
+                 key,
+                 argv[2],
+                 "reload-clear-again.pem",
+                 false,
+                 -10,
+                 3600,
+                 true,
+                 false,
+                 false,
+                 false,
+                 3) &&
              crl(issuer, other, argv[2], "bad-signature.pem") &&
              crl(issuer, key, argv[2], "wrong-issuer.pem", true, -60, 3600, true, true) &&
              crl(issuer, key, argv[2], "expired.pem", true, -120, -60) &&
