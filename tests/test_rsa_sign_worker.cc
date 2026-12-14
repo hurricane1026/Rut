@@ -1,7 +1,14 @@
+#include "rut/runtime/json.h"
+#include "rut/runtime/jwt_claims.h"
+#include "rut/runtime/jwt_rs256.h"
+#include "rut/runtime/jwt_rs256_issue.h"
+#include "rut/runtime/public_key.h"
 #include "rut/runtime/rsa_sign_worker.h"
 #include "test.h"
 
 #include <fcntl.h>
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
@@ -108,4 +115,212 @@ TEST(rsa_sign_worker, admission_cancel_and_key_permissions) {
 }
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
+    Fixture fixture;
+    REQUIRE(fixture.ready);
+    RsaSignWorker worker;
+    REQUIRE(worker.start(fixture.path));
+    JwtRs256IssuePolicy policy{
+        lit_str("issuer"), lit_str("gateway"), lit_str("key-1"), lit_str("read write"), 60};
+    JwtRs256IssueRequest request;
+    char token[JwtRs256IssueRequest::kMaxTokenBytes];
+    u32 length = 0;
+    REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
+    JwtRs256IssueStatus status = JwtRs256IssueStatus::Pending;
+    for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+        status = request.poll(1700000000, 100, token, sizeof(token), length);
+        if (status == JwtRs256IssueStatus::Pending) {
+            const timespec wait{0, 1000000};
+            nanosleep(&wait, nullptr);
+        }
+    }
+    REQUIRE(status == JwtRs256IssueStatus::Issued);
+    FILE* file = fopen(RUT_TESTDATA_DIR "/localhost_cert.pem", "r");
+    REQUIRE(file);
+    X509* cert = PEM_read_X509(file, nullptr, nullptr, nullptr);
+    fclose(file);
+    REQUIRE(cert);
+    EVP_PKEY* key = X509_get_pubkey(cert);
+    REQUIRE(key);
+    BIGNUM* modulus = nullptr;
+    REQUIRE(EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_N, &modulus) == 1);
+    u8 raw_modulus[512];
+    int modulus_len = BN_num_bytes(modulus);
+    REQUIRE(modulus_len > 0 && modulus_len <= 512);
+    REQUIRE(BN_bn2bin(modulus, raw_modulus) == modulus_len);
+    BN_free(modulus);
+    u8 encoded_modulus[700];
+    int encoded_len = EVP_EncodeBlock(encoded_modulus, raw_modulus, modulus_len);
+    REQUIRE(encoded_len > 0);
+    while (encoded_len > 0 && encoded_modulus[encoded_len - 1] == '=') --encoded_len;
+    for (int i = 0; i < encoded_len; ++i) {
+        if (encoded_modulus[i] == '+') encoded_modulus[i] = '-';
+        if (encoded_modulus[i] == '/') encoded_modulus[i] = '_';
+    }
+    encoded_modulus[encoded_len] = 0;
+    char jwks[1024];
+    int jwks_len = snprintf(jwks,
+                            sizeof(jwks),
+                            "{\"keys\":[{\"kid\":\"key-1\",\"kty\":\"RSA\",\"alg\":\"RS256\",\"n\":"
+                            "\"%s\",\"e\":\"AQAB\"}]}",
+                            encoded_modulus);
+    REQUIRE(jwks_len > 0 && jwks_len < static_cast<int>(sizeof(jwks)));
+    Rs256KeySet keys;
+    const Str approved = lit_str("key-1");
+    REQUIRE(keys.load({jwks, jwks_len}, &approved, 1));
+    Rs256VerifierSet source_keys;
+    REQUIRE(source_keys.init(keys));
+    u8 der[8192];
+    u8* cursor = der;
+    int der_len = i2d_PUBKEY(key, &cursor);
+    EVP_PKEY_free(key);
+    X509_free(cert);
+    REQUIRE(der_len > 0);
+    RsaPublicKey public_key;
+    REQUIRE(public_key.load({reinterpret_cast<const char*>(der), der_len}));
+    RsaSha256Verifier verifier;
+    REQUIRE(verifier.init(public_key));
+    json::Document document;
+    char payload[8192];
+    i64 payload_len = 0;
+    REQUIRE(jwt_rs256_validate(verifier,
+                               document,
+                               {token, length},
+                               policy.issuer,
+                               policy.audience,
+                               1700000001,
+                               payload,
+                               sizeof(payload),
+                               &payload_len));
+    CHECK(jwt_has_all_scopes(document, {payload, payload_len}, policy.scope));
+    CHECK(!jwt_rs256_validate(verifier,
+                              document,
+                              {token, length},
+                              policy.issuer,
+                              policy.audience,
+                              1700000060,
+                              payload,
+                              sizeof(payload),
+                              &payload_len));
+    JwtRs256IssuePolicy target{
+        lit_str("target"), lit_str("service"), lit_str("key-1"), lit_str("read"), 300};
+    JwtRs256IssueRequest resign;
+    CHECK(!resign.begin_resign(worker,
+                               source_keys,
+                               {token, length},
+                               policy.issuer,
+                               policy.audience,
+                               lit_str("wrong"),
+                               target,
+                               1700000010,
+                               200,
+                               1000));
+    CHECK(!resign.begin_resign(worker,
+                               source_keys,
+                               {token, length},
+                               lit_str("wrong"),
+                               policy.audience,
+                               lit_str("JWT"),
+                               target,
+                               1700000010,
+                               200,
+                               1000));
+    CHECK(!resign.begin_resign(worker,
+                               source_keys,
+                               {token, length},
+                               policy.issuer,
+                               lit_str("wrong"),
+                               lit_str("JWT"),
+                               target,
+                               1700000010,
+                               200,
+                               1000));
+    const char original = token[length - 1];
+    token[length - 1] = original == 'A' ? 'B' : 'A';
+    CHECK(!resign.begin_resign(worker,
+                               source_keys,
+                               {token, length},
+                               policy.issuer,
+                               policy.audience,
+                               lit_str("JWT"),
+                               target,
+                               1700000010,
+                               200,
+                               1000));
+    token[length - 1] = original;
+    target.scope = lit_str("admin");
+    CHECK(!resign.begin_resign(worker,
+                               source_keys,
+                               {token, length},
+                               policy.issuer,
+                               policy.audience,
+                               lit_str("JWT"),
+                               target,
+                               1700000010,
+                               200,
+                               1000));
+    target.scope = lit_str("read");
+    REQUIRE(resign.begin_resign(worker,
+                                source_keys,
+                                {token, length},
+                                policy.issuer,
+                                policy.audience,
+                                lit_str("JWT"),
+                                target,
+                                1700000010,
+                                200,
+                                1000));
+    char target_token[JwtRs256IssueRequest::kMaxTokenBytes];
+    u32 target_length = 0;
+    status = JwtRs256IssueStatus::Pending;
+    for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+        status = resign.poll(1700000010, 200, target_token, sizeof(target_token), target_length);
+        if (status == JwtRs256IssueStatus::Pending) {
+            const timespec wait{0, 1000000};
+            nanosleep(&wait, nullptr);
+        }
+    }
+    REQUIRE(status == JwtRs256IssueStatus::Issued);
+    REQUIRE(jwt_rs256_validate(verifier,
+                               document,
+                               {target_token, target_length},
+                               target.issuer,
+                               target.audience,
+                               1700000059,
+                               payload,
+                               sizeof(payload),
+                               &payload_len));
+    CHECK(jwt_has_all_scopes(document, {payload, payload_len}, target.scope));
+    CHECK(!jwt_has_scope(document, {payload, payload_len}, lit_str("write")));
+    CHECK(!jwt_rs256_validate(verifier,
+                              document,
+                              {target_token, target_length},
+                              target.issuer,
+                              target.audience,
+                              1700000060,
+                              payload,
+                              sizeof(payload),
+                              &payload_len));
+    CHECK(!resign.begin_resign(worker,
+                               source_keys,
+                               {token, length},
+                               policy.issuer,
+                               policy.audience,
+                               lit_str("JWT"),
+                               target,
+                               1700000060,
+                               200,
+                               1000));
+    REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
+    CHECK(request.poll(1700000060, 101, token, sizeof(token), length) ==
+          JwtRs256IssueStatus::Failed);
+    CHECK_EQ(length, 0u);
+    REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
+    CHECK(request.poll(1700000000, 1100, token, sizeof(token), length) ==
+          JwtRs256IssueStatus::Failed);
+    CHECK_EQ(length, 0u);
+    policy.scope = lit_str("read  write");
+    CHECK(!request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
 }
