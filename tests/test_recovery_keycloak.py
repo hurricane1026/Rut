@@ -47,12 +47,12 @@ def configure_worker(request, token, user):
     return worker_token
 
 
-def run_delivery(root, submit, claim, advance, *, testdata=None):
+def run_delivery(root, submit, claim, advance, observe, *, testdata=None):
     """Exercise queue callbacks against one isolated IdP and in-memory mailbox.
 
-    submit() must make and verify the public 202 request; claim() returns whether
-    the independent mTLS worker claimed the delivery; advance() waits for the
-    shared cooldown to expire. No callback receives IdP credentials or mail.
+    submit() verifies a public receipt. claim() attempts an mTLS claim.
+    advance() waits for the shared cooldown. observe() gets the password
+    change event ID or None. No callback receives IdP credentials or mail.
     testdata optionally selects the project test TLS certificate directory.
     """
     testdata = Path(testdata) if testdata else Path(__file__).resolve().parent / 'fixtures'
@@ -82,6 +82,24 @@ def run_delivery(root, submit, claim, advance, *, testdata=None):
                                  data=other, expected=201)
             other_user = headers['Location'].rsplit('/', 1)[1]
             worker_token = configure_worker(request, token, user)
+            # Use a single event family. This version can also emit UPDATE_PASSWORD
+            # for the same action. The observer runs separately from the worker.
+            request('/admin/realms/lifecycle', method='PUT', token=token, expected=204,
+                    data=dict(eventsEnabled=True, enabledEventTypes=['UPDATE_CREDENTIAL']))
+
+            def password_change():
+                _, records = request('/admin/realms/lifecycle/events?user=' + user +
+                                     '&type=UPDATE_CREDENTIAL', token=admin_token())
+                if not records:
+                    return None
+                assert len(records) == 1
+                event = records[0]
+                assert event['realmId'] == realm['id'] and event['userId'] == user
+                assert event['type'] == 'UPDATE_CREDENTIAL' and 'error' not in event
+                assert event['details']['credential_type'] == 'password'
+                assert event['id']
+                return event['id']
+
             # FGAP's manage scope is broader than email: demonstrate a benign
             # profile update on this synthetic account and restore it.
             request('/admin/realms/lifecycle/users/' + user, method='PUT', token=worker_token(),
@@ -122,6 +140,8 @@ def run_delivery(root, submit, claim, advance, *, testdata=None):
             assert server.connections >= 1 and not server.messages
             grant(OLD_PASSWORD, 200)
             grant(RESET_PASSWORD, 401)
+            assert password_change() is None
+            observe(None)
             attempts = server.connections
             submit()
             assert claim() is False
@@ -140,10 +160,15 @@ def run_delivery(root, submit, claim, advance, *, testdata=None):
                 page = reset.open(continuation[0])
             assert 'kc-passwd-update-form' in page.forms, ('page forms', sorted(page.forms),
                                                           'link ids', sorted(page.links))
+            assert password_change() is None
+            observe(None)
             page = reset.submit(page, 'kc-passwd-update-form',
                                 {'password-new': RESET_PASSWORD, 'password-confirm': RESET_PASSWORD})
             grant(OLD_PASSWORD, 401)
             grant(RESET_PASSWORD, 200)
+            change = password_change()
+            assert change is not None
+            observe(change)
             replay_browser = Browser(request)
             replay = replay_browser.open(link)
             replay_links = [url for url in replay.hrefs if '/login-actions/action-token?' in url]
@@ -152,3 +177,5 @@ def run_delivery(root, submit, claim, advance, *, testdata=None):
                 replay = replay_browser.open(replay_links[0])
             assert 'kc-passwd-update-form' not in replay.forms
             grant(RESET_PASSWORD, 200)
+            assert password_change() == change
+            observe(change)

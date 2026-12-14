@@ -1921,7 +1921,10 @@ not provide a local user directory or multi-account control plane.
 The [fixed-account admission and dispatch profile](account-recovery.md)
 tests shared cooldown across two gateways, concurrent claims, lost AOF
 acknowledgement, Redis restart and delivery failure. A local Keycloak worker
-fixture verifies the password-change link and replay outcome. The public
-receipt does not expose delivery status. Timing equivalence, general directory
-lookup, production worker permissions and automatic credential-change event
-delivery remain open.
+fixture verifies the password-change link and replay outcome. Its service
+account has user management rights on one synthetic account and receives 403
+for a second account. A test observer reads the actual credential change,
+retries an interrupted cutoff update and checks both old browser credentials.
+The public receipt does not expose delivery status. Timing equivalence,
+general directory lookup, action-only permissions and durable event delivery
+remain open.

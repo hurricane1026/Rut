@@ -163,7 +163,54 @@ def exercise(args, store, ports, worker, root):
             submit(1, ACCOUNT)
 
         advance()
-        run_delivery(root, submit_both, claim, advance, testdata=args.testdata)
+        with revocation_observer(args, store) as observe:
+            run_delivery(root, submit_both, claim, advance, observe, testdata=args.testdata)
+
+
+@contextmanager
+def revocation_observer(args, store):
+    from test_browser_session_login import PASSWORD, browser, configure, provision as provision_sessions
+    from test_idp_account_revoke import CUTOFF, WATERMARK, events
+
+    provision_sessions(store)
+    configure(store)
+    assert store.command(b'SET', WATERMARK, b'0:init', b'NX') == b'OK'
+    browser_args = argparse.Namespace(**vars(args), replicated=False, source=args.examples / 'browser-session-login.rut')
+    receiver = argparse.Namespace(**vars(args), source=args.examples / 'idp-account-revoke.rut')
+    with browser(browser_args, store) as session, events(receiver, store, args.testdata) as (send, _, _):
+        pair = session('/session', session('/login', headers=PASSWORD))
+        session('/private', pair, expected=200)
+        delivered = None
+        cutoff = None
+
+        def observe(change):
+            nonlocal delivered, cutoff
+            if change is None:
+                assert delivered is None and store.command(b'GET', WATERMARK) == b'0:init'
+                session('/private', pair, expected=200)
+                return
+            if delivered is None:
+                # The first delivery fails before committing. A retry of the same
+                # observed event is required before the old family is denied.
+                assert store.command(b'ACL', b'SETUSER', b'gateway', b'-mset') == b'OK'
+                send(1, 'reset', 503)
+                assert store.command(b'GET', WATERMARK) == b'0:init'
+                session('/private', pair, expected=200)
+                assert store.command(b'ACL', b'SETUSER', b'gateway', b'+mset') == b'OK'
+                send(1, 'reset', 204, http2=True)
+                delivered = change
+                cutoff = store.command(b'GET', CUTOFF)
+                assert int(cutoff) > 0
+            else:
+                assert change == delivered
+                send(1, 'reset', 204)
+                assert store.command(b'GET', CUTOFF) == cutoff
+            assert store.command(b'GET', WATERMARK) == b'1:reset'
+            session('/private', pair, expected=401)
+            session('/refresh', pair, expected=401)
+
+        yield observe
+        assert delivered is not None
 
 
 def main():

@@ -108,8 +108,23 @@ administrative APIs require separate evaluation.
 
 An email request, claim or successful send does not revoke sessions.
 After the IdP actually changes a credential, deliver the ordered reset event
-to the [lifecycle receiver](idp-account-lifecycle.md). This example does not
-install a production event listener or guarantee delivery of that event.
+to the [lifecycle receiver](idp-account-lifecycle.md).
+
+The integration test also starts a browser session and the mTLS receiver.
+A test observer uses the fixture administrator to read the disposable realm's
+event history. It selects the one password `UPDATE_CREDENTIAL` event for the
+configured realm and user. Keycloak 26.2.5 can emit `UPDATE_PASSWORD` for the
+same change, so the observer consumes only one event family. Failed delivery
+and opening the form leave the session active. After the change, the first
+attempt to update the Redis cutoff fails and the session remains usable.
+Retrying the same reset over mTLS commits the cutoff and invalidates access
+and refresh. Reading the same event again leaves the cutoff unchanged.
+
+The fixture maps one event ID to sequence 1 in memory. It exercises a local
+session created for the test account. Production needs an authenticated login
+integration, a durable ordered event source, a restricted reader and recovery
+of the event cursor across restarts. The test establishes no bound on the
+delay between a password change and a successful cutoff update.
 
 Run `ctest --test-dir build -R test_account_recovery --output-on-failure`.
 Tests require Docker, access to the local Docker bridge and the existing pinned
