@@ -798,9 +798,9 @@ public:
         if (self().shard_id != 0 || (notify && notify->shard_count() > 1) || live_dns) {
             if (!self().backend.enable_background_timer_wakeup()) return false;
             auto& wake = dispatch.targets[self().shard_id].wake;
-            wake.context = reinterpret_cast<uintptr_t>(&self());
-            wake.signal = [](uintptr_t loop) {
-                reinterpret_cast<Derived*>(loop)->backend.wake_background_timers();
+            wake.context = ShardWakeChannel::encode(&self());
+            wake.signal = [](ShardWakeContext* loop) {
+                ShardWakeChannel::target<Derived>(loop).backend.wake_background_timers();
             };
             if (notify) notify->attach(self().shard_id, wake);
             if (live_dns) live_dns->attach(self().shard_id, wake);
@@ -905,7 +905,8 @@ public:
 
     TimerControl timer_control() {
         TimerControl result{
-            TimerControl::encode(&self()), [](uintptr_t context, const char* name, i64 len) {
+            TimerControl::encode(&self()),
+            [](TimerControlContext* context, const char* name, i64 len) {
                 if (len < 0 || (len != 0 && !name)) return false;
                 auto& loop = TimerControl::target<Derived>(context);
                 loop.sync_timer_control();
@@ -922,7 +923,8 @@ public:
                 }
                 return false;
             }};
-        result.schedule = [](uintptr_t context, const char* name, i64 length, i64 delay) -> i64 {
+        result.schedule =
+            [](TimerControlContext* context, const char* name, i64 length, i64 delay) -> i64 {
             auto& loop = TimerControl::target<Derived>(context);
             const auto fail = [](TimerScheduleFailure reason) {
                 return timer_schedule_failure_code(reason);
@@ -953,7 +955,7 @@ public:
             }
             return fail(TimerScheduleFailure::Unavailable);
         };
-        result.change = [](uintptr_t context, i64 token, i64 delay, bool cancel) {
+        result.change = [](TimerControlContext* context, i64 token, i64 delay, bool cancel) {
             auto& loop = TimerControl::target<Derived>(context);
             loop.sync_timer_control();
             const auto handle = loop.dynamic_timers.from_token(token, loop.shard_id);

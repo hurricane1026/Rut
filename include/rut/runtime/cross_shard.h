@@ -96,12 +96,24 @@ public:
     }
 };
 
+struct ShardWakeContext {};
+
 class alignas(64) ShardWakeChannel {
     std::atomic<bool> armed_{false};
 
 public:
-    uintptr_t context = 0;
-    void (*signal)(uintptr_t) = nullptr;
+    ShardWakeContext* context = nullptr;
+    void (*signal)(ShardWakeContext*) = nullptr;
+
+    template <typename Target>
+    [[nodiscard]] static ShardWakeContext* encode(Target* ptr) {
+        return reinterpret_cast<ShardWakeContext*>(ptr);
+    }
+
+    template <typename Target>
+    [[nodiscard]] static Target& target(ShardWakeContext* ctx) {
+        return *reinterpret_cast<Target*>(ctx);
+    }
 
     void notify_published() {
         // Paired with the receiver's fence to rule out both sides observing

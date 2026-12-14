@@ -117,7 +117,7 @@ private:
 // the frame in the request arena. Slot zero of HandlerCtx owns the frame pointer.
 struct HttpCallFrameHeader {
     u32 state;
-    uintptr_t request_addr;
+    const char* request_snapshot;
     u32 length;
     i64 http_calls_started = 0;
     i64 http_call_active = 0;
@@ -126,9 +126,9 @@ struct HttpCallFrameHeader {
     u64 race_meta = 0;  // bit 0: active, bits 8..15: slot0, bits 16..23: slot1
 
     [[nodiscard]] const u8* request_ptr() const {
-        return reinterpret_cast<const u8*>(request_addr);
+        return reinterpret_cast<const u8*>(request_snapshot);
     }
-    void set_request(const u8* ptr) { request_addr = reinterpret_cast<uintptr_t>(ptr); }
+    void set_request(const u8* ptr) { request_snapshot = reinterpret_cast<const char*>(ptr); }
 
     [[nodiscard]] bool race_active() const { return (race_meta & 1u) != 0; }
     [[nodiscard]] u8 race_slot0() const { return bounded_remainder<256>(race_meta >> 8).to<u8>(); }
@@ -145,8 +145,8 @@ struct HttpCallFrameHeader {
 };
 static_assert(sizeof(HttpCallFrameHeader) == 64,
               "HttpCallFrameHeader must stay aligned with LLVM call_frame_type");
-static_assert(__builtin_offsetof(HttpCallFrameHeader, request_addr) == 8,
-              "HttpCallFrameHeader::request_addr must stay at LLVM field 1 offset");
+static_assert(__builtin_offsetof(HttpCallFrameHeader, request_snapshot) == 8,
+              "HttpCallFrameHeader::request_snapshot must stay at LLVM field 1 offset");
 static_assert(__builtin_offsetof(HttpCallFrameHeader, length) == 16,
               "HttpCallFrameHeader::length must stay at LLVM field 2 offset");
 

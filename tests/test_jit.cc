@@ -411,10 +411,10 @@ TEST(helpers, timer_name_helpers_pass_signed_lengths_to_control) {
     const char name[] = "a timer name longer than thirty one";
     constexpr i64 kLength = sizeof(name) - 1;
     TimerControl control{};
-    control.schedule = [](uintptr_t, const char*, i64 length, i64) -> i64 {
+    control.schedule = [](TimerControlContext*, const char*, i64 length, i64) -> i64 {
         return length == kLength ? 42 : -2;
     };
-    control.cancel = [](uintptr_t, const char* input, i64 length) {
+    control.cancel = [](TimerControlContext*, const char* input, i64 length) {
         return !input || length < 0 || length == kLength;
     };
     ScopedTimerControl scope(control);
