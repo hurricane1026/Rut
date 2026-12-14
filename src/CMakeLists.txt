@@ -184,6 +184,7 @@ add_library(rut_runtime STATIC
     runtime/jwe_gcm.cc
     runtime/jwe_key_file.cc
     runtime/jwe_nested.cc
+    runtime/jwe_policy.cc
     runtime/jwt_es256.cc
     runtime/jwt_claims.cc
     runtime/arena.cc

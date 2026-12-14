@@ -1,11 +1,14 @@
 #include "jwe_nested_fixtures.h"
 #include "rut/runtime/jwe_gcm.h"
 #include "rut/runtime/jwe_nested.h"
+#include "rut/runtime/jwe_policy.h"
 #include "rut/runtime/public_key.h"
 #include "test.h"
 
 #include <openssl/crypto.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 using namespace rut;
 static bool tracking = false;
 static i64 allocations = 0;
@@ -74,7 +77,7 @@ TEST(jwe_nested, verified_identity_only_and_rejection_matrix) {
     char modified[4096];
     constexpr Str valid = lit_str(kJwe_valid);
     for (i64 i = 0; i < valid.len.value(); ++i) modified[i] = valid.ptr[i];
-    modified[valid.len.value() - 1] = modified[valid.len.value() - 1] == 'A' ? 'B' : 'A';
+    modified[valid.len.value() - 22] = modified[valid.len.value() - 22] == 'A' ? 'B' : 'A';
     length = 99;
     output[0] = 'X';
     CHECK(!jwe_nested_identity(cipher,
@@ -88,6 +91,46 @@ TEST(jwe_nested, verified_identity_only_and_rejection_matrix) {
                                &length));
     CHECK_EQ(length, 0);
     CHECK_EQ(output[0], 'X');
+}
+TEST(jwe_nested, cold_file_load_and_shard_owned_generations) {
+    char path[] = "/tmp/rut-jwe-policy-XXXXXX";
+    const int fd = mkstemp(path);
+    REQUIRE(fd >= 0);
+    unsigned char key[32];
+    for (i64 i = 0; i < 32; ++i) key[i] = static_cast<unsigned char>(i);
+    REQUIRE(write(fd, key, sizeof(key)) == sizeof(key));
+    REQUIRE(close(fd) == 0);
+    char configuration[4096];
+    const int count = snprintf(
+        configuration,
+        sizeof(configuration),
+        R"({"keyFile":"%s","signing":{"issuer":"issuer","audience":"gateway","kids":["current"],"jwks":%s,"requiredType":"JWT"}})",
+        path,
+        kJweJwks);
+    REQUIRE(count > 0 && count < static_cast<int>(sizeof(configuration)));
+    JwePolicy parsed;
+    REQUIRE(parsed.parse({configuration, count}));
+    JwePolicies policies;
+    const Str views[] = {{configuration, count}};
+    REQUIRE(policies.load(views, 1));
+    REQUIRE(policies.activate(0));
+    REQUIRE(policies.activate(1));
+    REQUIRE(unlink(path) == 0);
+    char subject[64];
+    i64 length = 0;
+    allocations = 0;
+    tracking = true;
+    REQUIRE(
+        policies.verify(0, views[0], lit_str(kJwe_valid), 100, subject, sizeof(subject), &length));
+    CHECK((Str{subject, length}.eq(lit_str("alice"))));
+    REQUIRE(
+        policies.verify(1, views[0], lit_str(kJwe_valid), 100, subject, sizeof(subject), &length));
+    CHECK(
+        !policies.verify(2, views[0], lit_str(kJwe_valid), 100, subject, sizeof(subject), &length));
+    tracking = false;
+    CHECK_EQ(allocations, 0);
+    JwePolicies missing;
+    CHECK(!missing.load(views, 1));
 }
 int main(int argc, char** argv) {
     if (!CRYPTO_set_mem_functions(counted_malloc, counted_realloc, counted_free)) return 2;
