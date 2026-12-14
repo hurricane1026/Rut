@@ -6226,6 +6226,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --backend ${weighted_backend})
         set_tests_properties(test_passive_health_${weighted_backend} PROPERTIES
             LABELS "integration;network;health;kong-core" TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME test_h2_repeated_forward_${weighted_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_h2_repeated_forward.py
+                --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                --backend ${weighted_backend})
+        set_tests_properties(test_h2_repeated_forward_${weighted_backend} PROPERTIES
+            LABELS "integration;network" TIMEOUT 60 SKIP_RETURN_CODE 77)
         add_test(NAME test_h2_failover_${weighted_backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_h2_failover.py
                 --server $<TARGET_FILE:rut> --backend ${weighted_backend})
