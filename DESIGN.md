@@ -12207,6 +12207,16 @@ the request with 503. Deployments must still fence all stale writable nodes.
 The deployment promotes a known acknowledging replica or starts a fresh
 namespace if history is uncertain. Already-admitted requests can finish.
 
+### CAS service ticket validation
+
+The [CAS validation adapter](docs/cas-validation.md) authenticates a single
+registered service by client certificate and pins the service URL independently
+of the ticket. A bounded HTTPS form POST carries exactly the service and one
+ticket to a configured CAS 1.0 validation endpoint. Only a complete positive
+reply yields a subject. Expiry and atomic consumption belong to the CAS
+authority. An uncertain response denies the call without retrying. No
+credentials, cookie or session state are published by this adapter.
+
 ### Keycloak access-token role authorization
 
 The free `keycloak` Rut module composes existing verified RS256 claims with

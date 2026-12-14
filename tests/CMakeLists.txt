@@ -4897,6 +4897,12 @@ if(RUT_ENABLE_JIT)
                     LABELS "integration;auth" TIMEOUT 60 SKIP_RETURN_CODE 77)
             endforeach()
             foreach(mtls_consumer_backend epoll io_uring)
+                add_test(NAME test_cas_validate_${mtls_consumer_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cas_validate.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/cas-validate.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${mtls_consumer_backend})
+                set_tests_properties(test_cas_validate_${mtls_consumer_backend} PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 90 SKIP_RETURN_CODE 77)
                 add_test(NAME test_mtls_consumers_${mtls_consumer_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_mtls_consumers.py
                         --server $<TARGET_FILE:rut>

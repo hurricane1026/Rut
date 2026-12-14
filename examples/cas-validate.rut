@@ -1,0 +1,18 @@
+import Crypto
+import "middleware/cas.rut"
+
+// The registered service submits only the ticket in the body. The CAS server
+// owns ticket expiry and one-time consumption. This endpoint mints no session.
+route POST "/cas/validate" {
+    guard let client = req.tlsClientCertSha256 else { return 403 }
+    guard Crypto.equal(client, env("CAS_CLIENT_PIN")) else { return 403 }
+    guard cas.validTicket(req.body) else { return 401 }
+    guard let message = cas.validationRequest(req.body, env("CAS_SERVICE_HOST")) else { return 503 }
+    let pending = httpCall(env("CAS_VALIDATE_ENDPOINT"), message, 1000)
+    guard let reply = pending else { return 503 }
+    guard let body = cas.responseBody(reply) else { return 503 }
+    guard body != "no\n" && body != "no\n\n" else { return 401 }
+    guard let user = cas.subject(body) else { return 503 }
+    return response(200, body: user, headers: {"Cache-Control": "no-store"})
+}
+route "/" { return 404 }
