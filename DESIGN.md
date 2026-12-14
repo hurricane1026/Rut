@@ -9966,7 +9966,10 @@ query/body target, or invalidate other tokens with the same subject/jti. See
 browser flow. A durable state claim precedes the code exchange. The same
 route closes its Redis connection before the HTTPS call to stay within
 the I/O budget. Discovery checks configured endpoints and the static RS256
-policy owns signing trust. A verified subject receives a fresh local
+policy or its bounded remote JWKS cache owns signing trust. A trusted
+provider snapshot can pin separate authorization, token and JWKS paths
+under an explicit realm issuer. The selected callback profile fixes the
+required parameter set before the state claim. A verified subject receives a fresh local
 enrollment ticket. The IdP and gateway own independent sessions.
 `oauthPkceS256` and `oauthFormComponent` are optional string operations
 using bounded scratch space and the request arena.

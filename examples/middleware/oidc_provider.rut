@@ -91,4 +91,3 @@ func discovered(_ doc: Json) -> bool {
         providerField(doc, "/token_endpoint") == providerUrl("/token", "/token") &&
         providerField(doc, "/jwks_uri") == providerUrl("/jwks", "/jwks")
 }
-
