@@ -116,7 +116,19 @@ tickets and session families and permits new sessions after recovery.
 This fixture does not install a Keycloak event listener or implement a
 production event bridge. Its local password login creates session test material
 and is not an IdP login integration. The administrator's password replacement
-is not a self-service reset: one-time reset links, notification delivery and
-notification failure are not tested. Production requires an independently
+is not itself a self-service reset. Production requires an independently
 authenticated IdP login and a durable ordered event delivery integration,
 including handling the interval before an event commits.
+
+A separate fixture exercises Keycloak's standard self-service password reset
+using an in-memory SMTP mailbox restricted to the test container and synthetic
+recipient. An SMTP connection closed before the greeting leaves the existing password valid; after
+delivery is restored, the delivered link changes the password, the old password
+fails, and a later replay cannot open the password form. In one concurrent test,
+two submissions of the same form produced one successful redirect and only one
+of the two proposed passwords authenticated. These are observations of the
+pinned, single-node test configuration, not a guarantee of atomic consumption
+under every schedule, Keycloak deployment or failure. Mail delivery is simulated
+locally; no external notification, expiry, distributed failure, or production
+event delivery is tested. A completed self-service reset is not automatically
+connected to the receiver in this fixture.

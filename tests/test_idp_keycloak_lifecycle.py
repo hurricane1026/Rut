@@ -18,7 +18,7 @@ import uuid
 from test_auth_replay_durable import DurableStore
 from test_browser_session_login import NAMESPACE, PASSWORD, browser, configure, provision
 from test_idp_account_revoke import CUTOFF, WATERMARK, events
-from test_keycloak_live import IMAGE, docker
+from test_keycloak_live import IMAGE
 
 ADMIN_PASSWORD = 'fixture-admin-password'
 OLD_PASSWORD = 'fixture-initial-password'
@@ -27,8 +27,15 @@ USER = 'fixture-alice'
 CLIENT = 'fixture-login'
 
 
+def docker(*args):
+    result = subprocess.run(['docker', *args], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, timeout=180)
+    assert result.returncode == 0, 'Docker command failed'
+    return result.stdout.strip()
+
+
 @contextmanager
-def provider(root, testdata):
+def provider(root, testdata, smtp=None):
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
@@ -36,6 +43,11 @@ def provider(root, testdata):
     realm = dict(realm='lifecycle', enabled=True, sslRequired='external',
                  clients=[dict(clientId=CLIENT, enabled=True, publicClient=True,
                                directAccessGrantsEnabled=True)])
+    if smtp:
+        realm.update(resetPasswordAllowed=True, smtpServer=dict(host=smtp[0], port=str(smtp[1]),
+                                                                 from_='fixture@example.test'))
+        realm['smtpServer']['from'] = realm['smtpServer'].pop('from_')
+        realm['clients'][0].update(standardFlowEnabled=True, redirectUris=['https://localhost/callback'])
     fixtures = root / 'import'
     fixtures.mkdir(mode=0o755)
     file = fixtures / 'lifecycle-realm.json'
@@ -60,8 +72,8 @@ def provider(root, testdata):
             response = error
         with response:
             body = response.read()
-            assert response.status == expected, (method, path, response.status, expected,
-                                                  body if response.status >= 400 else b'<redacted>')
+            allowed = expected if isinstance(expected, tuple) else (expected,)
+            assert response.status in allowed, (method, response.status, allowed)
             return response.headers, json.loads(body) if body else None
 
     try:
@@ -82,8 +94,11 @@ def provider(root, testdata):
                 break
             except OSError:
                 if time.monotonic() >= deadline or docker('inspect', '-f', '{{.State.Running}}', name) != 'true':
-                    raise AssertionError(docker('logs', name))
+                    raise AssertionError('Keycloak did not become ready')
                 time.sleep(.25)
+        request.base = base
+        request.tls = tls
+        request.peer = docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', name)
         yield request
     finally:
         subprocess.run(['docker', 'rm', '-fv', name], capture_output=True, timeout=30)

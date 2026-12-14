@@ -4783,6 +4783,11 @@ if(RUT_ENABLE_JIT)
                 set_tests_properties(test_idp_keycloak_lifecycle_${idp_event_backend} PROPERTIES
                     LABELS "integration;auth;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
             endforeach()
+            add_test(NAME test_idp_keycloak_reset
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_idp_keycloak_reset.py
+                    --testdata ${RUT_TLS_TESTDATA_DIR})
+            set_tests_properties(test_idp_keycloak_reset PROPERTIES
+                LABELS "integration;auth;docker" TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
             foreach(browser_exchange_backend epoll io_uring)
                 add_test(NAME test_oauth_code_authority_${browser_exchange_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_oauth_code_authority.py
