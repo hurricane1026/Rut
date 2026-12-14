@@ -47,17 +47,19 @@ RsaSignStatus await(RsaSignWorker& worker, RsaSignTask task, u8* result, i64& le
     }
     return RsaSignStatus::Pending;
 }
-bool verify(Str message, const u8* signature, u32 length) {
+bool verify(Str message, const u8* signature, i64 length) {
     FILE* file = fopen(RUT_TESTDATA_DIR "/localhost_cert.pem", "r");
     X509* certificate = file ? PEM_read_X509(file, nullptr, nullptr, nullptr) : nullptr;
     if (file) fclose(file);
     EVP_PKEY* key = certificate ? X509_get_pubkey(certificate) : nullptr;
     EVP_MD_CTX* context = EVP_MD_CTX_new();
     range_int<1, RsaSignWorker::kMaxMessageBytes + 1> size;
-    const bool valid = size.try_set(message.len.value()) && key && context &&
+    range_int<1, RsaSignWorker::kMaxSignatureBytes + 1> signature_size;
+    const bool valid = signature_size.try_set(length) && size.try_set(message.len.value()) && key &&
+                       context &&
                        EVP_DigestVerifyInit(context, nullptr, EVP_sha256(), nullptr, key) == 1 &&
                        EVP_DigestVerifyUpdate(context, message.ptr, size.to_u64()) == 1 &&
-                       EVP_DigestVerifyFinal(context, signature, length) == 1;
+                       EVP_DigestVerifyFinal(context, signature, signature_size.to_u64()) == 1;
     EVP_MD_CTX_free(context);
     EVP_PKEY_free(key);
     X509_free(certificate);
@@ -100,7 +102,7 @@ TEST(rsa_sign_worker, admission_cancel_and_key_permissions) {
     REQUIRE(unlink(link_path) == 0);
     REQUIRE(worker.start(fixture.path));
     RsaSignTask tasks[RsaSignWorker::kCapacity];
-    for (u32 i = 0; i < RsaSignWorker::kCapacity; ++i) {
+    for (i64 i = 0; i < RsaSignWorker::kCapacity; ++i) {
         tasks[i] = worker.submit(lit_str("message"));
         REQUIRE(tasks[i].owner);
     }

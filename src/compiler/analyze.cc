@@ -17446,7 +17446,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!route || route->is_timer || expr.args.len != 3 || pipe_lhs || first_arg_override)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         HirExpr values[3];
-        for (u32 i = 0; i < 3; ++i) {
+        for (i64 i = 0; i < 3; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
             auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);

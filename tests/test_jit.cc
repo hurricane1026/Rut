@@ -40213,7 +40213,7 @@ TEST(jit, rs256_signing_suspends_and_resumes_in_request_scope) {
     auto* ctx = conn->reset_jit_ctx();
     const auto request = lit_str("GET /issue HTTP/1.1\r\nHost: localhost\r\n\r\n");
     u16 status = 0;
-    for (u32 attempt = 0; attempt < 1000; ++attempt) {
+    for (i64 attempt = 0; attempt < 1000; ++attempt) {
         PasswordHandlerScope scope(&gateway, conn.get());
         const auto result = HandlerResult::unpack(handler(conn.get(),
                                                           ctx,

@@ -9,7 +9,7 @@ bool JwtSignConfig::parse(Str configuration, bool reissue, bool validate_source)
     *this = {};
     json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
-    u32 seen = 0;
+    u64 seen = 0;
     for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
         json::Writer name{doc.scratch};
         if (!doc.string(doc.nodes[n].key, name)) return false;
@@ -17,7 +17,7 @@ bool JwtSignConfig::parse(Str configuration, bool reissue, bool validate_source)
         char* output = nullptr;
         i64 capacity = 0;
         i64* length = nullptr;
-        u32 flag = 0;
+        u64 flag = 0;
         if (key.eq(lit_str("issuer"))) {
             output = issuer;
             capacity = sizeof(issuer);

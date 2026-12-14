@@ -13,9 +13,10 @@ inline bool is_net_call(const Instruction& inst) {
 }
 inline bool is_http_call(const Instruction& inst) {
     return inst.op == Opcode::JsonOp &&
-           (inst.imm.i32_val == i32(json::Op::HttpCall) ||
-            inst.imm.i32_val == i32(json::Op::JwtIssueRs256Async) ||
-            inst.imm.i32_val == i32(json::Op::JwtReissueRs256Async) || is_net_call(inst));
+           (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall) ||
+            inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtIssueRs256Async) ||
+            inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async) ||
+            is_net_call(inst));
 }
 [[nodiscard]] inline bool is_http_race(const Instruction& inst) {
     return inst.op == Opcode::YieldHttpRace;
@@ -132,13 +133,14 @@ inline bool http_call_profile_valid(const Function& fn) {
             if (args[0]->op != Opcode::ConstStr || args[2]->op != Opcode::ConstI32 ||
                 args[2]->imm.i32_val < 1 || args[2]->imm.i32_val > 60000)
                 return false;
-            if (inst.imm.i32_val == i32(json::Op::HttpCall)) {
+            if (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall)) {
                 HttpsEndpoint endpoint;
                 if (!http_call_policy(args[0]->imm.str_val, endpoint)) return false;
             } else {
                 JwtSignConfig config;
                 if (!config.parse(args[0]->imm.str_val,
-                                  inst.imm.i32_val == i32(json::Op::JwtReissueRs256Async),
+                                  inst.imm.i32_val ==
+                                      decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async),
                                   true))
                     return false;
             }

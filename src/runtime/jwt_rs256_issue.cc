@@ -22,7 +22,8 @@ namespace {
     if (!text.ptr || text.len.value() <= 0 || text.len.value() > max) return false;
     i64 position = 0;
     while (position < text.len.value()) {
-        u32 scalar = 0;
+        using UnicodeScalar = u32;  // RUT_32BIT: PROTOCOL Unicode scalar value
+        UnicodeScalar scalar = 0;
         if (!json::scalar(text, &position, &scalar) || scalar <= 0x1f || scalar == 0x7f)
             return false;
     }
@@ -73,7 +74,7 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
     if (!timeout.try_set(timeout_ms) || add_overflow(now_ms, timeout.to_u64(), &deadline))
         return false;
     char id[kUuidTextLength];
-    if (!generate_uuid(id, [](u8* bytes, auto size) -> i32 {
+    if (!generate_uuid(id, [](u8* bytes, auto size) -> i64 {
 #ifdef __linux__
             return getrandom(bytes, size, GRND_NONBLOCK) == 16 ? 16 : -1;
 #else

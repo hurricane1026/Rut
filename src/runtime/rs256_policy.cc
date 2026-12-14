@@ -316,7 +316,7 @@ bool Rs256Policies::activate(u32 shard) {
 
 bool Rs256Policies::allows_reissue(Str configuration) const {
     if (!policies_) return false;
-    for (u32 i = 0; i < count_; ++i)
+    for (i64 i = 0; i < range_int{count_}.value(); ++i)
         if (configurations_[i].eq(configuration))
             return policies_[i].required_type().len.value() > 0;
     return false;

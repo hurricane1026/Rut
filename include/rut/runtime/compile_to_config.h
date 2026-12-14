@@ -888,9 +888,12 @@ inline bool populate_rs256_configurations(RouteConfig& cfg, const rir::Module& m
             for (u32 ii = 0; ok && ii < block.inst_count; ++ii) {
                 const auto& inst = block.insts[ii];
                 if (inst.op != rir::Opcode::JsonOp) continue;
-                const bool reissue = inst.imm.i32_val == i32(json::Op::JwtReissueRs256Async);
-                if (!reissue && inst.imm.i32_val != i32(json::Op::JwtVerifyRs256)) continue;
-                const u32 index = reissue ? 0u : 1u;
+                const bool reissue =
+                    inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async);
+                if (!reissue &&
+                    inst.imm.i32_val != decltype(inst.imm.i32_val)(json::Op::JwtVerifyRs256))
+                    continue;
+                const i64 index = reissue ? 0 : 1;
                 if (inst.operand_count != (reissue ? 3u : 2u) || !fn.values ||
                     inst.operands[index].id >= fn.value_count) {
                     ok = false;

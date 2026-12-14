@@ -61,7 +61,7 @@ public:
 
 private:
     using AtomicState = u32;  // RUT_32BIT: ABI lock-free compiler atomic storage
-    enum State : u32 { Empty, Queued, Running, Done, CancelQueued, CancelRunning };
+    enum State : AtomicState { Empty, Queued, Running, Done, CancelQueued, CancelRunning };
     struct Slot {
         AtomicState state = Empty;
         u64 generation = 0;

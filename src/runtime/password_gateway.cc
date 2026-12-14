@@ -60,7 +60,7 @@ PasswordHandlerScope::~PasswordHandlerScope() {
     if (!current_pending && current_gateway && current_connection) {
         const auto generation = auth_request_generation(current_connection);
         if (generation) {
-            const u32 id = reinterpret_cast<ConnectionBase*>(current_connection)->id;
+            const auto id = reinterpret_cast<ConnectionBase*>(current_connection)->id;
             current_gateway->net_clients.cancel(id, generation);
             if (auto* signing = current_gateway->signing_gateway()) signing->cancel(id, generation);
         }
