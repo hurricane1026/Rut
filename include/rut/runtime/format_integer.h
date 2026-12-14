@@ -13,10 +13,12 @@ namespace rut {
 
 inline constexpr u32 kFormatIntegerBufferSize = [] {
     range_int<1, 21> size;
-    for (i64 value = INT64_MIN; value != 0;) {
+    auto value = range_int<INT64_MIN, 1>::constant<INT64_MIN>();
+    for (; value != 0;) {
         const auto next_size = size + range_constant<1>();
         if (!size.try_set(next_size.value())) return u32{0};
-        value /= 10;
+        const auto quotient = value.divided_by<10>();
+        if (!value.try_set(quotient.value())) return u32{0};
     }
     return size.to<u32>();
 }();
