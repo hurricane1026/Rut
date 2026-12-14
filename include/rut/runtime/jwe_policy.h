@@ -28,7 +28,7 @@ public:
     JwePolicies() = default;
     ~JwePolicies() { destroy(); }
     JwePolicies(const JwePolicies&) = delete;
-    JwePolicies& operator=(const JwePolicies&) = delete;
+    [[nodiscard]] JwePolicies& operator=(const JwePolicies&) = delete;
     [[nodiscard]] bool load(const Str* configurations, i64 count);
     [[nodiscard]] bool activate(i64 shard);
     [[nodiscard]] bool verify(

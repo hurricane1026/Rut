@@ -23,7 +23,7 @@ void JweGcmDecryptor::reset() {
 
 bool JweGcmDecryptor::init(Str key) {
     if (context_ || !key.ptr || key.len.value() != 32) return false;
-    for (i64 i = 0; i < 32; ++i) key_[i] = static_cast<unsigned char>(key.ptr[i]);
+    for (i64 i = 0; i < 32; ++i) key_[i] = byte_value(key.ptr[i]);
     context_ = EVP_CIPHER_CTX_new();
     unsigned char zero_iv[12]{};
     if (!context_ || EVP_DecryptInit_ex(context_, EVP_aes_256_gcm(), nullptr, key_, zero_iv) != 1) {
@@ -36,10 +36,10 @@ bool JweGcmDecryptor::init(Str key) {
     unsigned char output[16]{};
     unsigned char tag[16]{};
     int count = 0;
-    const bool warmed = EVP_DecryptUpdate(context_, nullptr, &count, input, 1) == 1 &&
-                        EVP_DecryptUpdate(context_, output, &count, input, 1) == 1 &&
-                        EVP_CIPHER_CTX_ctrl(context_, EVP_CTRL_AEAD_SET_TAG, 16, tag) == 1;
-    if (warmed) (void)EVP_DecryptFinal_ex(context_, output + count, &count);
+    bool warmed = EVP_DecryptUpdate(context_, nullptr, &count, input, 1) == 1 &&
+                  EVP_DecryptUpdate(context_, output, &count, input, 1) == 1 &&
+                  EVP_CIPHER_CTX_ctrl(context_, EVP_CTRL_AEAD_SET_TAG, 16, tag) == 1;
+    if (warmed && EVP_DecryptFinal_ex(context_, output + count, &count) < 0) warmed = false;
     OPENSSL_cleanse(output, sizeof(output));
     if (!warmed) {
         reset();
@@ -61,8 +61,12 @@ bool JweGcmDecryptor::decrypt(
     int produced = 0;
     int final_bytes = 0;
     // The lengths have been bounded above before conversion to OpenSSL's int ABI.
-    const int aad_length = static_cast<int>(aad.len.value());
-    const int input_length = static_cast<int>(ciphertext.len.value());
+    range_int<0, __int128_t{kMaxAad} + 1> aad_size;
+    range_int<0, __int128_t{kMaxCiphertext} + 1> input_size;
+    if (!aad_size.try_set(aad.len.value()) || !input_size.try_set(ciphertext.len.value()))
+        return false;
+    const int aad_length = aad_size.to<int>();
+    const int input_length = input_size.to<int>();
     if (EVP_DecryptInit_ex(
             context_, nullptr, nullptr, key_, reinterpret_cast<const unsigned char*>(iv.ptr)) !=
             1 ||
@@ -81,8 +85,7 @@ bool JweGcmDecryptor::decrypt(
         EVP_DecryptFinal_ex(context_, scratch.bytes + produced, &final_bytes) != 1 ||
         final_bytes != 0)
         return false;
-    for (i64 i = 0; i < ciphertext.len.value(); ++i)
-        output[i] = static_cast<char>(scratch.bytes[i]);
+    __builtin_memcpy(output, scratch.bytes, input_size.to_u64());
     *length = ciphertext.len.value();
     return true;
 }

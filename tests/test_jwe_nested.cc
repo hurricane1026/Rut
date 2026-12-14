@@ -52,7 +52,11 @@ TEST(jwe_nested, verified_identity_only_and_rejection_matrix) {
                             lit_str(kJwe_wrong_audience),
                             lit_str(kJwe_expired),
                             lit_str(kJwe_wrong_type),
+                            lit_str(kJwe_wrong_inner_alg),
+                            lit_str(kJwe_wrong_kid),
                             lit_str(kJwe_wrong_header),
+                            lit_str(kJwe_wrong_encryption),
+                            lit_str(kJwe_missing_cty),
                             lit_str(kJwe_extra_header),
                             lit_str(kJwe_duplicate_header),
                             lit_str(kJwe_bad_signature)};
@@ -91,6 +95,51 @@ TEST(jwe_nested, verified_identity_only_and_rejection_matrix) {
                                &length));
     CHECK_EQ(length, 0);
     CHECK_EQ(output[0], 'X');
+    // Tamper each authenticated segment, and malformed framing/padding.
+    i64 dots[4]{};
+    i64 found = 0;
+    for (i64 i = 0; i < valid.len.value(); ++i)
+        if (valid.ptr[i] == '.' && found < 4) dots[found++] = i;
+    REQUIRE(found == 4);
+    const i64 positions[] = {0, dots[1] + 1, dots[2] + 1, dots[3] + 1};
+    for (i64 position : positions) {
+        for (i64 i = 0; i < valid.len.value(); ++i) modified[i] = valid.ptr[i];
+        modified[position] = modified[position] == 'A' ? 'B' : 'A';
+        output[0] = 'X';
+        CHECK(!jwe_nested_identity(cipher,
+                                   keys,
+                                   {modified, valid.len},
+                                   lit_str("issuer"),
+                                   lit_str("gateway"),
+                                   100,
+                                   output,
+                                   sizeof(output),
+                                   &length));
+        CHECK_EQ(length, 0);
+        CHECK_EQ(output[0], 'X');
+    }
+    CHECK(!jwe_nested_identity(cipher,
+                               keys,
+                               {valid.ptr, valid.len.value() - 1},
+                               lit_str("issuer"),
+                               lit_str("gateway"),
+                               100,
+                               output,
+                               sizeof(output),
+                               &length));
+    material[0] ^= 1;
+    JweGcmDecryptor wrong;
+    REQUIRE(wrong.init({reinterpret_cast<const char*>(material), sizeof(material)}));
+    CHECK(!jwe_nested_identity(wrong,
+                               keys,
+                               valid,
+                               lit_str("issuer"),
+                               lit_str("gateway"),
+                               100,
+                               output,
+                               sizeof(output),
+                               &length));
+    CHECK_EQ(length, 0);
 }
 TEST(jwe_nested, cold_file_load_and_shard_owned_generations) {
     char path[] = "/tmp/rut-jwe-policy-XXXXXX";

@@ -19,7 +19,7 @@ public:
     JweGcmDecryptor() = default;
     ~JweGcmDecryptor();
     JweGcmDecryptor(const JweGcmDecryptor&) = delete;
-    JweGcmDecryptor& operator=(const JweGcmDecryptor&) = delete;
+    [[nodiscard]] JweGcmDecryptor& operator=(const JweGcmDecryptor&) = delete;
     [[nodiscard]] bool init(Str key);
     void reset();
     [[nodiscard]] bool valid() const { return context_ != nullptr; }

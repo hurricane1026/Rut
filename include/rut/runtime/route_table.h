@@ -22,6 +22,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/es256_policy.h"
 #include "rut/runtime/http_cache.h"
+#include "rut/runtime/jwe_policy.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/rate_limit_key.h"
 #include "rut/runtime/route_art.h"
@@ -504,6 +505,7 @@ struct RouteConfig {
     // Sidecar is excluded from native metadata and retained with the program.
     Rs256Policies* rs256 = nullptr;
     Es256Policies* es256 = nullptr;
+    JwePolicies* jwe = nullptr;
 
     // Phase 2 dispatch — 2-way tagged union.
     //
@@ -811,6 +813,11 @@ struct RouteConfig {
     NativeMetadataSize rs256_configuration_bytes_used = 0;
 
     bool add_rs256_configuration(Str value);
+    Str jwe_configurations[JwePolicies::kMaxPolicies]{};
+    NativeMetadataSize jwe_configuration_count = 0;
+    char jwe_configuration_bytes[Rs256Policy::kMaxText * JwePolicies::kMaxPolicies]{};
+    NativeMetadataSize jwe_configuration_bytes_used = 0;
+    [[nodiscard]] bool add_jwe_configuration(Str value);
     Str es256_configurations[Es256Policies::kMaxPolicies]{};
     NativeMetadataSize es256_configuration_count = 0;
     char es256_configuration_bytes[Es256Policy::kMaxText * Es256Policies::kMaxPolicies]{};
@@ -818,7 +825,8 @@ struct RouteConfig {
 
     bool add_es256_configuration(Str value);
     bool activate_rs256(u32 shard) const {
-        return rs256_configuration_count == 0 || (rs256 && rs256->activate(shard));
+        return (rs256_configuration_count == 0 || (rs256 && rs256->activate(shard))) &&
+               (jwe_configuration_count == 0 || (jwe && jwe->activate(shard)));
     }
     bool activate_es256(u32 shard) const {
         return es256_configuration_count == 0 || (es256 && es256->activate(shard));

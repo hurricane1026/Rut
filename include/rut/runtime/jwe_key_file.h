@@ -14,7 +14,7 @@ public:
     JweKeyFile() = default;
     ~JweKeyFile();
     JweKeyFile(const JweKeyFile&) = delete;
-    JweKeyFile& operator=(const JweKeyFile&) = delete;
+    [[nodiscard]] JweKeyFile& operator=(const JweKeyFile&) = delete;
     [[nodiscard]] bool load(Str path);
     [[nodiscard]] bool activate(JweGcmDecryptor& target) const;
     void reset();

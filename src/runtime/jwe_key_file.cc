@@ -31,7 +31,7 @@ bool JweKeyFile::load(Str path) {
         if (path.ptr[i] == '\0') return false;
         name[i] = path.ptr[i];
     }
-    name[path.len.value()] = 0;
+    name[path.len.index()] = 0;
     const int fd = open(name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return false;
     struct stat metadata{};
@@ -41,7 +41,12 @@ bool JweKeyFile::load(Str path) {
     KeyScratch scratch;
     i64 read_count = 0;
     while (ok && read_count < 33) {
-        const auto n = read(fd, scratch.bytes + read_count, static_cast<size_t>(33 - read_count));
+        range_int<0, 34> remaining;
+        if (!remaining.try_set(33 - read_count)) {
+            ok = false;
+            break;
+        }
+        const auto n = read(fd, scratch.bytes + read_count, remaining.to_u64());
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) ok = false;
         if (n <= 0) break;

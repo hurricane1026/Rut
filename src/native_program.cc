@@ -234,6 +234,7 @@ void NativeProgram::destroy() {
     if (artifact_fd >= 0) close(artifact_fd);
     artifact_fd = -1;
     rs256.destroy();
+    jwe.destroy();
     es256.destroy();
     arena.destroy();
     config.~RouteConfig();
@@ -778,6 +779,21 @@ bool load_native_program(const char* source,
     if (!out.rs256.load(c.rs256_configurations, c.rs256_configuration_count))
         return fail("cannot initialize native RS256 policies");
     c.rs256 = &out.rs256;
+    if (range_int{c.jwe_configuration_count}.value() > JwePolicies::kMaxPolicies ||
+        range_int{c.jwe_configuration_bytes_used}.value() >
+            range_constant<sizeof(c.jwe_configuration_bytes)>().value())
+        return fail("invalid native JWE configuration counts");
+    for (i64 i = 0; i < range_int{c.jwe_configuration_count}.value(); ++i) {
+        const auto text = c.jwe_configurations[i];
+        if (!byte_span_within(c.jwe_configuration_bytes,
+                              c.jwe_configuration_bytes_used,
+                              text.ptr,
+                              text.len.value()))
+            return fail("invalid native JWE configuration view");
+    }
+    if (!out.jwe.load(c.jwe_configurations, c.jwe_configuration_count))
+        return fail("cannot initialize native JWE policies");
+    c.jwe = &out.jwe;
     if (c.es256_configuration_count > Es256Policies::kMaxPolicies ||
         c.es256_configuration_bytes_used > sizeof(c.es256_configuration_bytes))
         return fail("invalid native ES256 configuration counts");

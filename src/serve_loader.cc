@@ -51,6 +51,7 @@ void LoadedProgram::destroy() {
         jit_inited = false;
     }
     rs256.destroy();
+    jwe.destroy();
     es256.destroy();
     rir.destroy();
     if (src_map) {
@@ -486,6 +487,11 @@ bool load_rut_program(const char* path,
     if (!out.rs256.load(out.config.rs256_configurations, out.config.rs256_configuration_count))
         return false;
     out.config.rs256 = &out.rs256;
+    // Artifact production must never read private keys into the compiler.
+    if (!retain_native_module &&
+        !out.jwe.load(out.config.jwe_configurations, out.config.jwe_configuration_count))
+        return false;
+    out.config.jwe = &out.jwe;
     if (!out.es256.load(out.config.es256_configurations, out.config.es256_configuration_count))
         return false;
     out.config.es256 = &out.es256;

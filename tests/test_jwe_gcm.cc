@@ -4,6 +4,7 @@
 
 #include <fcntl.h>
 #include <openssl/crypto.h>
+#include <openssl/evp.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -70,6 +71,61 @@ TEST(jwe_gcm, rfc7516_authenticated_decryption_and_no_hot_allocations) {
     tracking = false;
     CHECK_EQ(allocations, 0);
 }
+TEST(jwe_gcm, warmed_maximum_size_and_varying_aad_do_not_allocate) {
+    unsigned char key[32]{};
+    unsigned char iv[12]{};
+    unsigned char aad[JweGcmDecryptor::kMaxAad]{};
+    unsigned char plain[JweGcmDecryptor::kMaxCiphertext]{};
+    unsigned char encrypted[JweGcmDecryptor::kMaxCiphertext + 16]{};
+    unsigned char tag[16]{};
+    EVP_CIPHER_CTX* encoder = EVP_CIPHER_CTX_new();
+    REQUIRE(encoder);
+    REQUIRE(EVP_EncryptInit_ex(encoder, EVP_aes_256_gcm(), nullptr, key, iv) == 1);
+    int produced = 0;
+    REQUIRE(EVP_EncryptUpdate(encoder, nullptr, &produced, aad, sizeof(aad)) == 1);
+    REQUIRE(EVP_EncryptUpdate(encoder, encrypted, &produced, plain, sizeof(plain)) == 1);
+    REQUIRE(produced == sizeof(plain));
+    int final = 0;
+    REQUIRE(EVP_EncryptFinal_ex(encoder, encrypted + produced, &final) == 1);
+    REQUIRE(final == 0);
+    REQUIRE(EVP_CIPHER_CTX_ctrl(encoder, EVP_CTRL_AEAD_GET_TAG, sizeof(tag), tag) == 1);
+    EVP_CIPHER_CTX_free(encoder);
+    JweGcmDecryptor decoder;
+    REQUIRE(decoder.init({reinterpret_cast<const char*>(key), sizeof(key)}));
+    char output[sizeof(plain)];
+    i64 length = 0;
+    allocations = 0;
+    tracking = true;
+    REQUIRE(decoder.decrypt({reinterpret_cast<const char*>(iv), sizeof(iv)},
+                            {reinterpret_cast<const char*>(aad), sizeof(aad)},
+                            {reinterpret_cast<const char*>(encrypted), sizeof(plain)},
+                            {reinterpret_cast<const char*>(tag), sizeof(tag)},
+                            output,
+                            sizeof(output),
+                            &length));
+    CHECK_EQ(length, sizeof(plain));
+    CHECK(__builtin_memcmp(output, plain, sizeof(plain)) == 0);
+    tag[0] ^= 1;
+    output[0] = 'X';
+    CHECK(!decoder.decrypt({reinterpret_cast<const char*>(iv), sizeof(iv)},
+                           {reinterpret_cast<const char*>(aad), sizeof(aad)},
+                           {reinterpret_cast<const char*>(encrypted), sizeof(plain)},
+                           {reinterpret_cast<const char*>(tag), sizeof(tag)},
+                           output,
+                           sizeof(output),
+                           &length));
+    CHECK_EQ(length, 0);
+    CHECK_EQ(output[0], 'X');
+    CHECK(!decoder.decrypt({reinterpret_cast<const char*>(iv), sizeof(iv)},
+                           lit_str("short"),
+                           {reinterpret_cast<const char*>(encrypted), 1},
+                           {reinterpret_cast<const char*>(tag), sizeof(tag)},
+                           output,
+                           sizeof(output),
+                           &length));
+    tracking = false;
+    CHECK_EQ(allocations, 0);
+}
 TEST(jwe_gcm, private_file_exact_size_and_permissions) {
     char path[] = "/tmp/rut-jwe-key-XXXXXX";
     const int fd = mkstemp(path);
@@ -83,6 +139,14 @@ TEST(jwe_gcm, private_file_exact_size_and_permissions) {
     REQUIRE(key.activate(context));
     CHECK(!key.load({path, __builtin_strlen(path)}));
     key.reset();
+    char link[] = "/tmp/rut-jwe-link-XXXXXX";
+    const int link_fd = mkstemp(link);
+    REQUIRE(link_fd >= 0);
+    REQUIRE(close(link_fd) == 0);
+    REQUIRE(unlink(link) == 0);
+    REQUIRE(symlink(path, link) == 0);
+    CHECK(!key.load({link, __builtin_strlen(link)}));
+    REQUIRE(unlink(link) == 0);
     REQUIRE(chmod(path, 0644) == 0);
     CHECK(!key.load({path, __builtin_strlen(path)}));
     REQUIRE(chmod(path, 0600) == 0);

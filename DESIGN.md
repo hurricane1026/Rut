@@ -12562,3 +12562,11 @@ successful returned identity to the verified token. The signing key is shared
 only within one Wolf trust domain; nonmatching and failed checks deny. The
 profile omits clientIP rather than inventing an address, so Wolf cannot audit
 the original client. See [the Wolf contract](docs/wolf-authorization.md).
+
+### Fixed nested JWE identity
+
+`jweNestedIdentity` implements the bounded [nested JWE profile](docs/jwe-nested-auth.md):
+the JWE tag authenticates before plaintext parsing, an independent fixed RS256
+policy verifies the inner JWT, and only its subject is published. The CEK is
+loaded from a private local file at generation load and never serialized into
+the native artifact. Other JWE algorithms and key management are absent.

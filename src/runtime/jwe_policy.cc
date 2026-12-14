@@ -7,7 +7,7 @@
 namespace rut {
 bool JwePolicy::parse(Str configuration) {
     if (path_len_ || !configuration.ptr || configuration.len.value() <= 0 ||
-        configuration.len.value() > Rs256Policy::kMaxText)
+        configuration.len.value() > range_constant<Rs256Policy::kMaxText>().value())
         return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
@@ -58,7 +58,7 @@ bool JwePolicies::load(const Str* configs, i64 count) {
         return false;
     if (!count) return true;
     if (!arena_.init(4096)) return false;
-    policies_ = static_cast<JwePolicy*>(arena_.alloc(sizeof(JwePolicy) * count));
+    policies_ = reinterpret_cast<JwePolicy*>(arena_.alloc(sizeof(JwePolicy) * count));
     if (!policies_) {
         destroy();
         return false;
@@ -75,22 +75,22 @@ bool JwePolicies::load(const Str* configs, i64 count) {
             destroy();
             return false;
         }
-        auto* bytes = static_cast<char*>(storage);
+        auto* bytes = reinterpret_cast<char*>(storage);
         __builtin_memcpy(bytes, configs[i].ptr, configs[i].len.value());
         configurations_[i] = {bytes, configs[i].len.value()};
     }
-    rows_ = static_cast<Row*>(arena_.alloc(sizeof(Row) * kMaxShards));
+    rows_ = reinterpret_cast<Row*>(arena_.alloc(sizeof(Row) * kMaxShards));
     if (!rows_) {
         destroy();
         return false;
     }
-    for (i64 i = 0; i < kMaxShards; ++i) ::new (&rows_[i]) Row();
+    for (i64 i = 0; i < range_constant<kMaxShards>().value(); ++i) ::new (&rows_[i]) Row();
     return true;
 }
 
 bool JwePolicies::activate(i64 shard) {
     if (!count_) return true;
-    if (!rows_ || shard < 0 || shard >= kMaxShards) return false;
+    if (!rows_ || shard < 0 || shard >= range_constant<kMaxShards>().value()) return false;
     auto& row = rows_[shard];
     if (row.attempted) return row.ready;
     row.attempted = true;
@@ -112,7 +112,8 @@ bool JwePolicies::verify(
     i64 shard, Str configuration, Str token, i64 now, char* subject, i64 capacity, i64* length) {
     if (!length) return false;
     *length = 0;
-    if (!rows_ || shard < 0 || shard >= kMaxShards || !rows_[shard].ready) return false;
+    if (!rows_ || shard < 0 || shard >= range_constant<kMaxShards>().value() || !rows_[shard].ready)
+        return false;
     for (i64 i = 0; i < count_; ++i) {
         if (!configurations_[i].eq(configuration)) continue;
         return jwe_nested_identity(rows_[shard].cipher[i],
@@ -130,7 +131,7 @@ bool JwePolicies::verify(
 
 void JwePolicies::destroy() {
     if (rows_)
-        for (i64 i = 0; i < kMaxShards; ++i) rows_[i].~Row();
+        for (i64 i = 0; i < range_constant<kMaxShards>().value(); ++i) rows_[i].~Row();
     for (i64 i = 0; i < count_; ++i) policies_[i].~JwePolicy();
     rows_ = nullptr;
     policies_ = nullptr;

@@ -144,6 +144,27 @@ bool RouteConfig::add_rs256_configuration(Str value) {
     return true;
 }
 
+[[nodiscard]] bool RouteConfig::add_jwe_configuration(Str value) {
+    if (range_int{jwe_configuration_count}.value() > JwePolicies::kMaxPolicies ||
+        range_int{jwe_configuration_bytes_used}.value() >
+            range_constant<sizeof(jwe_configuration_bytes)>().value())
+        return false;
+    for (i64 i = 0; i < range_int{jwe_configuration_count}.value(); ++i)
+        if (jwe_configurations[i].eq(value)) return true;
+    range_int<0, sizeof(jwe_configuration_bytes) + 1> used;
+    range_int<1, __int128_t{Rs256Policy::kMaxText} + 1> length;
+    if (!value.ptr || range_int{jwe_configuration_count}.value() == JwePolicies::kMaxPolicies ||
+        !used.try_set(jwe_configuration_bytes_used) || !length.try_set(value.len.value()))
+        return false;
+    const auto next_used = used + length;
+    if (next_used.value() > range_constant<sizeof(jwe_configuration_bytes)>().value()) return false;
+    char* out = jwe_configuration_bytes + used.index();
+    __builtin_memcpy(out, value.ptr, length.to_u64());
+    jwe_configurations[jwe_configuration_count++] = {out, length.value()};
+    jwe_configuration_bytes_used = next_used.to<NativeMetadataSize>();
+    return true;
+}
+
 bool RouteConfig::add_es256_configuration(Str value) {
     if (es256_configuration_count > Es256Policies::kMaxPolicies ||
         es256_configuration_bytes_used > sizeof(es256_configuration_bytes))

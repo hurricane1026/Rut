@@ -3,6 +3,7 @@
 #if RUT_ENABLE_JIT_TESTS
 #include "es256_fixture.h"
 #include "fault_injection.h"
+#include "jwe_nested_fixtures.h"
 #include "rs256_fixture.h"
 #include "rut/harness/connection_execution.h"
 #include "rut/harness/handler_execution.h"
@@ -775,6 +776,71 @@ TEST(harness_scenario, activates_rs256_policies_for_scenario_shard) {
     REQUIRE(rejected.has_terminal);
     CHECK_EQ(rejected.terminal.action, jit::HandlerAction::ReturnStatus);
     CHECK_EQ(rejected.terminal.status_code, 401u);
+    CHECK_EQ(target.destroy(), harness::CleanupOutcome::Clean);
+}
+
+TEST(harness_scenario, jwe_nested_identity_runs_on_activated_shard) {
+    char key_path[] = "/tmp/rut-jwe-harness-XXXXXX";
+    const int fd = ::mkstemp(key_path);
+    REQUIRE(fd >= 0);
+    static constexpr unsigned char key[] = {0x0d, 0xb9, 0xa6, 0x7e, 0xf2, 0xd3, 0x8c, 0x05,
+                                            0x14, 0x78, 0xa2, 0x2a, 0x93, 0xf9, 0x05, 0xd1,
+                                            0xc2, 0xee, 0xa0, 0x1b, 0x77, 0x77, 0x0b, 0x49,
+                                            0xd6, 0xec, 0xf6, 0x35, 0xca, 0x28, 0x0f, 0x17};
+    REQUIRE(::write(fd, key, sizeof(key)) == sizeof(key));
+    REQUIRE(::close(fd) == 0);
+    char policy_bytes[4096];
+    const int policy_len = ::snprintf(
+        policy_bytes,
+        sizeof(policy_bytes),
+        R"({"keyFile":"%s","signing":{"issuer":"issuer","audience":"gateway","kids":["current"],"jwks":%s,"requiredType":"JWT"}})",
+        key_path,
+        kJweJwks);
+    REQUIRE(policy_len > 0 && policy_len < static_cast<int>(sizeof(policy_bytes)));
+    char source_text[8192]{};
+    json::Writer writer{source_text, sizeof(source_text) - 1};
+    writer.text(lit_str(R"rut(route GET "/auth" {
+        guard let subject = jweNestedIdentity(bearerToken(req.authorization.or("")).or(""), )rut"));
+    REQUIRE(json::quote({policy_bytes, policy_len}, writer));
+    writer.text(lit_str(R"rut() else { return 401 }
+        guard subject == "alice" else { return 403 }
+        return 204
+    })rut"));
+    REQUIRE(writer.ok);
+    source_text[writer.len] = '\0';
+    TempSource source;
+    REQUIRE(::snprintf(source.path, sizeof(source.path), "/tmp/rut-jwe-src-XXXXXX") > 0);
+    REQUIRE(source.write(source_text));
+    harness::SourceTarget target{};
+    harness::HarnessSpec spec{};
+    REQUIRE_EQ(target.prepare({source.path, jit::OptLevel::O0}, spec).outcome,
+               harness::Outcome::Passed);
+    REQUIRE(::unlink(key_path) == 0);
+    char request[4096];
+    const int request_len =
+        ::snprintf(request,
+                   sizeof(request),
+                   "GET /auth HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer %s\r\n\r\n",
+                   kJwe_e2e);
+    REQUIRE(request_len > 0 && request_len < static_cast<int>(sizeof(request)));
+    harness::ScenarioSpec scenario{};
+    scenario.target = &target;
+    scenario.path = {"/auth", 5};
+    scenario.method = kRouteMethodGet;
+    scenario.shard_id = 1;
+    scenario.request_data = reinterpret_cast<const u8*>(request);
+    scenario.request_len = request_len;
+    const auto result = harness::drive_scenario(scenario, scripted_scenario_harness());
+    CHECK_EQ(result.harness.outcome, harness::Outcome::Passed);
+    REQUIRE(result.has_terminal);
+    CHECK_EQ(result.terminal.status_code, 204);
+    char* bearer = ::strstr(request, "Bearer ");
+    REQUIRE(bearer != nullptr);
+    bearer[7] = bearer[7] == 'A' ? 'B' : 'A';
+    const auto rejected = harness::drive_scenario(scenario, scripted_scenario_harness());
+    CHECK_EQ(rejected.harness.outcome, harness::Outcome::Passed);
+    REQUIRE(rejected.has_terminal);
+    CHECK_EQ(rejected.terminal.status_code, 401);
     CHECK_EQ(target.destroy(), harness::CleanupOutcome::Clean);
 }
 
