@@ -1,0 +1,29 @@
+// Fixed LDAPS directory; this endpoint must itself be served over TLS.
+import "clients/ldap-bind.rut"
+
+func ldapConfiguration() -> bool {
+    guard let endpoint = json.parse(env("LDAPS_ENDPOINT")) else { false }
+    let base = env("LDAPS_BASE_DN")
+    json.bool(json.get(endpoint, "/tls").or(endpoint)).or(false) &&
+        json.get(endpoint, "/poolIdleMs") == nil &&
+        Bytes(base).count > 0 && Bytes(base).count <= 400 &&
+        base.matches(re"^[A-Za-z0-9=,._ -]+$")
+}
+
+route POST "/ldap/login" {
+    guard req.isTls && ldapConfiguration() else { return 503 }
+    guard Bytes(req.body).count <= 2048 else { return 400 }
+    guard let document = json.parse(req.body) else { return 400 }
+    let username = json.string(json.get(document, "/username").or(document)).or("")
+    let password = json.string(json.get(document, "/password").or(document)).or("")
+    guard username.matches(re"^[A-Za-z0-9._-]{1,64}$") &&
+        Bytes(password).count > 0 && Bytes(password).count <= 512 else { return 401 }
+    let dn = "uid=" + username + "," + env("LDAPS_BASE_DN")
+    guard let request = ldapMakeBind(Bytes(dn), Bytes(password)) else { return 503 }
+    let opening = tcp(env("LDAPS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let result = ldapAuthenticate(connection, request)
+    guard result != 0 else { return 401 }
+    guard result == 1 else { return 503 }
+    return response(200, body: username)
+}

@@ -1,0 +1,49 @@
+import "ldap-ber.rut"
+
+func ldapMakeBind(_ dn: Bytes, _ password: Bytes) -> Bytes {
+    ldapBindRequest(dn, password)
+}
+
+// Read exactly one bounded LDAPMessage. The only admitted outer tag is SEQUENCE.
+func ldapReadBody(_ connection: TcpConnection, _ size: i32) -> i32 {
+    guard size >= 1 && size <= 2048 else { -1 }
+    let reading = connection.readExactly(size, 1000)
+    guard let body = reading else { -1 }
+    ldapBindReply(body)
+}
+func ldapReadLong(_ connection: TcpConnection, _ width: i32) -> i32 {
+    let reading = connection.readExactly(width, 1000)
+    guard let length = reading else { -1 }
+    if width == 1 {
+        let size = length[0].or(-1)
+        guard size >= 128 else { -1 }
+        ldapReadBody(connection, size)
+    } else {
+        let high = length[0].or(-1)
+        let low = length[1].or(-1)
+        guard high > 0 && high <= 8 && low >= 0 && low <= 255 else { -1 }
+        ldapReadBody(connection, high * 256 + low)
+    }
+}
+func ldapReadReply(_ connection: TcpConnection) -> i32 {
+    let reading = connection.readExactly(2, 1000)
+    guard let header = reading else { -1 }
+    guard header[0].or(-1) == 48 else { -1 }
+    let size = header[1].or(-1)
+    if size < 128 { ldapReadBody(connection, size) } else {
+        if size == 129 { ldapReadLong(connection, 1) } else {
+            if size == 130 { ldapReadLong(connection, 2) } else { -1 }
+        }
+    }
+}
+func ldapExchange(_ connection: TcpConnection, _ request: Bytes) -> i32 {
+    let sending = connection.send(request, 1000)
+    guard let sent = sending else { -1 }
+    guard sent == request.count else { -1 }
+    ldapReadReply(connection)
+}
+func ldapAuthenticate(_ connection: TcpConnection, _ request: Bytes) -> i32 {
+    let result = ldapExchange(connection, request)
+    let closed = connection.close()
+    if closed { result } else { -1 }
+}

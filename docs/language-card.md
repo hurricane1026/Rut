@@ -5073,3 +5073,13 @@ for cleartext), replacing any client-supplied value. The other fields and
 admission rules of the preserve-host profile remain required. The existing
 `forwarded_proto: .http` profile retains its cleartext-only behavior. The
 upstream remains cleartext HTTP/1.1.
+
+
+### Fixed-directory LDAPS simple Bind
+
+The ordinary Rut [LDAPS login example](../examples/ldaps-login.rut) uses a
+verified fixed TLS TCP endpoint and bounded LDAPv3 BER for one name/password
+Bind. Username mapping, empty-password rejection, response validation,
+cancellation, secret lifetime and the intentionally unsupported directory
+features are specified in the [LDAPS contract](ldaps-login.md). This adds no
+language syntax or native LDAP dependency.

@@ -4713,6 +4713,14 @@ if(RUT_ENABLE_JIT)
                 set_tests_properties(test_browser_session_write_${browser_write_backend} PROPERTIES
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
             endforeach()
+            foreach(ldaps_backend epoll io_uring)
+                add_test(NAME test_ldaps_login_${ldaps_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ldaps_login.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/ldaps-login.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${ldaps_backend})
+                set_tests_properties(test_ldaps_login_${ldaps_backend} PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+            endforeach()
             foreach(browser_exchange_backend epoll io_uring)
                 foreach(browser_profile local replicated)
                     set(browser_login_prefix test_browser_login)
