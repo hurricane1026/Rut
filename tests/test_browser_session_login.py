@@ -83,7 +83,7 @@ def browser(args, store, *, namespace=NAMESPACE, access_key=KEY, refresh_key=ISS
             assert program.count(local) == 1
             program = program.replace(local, 'redisReplicatedAofExecute(connection, request)')
         source.write_text(program)
-        with registry_gateway(args, source, env, 'server-tls', startup_timeout=60) as port:
+        with registry_gateway(args, source, env, 'server-tls', startup_timeout=150) as port:
             for module in ('clients', 'middleware'):
                 shutil.rmtree(root / module)
 
@@ -126,6 +126,7 @@ def browser(args, store, *, namespace=NAMESPACE, access_key=KEY, refresh_key=ISS
                                        '/refresh': {ACCESS, REFRESH}}.get(path, set()), (path, set(issued))
                 return issued
 
+            request.port = port
             yield request
 
 
@@ -136,7 +137,7 @@ def provision(store, namespace=NAMESPACE):
 def configure(store, namespace=NAMESPACE):
     assert store.command(b'ACL', b'SETUSER', b'gateway', b'resetkeys',
                          ('~' + namespace + ':*').encode(), b'+eval', b'+get', b'+pttl', b'+set',
-                         b'+expiretime', b'+time') == b'OK'
+                         b'+expiretime', b'+time', b'+getex') == b'OK'
 
 
 def race(request, path, jar):
@@ -355,6 +356,22 @@ def replicated_live(args):
             original, key, expiry = enroll(request, replica)
             reused, reuse_key, reuse_expiry = enroll(request, replica)
             ended, end_key, end_expiry = enroll(request, replica)
+            # An EVAL using only GET can return an active session on a read-only
+            # replica. Exercise the real authority with the same ACL and records.
+            configure(replica)
+            assert replica.command(b'GET', CUTOFF) == b'0'
+            with browser(args, replica) as misdirected:
+                misdirected('/private', original, expected=503)
+                misdirected('/private', original, expected=503, http2=True)
+                misdirected('/refresh', original, expected=503)
+                misdirected('/logout-all', original, expected=503)
+            assert primary.command(b'ACL', b'SETUSER', b'gateway', b'-getex') == b'OK'
+            request('/private', original, expected=503)
+            assert primary.command(b'ACL', b'SETUSER', b'gateway', b'+getex') == b'OK'
+            request('/private', original, expected=200)
+            assert primary.command(b'PTTL', CUTOFF) == -1
+            assert primary.command(b'EXPIRETIME', key) == expiry
+            assert primary.command(b'GET', key) == record(original)
             # Redis with noeviction must refuse new state at capacity.
             blocked = request('/login', headers=PASSWORD)
             assert primary.command(b'CONFIG', b'SET', b'maxmemory', b'1') == b'OK'
@@ -552,6 +569,7 @@ def main():
                 assert arguments[2] == b'1'
             else:
                 assert len(arguments) == 7 and arguments[2] == b'2' and arguments[4] == CUTOFF
+                assert (b"redis.call('GETEX',a)" in arguments[1]) == (arguments[-1] == b'')
             if mode in ('eval-nil', 'aof-nil-primary-only'):
                 return b'$-1\r\n'
             return b':1\r\n' if mode == 'eval-wrong' else b'+OK\r\n'

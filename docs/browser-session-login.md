@@ -18,7 +18,7 @@ family with `POST /logout` or end all of them with `POST /logout-all`.
 | `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DATABASE` | Service identity and database for that authority |
 
 Use AOF, persistent storage that honors fsync and `noeviction`. Limit the Redis
-account to the configured namespace and AUTH, SELECT, EVAL, GET, PTTL, SET,
+account to the configured namespace and AUTH, SELECT, EVAL, GET, GETEX, PTTL, SET,
 EXPIRETIME, TIME, WAITAOF and RESET. Keep the Redis and gateway clocks aligned.
 Protect compiled artifacts, which contain the configured secrets. Keep
 passwords, cookies and token values out of logs.
@@ -127,7 +127,12 @@ replacement digests atomically. Reuse of a valid noncurrent refresh token
 writes `revoked` and returns 401. Concurrent refreshes can therefore produce
 one success followed by revocation of its newly issued pair. Serialize
 refresh in the browser. A concurrent logout also revokes any winning pair.
-A request already admitted before revocation may finish.
+A request already admitted before revocation may finish, including on an
+existing TLS connection. A subsequent request on that connection performs a
+new check and is denied. If a refresh mutation commits but its caller
+disconnects before confirmation, the replacement cookies may be lost. The
+old pair no longer grants access; retrying the old refresh revokes the family.
+Start a new login after an uncertain refresh.
 
 ## Sign out all devices
 
@@ -139,7 +144,20 @@ Other devices may retain cookies, but their next access or refresh fails.
 
 Enrollment, access, renewal and account logout check the cutoff in the same
 script as their family operation. A missing, malformed, expiring or future
-cutoff yields 503. The original family issue time equals its Redis EXPIRETIME
+cutoff yields 503. Before returning a positive decision the access script
+confirms the cutoff with [GETEX](https://redis.io/docs/latest/commands/getex/)
+without expiry options. Grant GETEX to the service account before upgrading.
+Redis checks write eligibility on this command even inside EVAL. If a gateway
+is sent to a read-only replica, the operation returns 503 even when the
+replica still has both a valid family and the permanent cutoff. The lookup
+does not change the cutoff or family expiry. Scripts that mutate a family
+continue to read with GET so that SET is their first write-class command.
+This preserves the tested noeviction behavior on capacity exhaustion.
+Keep replicas read-only and fence
+old writers before promotion. A stale writable node may still authorize a
+session from its own history.
+
+The original family issue time equals its Redis EXPIRETIME
 minus the fixed 3600-second refresh lifetime. Rotation preserves that deadline,
 so even a refresh that wins a race with logout cannot extend the family past
 the cutoff. Keep that lifetime fixed for the namespace and never extend
@@ -220,3 +238,9 @@ and both digests, promotion and isolation of stale state. Both Linux
 backends run with two shards after removal of the Rut files. HTTP/1.1
 tests inspect the actual cookies. HTTP/2 checks include protected reads,
 duplicate cookie rejection and logout.
+An independent stateful TLS RESP fixture holds an already decided access
+while another connection confirms account logout, then checks a new request
+on the original connection. It also pauses the AOF reply after a rotation has
+committed and disconnects the caller. These ordering tests cover HTTP/1.1 and
+HTTP/2 on both backends; the fixture models the relevant store decisions and
+does not execute Redis Lua or prove actual disk durability.

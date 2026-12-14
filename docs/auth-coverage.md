@@ -1832,7 +1832,7 @@ two replicated profiles. Each runs on epoll and io_uring.
 | --- | --- | --- |
 | Missing acknowledgement or failed cleanup | `test_jwt_session_replicated_*_wire_tls_opt*` checks 503 and held in-flight reads, then verifies fresh GETEX on the same TLS HTTP/1.1 connection or HTTP/2 stream | `test_browser_login_replicated_wire_*` checks 503 without issuing or clearing cookies, including a nil script result |
 | Revocation, expiry, capacity and restart | `test_jwt_session_replicated_*_live_tls` verifies isolation of tokens sharing a subject and ID | `test_browser_login_replicated_live_*` verifies both digests, reuse and logout tombstones and the original family deadline |
-| Promotion and stale state | The live test rejects reads from a read-only replica and isolates a missed logout with a fresh permit namespace | The live test rotates the namespace and both signing keys after a missed logout and ticket consumption |
+| Promotion and stale state | The live test rejects reads from a read-only replica and isolates a missed logout with a fresh permit namespace | The live test rejects read-only replica access and rotates the namespace and both signing keys after a missed logout and ticket consumption |
 
 ### Keycloak role claim adapter
 

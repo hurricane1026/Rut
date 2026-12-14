@@ -4682,7 +4682,8 @@ the signed ticket for an access and refresh pair after Redis enrollment.
 `POST /refresh` rotates both credentials and `POST /logout` revokes the
 family. `POST /logout-all` requires the current refresh credential and
 advances a [permanent account cutoff](browser-session-login.md#provision-the-account-cutoff)
-in the same Redis script that checks the family. In `commitSession`, use
+in the same Redis script that checks the family. A positive access decision requires
+GETEX permission and fails closed on a read-only replica. In `commitSession`, use
 `redisLocalAofExecute` for writer confirmation or `redisReplicatedAofExecute`
 to require a replica as well. See the
 [signing key rollout](browser-session-login.md#rotate-signing-keys) and

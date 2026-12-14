@@ -9983,6 +9983,9 @@ Authenticated refresh reuse and family logout revoke both.
 `POST /logout-all` checks the current refresh digest before advancing the
 fixed account's persistent cutoff to Redis time. The account owns its entire
 namespace. Each grant checks that cutoff and the family in one two-key EVAL.
+Confirming the cutoff with GETEX before granting access preserves its lifetime
+and rejects operations on read-only replicas. Writable former primaries
+still require deployment fencing.
 The immutable original refresh expiry minus 3600 seconds identifies when
 the family began. Enrollment also checks the signed ticket's issue time.
 The cutoff is inclusive to handle same-second requests. Missing or invalid
