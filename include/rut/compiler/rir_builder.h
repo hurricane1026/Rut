@@ -1534,6 +1534,11 @@ struct Builder {
             (count != 1 || !args || !val_has_type(args[0], TypeKind::Str) || !optional ||
              result != (parse_int64 ? TypeKind::I64 : TypeKind::I32)))
             return err(RirError::InvalidState);
+        if ((op == static_cast<u32>(json::Op::ConsumerSignedRequest) ||
+             op == static_cast<u32>(json::Op::ConsumerWebhook)) &&
+            (count != 2 || !args || !val_has_type(args[0], TypeKind::Str) ||
+             !val_has_type(args[1], TypeKind::Str) || !optional || result != TypeKind::Str))
+            return err(RirError::InvalidState);
         if ((op == static_cast<u32>(json::Op::OauthPkceS256) ||
              op == static_cast<u32>(json::Op::OauthFormComponent)) &&
             (count != 1 || !args || !val_has_type(args[0], TypeKind::Str) || !optional ||

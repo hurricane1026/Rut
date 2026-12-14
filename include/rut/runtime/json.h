@@ -99,8 +99,14 @@ enum class Op : u8 {
     OauthClientBasicAuthorization,
     OauthPkceS256,
     OauthFormComponent,
+    ConsumerSignedRequest,
+    ConsumerWebhook,
 
 };
+
+inline constexpr bool consumer_signature(Op op) {
+    return op == Op::ConsumerSignedRequest || op == Op::ConsumerWebhook;
+}
 
 // Compiler-only raw-byte reads share the existing optional scalar carrier.
 // Width zero means this is not a Bytes read; no JSON parsing is involved.

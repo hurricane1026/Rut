@@ -218,6 +218,24 @@ continues running throughout rotation.
 Run `ctest --test-dir build -R 'replicated_rotation_' --output-on-failure`
 for the wire and pinned Redis fixtures on both Linux backends.
 
+### Live signing credentials
+
+[The live example](../examples/live-signing-replay-auth.rut) uses the same
+replicated Redis claim with [Consumer signing credentials](consumer-registry.md#signed-post-credentials).
+Bind `SIGNING_CONSUMER` to one stable Consumer and dedicate a nonempty
+`REPLAY_NAMESPACE` to it across all gateways and generations. Keep both
+unchanged through overlap and retirement. Webhooks claim the event ID.
+Signed POSTs use the `:signed-post` suffix and hash the exact target, Date
+and Digest separated by LF. Neither claim includes a credential ID.
+
+Publish an overlapping private file, signal each gateway with SIGHUP and
+wait for adoption on every shard before switching senders. Retire the old
+record in a second publication. A rejected file leaves the previous keys
+active on that gateway. Operators coordinate publication across nodes.
+A claim made before retirement still suppresses the same message under a
+new key for the remainder of its retention window. The claim does not
+guarantee completion of downstream work.
+
 ### Recovery
 
 The pinned Redis 7.2.11 fixture stops the replica and verifies 503 on writes

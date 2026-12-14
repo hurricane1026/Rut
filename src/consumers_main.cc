@@ -721,6 +721,8 @@ struct PolicyRule {
     if (field_equals(doc, node, lit_str("bearer"))) return 1;
     if (field_equals(doc, node, lit_str("header"))) return 2;
     if (field_equals(doc, node, lit_str("basic"))) return 4;
+    if (field_equals(doc, node, lit_str("signedRequest"))) return 16;
+    if (field_equals(doc, node, lit_str("standardWebhook"))) return 32;
     if (field_equals(doc, node, lit_str("mtls"))) return 8;
     return 0;
 }

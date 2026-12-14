@@ -236,6 +236,41 @@ The offline administration tool below prepares validated replacement files.
 Static deployments install a new program by restart. Embedding hosts own
 configuration publication and retirement.
 
+### Signed POST credentials
+
+Two request-bound operations accept a trusted compile-time registry or `@live`.
+They read the complete POST body and require unique protocol headers. They
+reject chunked input. The existing transport buffering limits still apply.
+
+| Method | Operation returning `Json?` | Binding |
+| --- | --- | --- |
+| `signedRequest` | `consumerAuthenticateSignedRequest(configuration)` | The credential ID is the Authorization key ID. Use 1–64 visible ASCII bytes excluding comma, double quote and backslash. The fixed HMAC-SHA256 profile checks the target, Date and Digest with a body of at most 16 KiB. |
+| `standardWebhook` | `consumerAuthenticateWebhook(configuration)` | The v1 verifier checks webhook-id, webhook-timestamp and webhook-signature against the original body. |
+
+For example, a credential in the `credentials` array for an existing Consumer
+named `billing` has this shape. Replace the placeholder with private key material.
+
+```json
+{"id":"billing-2","consumerId":"billing","method":"signedRequest",
+ "secret":"replace-with-an-independent-private-key","enabled":true}
+```
+
+A registry can contain up to eight signing records in total, counting both
+methods and disabled records. Use the actual shared HMAC key as the decoded
+JSON string (1–4096 bytes). A `secretSha256` verifier cannot compute an HMAC.
+Reusing a signing secret in any raw credential invalidates the snapshot.
+Consumer and credential enablement, time windows and group narrowing apply.
+If several webhook signatures verify for one owner, the first eligible record
+in registry order supplies the credential ID and groups. Matches for different
+owners fail. Both operations return only the ordinary identity projection or nil.
+
+The live publisher prepares signing entries before publishing a snapshot.
+Each call verifies against one shard-local snapshot and copies the identity
+into the request arena. The result survives an asynchronous wait and carries
+no key reference. Multiple calls separated by a wait can observe different
+generations. Keep the original verified identity for downstream checks.
+See [replicated replay during rotation](auth-replay.md#live-signing-credentials).
+
 ### Live file publication
 
 The standalone server can load one private registry for all Consumer
@@ -599,7 +634,7 @@ from exactly 64 lowercase hexadecimal characters to a `secretSha256` verifier.
 It rejects the whole operation if any such raw key falls outside that profile,
 validates the converted complete snapshot (including cross-collisions), and
 publishes only a new private output file. Existing verifiers are retained,
-making conversion idempotent; Basic and mTLS secrets remain raw in the output.
+making conversion idempotent; Basic, mTLS and signing secrets remain raw in the output.
 The input is never modified or erased, and output records for other methods may
 still contain raw secrets. The command prints no secrets or verifier digests.
 
@@ -694,7 +729,7 @@ continues to adopt snapshots through its existing deployment path.
 | Policy field | Effect |
 | --- | --- |
 | `requireHashedKeys` | Require a SHA-256 verifier for every bearer or header key, including disabled records. |
-| `allowedMethods` | Allow only the named methods among bearer, header, basic and mtls. The array must be nonempty and unique. The rule checks disabled records too. |
+| `allowedMethods` | Allow only the named methods among bearer, header, basic, mtls, signedRequest and standardWebhook. The array must be nonempty and unique. The rule checks disabled records too. |
 | `minimumActiveCredentialsPerEnabledConsumer` | Require each enabled Consumer to own at least this many active credentials. The count must be 1–64. |
 | `maximumEnabledCredentialsPerConsumer` | Cap enabled credential records per Consumer at 1–64. Future and expired records count, including records staged under disabled Consumers. |
 | `requireGroupsForEnabledConsumers` | Require a nonempty group array for each enabled Consumer. |

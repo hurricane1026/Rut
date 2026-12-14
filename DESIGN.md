@@ -11938,8 +11938,18 @@ path tries enabled keys in declaration order. Routes validate the snapshot for
 503 and treat the empty returned Consumer as 401; the helpers themselves also
 validate internally and return that sentinel for an invalid snapshot. The snapshot is replaced by
 loading a new program; no per-request key loading, network refresh or new
-keyword is introduced. Online key refresh and distributed coordination remain
-separate. See [the registry example](examples/signing-key-registry.rut).
+keyword is introduced. See [the registry example](examples/signing-key-registry.rut).
+
+For online rotation, the [Consumer registry](docs/consumer-registry.md#signed-post-credentials)
+accepts eight combined `signedRequest` and `standardWebhook` credentials.
+The control thread prepares a bounded index in each live file generation.
+Request-bound operations implicitly require a complete body, verify a POST
+synchronously and copy only the identity projection into request storage.
+A webhook matching more than one Consumer fails. The first eligible match
+for one owner determines its credential and effective groups. The existing
+shard acknowledgements govern retirement and clearing of decoded keys.
+The [live example](examples/live-signing-replay-auth.rut) keeps replay identity
+stable across rotations. Operators coordinate publication across gateways.
 
 The standalone gateway accepts a trusted `@live` reference in a Consumer
 configuration slot. The control thread validates a bounded private file

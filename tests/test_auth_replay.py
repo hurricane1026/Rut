@@ -180,7 +180,7 @@ class Store:
         assert not self.errors, self.errors
 
 
-def exchange(port, message, timestamp=None, key=KEY, duplicate=False, body=b'event', h2=False, abort_when=None, key_id='billing-key'):
+def exchange(port, message, timestamp=None, key=KEY, duplicate=False, body=b'event', h2=False, abort_when=None, key_id='billing-key', split=False):
     signed_timestamp = SIGNED_TIME if timestamp is None else timestamp
     timestamp = str(int(time.time()) if timestamp is None else timestamp)
     digest = hmac.new(key.encode(), message.encode()+b'.'+timestamp.encode()+b'.'+body,
@@ -203,7 +203,13 @@ def exchange(port, message, timestamp=None, key=KEY, duplicate=False, body=b'eve
     wire = (f'POST {target} HTTP/1.1\r\nHost: local\r\nConnection: close\r\n'+fields+
             f'Content-Length: {len(body)}\r\n\r\n').encode()+body
     with socket.create_connection(('127.0.0.1', port), timeout=8) as connection:
-        connection.sendall(wire)
+        if split:
+            assert len(body) > 1
+            connection.sendall(wire[:-1])
+            time.sleep(.05)
+            connection.sendall(wire[-1:])
+        else:
+            connection.sendall(wire)
         if abort_when is not None:
             assert abort_when.wait(2), 'service did not enter held barrier'
             return None  # Close the downstream while its claim awaits confirmation.
@@ -238,7 +244,7 @@ def durable_replay_diagnostics(store, name):
 
 
 @contextmanager
-def gateway(args, source, store, directory):
+def gateway(args, source, store, directory, *, live_file=None):
     root=directory / str(time.monotonic_ns())
     root.mkdir()
     shutil.copytree(source.parent/'clients',root/'clients')
@@ -262,11 +268,15 @@ def gateway(args, source, store, directory):
                    SIGNED_REQUEST_CURRENT_KEY=args.current_key,
                    SIGNED_REQUEST_PREVIOUS_KEY_ID=args.previous_key_id,
                    SIGNED_REQUEST_PREVIOUS_KEY=args.previous_key)
+    flags = []
+    if live_file:
+        flags = ['--consumer-registry-file', str(live_file)]
+        env['SIGNING_CONSUMER'] = 'billing-provider'
     log=root/'gateway.log'
     with log.open('w') as output:
         process=subprocess.Popen([args.server,str(path),'--backend',args.backend,'--opt',str(getattr(args,'opt',2)),
                                   '--no-pin','--shards','2','--drain','0',
-                                  '--max-connections-per-shard','128'],env=env,
+                                  '--max-connections-per-shard','128',*flags],env=env,
                                  stdout=output,stderr=subprocess.STDOUT)
     try:
         deadline=time.monotonic()+60
@@ -281,7 +291,7 @@ def gateway(args, source, store, directory):
                 assert time.monotonic()<deadline,log.read_text()
                 time.sleep(.025)
         path.unlink();shutil.rmtree(root/'clients');shutil.rmtree(root/'middleware')
-        yield port
+        yield (port, process, log) if live_file else port
     finally:
         process.terminate()
         try:process.wait(5)

@@ -4701,6 +4701,16 @@ if(RUT_ENABLE_JIT)
                         --backend ${auth_free_backend})
                 set_tests_properties(test_github_webhook_replay_${auth_free_backend} PROPERTIES
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
+                set(live_signing_command
+                    ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_live_signing.py
+                    --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/live-signing-replay-auth.rut
+                    --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${auth_free_backend})
+                add_test(NAME test_live_signing_${auth_free_backend} COMMAND ${live_signing_command})
+                set_tests_properties(test_live_signing_${auth_free_backend} PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+                add_test(NAME test_live_signing_redis_${auth_free_backend} COMMAND ${live_signing_command} --live)
+                set_tests_properties(test_live_signing_redis_${auth_free_backend} PROPERTIES
+                    LABELS "integration;auth;docker" TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
                 add_test(NAME test_signing_key_registry_${auth_free_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_signing_key_registry.py
                         --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/signing-key-registry.rut

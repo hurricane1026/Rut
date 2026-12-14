@@ -9,6 +9,40 @@ inline bool consumer_live_reference(Str value) {
 // Borrowed only for the synchronous verifier. No registry views escape to handlers.
 Str resolve_consumer_config(Str value);
 
+// Entries borrow from one immutable file and its associated decoded storage.
+// Build on the control thread before publishing to serving shards.
+struct ConsumerSigningIndex {
+    struct Entry {
+        Str key_id, secret, owner_json, id_json, method_json, groups_json;
+        i64 not_before = 0;
+        i64 expires_at = 0;
+        bool webhook = false;
+        bool enabled = false;
+    };
+    static constexpr i64 kLimit = 8;
+    Entry entries[kLimit]{};
+    i64 count = 0;
+    char decoded[json::kMaxBytes]{};
+    ConsumerSigningIndex() = default;
+    ConsumerSigningIndex(const ConsumerSigningIndex&) = delete;
+    ConsumerSigningIndex& operator=(const ConsumerSigningIndex&) = delete;
+    ~ConsumerSigningIndex();
+    void clear();
+};
+
+struct ConsumerSignedPost {
+    Str target, authorization, date, digest, body;
+    Str webhook_id, webhook_timestamp, webhook_signature;
+    bool webhook = false;
+};
+bool prepare_consumer_signers(json::Document& document,
+                              Str configuration,
+                              ConsumerSigningIndex& index);
+bool consumer_authenticate_signed_post(json::Document& document,
+                                       Str configuration,
+                                       const ConsumerSignedPost& request,
+                                       json::Writer& output);
+
 // Configuration-owned, bounded registry snapshot. Parsing retains no input views
 // outside this call. Output contains only identity and groups, never secrets.
 bool consumer_registry_valid(json::Document& document, Str configuration);

@@ -3982,6 +3982,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 else
                     args[9] = LLVMBuildZExt(c.builder, val, c.i64_ty, "json.bool");
             }
+            if (json::consumer_signature(kJsonOp)) {
+                args[7] = c.param_req_data;
+                args[8] = LLVMBuildZExt(c.builder, c.param_req_len, c.i64_ty, "signature.req.len");
+            }
             LLVMBuildCall2(c.builder, ft, fn, args, 14, "");
             const auto* result_type = c.cur_fn->values[inst.result.id].type;
             const bool optional = result_type->kind == rir::TypeKind::Optional;
@@ -5630,7 +5634,8 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                     const auto kJsonOp = static_cast<json::Op>(inst.imm.i32_val);
                     const bool kOauthUnary = kJsonOp == json::Op::OauthPkceS256 ||
                                              kJsonOp == json::Op::OauthFormComponent;
-                    const bool kConsumer = kJsonOp == json::Op::ConsumerAuthenticate ||
+                    const bool kConsumer = json::consumer_signature(kJsonOp) ||
+                                           kJsonOp == json::Op::ConsumerAuthenticate ||
                                            kJsonOp == json::Op::ConsumerAuthenticateQuery ||
                                            kJsonOp == json::Op::ConsumerAuthenticateForm ||
                                            kJsonOp == json::Op::ConsumerAuthenticateMtls;
@@ -5641,7 +5646,8 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                         kJsonOp == json::Op::OauthClientCredentialsResourceRequest ||
                         kJsonOp == json::Op::OauthTokenExchangeRequest || kConsumer) {
                         const u32 kCount =
-                            (kJsonOp == json::Op::ConsumerAuthenticateMtls || kOauthUnary) ? 1u
+                            json::consumer_signature(kJsonOp)                                ? 2u
+                            : (kJsonOp == json::Op::ConsumerAuthenticateMtls || kOauthUnary) ? 1u
                             : (kJsonOp == json::Op::OauthClientCredentialsResourceRequest ||
                                kJsonOp == json::Op::OauthTokenExchangeRequest || kConsumer)
                                 ? 3u

@@ -3108,7 +3108,7 @@ caller cannot authenticate through an invalid snapshot. See
 
 This is an immutable trusted snapshot adopted by loading a new program. It adds
 no per-request key loading, network refresh, new keyword or external dependency;
-online key refresh and dynamic collection syntax remain separate. The registry
+the [Consumer signing operations](#consumer-signing-credentials) support live file updates separately. The registry
 does not change replay identity, so keep the replay namespace stable when keys
 rotate.
 The [durable rotation example](../examples/signed-request-durable-rotation-replay-auth.rut)
@@ -4895,6 +4895,18 @@ missing/unknown pins and disabled records return nil. Generic
 the runtime matcher; query/form APIs remain restricted to raw-key `header`
 records. All records, including disabled pins, are validated for exact
 fingerprint format and unique method/pin ownership.
+
+## Consumer signing credentials
+
+`consumerAuthenticateSignedRequest(configuration) -> Json?` and
+`consumerAuthenticateWebhook(configuration) -> Json?` take a trusted compile-time
+Consumer registry or `"@live"`. They verify the current POST, including its
+complete body and unique headers, and project the same identity and effective
+groups as other Consumer operations. Missing, disabled, expired, ambiguous or
+invalid credentials yield nil. Use `signedRequest` and `standardWebhook`
+records with distinct raw keys, up to eight combined. See the
+[credential contract](consumer-registry.md#signed-post-credentials) and
+[replay example](../examples/live-signing-replay-auth.rut).
 
 ## Bounded Consumer RBAC policy
 

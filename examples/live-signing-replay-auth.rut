@@ -1,0 +1,42 @@
+// A dedicated namespace belongs to one Consumer across all credential generations.
+// Start with --consumer-registry-file and atomically replace the file before SIGHUP.
+import "clients/redis-client.rut"
+import "middleware/replay.rut"
+
+listen :8080
+
+func belongsToSigner(_ identity: Json) -> bool {
+    guard let owner = json.get(identity, "/consumerId") else { false }
+    env("SIGNING_CONSUMER") != "" && json.string(owner).or("") == env("SIGNING_CONSUMER")
+}
+
+route POST "/signed" {
+    guard let identity = consumerAuthenticateSignedRequest("@live") else { return 401 }
+    guard belongsToSigner(identity) else { return 403 }
+    guard env("REPLAY_NAMESPACE") != "" else { return 503 }
+    // The validated target, Date and Digest contain no LF, so this tuple is
+    // unambiguous and independent of the matched slot, key ID, and Authorization parameter order.
+    guard let key = replay.key(env("REPLAY_NAMESPACE") + ":signed-post",
+        req.path + "\n" + req.uniqueHeader("Date").or("") + "\n" + req.uniqueHeader("Digest").or("")) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = redisReplayReplicatedClaim(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1), key)
+    let admitted = replay.requireClaimed(status)
+    return response(204, headers: {"Cache-Control": "no-store"})
+}
+
+route POST "/webhook" {
+    guard let identity = consumerAuthenticateWebhook("@live") else { return 401 }
+    guard belongsToSigner(identity) else { return 403 }
+    let id = req.uniqueHeader("webhook-id").or("")
+    guard let key = replay.key(env("REPLAY_NAMESPACE"), id) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = redisReplayReplicatedClaim(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1), key)
+    let admitted = replay.requireClaimed(status)
+    // An uncertain claim never admits side effects or triggers an automatic retry.
+    return response(204, headers: {"Cache-Control": "no-store"})
+}
+route "/" { return 404 }
