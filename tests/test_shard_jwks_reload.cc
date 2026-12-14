@@ -93,7 +93,10 @@ struct ReloadOrigin {
                     if (!remaining.try_set(kLast - used)) break;
                     const int room = remaining.to<int>();
                     const int count = SSL_read(ssl, request + used, room);
-                    if (count <= 0 || count > room) break;
+                    if (count <= 0 || count > room) {
+                        self.control_error.store(true, std::memory_order_release);
+                        break;
+                    }
                     used += count;
                     request[used] = 0;
                     if (strstr(request, "\r\n\r\n")) break;
@@ -133,7 +136,10 @@ struct ReloadOrigin {
                             if (!remaining.try_set(self.response_length - sent)) break;
                             const int room = remaining.to<int>();
                             const int count = SSL_write(ssl, self.response + sent, room);
-                            if (count <= 0 || count > room) break;
+                            if (count <= 0 || count > room) {
+                                self.control_error.store(true, std::memory_order_release);
+                                break;
+                            }
                             sent += count;
                         }
                     }
@@ -230,8 +236,8 @@ struct ReloadResolver {
                     self.holding.store(false, std::memory_order_release);
                 }
                 if (self.stopping.load(std::memory_order_acquire)) break;
-                packet[2] = static_cast<char>(0x81);
-                packet[3] = static_cast<char>(0x80);
+                packet[2] = '\x81';
+                packet[3] = '\x80';
                 packet[7] = 1;
                 const unsigned char answer[] = {
                     0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1};
@@ -254,13 +260,18 @@ struct ReloadResolver {
             const int fd = accept(self.listener, nullptr, nullptr);
             if (fd < 0) continue;
             timeval timeout{2, 0};
-            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+            if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0) {
+                self.error.store(true, std::memory_order_release);
+                close(fd);
+                continue;
+            }
             SSL* ssl = nullptr;
             if (self.https) {
                 auto session = create_tls_server_ssl(self.context, fd);
                 ssl = session ? session.value() : nullptr;
                 if (!ssl || SSL_accept(ssl) != 1) {
+                    self.error.store(true, std::memory_order_release);
                     destroy_tls_server_ssl(ssl);
                     close(fd);
                     continue;
@@ -270,17 +281,21 @@ struct ReloadResolver {
             int used = 0, offset = 0, length = -1;
             while (used < 2047) {
                 const int count = read_some(ssl, fd, buffer + used, 2047 - used);
-                if (count <= 0 || count > 2047 - used) break;
+                if (count <= 0 || count > 2047 - used) {
+                    self.error.store(true, std::memory_order_release);
+                    break;
+                }
                 used += count;
                 buffer[used] = 0;
                 if (self.https) {
                     char* end = strstr(buffer, "\r\n\r\n");
                     char* header = strstr(buffer, "Content-Length: ");
-                    if (end && header && sscanf(header, "Content-Length: %d", &length) == 1)
-                        (void)range_int{end + 4 - buffer}.to(&offset);
+                    if (end && header && sscanf(header, "Content-Length: %d", &length) == 1 &&
+                        !range_int{end + 4 - buffer}.to(&offset))
+                        self.error.store(true, std::memory_order_release);
                 } else if (used >= 2) {
-                    length = (static_cast<unsigned char>(buffer[0]) << 8) |
-                             static_cast<unsigned char>(buffer[1]);
+                    const auto* bytes = reinterpret_cast<const unsigned char*>(buffer);
+                    length = (bytes[0] << 8) | bytes[1];
                     offset = 2;
                 }
                 if (offset && length >= 12 && length <= 512 && used - offset >= length) break;
@@ -313,14 +328,15 @@ struct ReloadResolver {
                             usleep(1000);
                         }
                         self.holding.store(false, std::memory_order_release);
-                        fcntl(fd, F_SETFL, flags);
+                        if (fcntl(fd, F_SETFL, flags) != 0)
+                            self.error.store(true, std::memory_order_release);
                     }
                 }
                 if (!self.disconnected.load(std::memory_order_acquire) &&
                     !self.stopping.load(std::memory_order_acquire)) {
                     char* query = buffer + offset;
-                    query[2] = static_cast<char>(0x81);
-                    query[3] = static_cast<char>(0x80);
+                    query[2] = '\x81';
+                    query[3] = '\x80';
                     query[7] = 1;
                     const unsigned char answer[] = {
                         0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1};
@@ -334,13 +350,17 @@ struct ReloadResolver {
                                                "application/dns-message\r\nContent-Length: "
                                                "%d\r\nConnection: close\r\n\r\n",
                                                total);
-                        if (n > 0) (void)write_all(ssl, fd, header, n);
+                        if (n <= 0 || n >= 200 || !write_all(ssl, fd, header, n))
+                            self.error.store(true, std::memory_order_release);
                     } else {
-                        char prefix[] = {static_cast<char>(total >> 8),
-                                         static_cast<char>(total & 255)};
-                        (void)write_all(nullptr, fd, prefix, 2);
+                        unsigned char prefix[2]{};
+                        prefix[0] = total / 256;
+                        prefix[1] = total % 256;
+                        if (!write_all(nullptr, fd, reinterpret_cast<const char*>(prefix), 2))
+                            self.error.store(true, std::memory_order_release);
                     }
-                    (void)write_all(ssl, fd, query, total);
+                    if (!write_all(ssl, fd, query, total))
+                        self.error.store(true, std::memory_order_release);
                 }
             } else {
                 self.error.store(true, std::memory_order_release);
@@ -653,6 +673,12 @@ void exercise_reload(
         if (!new_ready) usleep(10000);
     }
     REQUIRE(new_ready);
+    CHECK_FALSE(old_origin.control_error.load(std::memory_order_acquire));
+    CHECK_FALSE(new_origin.control_error.load(std::memory_order_acquire));
+    if (dns) {
+        CHECK_FALSE(old_resolver.error.load(std::memory_order_acquire));
+        CHECK_FALSE(new_resolver.error.load(std::memory_order_acquire));
+    }
     CHECK_EQ(http_status(port, "/old"), 401);
     CHECK_EQ(http_status(port, "/unknown"), 401);
     // Join the shard before reclaiming the old generation. Receiving a reply
