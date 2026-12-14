@@ -157,6 +157,18 @@ resource audience, realm isolation and rejection of ID and refresh tokens over
 HTTP/1.1 and HTTP/2. Docker is required. This fixture leaves key rotation and
 provider availability to the independent local fixture described below.
 
+## Local key lifecycle matrix
+
+`test_idp_remote_jwks` runs this adapter against an independent loopback HTTPS
+JWKS origin and locally signed Keycloak-shaped claims. On epoll and io_uring,
+HTTP/1.1 and HTTP/2 exercise overlapping and removed RSA signing keys, the
+role gate, configured `revokedJtis` and `issuedAfter`, cold and warm provider failure, cache
+expiry and recovery, and an authoritative empty key set. The fixture uses
+separate test keys and the local test TLS certificate. Its revocation controls
+are trusted Rut policy snapshots; they do not call a provider revocation API.
+The HTTPS origin simulates provider availability and does not establish live
+Keycloak key-rotation, logout or administrative revocation conformance.
+
 ## Live browser login fixture
 
 `ctest --test-dir build -R test_keycloak_browser --output-on-failure` starts
@@ -174,16 +186,3 @@ stores the session state. Both containers require Docker. The refresh and logout
 operations affect Rut's local session; they do not refresh a Keycloak token or
 terminate the Keycloak SSO session. The fixture pins the provider signing key
 at gateway startup and does not test remote key rotation.
-
-
-## Local key lifecycle matrix
-
-`test_idp_remote_jwks` runs this adapter against an independent loopback HTTPS
-JWKS origin and locally signed Keycloak-shaped claims. On epoll and io_uring,
-HTTP/1.1 and HTTP/2 exercise overlapping and removed RSA signing keys, the
-role gate, configured `revokedJtis` and `issuedAfter`, cold and warm provider failure, cache
-expiry and recovery, and an authoritative empty key set. The fixture uses
-separate test keys and the local test TLS certificate. Its revocation controls
-are trusted Rut policy snapshots; they do not call a provider revocation API.
-The HTTPS origin simulates provider availability and does not establish live
-Keycloak key-rotation, logout or administrative revocation conformance.
