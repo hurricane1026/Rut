@@ -5155,3 +5155,12 @@ Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
 fixed RS256 policy. It returns only the verified subject. A private CEK file is
 read when the program is loaded, not embedded in its native artifact. See the
 [bounded profile and lifecycle](jwe-nested-auth.md).
+
+### Fixed-account IdP lifecycle receiver
+
+The optional [mTLS event receiver](../examples/idp-account-revoke.rut) applies
+consecutive `reset`, `disable` and `enable` events to one fixed browser account.
+It atomically updates the account cutoff and durable event watermark, then waits
+for local AOF confirmation. External IdP ownership, synchronized clocks, retry,
+persistence and unsupported account management are part of the
+[lifecycle contract](idp-account-lifecycle.md). This uses existing Rut APIs.

@@ -1,0 +1,62 @@
+// Dedicated mTLS listener. One configured IdP certificate and one account
+// namespace; the event cannot choose a subject, Redis key or cutoff time.
+import Crypto
+import "clients/redis-client.rut"
+
+func idpConfigured() -> bool {
+    guard let endpoint = json.parse(env("REDIS_ENDPOINT")) else { false }
+    json.bool(json.get(endpoint, "/tls").or(endpoint)).or(false) &&
+        Crypto.sha256HexValid(env("IDP_CLIENT_PIN")) &&
+        Bytes(env("PASSWORD_SUBJECT")).count > 0 && Bytes(env("PASSWORD_SUBJECT")).count <= 128 &&
+        Bytes(env("JWT_SESSION_NAMESPACE")).count > 0 && Bytes(env("JWT_SESSION_NAMESPACE")).count <= 128
+}
+
+func eventScript() -> Bytes {
+    // One MSET is the only mutation: Redis scripts do not roll back after a
+    // later command error. Replays reassert both current values, allowing a
+    // fresh connection to obtain its own AOF acknowledgement.
+    b"local a=KEYS[1] local s=KEYS[2] local c=redis.call('GET',a) local v=redis.call('GET',s) local now=redis.call('TIME')[1] local n=ARGV[1] local e=ARGV[2] local function valid(x) return x and #x<=12 and (x=='0' or x:match('^[1-9]%d*$')) end if not c or not v or #v>24 or not valid(n) or n=='0' or not valid(now) or now=='0' or redis.call('PTTL',a)~=-1 or redis.call('PTTL',s)~=-1 then return -1 end local old,t=v:match('^(%d+):([a-z]+)$') if not valid(old) or not (t=='init' or t=='reset' or t=='disable' or t=='enable') or (old=='0')~=(t=='init') then return -1 end local d=c:match('^d:(%d+)$') local cutoff=d or c if not valid(cutoff) or tonumber(cutoff)>tonumber(now) or (t=='disable' and not d) or (t=='enable' and d) or (t=='init' and d) then return -1 end if tonumber(n)==tonumber(old) then if e~=t then return false end return redis.call('MSET',a,c,s,v) end if tonumber(n)~=tonumber(old)+1 then return false end if e=='disable' then c='d:'..now elseif e=='enable' then c=now elseif e=='reset' then if not d then c=now end else return -1 end return redis.call('MSET',a,c,s,n..':'..e)"
+}
+
+func eventRequest(_ sequence: str, _ event: str) -> Bytes {
+    guard let script = resp2BulkArgument(eventScript(), 8192) else { nil }
+    guard let cutoff = resp2BulkArgument(Bytes(env("JWT_SESSION_NAMESPACE") + ":logout-all"), 8192) else { nil }
+    guard let water = resp2BulkArgument(Bytes(env("JWT_SESSION_NAMESPACE") + ":idp-event-seq"), 8192) else { nil }
+    guard let seq = resp2BulkArgument(Bytes(sequence), 8192) else { nil }
+    guard let kind = resp2BulkArgument(Bytes(event), 8192) else { nil }
+    guard let start = concatBytes(b"*7\r\n$4\r\nEVAL\r\n", script, 8192) else { nil }
+    guard let count = concatBytes(start, b"$1\r\n2\r\n", 8192) else { nil }
+    guard let keys = concatBytes(cutoff, water, 8192) else { nil }
+    redisFamilyArguments(count, keys, seq, kind)
+}
+
+func commitEvent(_ connection: TcpConnection, _ request: Bytes) -> i32 {
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    let result = redisLocalAofExecute(connection, request)
+    redisReplayAofFinish(connection, result)
+}
+
+func idpAuthorized() -> bool {
+    guard let fingerprint = req.tlsClientCertSha256 else { false }
+    req.isTls && req.path == "/idp/revoke" && req.body.isEmpty &&
+        Crypto.equal(fingerprint, env("IDP_CLIENT_PIN"))
+}
+route POST "/idp/revoke" {
+    guard idpConfigured() else { return 503 }
+    guard idpAuthorized() else { return 403 }
+    let sequence = req.uniqueHeader("X-Idp-Sequence").or("")
+    let event = req.uniqueHeader("X-Idp-Event").or("")
+    guard sequence.matches(re"^[1-9][0-9]{0,11}$") &&
+        (event == "reset" || event == "disable" || event == "enable") else { return 400 }
+    guard let request = eventRequest(sequence, event) else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = commitEvent(connection, request)
+    guard status >= 0 else { return 503 }
+    guard status == 1 else { return 409 }
+    return response(204, headers: {"Cache-Control": "no-store"})
+}
+
+route "/" { return 404 }

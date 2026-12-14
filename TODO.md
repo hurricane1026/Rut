@@ -926,7 +926,7 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
   with separate access and refresh verification slots and stable family deadlines.
 - [x] [Fixed-account sign-out across devices](docs/browser-session-login.md#sign-out-all-devices)
   with an atomic account cutoff for families and outstanding enrollment tickets.
-- [ ] Durable user/credential lifecycle, registration, password change/reset,
+- [ ] Durable local user/credential lifecycle, registration, password change/reset,
   account-level abuse policies, rehash migration and multi-account administration.
 
 ### ES256 verification
@@ -993,3 +993,6 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
 Contracts and executable coverage: `docs/consumer-registry.md`,
 `docs/auth-replay.md`, `docs/jwks-discovery.md`. These checkboxes describe the named
 bounded slices, not completion of every auth issue or the whole M4 milestone.
+
+- [ ] General user lifecycle remains external; the fixed-account pinned-mTLS
+  IdP event receiver supports ordered revocation, disable and enable only.
