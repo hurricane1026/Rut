@@ -186,3 +186,64 @@ stores the session state. Both containers require Docker. The refresh and logout
 operations affect Rut's local session; they do not refresh a Keycloak token or
 terminate the Keycloak SSO session. The fixture pins the provider signing key
 at gateway startup and does not test remote key rotation.
+
+## Delegated SAML login
+
+The [integration fixture](../tests/test_saml_broker.py) runs multiple realms
+in the same pinned Keycloak 26.2.5 container. The `employee` realm authenticates
+the user. The `shop` realm acts as the SAML service provider and the sole OIDC
+issuer trusted by Rut. Only the upstream realm has the user's password. The
+broker account has a preconfigured link to the provider and NameID. Its fixed
+UUID is the OIDC subject. In production, use a stable, non-reassignable
+identifier and prevent automatic account linking based on matching email.
+
+Set `requiredBroker` to `staff` in `OIDC_ISSUER` alongside
+`callbackProfile=keycloak` and `idTokenClaimType=ID`. On this client, configure
+a User Session Note mapper from Keycloak's `identity_provider` to a string
+claim named `rut_idp` in the ID token. Reserve that claim for the broker.
+Prevent user attributes, client input or other mappers from supplying it.
+Rut requires an exact match in the verified ID token, including during SSO.
+This records the source of the broker session. It cannot prove fresh upstream
+authentication on each login.
+
+An isolated browser first obtains a signed response from the trusted fixture.
+The test checks its issuer, audience, destination and request identifier
+against the local flow. The fixture sets an eight-second assertion lifetime
+using the [Keycloak SAML client setting](https://github.com/keycloak/keycloak/blob/26.2.5/services/src/main/java/org/keycloak/protocol/saml/SamlConfigAttributes.java).
+It checks the interval from `NotBefore` to `NotOnOrAfter` and waits until
+the latter has passed before its first POST. The broker must reject the
+unchanged response without an OIDC authorization code. A fresh browser
+starts a separate flow for the positive case. These checks read only
+fixture-generated XML in the test process. They exercise broker expiry
+handling and leave general XML validation with the broker.
+
+The HTTP driver follows the selected provider link, posts the AuthnRequest,
+submits the upstream login form and posts the signed SAML response and relay
+state only to the configured broker endpoint. A separate `rotated` realm uses
+an independent signing key while the broker still trusts the old certificate.
+This login must fail before any OIDC code reaches the application. Reposting a
+consumed response must produce an error or restart authentication at the broker
+without issuing a second code. The ordinary [OIDC login](oidc-login.md) tests
+then check the successful callback, one-time local enrollment, session rotation,
+logout and a new login using the broker's remaining SSO session. If the
+Redis writer refuses the OIDC state claim, the gateway returns 503 without
+issuing an enrollment cookie or redirect. Restoring write permission allows
+a fresh flow to succeed. This covers the gateway store. The broker's own
+database remains available throughout the test. A second gateway requires
+a different alias and must refuse enrollment for the same
+subject and SSO session, even when a request header supplies that alias.
+
+Run `ctest --test-dir build -R test_saml_broker --output-on-failure` with Docker.
+The test reuses the repository's public TLS fixture as the test IdP signing
+key. Use separate private keys and managed signing certificate rollover in
+deployment. Configure exact entity IDs, ACS and redirect URLs and require
+signed assertions from the trusted IdP. Restrict login methods and account
+linking at the broker if access requires this specific upstream provider.
+The gateway authenticates the broker-issued identity. It cannot infer the
+upstream authentication method from the OIDC subject alone.
+
+The broker owns XML parsing, metadata trust, signature validation, audience,
+destination, time, request correlation and replay policy. This test exercises
+a selected interoperability path and leaves native SAML, XML parser assurance,
+signed AuthnRequests and federated single logout outside the verified scope.
+See the [Keycloak identity brokering guide](https://www.keycloak.org/docs/26.2.5/server_admin/).

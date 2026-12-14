@@ -12207,6 +12207,17 @@ and gateway reads the same fenced writer without a positive permit cache.
 The deployment promotes a known acknowledging replica or starts a fresh
 namespace if history is uncertain. Already-admitted requests can finish.
 
+### SAML through an external identity broker
+
+The [Keycloak broker fixture](docs/keycloak-roles.md#delegated-saml-login)
+keeps SAML XML, metadata, signing trust and assertion consumption at a
+dedicated service provider. Rut trusts a fixed OIDC issuer and a pre-enrolled
+subject. The broker owns the binding from an upstream issuer and NameID to
+that subject. The optional Keycloak `requiredBroker` policy also checks the
+signed `rut_idp` session source before enrollment. The issuer must reserve this
+claim for its trusted mapper, restrict alternate linking and enforce any
+fresh-authentication requirement.
+
 ### Keycloak access-token role authorization
 
 The free `keycloak` Rut module composes existing verified RS256 claims with

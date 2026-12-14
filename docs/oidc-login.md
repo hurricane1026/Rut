@@ -76,6 +76,13 @@ that exact `typ` in the verified **payload**. The protected header still
 requires `typ=JWT`. The optional `callbackProfile` setting selects the
 four-parameter callback described below. Omit both for the original profile.
 
+For a [delegated login](keycloak-roles.md#delegated-saml-login), optionally
+set `"requiredBroker": "staff"`. It requires the Keycloak callback profile,
+the ID payload type, and a 1–64 character ASCII alias containing only letters,
+digits, underscores or hyphens. The verified ID token must include that
+exact string as `rut_idp`. Missing or non-string claims fail enrollment.
+Omitting this option leaves upstream selection to the issuer.
+
 ## Browser flow
 
 1. Submit a same-origin form POST to `/oidc/login` without a query. After
