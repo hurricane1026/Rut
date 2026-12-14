@@ -231,10 +231,12 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
         return CacheNotifyApplyResult::Applied;
     }));
     ShardWakeChannel channels[3];
-    i32 signals[3]{};
+    i64 signals[3]{};
     for (u32 shard = 0; shard < 3; ++shard) {
-        channels[shard].context = &signals[shard];
-        channels[shard].signal = [](void* count) { ++*static_cast<i32*>(count); };
+        channels[shard].context = ShardWakeChannel::encode(&signals[shard]);
+        channels[shard].signal = [](ShardWakeContext* count) {
+            ++ShardWakeChannel::target<i64>(count);
+        };
         dispatch.attach(shard, channels[shard]);
     }
 
@@ -350,9 +352,9 @@ TEST(cross_shard, ordering_and_deadline_policies) {
 
 TEST(cross_shard, wake_only_once_per_idle_arm) {
     ShardWakeChannel wake;
-    i32 signals = 0;
-    wake.context = &signals;
-    wake.signal = [](void* count) { ++*static_cast<i32*>(count); };
+    i64 signals = 0;
+    wake.context = ShardWakeChannel::encode(&signals);
+    wake.signal = [](ShardWakeContext* count) { ++ShardWakeChannel::target<i64>(count); };
     wake.notify_published();
     CHECK_EQ(signals, 0);
     CHECK_FALSE(wake.prepare_wait([] { return true; }));

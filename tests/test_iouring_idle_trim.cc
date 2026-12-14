@@ -1277,7 +1277,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // 32 bytes in either build without adding alignment padding.
     // Replacing the raw Http2Conn* pointer with a 16-byte SlabSlot<Http2Conn>
     // adds 8 bytes in either build without adding alignment padding.
-    CHECK_EQ(sizeof(Connection), 6760u);
+    // Replacing TlsEngine's raw ciphertext in/out pointers with checked View
+    // and Buffer slots increases TlsEngine from 72 to 88 bytes (+16 bytes).
+    CHECK_EQ(sizeof(Connection), 6776u);
 }
 
 TEST(iouring_idle_trim,

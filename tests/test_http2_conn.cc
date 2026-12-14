@@ -720,7 +720,6 @@ void on_coalesced_head_headers(
 
 void setup(Http2Conn& c, Capture& cap) {
     cap.clear();
-    c.cb_ctx = &cap;
     c.on_headers = on_headers;
     c.on_data = on_data;
     c.on_reset = on_reset;
@@ -772,7 +771,7 @@ TEST(http2_conn, preface_incomplete_consumes_nothing) {
     setup(c, cap);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(kClientPreface, 10, out, sizeof(out), &ow);
+    Http2Result r = c.process(kClientPreface, 10, out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, 0u);
     CHECK_FALSE(r.close);
     CHECK_EQ(ow, 0u);
@@ -784,7 +783,7 @@ TEST(http2_conn, preface_then_sends_settings) {
     setup(c, cap);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &ow);
+    Http2Result r = c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, kClientPrefaceLen);
     CHECK_FALSE(r.close);
     // Server must emit its own SETTINGS (not an ACK).
@@ -800,7 +799,7 @@ TEST(http2_conn, bad_preface_closes_with_goaway) {
     bad[0] = 'X';
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(bad, sizeof(bad), out, sizeof(out), &ow);
+    Http2Result r = c.process(bad, sizeof(bad), out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -818,7 +817,7 @@ TEST(http2_conn, peer_settings_gets_ack) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, inlen);
     CHECK_FALSE(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Settings, http2_flag::kAck, http2_flag::kAck));
@@ -837,14 +836,14 @@ TEST(http2_conn, peer_settings_ack_waits_for_output_room) {
     const i64 frame_size = write_settings_frame(frame, settings).value();
     u8 small[8]{};
     i64 written = 0;
-    const Http2Result first = c.process(frame, frame_size, small, sizeof(small), &written);
+    const Http2Result first = c.process(frame, frame_size, small, sizeof(small), &written, &cap);
     CHECK_FALSE(first.close);
     CHECK_EQ(first.consumed, 0u);
     CHECK_EQ(written, 0u);
     CHECK_FALSE(c.peer_settings_seen);
 
     u8 retry[64]{};
-    const Http2Result second = c.process(frame, frame_size, retry, sizeof(retry), &written);
+    const Http2Result second = c.process(frame, frame_size, retry, sizeof(retry), &written, &cap);
     CHECK_FALSE(second.close);
     CHECK_EQ(second.consumed, frame_size);
     CHECK_EQ(c.peer_settings.initial_window_size, settings.initial_window_size);
@@ -867,7 +866,7 @@ TEST(http2_conn, headers_decode_and_deliver) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, inlen);
     CHECK_FALSE(r.close);
     CHECK_EQ(cap.headers_calls, 1u);
@@ -900,7 +899,6 @@ TEST(http2_conn, coalesced_head_return_status_does_not_serialize_next_headers) {
     CoalescedHeadLoop loop;
     loop.bind_h2(conn, &c);
     H2Dispatch<CoalescedHeadLoop> dispatch{&loop, &conn, responses, sizeof(responses), 0, false};
-    c.cb_ctx = &dispatch;
     c.on_headers = on_coalesced_head_headers;
 
     const hpack::Header head[] = {{{":method", 7}, {"HEAD", 4}},
@@ -923,15 +921,16 @@ TEST(http2_conn, coalesced_head_return_status_does_not_serialize_next_headers) {
 
     u8 control[128]{};
     i64 control_len = 0;
-    const Http2Result result = c.process(input, input_len, control, sizeof(control), &control_len);
+    const Http2Result result =
+        c.process(input, input_len, control, sizeof(control), &control_len, &dispatch);
     CHECK_FALSE(result.close);
     CHECK_EQ(result.consumed, input_len);
     CHECK_FALSE(dispatch.overflow);
     CHECK_FALSE(c.response_flush_pending);
     CHECK_EQ(c.outbound_stream, 0u);
     CHECK_EQ(c.queued_stream, 0u);
-    CHECK_EQ(c.outbound_body, nullptr);
-    CHECK_EQ(c.queued_body, nullptr);
+    CHECK_EQ(c.outbound_body_data(), nullptr);
+    CHECK_EQ(c.queued_body_data(), nullptr);
 
     u32 response_frames = 0;
     bool head_headers_end_stream = false;
@@ -974,7 +973,7 @@ TEST(http2_conn, data_delivered_and_window_replenished) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, inlen);
     CHECK_EQ(cap.headers_calls, 1u);
     CHECK_EQ(cap.data_calls, 1u);
@@ -1002,7 +1001,7 @@ TEST(http2_conn, ping_is_acked) {
     u32 inlen = with_preface(in, ping, sizeof(ping));
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     CHECK(has_frame(out, ow, Http2FrameType::Ping, http2_flag::kAck, http2_flag::kAck));
 }
 
@@ -1024,13 +1023,13 @@ TEST(http2_conn, ping_ack_waits_for_output_room) {
 
     u8 small[16]{};
     i64 written = 0;
-    const Http2Result first = c.process(ping, sizeof(ping), small, sizeof(small), &written);
+    const Http2Result first = c.process(ping, sizeof(ping), small, sizeof(small), &written, &cap);
     CHECK_FALSE(first.close);
     CHECK_EQ(first.consumed, 0u);
     CHECK_EQ(written, 0u);
 
     u8 retry[64]{};
-    const Http2Result second = c.process(ping, sizeof(ping), retry, sizeof(retry), &written);
+    const Http2Result second = c.process(ping, sizeof(ping), retry, sizeof(retry), &written, &cap);
     CHECK_FALSE(second.close);
     CHECK_EQ(second.consumed, sizeof(ping));
     REQUIRE_EQ(written, sizeof(ping));
@@ -1051,7 +1050,7 @@ TEST(http2_conn, window_update_grows_send_window) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     Http2Stream* s = c.find_stream(1);
     REQUIRE(s != nullptr);
     CHECK_EQ(s->send_window, static_cast<i32>(kDefaultInitialWindowSize) + 1000);
@@ -1069,7 +1068,7 @@ TEST(http2_conn, rst_stream_closes_and_notifies) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     CHECK_EQ(cap.reset_calls, 1u);
     CHECK_EQ(cap.reset_stream, 1u);
     CHECK(cap.reset_err == Http2Error::Cancel);
@@ -1092,7 +1091,7 @@ TEST(http2_conn, data_after_local_response_discarded_not_reset) {
     u32 inlen = with_preface(in, hf, hn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     Http2Stream* s = c.find_stream(1);
     REQUIRE(s != nullptr);
     CHECK(s->state == Http2StreamState::Open);
@@ -1104,7 +1103,7 @@ TEST(http2_conn, data_after_local_response_discarded_not_reset) {
     i64 dn = http2_write_data(
         df, sizeof(df), 1, reinterpret_cast<const u8*>("body"), 4, /*end_stream=*/true);
     ow = 0;
-    CHECK_FALSE(c.process(df, dn, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(df, dn, out, sizeof(out), &ow, &cap).close);
     CHECK(!has_frame(out, ow, Http2FrameType::RstStream, 0, 0));
     CHECK(c.find_stream(1) == nullptr);  // HalfClosedLocal + peer END_STREAM → Closed
 }
@@ -1122,7 +1121,7 @@ TEST(http2_conn, complete_request_closes_slot_on_response) {
     u32 inlen = with_preface(in, hf, hn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     Http2Stream* s = c.find_stream(1);
     REQUIRE(s != nullptr);
     CHECK(s->state == Http2StreamState::HalfClosedRemote);
@@ -1146,7 +1145,7 @@ TEST(http2_conn, coalesced_rst_cancels_parked_stream) {
     u32 inlen = with_preface(in, hf, hn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     // Serving layer parks stream 1 on the single async slot.
     c.async_stream = 1;
     c.async_is_head = true;
@@ -1158,7 +1157,7 @@ TEST(http2_conn, coalesced_rst_cancels_parked_stream) {
     u8 rf[kFrameHeaderSize + 4];
     i64 rn = write_rst_stream(rf, 1, Http2Error::Cancel).value();
     ow = 0;
-    Http2Result r = c.process(rf, rn, out, sizeof(out), &ow);
+    Http2Result r = c.process(rf, rn, out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, rn);  // control frame drained past the park, not buffered
     CHECK_EQ(c.async_stream, 0u);
     CHECK_FALSE(c.async_is_head);
@@ -1181,7 +1180,7 @@ TEST(http2_conn, parked_stream_buffers_new_request_headers) {
     u32 inlen = with_preface(in, hf, hn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     c.async_stream = 1;
     c.async_kind = H2AsyncKind::Proxy;
     cap.headers_calls = 0;
@@ -1189,7 +1188,7 @@ TEST(http2_conn, parked_stream_buffers_new_request_headers) {
     u8 hf2[256];
     i64 hn2 = http2_write_headers(hf2, sizeof(hf2), 3, hs2, 2, /*end_stream=*/true);
     ow = 0;
-    Http2Result r = c.process(hf2, hn2, out, sizeof(out), &ow);
+    Http2Result r = c.process(hf2, hn2, out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, 0u);         // left buffered for resume
     CHECK_EQ(cap.headers_calls, 0u);  // not dispatched while parked
 }
@@ -1206,7 +1205,7 @@ TEST(http2_conn, partial_frame_left_unconsumed) {
     // Feed everything except the last 3 bytes of the HEADERS frame.
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen - 3, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen - 3, out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, kClientPrefaceLen);  // preface only; frame is partial
     CHECK_EQ(cap.headers_calls, 0u);
     CHECK_FALSE(r.close);
@@ -1240,7 +1239,7 @@ TEST(http2_conn, continuation_assembles_header_block) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK_EQ(cap.headers_calls, 1u);
     CHECK_EQ(cap.nh, 2u);
@@ -1263,7 +1262,7 @@ TEST(http2_conn, push_promise_from_client_is_protocol_error) {
     u32 inlen = with_preface(in, pp, sizeof(pp));
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -1698,7 +1697,7 @@ TEST(http2_conn, padded_data_frame) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK_EQ(cap.data_len, 2u);  // padding stripped
     CHECK_EQ(cap.data[0], 'h');
@@ -1727,7 +1726,7 @@ TEST(http2_conn, headers_with_priority_flag) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK_EQ(cap.headers_calls, 1u);
     CHECK(name_is(cap, 0, ":method"));
@@ -1745,7 +1744,7 @@ TEST(http2_conn, window_update_zero_increment) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -1766,7 +1765,7 @@ TEST(http2_conn, settings_initial_window_adjusts_streams) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     Http2Stream* st = c.find_stream(1);
     REQUIRE(st != nullptr);
     // 65535 default + (100000 - 65535) delta.
@@ -1790,7 +1789,7 @@ TEST(http2_conn, oversized_frame_goaway) {
     u32 inlen = with_preface(in, fh, sizeof(fh));
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -1806,7 +1805,7 @@ TEST(http2_conn, unknown_frame_type_ignored) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK_EQ(r.consumed, inlen);  // unknown frame consumed, no error
 }
@@ -1822,7 +1821,7 @@ TEST(http2_conn, ping_bad_length_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -1838,7 +1837,7 @@ TEST(http2_conn, data_on_stream_zero_protocol_error) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -1853,7 +1852,7 @@ TEST(http2_conn, settings_ack_ignored) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK_EQ(r.consumed, inlen);
 }
@@ -1869,7 +1868,7 @@ TEST(http2_conn, settings_ack_with_payload_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -1885,7 +1884,7 @@ TEST(http2_conn, settings_invalid_value_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK_FALSE(c.peer_settings_seen);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
@@ -1902,7 +1901,7 @@ TEST(http2_conn, invalid_settings_with_small_output_still_closes) {
         put_frame(frame, Http2FrameType::Settings, 0, 0, kSetting, sizeof(kSetting));
     u8 out[8]{};
     i64 written = 0;
-    const Http2Result result = c.process(frame, frame_size, out, sizeof(out), &written);
+    const Http2Result result = c.process(frame, frame_size, out, sizeof(out), &written, &cap);
     CHECK(result.close);
     CHECK_EQ(result.consumed, frame_size);
     CHECK_FALSE(c.peer_settings_seen);
@@ -1919,7 +1918,7 @@ TEST(http2_conn, settings_invalid_length_and_window_delta_do_not_establish_peer)
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK_FALSE(c.peer_settings_seen);
 
@@ -1929,7 +1928,7 @@ TEST(http2_conn, settings_invalid_length_and_window_delta_do_not_establish_peer)
     fn = http2_write_headers(frame, sizeof(frame), 1, hs, 2, false);
     inlen = with_preface(in, frame, fn);
     ow = 0;
-    r = c.process(in, inlen, out, sizeof(out), &ow);
+    r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     Http2Stream* stream = c.find_stream(1);
     REQUIRE(stream != nullptr);
@@ -1939,7 +1938,7 @@ TEST(http2_conn, settings_invalid_length_and_window_delta_do_not_establish_peer)
     settings.initial_window_size = kMaxWindowSize;
     fn = write_settings_frame(frame, settings).value();
     ow = 0;
-    r = c.process(frame, fn, out, sizeof(out), &ow);
+    r = c.process(frame, fn, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK_FALSE(c.peer_settings_seen);
 
@@ -1952,7 +1951,7 @@ TEST(http2_conn, settings_invalid_length_and_window_delta_do_not_establish_peer)
     const u8 malformed[1] = {0};
     mixed_len += put_frame(mixed + mixed_len, Http2FrameType::Settings, 0, 0, malformed, 1);
     ow = 0;
-    r = c.process(mixed, mixed_len, out, sizeof(out), &ow);
+    r = c.process(mixed, mixed_len, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK_EQ(r.consumed, mixed_len);
     CHECK(c.peer_settings_seen);
@@ -1974,7 +1973,7 @@ TEST(http2_conn, request_trailers_close_after_local_response) {
     u8 out[256];
     i64 ow = 0;
     const u32 request_wire_len = with_preface(wire, request_frame, request_len);
-    CHECK_FALSE(c.process(wire, request_wire_len, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(wire, request_wire_len, out, sizeof(out), &ow, &cap).close);
     Http2Stream* stream = c.find_stream(1);
     REQUIRE(stream != nullptr);
     h2_close_stream(&c, 1);
@@ -1987,7 +1986,7 @@ TEST(http2_conn, request_trailers_close_after_local_response) {
                   trailer_frame + kFrameHeaderSize,
                   trailer_len - kFrameHeaderSize);
     ow = 0;
-    CHECK_FALSE(c.process(wire, trailer_len_without_header, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(wire, trailer_len_without_header, out, sizeof(out), &ow, &cap).close);
     CHECK(stream->state == Http2StreamState::Closed);
 }
 
@@ -2008,7 +2007,7 @@ TEST(http2_conn, fragmented_request_trailers_close_after_local_response) {
     u32 wire_len = with_preface(wire, request_frame, request_len);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(wire, wire_len, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(wire, wire_len, out, sizeof(out), &ow, &cap).close);
     Http2Stream* stream = c.find_stream(1);
     REQUIRE(stream != nullptr);
     h2_close_stream(&c, 1);
@@ -2029,7 +2028,7 @@ TEST(http2_conn, fragmented_request_trailers_close_after_local_response) {
                        trailer_frame + kFrameHeaderSize + first,
                        trailer_payload - first);
     ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     CHECK(stream->state == Http2StreamState::Closed);
 }
 
@@ -2045,7 +2044,6 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
     Http2Conn immediate;
     immediate.init_client();
     immediate.peer_settings_seen = true;
-    immediate.cb_ctx = nullptr;
     immediate.on_headers = nullptr;
     REQUIRE(immediate.open_stream(1) != nullptr);
     CHECK_FALSE(immediate.process(frame, frame_len, out, sizeof(out), &written).close);
@@ -2056,7 +2054,6 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
     Http2Conn completed;
     completed.init_client();
     completed.peer_settings_seen = true;
-    completed.cb_ctx = nullptr;
     completed.on_headers = nullptr;
     REQUIRE(completed.open_stream(1) != nullptr);
     completed.find_stream(1)->state = Http2StreamState::HalfClosedLocal;
@@ -2067,7 +2064,6 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
     Http2Conn fragmented;
     fragmented.init_client();
     fragmented.peer_settings_seen = true;
-    fragmented.cb_ctx = nullptr;
     fragmented.on_headers = nullptr;
     REQUIRE(fragmented.open_stream(1) != nullptr);
     const u32 payload_len = frame_len - kFrameHeaderSize;
@@ -2108,7 +2104,7 @@ TEST(http2_conn, headers_on_stream_zero_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -2127,7 +2123,7 @@ TEST(http2_conn, continuation_wrong_stream_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -2144,7 +2140,7 @@ TEST(http2_conn, stray_continuation_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -2160,7 +2156,7 @@ TEST(http2_conn, window_update_on_idle_stream_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -2176,7 +2172,7 @@ TEST(http2_conn, goaway_from_peer_drains) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);  // peer GOAWAY is not our error; loop drains normally
     CHECK_EQ(r.consumed, inlen);
 }
@@ -2192,7 +2188,7 @@ TEST(http2_conn, rst_stream_on_stream_zero_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -2211,7 +2207,7 @@ TEST(http2_conn, window_update_overflow_rsts_stream) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);  // stream-level error, connection survives
     CHECK(has_frame(out, ow, Http2FrameType::RstStream, 0, 0));
 }
@@ -2751,7 +2747,7 @@ TEST(http2_conn, priority_frame_ignored) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK_EQ(r.consumed, inlen);
 }
@@ -2767,7 +2763,7 @@ TEST(http2_conn, connection_window_update_accepted) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK_EQ(c.conn_send_window, static_cast<i64>(kDefaultInitialWindowSize) + 4096);
 }
@@ -2784,7 +2780,7 @@ TEST(http2_conn, stream_window_update_zero_rsts) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);  // stream-level error
     CHECK(has_frame(out, ow, Http2FrameType::RstStream, 0, 0));
 }
@@ -2805,7 +2801,7 @@ TEST(http2_conn, data_without_end_stream_replenishes_stream_window) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     CHECK_EQ(cap.data_len, 2u);
     CHECK_FALSE(cap.data_end);
     // Both connection- and stream-level WINDOW_UPDATE replenish the 2 octets.
@@ -2832,14 +2828,18 @@ TEST(http2_conn, data_waits_for_control_window_update_room) {
     const u32 inlen = with_preface(in, frame, fn);
     u8 out[25]{};
     i64 ow = 0;
-    const Http2Result first = c.process(in, inlen, out, sizeof(out), &ow);
+    const Http2Result first = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(first.close);
     CHECK_LT(first.consumed, inlen);
     CHECK_EQ(cap.data_len, 0u);
     u8 retry_out[64]{};
     i64 retry_written = 0;
-    const Http2Result retry = c.process(
-        in + first.consumed, inlen - first.consumed, retry_out, sizeof(retry_out), &retry_written);
+    const Http2Result retry = c.process(in + first.consumed,
+                                        inlen - first.consumed,
+                                        retry_out,
+                                        sizeof(retry_out),
+                                        &retry_written,
+                                        &cap);
     CHECK_FALSE(retry.close);
     CHECK_EQ(retry.consumed, inlen - first.consumed);
     CHECK_EQ(cap.data_len, 1u);
@@ -2860,13 +2860,17 @@ TEST(http2_conn, closed_data_waits_for_rst_and_connection_credit_room) {
     const u32 inlen = with_preface(in, frame, fn);
     u8 out[25]{};
     i64 ow = 0;
-    const Http2Result first = c.process(in, inlen, out, sizeof(out), &ow);
+    const Http2Result first = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(first.close);
     CHECK_LT(first.consumed, inlen);
     u8 retry_out[64]{};
     i64 retry_written = 0;
-    const Http2Result retry = c.process(
-        in + first.consumed, inlen - first.consumed, retry_out, sizeof(retry_out), &retry_written);
+    const Http2Result retry = c.process(in + first.consumed,
+                                        inlen - first.consumed,
+                                        retry_out,
+                                        sizeof(retry_out),
+                                        &retry_written,
+                                        &cap);
     CHECK_FALSE(retry.close);
     CHECK_EQ(retry.consumed, inlen - first.consumed);
     CHECK(has_frame(retry_out, retry_written, Http2FrameType::RstStream, 0, 0));
@@ -2891,7 +2895,7 @@ TEST(http2_conn, data_on_half_closed_stream_rsts) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::RstStream, 0, 0));
 }
@@ -2908,7 +2912,7 @@ TEST(http2_conn, repeated_headers_on_open_stream_rsts) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::RstStream, 0, 0));
     CHECK(c.find_stream(1) == nullptr);
@@ -2947,7 +2951,7 @@ TEST(http2_conn, duplicate_headers_block_is_decoded_before_reset) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[512];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::RstStream, 0, 0));
     CHECK_EQ(cap.headers_calls, 2u);
@@ -2973,7 +2977,7 @@ TEST(http2_conn, request_trailers_finalize_instead_of_rst) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK_EQ(cap.data_calls, 1u);
     CHECK_FALSE(cap.data_end);
@@ -2987,7 +2991,7 @@ TEST(http2_conn, request_trailers_finalize_instead_of_rst) {
     i64 tn = http2_write_headers(tframe, sizeof(tframe), 1, tr, 1, /*end_stream=*/true);
     u8 tout[128];
     i64 tow = 0;
-    Http2Result r2 = c.process(tframe, tn, tout, sizeof(tout), &tow);
+    Http2Result r2 = c.process(tframe, tn, tout, sizeof(tout), &tow, &cap);
     CHECK_FALSE(r2.close);
     CHECK_FALSE(has_frame(tout, tow, Http2FrameType::RstStream, 0, 0));  // not reset
     CHECK_EQ(cap.data_calls, 2u);  // end-of-stream delivered to finalize the upload
@@ -3008,7 +3012,7 @@ TEST(http2_conn, trailing_header_block_with_pseudo_header_rsts) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow).close);
+    CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
 
     // END_STREAM is set, but a pseudo-header (:path) disqualifies it as trailers
     // (RFC 7540 §8.1.2.1) → reset rather than finalize.
@@ -3017,7 +3021,7 @@ TEST(http2_conn, trailing_header_block_with_pseudo_header_rsts) {
     i64 bn = http2_write_headers(bframe, sizeof(bframe), 1, bad, 2, /*end_stream=*/true);
     u8 bout[128];
     i64 bow = 0;
-    CHECK_FALSE(c.process(bframe, bn, bout, sizeof(bout), &bow).close);
+    CHECK_FALSE(c.process(bframe, bn, bout, sizeof(bout), &bow, &cap).close);
     CHECK(has_frame(bout, bow, Http2FrameType::RstStream, 0, 0));
 }
 
@@ -3615,7 +3619,7 @@ TEST(h2_serving, grpc_parked_dynamic_json_body_survives_until_end_stream) {
     CHECK_EQ(h2.outbound_stream, 1u);
     CHECK_EQ(h2.queued_stream, 0u);
     CHECK_EQ(h2.outbound_body_len, sizeof("{\"ok\":true}") - 1);
-    CHECK_EQ(memcmp(h2.outbound_body, "{\"ok\":true}", h2.outbound_body_len), 0);
+    CHECK_EQ(memcmp(h2.outbound_body_data(), "{\"ok\":true}", h2.outbound_body_len), 0);
 
     Http2FrameHeader frame;
     REQUIRE(parse_frame_header(response, d.resp_len, &frame) == ParseStatus::Complete);
@@ -3883,7 +3887,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         h2.pending_buffer_body = true;
         h2.pending_request_forwardable = true;
         h2.pending_prepared_forward = true;
-        h2.pending_route_config = pre_route.get();
+        h2.pending_route_config = PinnedConfigSlot::borrowed(pre_route.get());
         h2.pending_route_action = RouteAction::JitHandler;
         h2.pending_static_status = 299;
         h2.pending_forward_upstream_id = 7;
@@ -3929,7 +3933,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         CHECK(h2.pending_has_content_length);
         CHECK(h2.pending_buffer_body);
         CHECK(h2.pending_request_forwardable);
-        CHECK_EQ(h2.pending_route_config, pre_route.get());
+        CHECK_EQ(h2.pending_route_config.config_ptr(), pre_route.get());
         CHECK_EQ(h2.pending_route_action, RouteAction::JitHandler);
         CHECK_EQ(h2.pending_static_status, 299u);
         CHECK_EQ(h2.pending_forward_upstream_id, 7u);
@@ -4061,7 +4065,7 @@ TEST(http2_conn, padded_data_missing_pad_length_is_error) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -4081,7 +4085,7 @@ TEST(http2_conn, closed_stream_slot_is_reused) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK_FALSE(r.close);
     CHECK(c.find_stream(3) != nullptr);
     CHECK_EQ(c.nstreams, 1u);  // slot reused, not grown
@@ -4103,7 +4107,7 @@ TEST(http2_conn, headers_padded_missing_pad_length_is_error) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -4125,7 +4129,7 @@ TEST(http2_conn, bad_hpack_block_is_compression_error) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
 }
@@ -4141,7 +4145,7 @@ TEST(http2_conn, connection_window_update_overflow_goaway) {
     u32 inlen = with_preface(in, frame, fn);
     u8 out[256];
     i64 ow = 0;
-    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow);
+    Http2Result r = c.process(in, inlen, out, sizeof(out), &ow, &cap);
     CHECK(r.close);
     CHECK(has_frame(out, ow, Http2FrameType::Goaway, 0, 0));
     CHECK_EQ(c.conn_send_window, kDefaultInitialWindowSize);
@@ -4181,7 +4185,7 @@ TEST(http2_client, response_data_and_fragmented_trailers) {
     n += http2_write_headers(in + n, sizeof(in) - n, 1, hs, 2, false);
     n +=
         http2_write_data(in + n, sizeof(in) - n, 1, reinterpret_cast<const u8*>("hello"), 5, false);
-    CHECK(!c.process(in, n, out, sizeof(out), &written).close);
+    CHECK(!c.process(in, n, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(cap.data_len, 5u);
     const hpack::Header trailer[] = {{{"grpc-status", 11}, {"0", 1}},
                                      {{"x-meta-bin", 10}, {"AAEC/w==", 8}}};
@@ -4191,7 +4195,7 @@ TEST(http2_client, response_data_and_fragmented_trailers) {
     n = put_frame(in, Http2FrameType::Headers, http2_flag::kEndStream, 1, encoded + 9, 1);
     n += put_frame(
         in + n, Http2FrameType::Continuation, http2_flag::kEndHeaders, 1, encoded + 10, full - 10);
-    CHECK(!c.process(in, n, out, sizeof(out), &written).close);
+    CHECK(!c.process(in, n, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(cap.headers_calls, 2u);
     CHECK(name_is(cap, 0, "grpc-status"));
     CHECK(cap.end_stream);
@@ -4212,7 +4216,7 @@ TEST(http2_client, manual_credit_and_closed_stream_custody) {
     const hpack::Header hs[] = {{{":status", 7}, {"200", 3}}};
     n += http2_write_headers(in + n, sizeof(in) - n, 1, hs, 1, false);
     n += http2_write_data(in + n, sizeof(in) - n, 1, reinterpret_cast<const u8*>("body"), 4, false);
-    CHECK(!c.process(in, n, out, sizeof(out), &written).close);
+    CHECK(!c.process(in, n, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(c.conn_recv_window, 65531);
     CHECK(!has_frame(out, written, Http2FrameType::WindowUpdate, 0, 0));
     stream->state = Http2StreamState::Closed;
@@ -4233,7 +4237,7 @@ TEST(http2_client, manual_credit_and_closed_stream_custody) {
     c.conn_recv_credit = 0;
     CHECK(c.consume_data(1, 4));
     CHECK(!c.consume_data(1, 1));
-    CHECK(!c.process(nullptr, 0, out, sizeof(out), &written).close);
+    CHECK(!c.process(nullptr, 0, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(c.conn_recv_window, 65535);
     CHECK(has_frame(out, written, Http2FrameType::WindowUpdate, 0, 0));
 }
@@ -4253,7 +4257,7 @@ TEST(http2_client, informational_response_and_goaway_drain) {
     n += http2_write_headers(in + n, sizeof(in) - n, 1, info, 1, false);
     n += write_goaway(in + n, 1, Http2Error::NoError);
     n += http2_write_headers(in + n, sizeof(in) - n, 1, final, 1, true);
-    CHECK(!c.process(in, n, out, sizeof(out), &written).close);
+    CHECK(!c.process(in, n, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(cap.headers_calls, 2u);
     CHECK(c.peer_goaway);
     CHECK_EQ(c.peer_last_stream, 1u);
@@ -4286,7 +4290,7 @@ TEST(http2_client, late_cancelled_headers_do_not_close_other_rpcs) {
     const hpack::Header hs[] = {{{":status", 7}, {"200", 3}}};
     n += http2_write_headers(in + n, sizeof(in) - n, 1, hs, 1, true);
     n += http2_write_headers(in + n, sizeof(in) - n, 3, hs, 1, true);
-    CHECK(!c.process(in, n, out, sizeof(out), &written).close);
+    CHECK(!c.process(in, n, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(cap.headers_calls, 1u);
     CHECK_EQ(cap.last_stream, 3u);
 }
@@ -4320,12 +4324,12 @@ TEST(http2_conn, goaway_refuses_new_stream_without_interrupting_existing_stream)
     const hpack::Header hs[] = {{{":method", 7}, {"POST", 4}}, {{":path", 5}, {"/rpc", 4}}};
     const i64 encoded = http2_write_headers(block, sizeof(block), 1, hs, 2, false);
     i64 n = with_preface(in, block, encoded), written = 0;
-    CHECK(!c.process(in, n, out, sizeof(out), &written).close);
+    CHECK(!c.process(in, n, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(cap.headers_calls, 1u);
     c.goaway_sent = true;
     n = http2_write_headers(in, sizeof(in), 3, hs, 2, true);
     n += http2_write_data(in + n, sizeof(in) - n, 1, reinterpret_cast<const u8*>("body"), 4, true);
-    CHECK(!c.process(in, n, out, sizeof(out), &written).close);
+    CHECK(!c.process(in, n, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(cap.headers_calls, 1u);
     CHECK_EQ(cap.data_len, 4u);
     CHECK(has_frame(out, written, Http2FrameType::RstStream, 3, 0));
