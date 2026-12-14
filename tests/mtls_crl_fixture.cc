@@ -20,12 +20,17 @@ FILE* output(const char* directory, const char* name) {
     const int kSize = snprintf(path, sizeof(path), "%s/%s", directory, name);
     return kSize > 0 && static_cast<unsigned>(kSize) < sizeof(path) ? fopen(path, "w") : nullptr;
 }
-bool client(X509* issuer, EVP_PKEY* key, long serial, const char* directory, const char* file) {
+bool client(X509* issuer,
+            EVP_PKEY* key,
+            long serial,
+            const char* directory,
+            const char* file,
+            EVP_PKEY* leaf_key = nullptr) {
     X509* cert = X509_new();
     bool ok = cert && X509_set_version(cert, 2) == 1 &&
               ASN1_INTEGER_set(X509_get_serialNumber(cert), serial) == 1 &&
               X509_set_issuer_name(cert, X509_get_subject_name(issuer)) == 1 &&
-              X509_set_pubkey(cert, key) == 1 &&
+              X509_set_pubkey(cert, leaf_key ? leaf_key : key) == 1 &&
               X509_NAME_add_entry_by_txt(X509_get_subject_name(cert),
                                          "CN",
                                          MBSTRING_ASC,
@@ -49,6 +54,22 @@ bool client(X509* issuer, EVP_PKEY* key, long serial, const char* directory, con
     X509_free(cert);
     return ok;
 }
+// Private temporary directory supplied by the mTLS integration test.
+[[nodiscard]] bool identity(X509* issuer,
+                            EVP_PKEY* ca,
+                            long serial,
+                            const char* directory,
+                            const char* certificate,
+                            const char* private_key) {
+    EVP_PKEY* leaf = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+    bool ok = leaf && client(issuer, ca, serial, directory, certificate, leaf);
+    FILE* file = ok ? output(directory, private_key) : nullptr;
+    ok = ok && file && PEM_write_PrivateKey(file, leaf, nullptr, nullptr, 0, nullptr, nullptr) == 1;
+    if (file && fclose(file) != 0) ok = false;
+    EVP_PKEY_free(leaf);
+    return ok;
+}
+
 bool crl(X509* issuer,
          EVP_PKEY* key,
          const char* directory,
@@ -225,6 +246,14 @@ int main(int argc, char** argv) {
     in = fopen(path, "r");
     EVP_PKEY* key = in ? PEM_read_PrivateKey(in, nullptr, nullptr, nullptr) : nullptr;
     if (in) fclose(in);
+    if (argc == 4 && strcmp(argv[3], "--identities") == 0) {
+        const bool generated = issuer && key &&
+                               identity(issuer, key, 31, argv[2], "owner.pem", "owner-key.pem") &&
+                               identity(issuer, key, 32, argv[2], "client.pem", "client-key.pem");
+        EVP_PKEY_free(key);
+        X509_free(issuer);
+        return generated ? 0 : 1;
+    }
     bool ok = issuer && key;
     if (argc == 4) {
         const time_t kDeadline = time(nullptr) + 30;

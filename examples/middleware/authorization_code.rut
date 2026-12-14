@@ -1,0 +1,110 @@
+// One deployment-approved certificate pair, exact redirect and read-only scope.
+import Crypto
+
+func configured() -> bool {
+    guard let endpoint = json.parse(env("REDIS_ENDPOINT")) else { false }
+    guard json.bool(json.get(endpoint, "/tls").or(endpoint)).or(false) else { false }
+    let user = env("AS_SUBJECT_PIN")
+    let client = env("AS_CLIENT_PIN")
+    Crypto.sha256HexValid(user) && Crypto.sha256HexValid(client) && user != client &&
+        env("AS_EPOCH").matches(re"^[A-Za-z0-9_-]{1,64}$")
+}
+
+func caller(_ pin: str) -> bool {
+    guard let peer = req.tlsClientCertSha256 else { false }
+    configured() && Crypto.equal(peer, pin) && req.headerCount("Authorization") == 0
+}
+
+func authorized(_ state: str, _ challenge: str) -> bool {
+    let fixed = "/authorize?response_type=code&client_id=report-reader&redirect_uri=https%3A%2F%2Fclient.example.test%2Fcallback&scope=report.read&state="
+    caller(env("AS_SUBJECT_PIN")) && state.matches(re"^[a-zA-Z0-9_-]{32,128}$") &&
+        challenge.matches(re"^[a-zA-Z0-9_-]{43}$") &&
+        req.path == fixed + state + "&code_challenge_method=S256&code_challenge=" + challenge
+}
+
+func registeredClient(_ path: str) -> bool {
+    caller(env("AS_CLIENT_PIN")) && req.path == path &&
+        req.uniqueHeader("Content-Type").or("") == "application/x-www-form-urlencoded"
+}
+
+// The code is opaque. The stored handle binds it to one deployment generation,
+// client, subject and the immutable grant policy for this program.
+func storageKey(_ handle: str) -> Bytes {
+    guard handle.matches(re"^[a-f0-9]{64}$") else { nil }
+    guard let binding = sha256("report-v2:" + env("AS_EPOCH") + ":" + env("AS_CLIENT_PIN") + ":" + env("AS_SUBJECT_PIN")) else { nil }
+    Bytes("rut-as:" + binding + ":" + handle)
+}
+
+func codePrefix() -> str {
+    "grant_type=authorization_code&client_id=report-reader&redirect_uri=https%3A%2F%2Fclient.example.test%2Fcallback&code="
+}
+
+func formCode() -> str {
+    let start = Bytes(codePrefix()).count
+    let end = start + 64
+    guard !end.overflow else { nil }
+    req.body.slice(start, end.value)
+}
+
+func verifierPrefix(_ code: str) -> str {
+    codePrefix() + code + "&code_verifier="
+}
+
+func tokenPrefix() -> str { "client_id=report-reader&token=" }
+
+func codeForm(_ code: str, _ verifier: str) -> bool {
+    code.matches(re"^[a-f0-9]{64}$") && verifier.matches(re"^[A-Za-z0-9._~-]{43,128}$") &&
+        req.body == verifierPrefix(code) + verifier
+}
+
+func opaqueToken(_ token: str) -> bool {
+    token.matches(re"^[a-f0-9]{64}[.][a-f0-9]{64}$")
+}
+
+func refreshPrefix() -> str {
+    "grant_type=refresh_token&client_id=report-reader&refresh_token="
+}
+
+func refreshForm() -> str {
+    let token = req.body.slice(Bytes(refreshPrefix()).count, Bytes(req.body).count).or("")
+    guard token.hasPrefix("R.") && opaqueToken(token.slice(2, Bytes(token).count).or("")) &&
+        req.body == refreshPrefix() + token else { nil }
+    token
+}
+
+// Active value = challenge, access deadline, access digest, current refresh
+// digest, and up to 12 consumed refresh digests. All digests are fixed-width
+// lowercase hex. Keep the original family TTL on rotation and revocation.
+func loadFamily() -> str {
+    let parse = "if not v or v=='revoked' then return false end local t=redis.call('PTTL',k) if t<=0 or t>3600000 or #v>1024 then return -1 end local now=tonumber(redis.call('TIME')[1]) "
+    let shape = "local c,exp,d=v:match('^active:([A-Za-z0-9_-]+):(%d+):([a-f0-9]+)$') "
+    let validate = "if not c or #c~=43 or #exp>12 or tonumber(exp)>now+300 or #d<128 or #d>896 or #d%64~=0 then return -1 end "
+    parse + shape + validate
+}
+
+// An unrelated string containing a valid public handle must never revoke a
+// grant. Check only exact, aligned digests of previously used credentials.
+func knownRefresh() -> str {
+    "local used=false for i=129,#d,64 do if d:sub(i,i+63)==ARGV[1] then used=true end end "
+}
+
+func redeemScript() -> str {
+    let opening = "local k=KEYS[1] local v=redis.call('GET',k) "
+    let pending = "if v and v:sub(1,5)=='code:' then local t=redis.call('PTTL',k) if t<=0 or t>60000 then return -1 end if v~='code:'..ARGV[1] then return false end local now=tonumber(redis.call('TIME')[1]) return redis.call('SET',k,'active:'..ARGV[1]..':'..(now+300)..':'..ARGV[2],'XX','EX',3600) end "
+    let replay = "if c==ARGV[1] or used then redis.call('SET',k,'revoked','XX','KEEPTTL') return false end "
+    let rotate = "if d:sub(65,128)~=ARGV[1] or #d>=896 or t<300000 then return false end return redis.call('SET',k,'active:'..c..':'..(now+300)..':'..ARGV[2]..d:sub(65),'XX','KEEPTTL')"
+    opening + pending + loadFamily() + knownRefresh() + replay + rotate
+}
+
+// GETEX without options requires a writable authority without renewing the TTL.
+// Leave SET as the first write-class command on the revocation path.
+func tokenScript(_ revoke: bool) -> str {
+    let check = "if v and v:sub(1,5)=='code:' then return false end " + loadFamily()
+    if revoke {
+        "local k=KEYS[1] local v=redis.call('GET',k) " + check + knownRefresh() +
+            "if used or d:sub(65,128)==ARGV[1] or (d:sub(1,64)==ARGV[1] and now<tonumber(exp)) then return redis.call('SET',k,'revoked','XX','KEEPTTL') end return false"
+    } else {
+        "local k=KEYS[1] local v=redis.call('GETEX',k) " + check +
+            "if now>=tonumber(exp) or d:sub(1,64)~=ARGV[1] then return false end return redis.status_reply('OK')"
+    }
+}

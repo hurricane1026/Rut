@@ -1,0 +1,161 @@
+// Optional standalone authorization service. Run only behind a dedicated
+// mTLS listener. All policies here are for a single pre-approved grant.
+import "clients/redis-client.rut"
+import "middleware/authorization_code.rut"
+
+func writeGrant(_ request: Bytes) -> i32 {
+    guard request.count > 0 else { -1 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { -1 }
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    let result = redisLocalAofExecute(connection, request)
+    redisReplayAofFinish(connection, result)
+}
+
+func readGrant(_ request: Bytes) -> i32 {
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { -1 }
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    let result = redisReplayExecuteClaim(connection, request)
+    redisReplayAofFinish(connection, result)
+}
+
+func grantSecret(_ a: str, _ b: str) -> str {
+    guard a != "" && b != "" else { nil }
+    sha256(a + b)
+}
+
+func storeCode(_ code: str, _ challenge: str) -> Bytes {
+    guard let handle = sha256(code) else { nil }
+    guard let key = authorization_code.storageKey(handle) else { nil }
+    redisFamilyCommand(b"return redis.call('SET',KEYS[1],'code:'..ARGV[1],'NX','EX',60)", key, Bytes(challenge), b"")
+}
+
+route GET "/authorize" {
+    let state = req.query("state").or("")
+    let challenge = req.query("code_challenge").or("")
+    guard authorization_code.authorized(state, challenge) else { return response(400, headers: {"Cache-Control": "no-store"}) }
+    let first = uuid()
+    let second = uuid()
+    guard let code = grantSecret(first.or(""), second.or("")) else { return 503 }
+    let request = storeCode(code, challenge).or(b"")
+    let status = writeGrant(request)
+    guard status == 1 else { return 503 }
+    let redirect = response(302)
+    redirect.set("Cache-Control", "no-store")
+    redirect.set("Location", "https://client.example.test/callback?code=" + code + "&state=" + state)
+    redirect.set("Referrer-Policy", "no-referrer")
+    return redirect
+}
+
+func suppliedChallenge(_ code: str) -> str {
+    let verifier = req.body.slice(Bytes(authorization_code.verifierPrefix(code)).count, Bytes(req.body).count).or("")
+    guard authorization_code.codeForm(code, verifier) else { nil }
+    oauthPkceS256(verifier)
+}
+
+struct GrantProof { handle: str proof: str }
+struct GrantPair { access: str refresh: str digests: Bytes }
+
+func grantProof() -> GrantProof {
+    if req.body.hasPrefix(authorization_code.refreshPrefix()) {
+        guard let refresh = authorization_code.refreshForm() else { nil }
+        guard let digest = sha256(refresh) else { nil }
+        guard let handle = refresh.slice(2, 66) else { nil }
+        GrantProof(handle: handle, proof: digest)
+    } else {
+        guard let code = authorization_code.formCode() else { nil }
+        guard let challenge = suppliedChallenge(code) else { nil }
+        guard let handle = sha256(code) else { nil }
+        GrantProof(handle: handle, proof: challenge)
+    }
+}
+
+func grantPair(_ handle: str, _ seed: str) -> GrantPair {
+    guard let a = sha256("access:" + seed) else { nil }
+    guard let r = sha256("refresh:" + seed) else { nil }
+    let access = handle + "." + a
+    let refresh = "R." + handle + "." + r
+    guard let ad = sha256(access) else { nil }
+    guard let rd = sha256(refresh) else { nil }
+    GrantPair(access: access, refresh: refresh, digests: Bytes(ad + rd))
+}
+
+func redeemRequest(_ grant: GrantProof, _ digests: Bytes) -> Bytes {
+    guard let key = authorization_code.storageKey(grant.handle) else { nil }
+    redisFamilyCommand(Bytes(authorization_code.redeemScript()), key, Bytes(grant.proof), digests)
+}
+
+route POST "/token" {
+    guard authorization_code.registeredClient("/token") else {
+        return response(400, body: b"{\"error\":\"invalid_client\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+    }
+    let first = uuid()
+    let second = uuid()
+    guard let random = grantSecret(first.or(""), second.or("")) else { return 503 }
+    guard let grant = grantProof() else {
+        return response(400, body: b"{\"error\":\"invalid_request\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+    }
+    guard let pair = grantPair(grant.handle, random) else { return 503 }
+    guard let request = redeemRequest(grant, pair.digests) else { return 503 }
+    let status = writeGrant(request)
+    guard status >= 0 else { return 503 }
+    guard status == 1 else {
+        return response(400, body: b"{\"error\":\"invalid_grant\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+    }
+    let body = "{\"access_token\":\"" + pair.access + "\",\"refresh_token\":\"" + pair.refresh + "\",\"token_type\":\"Bearer\",\"expires_in\":300,\"scope\":\"report.read\"}"
+    return response(200, body: body, headers: {"Content-Type": "application/json", "Cache-Control": "no-store", "Pragma": "no-cache"})
+}
+
+func tokenHandle(_ token: str, _ revoke: bool) -> str {
+    if revoke && token.hasPrefix("R.") {
+        guard authorization_code.opaqueToken(token.slice(2, Bytes(token).count).or("")) else { nil }
+        token.slice(2, 66)
+    } else {
+        guard authorization_code.opaqueToken(token) else { nil }
+        token.slice(0, 64)
+    }
+}
+
+func tokenRequest(_ revoke: bool) -> Bytes {
+    let token = req.body.slice(Bytes(authorization_code.tokenPrefix()).count, Bytes(req.body).count).or("")
+    guard req.body == authorization_code.tokenPrefix() + token else { nil }
+    guard let handle = tokenHandle(token, revoke) else { nil }
+    guard let key = authorization_code.storageKey(handle) else { nil }
+    guard let digest = sha256(token) else { nil }
+    let script = authorization_code.tokenScript(revoke)
+    redisFamilyCommand(Bytes(script), key, Bytes(digest), b"")
+}
+
+route POST "/revoke" {
+    guard authorization_code.registeredClient("/revoke") else {
+        return response(400, body: b"{\"error\":\"invalid_client\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+    }
+    guard let request = tokenRequest(true) else {
+        return response(400, body: b"{\"error\":\"invalid_request\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+    }
+    let status = writeGrant(request)
+    guard status >= 0 else { return 503 }
+    return response(200, headers: {"Cache-Control": "no-store"})
+}
+
+route POST "/introspect" {
+    guard authorization_code.registeredClient("/introspect") else {
+        return response(400, body: b"{\"error\":\"invalid_client\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+    }
+    guard let request = tokenRequest(false) else {
+        return response(400, body: b"{\"error\":\"invalid_request\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+    }
+    let status = readGrant(request)
+    guard status >= 0 else { return 503 }
+    guard status == 1 else {
+        return response(200, body: b"{\"active\":false}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+    }
+    return response(200, body: b"{\"active\":true,\"sub\":\"report-owner\",\"client_id\":\"report-reader\",\"scope\":\"report.read\"}", headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+}
+
+route "/" { return 404 }

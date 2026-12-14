@@ -11484,6 +11484,17 @@ earlier effects. Dependency-aware emission supports RIR block IDs that are not
 in producer order.
 
 
+### Optional authorization code authority
+
+The [standalone example](docs/oauth-code-authority.md) limits the authorization
+server role to one pre-approved certificate identity, confidential client,
+callback and scope. Two verified mTLS fingerprints separate the owner from the
+client. Exact request reconstruction and S256 bind redemption to authorization.
+One Redis key transitions from a pending code to a pair of access and refresh
+digests, then to a tombstone. The same client can rotate the pair up to 12
+times within one hour. A second use of a consumed proof revokes the family.
+Mutations require local AOF confirmation before success. Deploy this example explicitly on its own listener.
+
 ### OAuth2 introspection resource policy
 
 Opaque access-token authentication composes `httpCall` with authenticated RFC 7662

@@ -4750,6 +4750,13 @@ if(RUT_ENABLE_JIT)
                     LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
             endforeach()
             foreach(browser_exchange_backend epoll io_uring)
+                add_test(NAME test_oauth_code_authority_${browser_exchange_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_oauth_code_authority.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/oauth-code-authority.rut
+                        --helper $<TARGET_FILE:mtls_crl_fixture>
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${browser_exchange_backend})
+                set_tests_properties(test_oauth_code_authority_${browser_exchange_backend} PROPERTIES
+                    LABELS "integration;auth;docker" TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
                 add_test(NAME test_oidc_login_${browser_exchange_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_oidc_login.py
                         --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/oidc-login.rut
