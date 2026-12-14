@@ -33,14 +33,19 @@ jobs:
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-u32-parameters -Xclang -verify \
             scripts/clang/u32_parameter_cases.cc
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
+            -Xclang -add-plugin -Xclang rut-uaf-pointer-gate -Xclang -verify \
+            scripts/clang/uaf_pointer_gate_cases.cc
       - name: Build and test native developer environment
         env:
           CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
         run: ./dev.sh test
-      - name: Audit native kqueue parameter and field types
+      - name: Audit native kqueue parameter, field, and pointer types
         env:
           EVENT_BASE: ${{ github.event.before }}
           INTEGER_FIELD_MIGRATION_BASE: 3eb65b180fe5131ec1ad9f952f77993aeb098e77
+          UAF_POINTER_MIGRATION_BASE: 21de791ca085283365ba8354a13e14856f3cc65c
         run: |
           llvm_prefix="$(brew --prefix llvm@20)"
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
@@ -53,10 +58,16 @@ jobs:
              git merge-base --is-ancestor "$INTEGER_FIELD_MIGRATION_BASE" HEAD; then
             field_base="$INTEGER_FIELD_MIGRATION_BASE"
           fi
+          uaf_base="$base"
+          if git merge-base --is-ancestor "$uaf_base" "$UAF_POINTER_MIGRATION_BASE" 2>/dev/null &&
+             git merge-base --is-ancestor "$UAF_POINTER_MIGRATION_BASE" HEAD; then
+            uaf_base="$UAF_POINTER_MIGRATION_BASE"
+          fi
           python3 scripts/check_u64_to_i64.py build build-policy/check_u64_to_i64.so \
             --clang "$llvm_prefix/bin/clang" --audit-kqueue-parameters \
             --u32-parameter-base "$base" --u32-parameter-inventory kqueue-parameters.jsonl \
-            --32bit-field-base "$field_base" --32bit-field-inventory kqueue-fields.jsonl
+            --32bit-field-base "$field_base" --32bit-field-inventory kqueue-fields.jsonl \
+            --uaf-pointer-base "$uaf_base" --uaf-pointer-inventory kqueue-uaf-pointers.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -64,6 +75,7 @@ jobs:
           path: |
             kqueue-parameters.jsonl
             kqueue-fields.jsonl
+            kqueue-uaf-pointers.jsonl
           if-no-files-found: ignore
       - name: Build and test without JIT
         run: |

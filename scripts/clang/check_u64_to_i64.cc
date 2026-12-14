@@ -2247,6 +2247,229 @@ private:
     }
 };
 
+template <typename T>
+static T type_loc_as(TypeLoc tl) {
+    return tl.isNull() ? T{} : tl.getAs<T>();
+}
+
+static TypeLoc unwrap_sugar_type_loc(TypeLoc tl,
+                                     llvm::SmallVectorImpl<SourceLocation>* macros = nullptr,
+                                     NestedNameSpecifierLoc* qualifier = nullptr) {
+    while (!tl.isNull()) {
+        if (macros && tl.getBeginLoc().isMacroID()) macros->push_back(tl.getBeginLoc());
+        if (const auto q = tl.getAs<QualifiedTypeLoc>()) {
+            tl = q.getUnqualifiedLoc();
+        } else if (const auto mq = tl.getAs<MacroQualifiedTypeLoc>()) {
+            if (macros && mq.getExpansionLoc().isMacroID()) macros->push_back(mq.getExpansionLoc());
+            tl = mq.getInnerLoc();
+        } else if (const auto p = tl.getAs<ParenTypeLoc>()) {
+            tl = p.getInnerLoc();
+        } else if (const auto a = tl.getAs<AttributedTypeLoc>()) {
+            tl = a.getModifiedLoc();
+        } else if (const auto d = tl.getAs<DecayedTypeLoc>()) {
+            tl = d.getOriginalLoc();
+#if LLVM_VERSION_MAJOR < 22
+        } else if (const auto e = tl.getAs<ElaboratedTypeLoc>()) {
+            if (qualifier && !*qualifier) *qualifier = e.getQualifierLoc();
+            tl = e.getNamedTypeLoc();
+#endif
+        } else {
+            break;
+        }
+    }
+#if LLVM_VERSION_MAJOR >= 22
+    if (qualifier && !*qualifier && !tl.isNull()) {
+        if (const auto td = tl.getAs<TypedefTypeLoc>()) {
+            *qualifier = td.getQualifierLoc();
+        } else if (const auto tst = tl.getAs<TemplateSpecializationTypeLoc>()) {
+            *qualifier = tst.getQualifierLoc();
+        }
+    }
+#endif
+    return tl;
+}
+
+static void collect_type_loc_macros(TypeLoc tl, llvm::SmallVectorImpl<SourceLocation>& macros) {
+    while (!tl.isNull()) {
+        tl = unwrap_sugar_type_loc(tl, &macros);
+        if (tl.isNull()) break;
+        if (tl.getBeginLoc().isMacroID()) macros.push_back(tl.getBeginLoc());
+        if (const auto ptr = tl.getAs<PointerTypeLoc>()) {
+            if (ptr.getStarLoc().isMacroID()) macros.push_back(ptr.getStarLoc());
+            tl = ptr.getPointeeLoc();
+        } else if (const auto arr = tl.getAs<ArrayTypeLoc>()) {
+            tl = arr.getElementLoc();
+        } else if (const auto atom = tl.getAs<AtomicTypeLoc>()) {
+            tl = atom.getValueLoc();
+        } else if (const auto tst = tl.getAs<TemplateSpecializationTypeLoc>()) {
+            if (tst.getTemplateNameLoc().isMacroID()) macros.push_back(tst.getTemplateNameLoc());
+            if (tst.getTypePtr()->isTypeAlias()) {
+                for (unsigned i = 0; i < tst.getNumArgs(); ++i) {
+                    const auto arg = tst.getArgLoc(i);
+                    if (arg.getArgument().getKind() == TemplateArgument::Type &&
+                        arg.getTypeSourceInfo()) {
+                        collect_type_loc_macros(arg.getTypeSourceInfo()->getTypeLoc(), macros);
+                    }
+                }
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+}
+
+struct MemberTemplate {
+    const ClassTemplateSpecializationDecl* owner;
+    TemplateSpecializationTypeLoc qualifier;
+    const TemplateSpecializationType* written_tst = nullptr;
+
+    static TypeLoc strip_pointer_loc(TypeLoc tl) {
+        tl = unwrap_sugar_type_loc(tl);
+        if (const auto ptr = type_loc_as<PointerTypeLoc>(tl)) return ptr.getPointeeLoc();
+        return {};
+    }
+
+    QualType written_type(const SubstTemplateTypeParmType& parameter,
+                          TypeLoc* written_loc = nullptr,
+                          llvm::SmallVectorImpl<const TypedefNameDecl*>* aliases = nullptr,
+                          llvm::SmallVectorImpl<SourceLocation>* macro_locs = nullptr) const {
+        if (!owner || (!qualifier && !written_tst)) return {};
+        ASTContext& ctx = owner->getASTContext();
+        const auto written_arg = [&](unsigned i, TypeLoc* out_loc) -> QualType {
+            QualType arg_type;
+            if (written_tst) {
+                const auto args = written_tst->template_arguments();
+                if (i < args.size() && args[i].getKind() == TemplateArgument::Type)
+                    arg_type = args[i].getAsType();
+            }
+            if (qualifier && i < qualifier.getNumArgs()) {
+                const auto arg_loc = qualifier.getArgLoc(i);
+                const auto argument = arg_loc.getArgument();
+                if (argument.getKind() == TemplateArgument::Type) {
+                    if (arg_type.isNull()) arg_type = argument.getAsType();
+                    if (arg_loc.getTypeSourceInfo()) {
+                        const TypeLoc tl = arg_loc.getTypeSourceInfo()->getTypeLoc();
+                        if (!argument.getAsType()->isDependentType()) {
+                            if (out_loc) *out_loc = tl;
+                        } else if (macro_locs) {
+                            collect_type_loc_macros(tl, *macro_locs);
+                        }
+                    }
+                }
+            }
+            return arg_type;
+        };
+        if (const auto* partial = owner->getSpecializedTemplateOrPartial()
+                                      .dyn_cast<ClassTemplatePartialSpecializationDecl*>()) {
+            // Recover an unambiguous direct parameter with plain pointer
+            // layers. Qualifier deduction and nested types need a different
+            // provenance mapping, so leave those patterns unaudited.
+            QualType result;
+            TypeLoc result_loc;
+            const auto& patterns = partial->getTemplateArgs();
+            for (unsigned i = 0; i < patterns.size(); ++i) {
+                const auto& pattern = patterns.get(i);
+                if (pattern.getKind() != TemplateArgument::Type) continue;
+                QualType type = pattern.getAsType();
+                if (!type->isDependentType()) continue;
+                if (!result.isNull()) return {};
+                TypeLoc candidate_loc;
+                QualType written = written_arg(i, &candidate_loc);
+                if (written.isNull()) return {};
+                while (const auto* pointer = dyn_cast<PointerType>(type.getTypePtr())) {
+                    if (type.hasLocalQualifiers() || written.isConstQualified() ||
+                        written.isVolatileQualified() || written.isRestrictQualified())
+                        return {};
+                    while (!isa<PointerType>(written.getLocalUnqualifiedType().getTypePtr())) {
+                        const QualType unqual = written.getLocalUnqualifiedType();
+                        if (aliases) {
+                            if (const auto* tt = dyn_cast<TypedefType>(unqual.getTypePtr())) {
+                                if (const auto* decl = tt->getDecl()) aliases->push_back(decl);
+                            } else if (const auto* tst = dyn_cast<TemplateSpecializationType>(
+                                           unqual.getTypePtr());
+                                       tst && tst->isTypeAlias()) {
+                                if (const auto* tatd = dyn_cast_or_null<TypeAliasTemplateDecl>(
+                                        tst->getTemplateName().getAsTemplateDecl())) {
+                                    if (const auto* td = tatd->getTemplatedDecl())
+                                        aliases->push_back(td);
+                                }
+                            }
+                        }
+                        const QualType next = written.getSingleStepDesugaredType(ctx);
+                        if (next == written) break;
+                        written = next;
+                    }
+                    const auto* written_pointer =
+                        dyn_cast<PointerType>(written.getLocalUnqualifiedType().getTypePtr());
+                    if (!written_pointer) return {};
+                    type = pointer->getPointeeType();
+                    written = written_pointer->getPointeeType();
+                    if (!candidate_loc.isNull()) candidate_loc = strip_pointer_loc(candidate_loc);
+                }
+                const auto* parm = dyn_cast<TemplateTypeParmType>(type.getTypePtr());
+                const auto* replaced = parameter.getReplacedParameter();
+                if (type.hasLocalQualifiers() || !parm || !replaced ||
+                    replaced->isParameterPack() || parameter.getPackIndex() ||
+                    parm->getIndex() != parameter.getIndex() ||
+                    parm->getDepth() != replaced->getDepth())
+                    return {};
+                result = written;
+                result_loc = candidate_loc;
+            }
+            if (written_loc) *written_loc = result_loc;
+            return result;
+        }
+        unsigned index = parameter.getIndex();
+        if (const auto pack_index = parameter.getPackIndex()) {
+            const auto& args = owner->getTemplateArgs();
+            if (index >= args.size()) return {};
+            const auto& pack = args.get(index);
+            if (pack.getKind() != TemplateArgument::Pack || *pack_index >= pack.pack_size())
+                return {};
+            index += pack.pack_size() - 1 - *pack_index;
+        }
+        TypeLoc candidate_loc;
+        const QualType candidate = written_arg(index, &candidate_loc);
+        if (!candidate.isNull()) {
+            if (written_loc) *written_loc = candidate_loc;
+            return candidate;
+        }
+        if (const auto* replaced = parameter.getReplacedParameter();
+            replaced && replaced->hasDefaultArgument()) {
+            const auto& arg_loc = replaced->getDefaultArgument();
+            const auto& argument = arg_loc.getArgument();
+            if (argument.getKind() == TemplateArgument::Type) {
+                if (written_loc && arg_loc.getTypeSourceInfo())
+                    *written_loc = arg_loc.getTypeSourceInfo()->getTypeLoc();
+                return argument.getAsType();
+            }
+        }
+        return {};
+    }
+};
+
+static QualType atomic_value_type(QualType type) {
+    // The standard library may implement integral atomics with explicit specializations.
+    // Prefer written arguments so an ABI or protocol alias survives that implementation.
+    if (const auto* written = dyn_cast<TemplateSpecializationType>(type.getTypePtr());
+        written && !written->isTypeAlias() && !written->template_arguments().empty() &&
+        written->template_arguments().front().getKind() == TemplateArgument::Type) {
+        const auto* declaration = written->getTemplateName().getAsTemplateDecl();
+        if (declaration && declaration->getIdentifier() && declaration->getName() == "atomic" &&
+            declaration->isInStdNamespace())
+            return written->template_arguments().front().getAsType();
+    }
+    if (const auto* record = dyn_cast<RecordType>(type.getTypePtr())) {
+        const auto* specialization = dyn_cast<ClassTemplateSpecializationDecl>(record->getDecl());
+        if (specialization && specialization->getName() == "atomic" &&
+            specialization->isInStdNamespace() && specialization->getTemplateArgs().size() > 0 &&
+            specialization->getTemplateArgs().get(0).getKind() == TemplateArgument::Type)
+            return specialization->getTemplateArgs().get(0).getAsType();
+    }
+    return {};
+}
+
 class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
     ASTContext& context;
     ParameterIdentityPaths identity_paths;
@@ -2257,68 +2480,6 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
     const TypedefNameDecl* enclosing_alias = nullptr;
     using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
     enum class Site { Parameter, Field };
-
-    struct MemberTemplate {
-        const ClassTemplateSpecializationDecl* owner;
-        TemplateSpecializationTypeLoc qualifier;
-
-        QualType written_type(const SubstTemplateTypeParmType& parameter) const {
-            if (const auto* partial = owner->getSpecializedTemplateOrPartial()
-                                          .dyn_cast<ClassTemplatePartialSpecializationDecl*>()) {
-                // Recover an unambiguous direct parameter with plain pointer
-                // layers. Qualifier deduction and nested types need a different
-                // provenance mapping, so leave those patterns unaudited.
-                QualType result;
-                const auto& patterns = partial->getTemplateArgs();
-                for (unsigned i = 0; i < patterns.size(); ++i) {
-                    const auto& pattern = patterns.get(i);
-                    if (pattern.getKind() != TemplateArgument::Type) continue;
-                    QualType type = pattern.getAsType();
-                    if (!type->isDependentType()) continue;
-                    if (i >= qualifier.getNumArgs() || !result.isNull()) return {};
-                    const auto argument = qualifier.getArgLoc(i).getArgument();
-                    if (argument.getKind() != TemplateArgument::Type) return {};
-                    QualType written = argument.getAsType();
-                    while (const auto* pointer = dyn_cast<PointerType>(type.getTypePtr())) {
-                        if (type.hasLocalQualifiers() || written.isConstQualified() ||
-                            written.isVolatileQualified() || written.isRestrictQualified())
-                            return {};
-                        const auto* written_pointer = written->getAs<PointerType>();
-                        if (!written_pointer) return {};
-                        type = pointer->getPointeeType();
-                        written = written_pointer->getPointeeType();
-                    }
-                    const auto* parm = dyn_cast<TemplateTypeParmType>(type.getTypePtr());
-                    const auto* replaced = parameter.getReplacedParameter();
-                    if (type.hasLocalQualifiers() || !parm || !replaced ||
-                        replaced->isParameterPack() || parameter.getPackIndex() ||
-                        parm->getIndex() != parameter.getIndex() ||
-                        parm->getDepth() != replaced->getDepth())
-                        return {};
-                    result = written;
-                }
-                return result;
-            }
-            unsigned index = parameter.getIndex();
-            if (const auto pack_index = parameter.getPackIndex()) {
-                const auto& args = owner->getTemplateArgs();
-                if (index >= args.size()) return {};
-                const auto& pack = args.get(index);
-                if (pack.getKind() != TemplateArgument::Pack || *pack_index >= pack.pack_size())
-                    return {};
-                index += pack.pack_size() - 1 - *pack_index;
-            }
-            if (index < qualifier.getNumArgs()) {
-                const auto argument = qualifier.getArgLoc(index).getArgument();
-                if (argument.getKind() == TemplateArgument::Type) return argument.getAsType();
-            } else if (const auto* replaced = parameter.getReplacedParameter();
-                       replaced && replaced->hasDefaultArgument()) {
-                const auto& argument = replaced->getDefaultArgument().getArgument();
-                if (argument.getKind() == TemplateArgument::Type) return argument.getAsType();
-            }
-            return {};
-        }
-    };
 
     bool audit_location(SourceLocation loc) const {
         if (loc.isInvalid()) return false;
@@ -2377,26 +2538,6 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
         const auto category = suffix.take_front(separator);
         return (category == "ABI" || category == "PROTOCOL") &&
                !suffix.drop_front(category.size()).trim().empty();
-    }
-
-    static QualType atomic_value_type(QualType type) {
-        // The standard library may implement integral atomics with explicit specializations.
-        // Prefer written arguments so an ABI or protocol alias survives that implementation.
-        if (const auto* written = dyn_cast<TemplateSpecializationType>(type.getTypePtr());
-            written && !written->isTypeAlias()) {
-            const auto* declaration = written->getTemplateName().getAsTemplateDecl();
-            if (declaration && declaration->getIdentifier() && declaration->getName() == "atomic" &&
-                declaration->isInStdNamespace())
-                return written->template_arguments().front().getAsType();
-        }
-        if (const auto* record = dyn_cast<RecordType>(type.getTypePtr())) {
-            const auto* specialization =
-                dyn_cast<ClassTemplateSpecializationDecl>(record->getDecl());
-            if (specialization && specialization->getName() == "atomic" &&
-                specialization->isInStdNamespace())
-                return specialization->getTemplateArgs().get(0).getAsType();
-        }
-        return {};
     }
 
     bool has_unmarked_width(QualType type,
@@ -2806,6 +2947,594 @@ class MixedSignCompareAction : public PluginASTAction {
         return args.empty();
     }
 };
+
+class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> {
+    ASTContext& context;
+    std::string checkout;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> reported;
+    llvm::DenseSet<unsigned> reported_origins;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> reported_macro_lines;
+    using Aliases = llvm::SmallVector<const TypedefNameDecl*, 4>;
+    using MacroLocs = llvm::SmallVector<SourceLocation, 4>;
+    using OriginDecls = llvm::SmallVector<std::pair<SourceLocation, SourceRange>, 2>;
+
+    struct OriginInfo {
+        Aliases aliases;
+        MacroLocs macro_locs;
+        OriginDecls decls;
+    };
+
+    struct MemberTemplateNode {
+        MemberTemplate frame;
+        int parent = -1;
+    };
+    using TemplateFrames = llvm::SmallVector<MemberTemplateNode, 8>;
+
+    static bool is_tcb_record_name(llvm::StringRef name) {
+        return name == "rut::SliceLease" || name == "rut::SliceSlot" || name == "rut::SlicePool" ||
+               name == "rut::EpochLease" || name == "rut::PinnedConfigSlot" ||
+               name == "rut::QuiescentProof" || name == "rut::FlightLedger" ||
+               name == "rut::SlabPool" || name == "rut::SlabLease" || name == "rut::PoolHandle" ||
+               name == "rut::MappedArray" || name == "rut::Arena" || name == "rut::BasicBuffer" ||
+               name == "rut::BasicView" || name == "rut::BufferedSendVector" ||
+               name == "rut::TimerWheel" || name == "rut::TimerNode" || name == "rut::IoEvent" ||
+               name == "rut::ScopedH2Dispatch";
+    }
+
+    static bool is_pooled_object_name(llvm::StringRef name) {
+        return name == "rut::Connection" || name == "rut::ConnectionBase" ||
+               name == "rut::Http2Conn" || name == "rut::H1TlsUpstream" || name == "rut::TimerNode";
+    }
+
+    static bool is_rcu_config_name(llvm::StringRef name) {
+        return name == "rut::RouteConfig" || name == "rut::RouteEntry";
+    }
+
+    static bool record_in_tcb_or_local(const CXXRecordDecl* record) {
+        for (const DeclContext* dc = record; dc != nullptr; dc = dc->getParent()) {
+            const auto* cur = dyn_cast<CXXRecordDecl>(dc);
+            if (!cur) continue;
+            if (cur->isLocalClass() || cur->isLambda()) return true;
+            if (is_tcb_record_name(cur->getQualifiedNameAsString())) return true;
+        }
+        return false;
+    }
+
+    bool path_has_prefix(llvm::StringRef path, llvm::StringRef sub) const {
+        if (checkout.empty()) return false;
+        if (!path.consume_front(checkout)) return false;
+        if (!path.consume_front("/")) return false;
+        return path.starts_with(sub);
+    }
+
+    bool location_has_prefix(SourceLocation loc,
+                             llvm::StringRef prefix_a,
+                             llvm::StringRef prefix_b) const {
+        if (loc.isInvalid()) return false;
+        const auto& source = context.getSourceManager();
+        const auto file = source.getFileEntryRefForID(source.getFileID(loc));
+        if (!file) return false;
+        if (checkout.empty()) return !source.isInSystemHeader(loc);
+        const llvm::StringRef name = file->getName();
+        const llvm::StringRef real_path = file->getFileEntry().tryGetRealPathName();
+        return path_has_prefix(name, prefix_a) || path_has_prefix(name, prefix_b) ||
+               path_has_prefix(real_path, prefix_a) || path_has_prefix(real_path, prefix_b);
+    }
+
+    bool is_first_party_location(SourceLocation loc) const {
+        return location_has_prefix(loc, "include/", "src/");
+    }
+
+    bool is_runtime_location(SourceLocation loc) const {
+        return location_has_prefix(loc, "include/rut/runtime/", "src/runtime/");
+    }
+
+    bool is_first_party_definition(const ClassTemplateSpecializationDecl& owner) const {
+        return is_first_party_location(
+            context.getSourceManager().getExpansionLoc(owner.getLocation()));
+    }
+
+    struct QualifierTemplate {
+        TemplateSpecializationTypeLoc tl;
+        const TemplateSpecializationType* tst = nullptr;
+    };
+
+    QualifierTemplate qualifier_specialization(NestedNameSpecifierLoc qualifier,
+                                               OriginInfo& origins) const {
+        if (!qualifier) return {};
+#if LLVM_VERSION_MAJOR >= 22
+        TypeLoc type = qualifier.getAsTypeLoc();
+#else
+        TypeLoc type = qualifier.getTypeLoc();
+#endif
+        QualType qtype = type.isNull() ? QualType{} : type.getType();
+        while (!qtype.isNull() && !qtype->isDependentType()) {
+            type = unwrap_sugar_type_loc(type, &origins.macro_locs);
+            qtype = qtype.getLocalUnqualifiedType();
+            if (const auto* tst = dyn_cast<TemplateSpecializationType>(qtype.getTypePtr())) {
+                const auto tstl = type_loc_as<TemplateSpecializationTypeLoc>(type);
+                if (!tst->isTypeAlias()) return {tstl, tst};
+                if (tstl) collect_type_loc_macros(tstl, origins.macro_locs);
+                if (const auto* tatd = dyn_cast_or_null<TypeAliasTemplateDecl>(
+                        tst->getTemplateName().getAsTemplateDecl())) {
+                    if (const auto* td = tatd->getTemplatedDecl()) {
+                        origins.aliases.push_back(td);
+                        type = td->getTypeSourceInfo() ? td->getTypeSourceInfo()->getTypeLoc()
+                                                       : TypeLoc{};
+                    } else {
+                        type = TypeLoc{};
+                    }
+                } else {
+                    type = TypeLoc{};
+                }
+                qtype = tst->desugar();
+                continue;
+            }
+            if (const auto* tt = dyn_cast<TypedefType>(qtype.getTypePtr())) {
+                if (const auto* decl = tt->getDecl()) {
+                    origins.aliases.push_back(decl);
+                    type = decl->getTypeSourceInfo() ? decl->getTypeSourceInfo()->getTypeLoc()
+                                                     : TypeLoc{};
+                    qtype = tt->desugar();
+                    continue;
+                }
+            }
+            const QualType inner = qtype.getSingleStepDesugaredType(context);
+            if (inner != qtype) {
+                qtype = inner;
+                continue;
+            }
+            break;
+        }
+        return {};
+    }
+
+    bool resolve_template_arg(const SubstTemplateTypeParmType& arg,
+                              const TemplateFrames& frames,
+                              int& member_idx,
+                              QualType& type,
+                              TypeLoc& type_loc,
+                              OriginInfo& origins,
+                              bool& substituted) const {
+        int matched = -1;
+        for (int idx = member_idx; idx >= 0; idx = frames[idx].parent) {
+            if (arg.getAssociatedDecl() && frames[idx].frame.owner &&
+                arg.getAssociatedDecl()->getCanonicalDecl() ==
+                    frames[idx].frame.owner->getCanonicalDecl()) {
+                matched = idx;
+                break;
+            }
+        }
+        if (matched < 0) return false;
+        substituted = true;
+        TypeLoc written_loc;
+        const QualType written = frames[matched].frame.written_type(
+            arg, &written_loc, &origins.aliases, &origins.macro_locs);
+        if (written.isNull() || written->isDependentType() ||
+            !context.hasSameType(written, arg.getReplacementType()))
+            return false;
+        type = written;
+        type_loc = written_loc;
+        member_idx = frames[matched].parent;
+        return true;
+    }
+
+    bool advance_type_origin(QualType& type,
+                             TypeLoc& type_loc,
+                             NestedNameSpecifierLoc& qualifier_loc,
+                             OriginInfo& origins,
+                             TemplateFrames& frames,
+                             int& member_idx,
+                             bool& substituted,
+                             bool allow_atomic_and_array) const {
+        type = type.getLocalUnqualifiedType();
+        type_loc = unwrap_sugar_type_loc(type_loc, &origins.macro_locs, &qualifier_loc);
+
+        if (const auto* arg = dyn_cast<SubstTemplateTypeParmType>(type.getTypePtr())) {
+            if (resolve_template_arg(
+                    *arg, frames, member_idx, type, type_loc, origins, substituted)) {
+                qualifier_loc = {};
+                return true;
+            }
+        }
+
+        if (const auto* tt = dyn_cast<TypedefType>(type.getTypePtr())) {
+            if (const TypedefNameDecl* decl = tt->getDecl()) {
+                origins.aliases.push_back(decl);
+                const TypeLoc inner_tl =
+                    decl->getTypeSourceInfo() ? decl->getTypeSourceInfo()->getTypeLoc() : TypeLoc{};
+                if (const auto* spec_owner =
+                        dyn_cast<ClassTemplateSpecializationDecl>(decl->getDeclContext())) {
+                    const auto spec_q = qualifier_specialization(qualifier_loc, origins);
+                    const auto* q_record = spec_q.tst ? spec_q.tst->getAsCXXRecordDecl() : nullptr;
+                    if (q_record &&
+                        q_record->getCanonicalDecl() == spec_owner->getCanonicalDecl()) {
+                        frames.push_back({{spec_owner, spec_q.tl, spec_q.tst}, member_idx});
+                        member_idx = static_cast<int>(frames.size()) - 1;
+                    }
+                }
+                type = tt->desugar();
+                type_loc = inner_tl;
+                qualifier_loc = {};
+                return true;
+            }
+        }
+
+        if (const auto* tst = dyn_cast<TemplateSpecializationType>(type.getTypePtr());
+            tst && tst->isTypeAlias()) {
+            const TypedefNameDecl* td = nullptr;
+            if (const auto* tatd = dyn_cast_or_null<TypeAliasTemplateDecl>(
+                    tst->getTemplateName().getAsTemplateDecl())) {
+                td = tatd->getTemplatedDecl();
+                if (td) origins.aliases.push_back(td);
+            }
+            if (const auto tstl = type_loc_as<TemplateSpecializationTypeLoc>(type_loc))
+                collect_type_loc_macros(tstl, origins.macro_locs);
+            type = tst->desugar();
+            type_loc =
+                td && td->getTypeSourceInfo() ? td->getTypeSourceInfo()->getTypeLoc() : TypeLoc{};
+            qualifier_loc = {};
+            return true;
+        }
+
+        if (allow_atomic_and_array) {
+            if (const QualType value = atomic_value_type(type); !value.isNull()) {
+                type = value;
+                if (const auto tstl = type_loc_as<TemplateSpecializationTypeLoc>(type_loc);
+                    tstl && tstl.getNumArgs() > 0 && tstl.getArgLoc(0).getTypeSourceInfo()) {
+                    type_loc = tstl.getArgLoc(0).getTypeSourceInfo()->getTypeLoc();
+                } else {
+                    type_loc = TypeLoc{};
+                }
+                qualifier_loc = {};
+                return true;
+            }
+            if (const auto* array = dyn_cast<ArrayType>(type.getTypePtr())) {
+                type = array->getElementType();
+                const auto atl = type_loc_as<ArrayTypeLoc>(type_loc);
+                type_loc = atl ? atl.getElementLoc() : TypeLoc{};
+                qualifier_loc = {};
+                return true;
+            }
+            if (const auto* atomic = dyn_cast<AtomicType>(type.getTypePtr())) {
+                type = atomic->getValueType();
+                const auto atom = type_loc_as<AtomicTypeLoc>(type_loc);
+                type_loc = atom ? atom.getValueLoc() : TypeLoc{};
+                qualifier_loc = {};
+                return true;
+            }
+        }
+
+        if (const auto* dt = dyn_cast<DecltypeType>(type.getTypePtr())) {
+            if (const Expr* expr = dt->getUnderlyingExpr()) {
+                expr = expr->IgnoreParenImpCasts();
+                if (const auto* call = dyn_cast<CallExpr>(expr)) {
+                    if (const auto* fn = dyn_cast_or_null<FunctionDecl>(call->getCalleeDecl()))
+                        origins.decls.push_back({fn->getLocation(), fn->getSourceRange()});
+                }
+            }
+        }
+
+        const auto inner = type.getSingleStepDesugaredType(context);
+        if (inner != type) {
+            type = inner;
+            return true;
+        }
+        return false;
+    }
+
+    const char* classify_forbidden_pointer(QualType type,
+                                           TypeLoc type_loc,
+                                           OriginInfo& origins,
+                                           TemplateFrames& frames,
+                                           int member_idx,
+                                           bool& substituted) const {
+        bool seen_pointer = false;
+        NestedNameSpecifierLoc qualifier_loc;
+        while (!type.isNull() && !type->isDependentType()) {
+            if (advance_type_origin(type,
+                                    type_loc,
+                                    qualifier_loc,
+                                    origins,
+                                    frames,
+                                    member_idx,
+                                    substituted,
+                                    !seen_pointer))
+                continue;
+
+            if (const auto* pointer = dyn_cast<PointerType>(type.getTypePtr())) {
+                const QualType pointee = pointer->getPointeeType();
+                if (pointee.getCanonicalType()->isFunctionType()) return nullptr;
+                seen_pointer = true;
+                if (const auto ptl = type_loc_as<PointerTypeLoc>(type_loc)) {
+                    if (ptl.getStarLoc().isMacroID())
+                        origins.macro_locs.push_back(ptl.getStarLoc());
+                    type_loc = ptl.getPointeeLoc();
+                } else {
+                    type_loc = TypeLoc{};
+                }
+                qualifier_loc = {};
+                type = pointee;
+                continue;
+            }
+
+            if (!seen_pointer) return nullptr;
+
+            collect_type_loc_macros(type_loc, origins.macro_locs);
+            const QualType pointee = type.getCanonicalType().getUnqualifiedType();
+            if (pointee->isVoidType()) {
+                return "persistent runtime field stores raw void* pointer; "
+                       "use typed handle or ownership slot";
+            }
+            if (pointee->isSpecificBuiltinType(BuiltinType::UChar)) {
+                return "persistent runtime field stores raw byte-slice pointer; "
+                       "use SliceSlot, SliceLease, or BufSpan";
+            }
+            if (const auto* target = pointee->getAsCXXRecordDecl()) {
+                const std::string qname = target->getQualifiedNameAsString();
+                if (is_pooled_object_name(qname)) {
+                    return "persistent runtime field stores raw pooled-object pointer; "
+                           "use ConnHandle or PoolHandle";
+                }
+                if (is_rcu_config_name(qname)) {
+                    return "persistent runtime field stores raw RCU config pointer; "
+                           "use PinnedConfigSlot or EpochLease";
+                }
+            }
+            return nullptr;
+        }
+        return nullptr;
+    }
+
+    void report_origin(SourceLocation loc, CharSourceRange range) {
+        if (!is_first_party_location(loc) || !reported_origins.insert(loc.getRawEncoding()).second)
+            return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning, "type source introduces a raw UAF-prone pointer field");
+        diagnostics.Report(loc, id) << range;
+    }
+
+    void report_macro_spelling(SourceLocation spelling) {
+        if (!is_first_party_location(spelling)) return;
+        const auto& source = context.getSourceManager();
+        const auto key = std::make_pair(source.getFileID(spelling).getHashValue(),
+                                        source.getSpellingLineNumber(spelling));
+        if (!reported_macro_lines.insert(key).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Warning, "type source introduces a raw UAF-prone pointer field");
+        diagnostics.Report(spelling, id) << CharSourceRange::getTokenRange(spelling);
+    }
+
+    void report_type_macro(SourceLocation loc) {
+        const auto& source = context.getSourceManager();
+        while (loc.isMacroID()) {
+            report_macro_spelling(source.getSpellingLoc(loc));
+            const auto caller = source.getImmediateExpansionRange(loc).getBegin();
+            if (caller == loc) break;
+            loc = caller;
+        }
+    }
+
+    void report_origins(const OriginInfo& origins) {
+        const auto& source = context.getSourceManager();
+        for (const auto* alias : origins.aliases) {
+            report_origin(source.getExpansionLoc(alias->getLocation()),
+                          source.getExpansionRange(alias->getSourceRange()));
+            if (alias->getLocation().isMacroID()) report_type_macro(alias->getLocation());
+            if (const auto* info = alias->getTypeSourceInfo()) {
+                MacroLocs alias_macros;
+                collect_type_loc_macros(info->getTypeLoc(), alias_macros);
+                for (const SourceLocation macro_loc : alias_macros) report_type_macro(macro_loc);
+            }
+        }
+        for (const auto& [loc, range] : origins.decls) {
+            report_origin(source.getExpansionLoc(loc), source.getExpansionRange(range));
+            if (loc.isMacroID()) report_type_macro(loc);
+        }
+        for (const SourceLocation macro_loc : origins.macro_locs) {
+            report_type_macro(macro_loc);
+        }
+    }
+
+    void report_field(SourceLocation exp_loc,
+                      SourceRange range,
+                      SourceLocation field_loc,
+                      const char* message,
+                      const OriginInfo& origins) {
+        const auto& source = context.getSourceManager();
+        if (reported.insert({exp_loc.getRawEncoding(), field_loc.getRawEncoding()}).second) {
+            auto& diagnostics = context.getDiagnostics();
+            const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
+            diagnostics.Report(exp_loc, id) << message << source.getExpansionRange(range);
+        }
+        report_origins(origins);
+    }
+
+    void audit_instantiated_fields(const ClassTemplateSpecializationDecl& spec,
+                                   TemplateSpecializationTypeLoc tstl,
+                                   const TemplateSpecializationType* written_tst,
+                                   const OriginInfo& outer_origins,
+                                   TemplateFrames& frames,
+                                   int parent_idx,
+                                   SourceLocation report_loc,
+                                   SourceRange report_range,
+                                   unsigned depth) {
+        if (depth > 16 || record_in_tcb_or_local(&spec) || !is_first_party_definition(spec)) return;
+        const auto& source = context.getSourceManager();
+        frames.push_back({{&spec, tstl, written_tst}, parent_idx});
+        const int mt_idx = static_cast<int>(frames.size()) - 1;
+        for (const auto* declaration : spec.decls()) {
+            const auto* field = dyn_cast<FieldDecl>(declaration);
+            const auto* storage = dyn_cast<VarDecl>(declaration);
+            const DeclaratorDecl* member_field = field;
+            if (storage && storage->isStaticDataMember()) member_field = storage;
+            if (!member_field || member_field->isImplicit()) continue;
+
+            OriginInfo origins = outer_origins;
+            bool substituted = false;
+            const TypeLoc inner_tl = member_field->getTypeSourceInfo()
+                                         ? member_field->getTypeSourceInfo()->getTypeLoc()
+                                         : TypeLoc{};
+            const auto base_frames = frames.size();
+            if (const char* message = classify_forbidden_pointer(
+                    member_field->getType(), inner_tl, origins, frames, mt_idx, substituted)) {
+                const auto member_loc = source.getExpansionLoc(member_field->getLocation());
+                if (substituted || !is_runtime_location(member_loc)) {
+                    report_field(report_loc,
+                                 report_range,
+                                 source.getSpellingLoc(member_field->getLocation()),
+                                 message,
+                                 origins);
+                }
+            } else {
+                audit_member_templates(member_field->getType(),
+                                       inner_tl,
+                                       origins,
+                                       frames,
+                                       mt_idx,
+                                       report_loc,
+                                       report_range,
+                                       depth + 1);
+            }
+            frames.truncate(base_frames);
+        }
+    }
+
+    void audit_member_templates(QualType type,
+                                TypeLoc tl,
+                                OriginInfo origins,
+                                TemplateFrames& frames,
+                                int parent_idx,
+                                SourceLocation report_loc,
+                                SourceRange report_range,
+                                unsigned depth = 0) {
+        if (depth > 16) return;
+        bool substituted_outer = parent_idx < 0;
+        NestedNameSpecifierLoc qualifier_loc;
+        while (!type.isNull() && !type->isDependentType()) {
+            const QualType unqual = type.getLocalUnqualifiedType();
+            if (const auto* tst = dyn_cast<TemplateSpecializationType>(unqual.getTypePtr());
+                tst && !tst->isTypeAlias() && atomic_value_type(unqual).isNull()) {
+                type = unqual;
+                tl = unwrap_sugar_type_loc(tl, &origins.macro_locs, &qualifier_loc);
+                break;
+            }
+            if (advance_type_origin(
+                    type, tl, qualifier_loc, origins, frames, parent_idx, substituted_outer, true))
+                continue;
+            break;
+        }
+        if (!substituted_outer || type.isNull()) return;
+        const auto* record = type->getAsCXXRecordDecl();
+        const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            record ? record->getDefinition() : nullptr);
+        if (!spec) return;
+        const auto* written_tst = dyn_cast<TemplateSpecializationType>(type.getTypePtr());
+        if (written_tst && written_tst->isTypeAlias()) written_tst = nullptr;
+        const auto tstl = type_loc_as<TemplateSpecializationTypeLoc>(tl);
+        const auto* tstl_decl =
+            tstl ? tstl.getTypePtr()->getTemplateName().getAsTemplateDecl() : nullptr;
+        const bool valid_tl = tstl && !tstl.getTypePtr()->isTypeAlias() &&
+                              (tstl.getType()->getAsCXXRecordDecl() == spec ||
+                               tstl_decl == spec->getSpecializedTemplate());
+        if (!valid_tl && !written_tst) return;
+        audit_instantiated_fields(*spec,
+                                  valid_tl ? tstl : TemplateSpecializationTypeLoc{},
+                                  written_tst,
+                                  origins,
+                                  frames,
+                                  parent_idx,
+                                  report_loc,
+                                  report_range,
+                                  depth);
+    }
+
+    void audit_member(const DeclaratorDecl& member, const CXXRecordDecl* owner) {
+        if (!owner || member.isImplicit() || record_in_tcb_or_local(owner)) return;
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(member.getLocation());
+        if (!is_runtime_location(loc)) return;
+        OriginInfo origins;
+        TemplateFrames frames;
+        bool substituted = false;
+        const TypeLoc member_tl =
+            member.getTypeSourceInfo() ? member.getTypeSourceInfo()->getTypeLoc() : TypeLoc{};
+        const SourceRange member_range(member.getBeginLoc(), member.getLocation());
+        if (const char* message = classify_forbidden_pointer(
+                member.getType(), member_tl, origins, frames, -1, substituted)) {
+            report_field(
+                loc, member_range, source.getSpellingLoc(member.getLocation()), message, origins);
+            return;
+        }
+        frames.clear();
+        audit_member_templates(
+            member.getType(), member_tl, OriginInfo{}, frames, -1, loc, member_range);
+    }
+
+public:
+    UafPointerGateVisitor(ASTContext& context, std::string checkout)
+        : context(context), checkout(std::move(checkout)) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitCXXRecordDecl(const CXXRecordDecl* record) {
+        if (!record || !record->isThisDeclarationADefinition() || record_in_tcb_or_local(record))
+            return true;
+        const auto& source = context.getSourceManager();
+        if (!is_runtime_location(source.getExpansionLoc(record->getLocation()))) return true;
+        for (const auto& base : record->bases()) {
+            const TypeLoc base_tl =
+                base.getTypeSourceInfo() ? base.getTypeSourceInfo()->getTypeLoc() : TypeLoc{};
+            TemplateFrames frames;
+            audit_member_templates(base.getType(),
+                                   base_tl,
+                                   OriginInfo{},
+                                   frames,
+                                   -1,
+                                   source.getExpansionLoc(base.getBeginLoc()),
+                                   base.getSourceRange());
+        }
+        return true;
+    }
+
+    bool VisitFieldDecl(const FieldDecl* field) {
+        audit_member(*field, dyn_cast<CXXRecordDecl>(field->getParent()));
+        return true;
+    }
+
+    bool VisitVarDecl(const VarDecl* declaration) {
+        if (declaration->isStaticDataMember())
+            audit_member(*declaration, dyn_cast<CXXRecordDecl>(declaration->getDeclContext()));
+        return true;
+    }
+};
+
+class UafPointerGateConsumer : public ASTConsumer {
+    std::string checkout;
+
+public:
+    explicit UafPointerGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
+
+    void HandleTranslationUnit(ASTContext& context) override {
+        UafPointerGateVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class UafPointerGateAction : public PluginASTAction {
+    std::string checkout;
+
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<UafPointerGateConsumer>(checkout);
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        if (args.size() > 1) return false;
+        if (!args.empty()) checkout = args.front();
+        return true;
+    }
+};
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
@@ -2842,3 +3571,7 @@ static FrontendPluginRegistry::Add<UnsignedParameterWidthAction> parameter_width
 static FrontendPluginRegistry::Add<MixedSignCompareAction> mixed_sign_compare_registration(
     "rut-mixed-sign-compare",
     "Disallow mixed signed and unsigned integer comparisons without explicit widening");
+
+static FrontendPluginRegistry::Add<UafPointerGateAction> uaf_pointer_gate_registration(
+    "rut-uaf-pointer-gate",
+    "Disallow new raw UAF-prone pointer fields in persistent runtime structs outside TCB");
