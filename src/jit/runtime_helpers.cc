@@ -4246,8 +4246,8 @@ extern "C" void rut_helper_json(void* conn,
         op != static_cast<u32>(json::Op::ConsumerAuthenticate) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateQuery) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateForm) &&
-        op != static_cast<u32>(json::Op::ConsumerSignedRequest) &&
-        op != static_cast<u32>(json::Op::ConsumerWebhook) &&
+        op != static_cast<u8>(json::Op::ConsumerSignedRequest) &&
+        op != static_cast<u8>(json::Op::ConsumerWebhook) &&
         op != static_cast<u32>(json::Op::ConsumerAuthenticateMtls))
         return;
     const json::Limits limits = json::global_limits();

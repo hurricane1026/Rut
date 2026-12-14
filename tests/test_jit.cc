@@ -29424,7 +29424,7 @@ route POST "/registry" {
             HandlerResult::unpack(registry(nullptr,
                                            nullptr,
                                            reinterpret_cast<const u8*>(request.data()),
-                                           static_cast<u32>(request.size()),
+                                           static_cast<JitRequestLength>(request.size()),
                                            &arena));
         CHECK(kMapped.status_code == tc.status);
     }

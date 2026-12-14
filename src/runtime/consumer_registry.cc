@@ -320,7 +320,7 @@ bool prepare_consumer_signers(json::Document& document,
     Registry registry;
     if (!load(document, configuration, registry)) return false;
     json::Writer bytes{index.decoded, sizeof(index.decoded)};
-    for (u32 i = 0; i < registry.credential_count; ++i) {
+    for (i64 i = 0; i < registry.credential_count; ++i) {
         const auto& item = registry.credentials[i];
         if (!item.signing) continue;
         if (index.count >= ConsumerSigningIndex::kLimit) return false;

@@ -6086,7 +6086,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
     if (!kImplicit && kOp != json::Op::ConsumerAuthenticate &&
         kOp != json::Op::ConsumerAuthenticateQuery && kOp != json::Op::ConsumerAuthenticateForm)
         return {};
-    const u32 kConfigIndex = kImplicit ? 0u : 1u;
+    const i64 kConfigIndex = kImplicit ? 0u : 1u;
     if (expression.args.len != (kSigned     ? 2u
                                 : kImplicit ? 1u
                                             : 3u) ||
@@ -18604,11 +18604,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         const bool kMtls = expr.name.eq(lit_str("consumerAuthenticateMtls"));
         const bool kSigned = expr.name.eq(lit_str("consumerAuthenticateSignedRequest"));
         const bool kWebhook = expr.name.eq(lit_str("consumerAuthenticateWebhook"));
-        const u32 kArguments = (kMtls || kSigned || kWebhook) ? 1u : 3u;
+        const i64 kArguments = (kMtls || kSigned || kWebhook) ? 1u : 3u;
         if (expr.args.len != kArguments)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         HirExpr values[3]{};
-        for (u32 i = 0; i < kArguments; ++i) {
+        for (i64 i = 0; i < kArguments; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
             auto value = analyze_builtin_arg(*expr.args[i]);
