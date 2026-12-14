@@ -910,6 +910,41 @@ inline bool populate_rs256_configurations(RouteConfig& cfg, const rir::Module& m
     return ok;
 }
 
+[[nodiscard]] inline bool populate_jwe_configurations(RouteConfig& cfg, const rir::Module& mod) {
+    bool ok = true;
+    // The analyzer materializes every static trust policy as a literal.
+    // Verify this again at the RIR boundary (including hand-built modules).
+    for (i64 fi = 0; ok && fi < range_int{mod.func_count}.value(); ++fi) {
+        const auto& fn = mod.functions[fi];
+        for (i64 bi = 0; ok && bi < range_int{fn.block_count}.value(); ++bi) {
+            const auto& block = fn.blocks[bi];
+            for (i64 ii = 0; ok && ii < range_int{block.inst_count}.value(); ++ii) {
+                const auto& inst = block.insts[ii];
+                if (inst.op != rir::Opcode::JsonOp ||
+                    range_int{inst.imm.i32_val}.value() !=
+                        range_int{std::to_underlying(json::Op::JweNestedIdentity)}.value())
+                    continue;
+                if (inst.operand_count != 2 || !fn.values ||
+                    inst.operands[1].id >= fn.value_count) {
+                    ok = false;
+                    break;
+                }
+                const auto& value = fn.values[inst.operands[1].id];
+                if (value.def_block.id >= fn.block_count ||
+                    value.def_inst >= fn.blocks[value.def_block.id].inst_count) {
+                    ok = false;
+                    break;
+                }
+                const auto& policy = fn.blocks[value.def_block.id].insts[value.def_inst];
+                JwePolicy trust;
+                ok = policy.op == rir::Opcode::ConstStr && trust.parse(policy.imm.str_val) &&
+                     cfg.add_jwe_configuration(policy.imm.str_val);
+            }
+        }
+    }
+    return ok;
+}
+
 inline bool populate_es256_configurations(RouteConfig& cfg, const rir::Module& mod) {
     bool ok = true;
     // The analyzer materializes every static trust policy as a literal.
@@ -985,6 +1020,7 @@ inline bool populate_route_config_impl(RouteConfig& cfg,
         (!strict_local_response_probe ||
          cfg.copy_strict_local_response_table_from_owned(*strict_local_response_probe));
     const bool auth_copied = strict_copied && detail::populate_rs256_configurations(cfg, mod) &&
+                             detail::populate_jwe_configurations(cfg, mod) &&
                              detail::populate_es256_configurations(cfg, mod);
     if (!auth_copied) __builtin_memcpy(static_cast<void*>(&cfg), before.get(), snapshot_bytes);
     return auth_copied;
@@ -1046,6 +1082,7 @@ inline bool populate_route_config_for_internal_propagation(RouteConfig& cfg,
                       cfg.copy_strict_local_response_table_from_owned_for_internal_propagation(
                           *strict_local_response_probe));
     if (!strict_copied || !detail::populate_rs256_configurations(cfg, mod) ||
+        !detail::populate_jwe_configurations(cfg, mod) ||
         !detail::populate_es256_configurations(cfg, mod)) {
         __builtin_memcpy(static_cast<void*>(&cfg), before.get(), snapshot_bytes);
         return false;

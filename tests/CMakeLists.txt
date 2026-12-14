@@ -1180,6 +1180,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT RUT_SANITIZE)
     endif()
 endif()
 
+add_executable(test_jwe_gcm test_jwe_gcm.cc)
+target_link_libraries(test_jwe_gcm rut_runtime)
+target_include_directories(test_jwe_gcm PRIVATE ${PROJECT_SOURCE_DIR}/testing)
+add_test(NAME test_jwe_gcm COMMAND test_jwe_gcm)
+set_tests_properties(test_jwe_gcm PROPERTIES LABELS "unit;auth")
+
+add_executable(test_jwe_nested test_jwe_nested.cc)
+target_link_libraries(test_jwe_nested rut_runtime)
+target_include_directories(test_jwe_nested PRIVATE ${PROJECT_SOURCE_DIR}/testing)
+add_test(NAME test_jwe_nested COMMAND test_jwe_nested)
+set_tests_properties(test_jwe_nested PROPERTIES LABELS "unit;auth")
+
 add_executable(test_jwt_rs256 test_jwt_rs256.cc)
 target_link_libraries(test_jwt_rs256 rut_runtime)
 target_include_directories(test_jwt_rs256 PRIVATE ${PROJECT_SOURCE_DIR}/testing)
@@ -4748,6 +4760,14 @@ if(RUT_ENABLE_JIT)
                         --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${ldaps_backend})
                 set_tests_properties(test_ldaps_login_${ldaps_backend} PROPERTIES
                     LABELS "integration;auth" TIMEOUT 180 SKIP_RETURN_CODE 77)
+            endforeach()
+            foreach(jwe_backend epoll io_uring)
+                add_test(NAME test_jwe_nested_gateway_${jwe_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_jwe_nested_gateway.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/jwe-nested-auth.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${jwe_backend})
+                set_tests_properties(test_jwe_nested_gateway_${jwe_backend} PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
             endforeach()
             foreach(browser_exchange_backend epoll io_uring)
                 add_test(NAME test_oauth_code_authority_${browser_exchange_backend}

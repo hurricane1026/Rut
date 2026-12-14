@@ -10,6 +10,7 @@ namespace rut {
 // Owns native code and configuration until every shard has joined.
 struct NativeProgram {
     Rs256Policies rs256;
+    JwePolicies jwe;
     Es256Policies es256;
     RouteConfig config;
     u64 dns_expires[RouteConfig::kMaxUpstreams]{};
@@ -25,6 +26,9 @@ struct NativeProgram {
     MmapArena arena;
     void destroy();
 };
+// A program loaded with request_ebpf_plan=true is diagnostic-only. It has no
+// activated JWE sidecar; callers must not publish its RouteConfig for serving.
+// The CLI prints/exports the plan, destroys the program and exits.
 bool load_native_program(const char* source,
                          NativeProgram& out,
                          char* error,

@@ -185,12 +185,13 @@ def main():
         offset = data.find(b"\x7fELF" if sys.platform.startswith("linux") else b"\xcf\xfa\xed\xfe")
         assert offset > 0, "compiler stream must contain a framed native image"
         header, image = data[:offset], data[offset:]
-        assert struct.unpack_from("<I", header, 8)[0] == 47, "unexpected native ABI version"
-        old_versions = []
-        for version in (45, 46):
+        abi_version = 48
+        assert struct.unpack_from("<I", header, 8)[0] == abi_version, "unexpected native ABI version"
+        incompatible_versions = {}
+        for version in (45, 46, 47, 49):
             previous = bytearray(header)
             struct.pack_into("<I", previous, 8, version)
-            old_versions.append(bytes(previous))
+            incompatible_versions[version] = bytes(previous)
         fingerprint = re.search(rb"[0-9a-f]{64}\x00", header)
         assert fingerprint, "compiler stream must identify its build"
         start = fingerprint.start()
@@ -219,6 +220,7 @@ def main():
             ws_offset = ws_data.find(b"\x7fELF" if sys.platform.startswith("linux") else b"\xcf\xfa\xed\xfe")
             assert ws_offset > 0, "WebSocket compiler stream must contain a native image"
             ws_header, ws_image = ws_data[:ws_offset], ws_data[ws_offset:]
+            assert struct.unpack_from("<I", ws_header, 8)[0] == abi_version
             native_magic = struct.pack("<Q", 0x5255544E41544956)
             native_headers = [match.start() for match in re.finditer(re.escape(native_magic), ws_image)]
             assert len(native_headers) == 1, native_headers
@@ -228,13 +230,33 @@ def main():
             config_blob_size = struct.unpack_from("<Q", ws_image, config_offset + 16)[0]
             metadata_size = struct.unpack_from("<I", ws_image, config_offset + 24)[0]
             route_count = struct.unpack_from("<I", ws_image, config_offset + 28)[0]
-            assert native_version > 0 and config_struct_size > metadata_size > 0 and route_count == 1
+            assert native_version == abi_version, "embedded native ABI version mismatch"
+            assert config_struct_size > metadata_size > 0 and route_count == 1
             config_end = config_offset + config_blob_size
             assert config_blob_size >= 32 and config_end <= len(ws_image), (
                 config_offset,
                 config_blob_size,
                 len(ws_image),
             )
+            # Keep the stream header current while presenting the prior layout inside
+            # the image. The loader must independently reject the embedded ABI.
+            stale_image = bytearray(ws_image)
+            struct.pack_into("<I", stale_image, config_offset + 8, 47)
+            helper.write_text(
+                f"#!{sys.executable}\nimport os\n"
+                f"view=memoryview(bytes.fromhex({(ws_header + stale_image).hex()!r}))\n"
+                "while view:\n"
+                " written=os.write(1, view)\n"
+                " view=view[written:]\n"
+                "os._exit(0)\n"
+            )
+            helper.chmod(0o700)
+            stale = subprocess.run(
+                [str(server), "--compile", str(ws_source), "--shards", "1", "--no-pin"],
+                capture_output=True, timeout=5,
+            )
+            assert stale.returncode != 0 and b"native configuration ABI mismatch" in stale.stderr, stale.stderr
+            assert b"Listening on" not in stale.stderr, stale.stderr
             config_blob = ws_image[config_offset:config_end]
             path_marker = b"/ws-limit-contract\x00"
             assert config_blob.count(path_marker) == 1, "native route metadata must contain its path once"
@@ -369,8 +391,8 @@ def main():
                 server, source, header, image, signal_name, "header", root, grandchild=True)
         cases = (
             ("mismatched build", wrong, b"", 30, "build mismatch"),
-            ("native ABI version 45", old_versions[0], b"", 30, "build mismatch"),
-            ("native ABI version 46", old_versions[1], b"", 30, "build mismatch"),
+            *((f"native ABI version {version}", frame, b"", 30, "build mismatch")
+              for version, frame in incompatible_versions.items()),
             ("truncated image", header, image[:16], 0, "truncated compiler artifact"),
             ("trailing bytes", header, image + b"x", 0, "invalid compiler artifact framing"),
         )

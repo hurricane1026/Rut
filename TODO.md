@@ -433,7 +433,7 @@ canonical spelling for common gateway tasks.
 - [ ] OPA 策略授权：Kong 企业版；APISIX `opa`，策略引擎为外部服务。
 - [ ] Casbin/Wolf RBAC：APISIX `authz-casbin`、`wolf-rbac`；Kong 集成方案待核实。
 - [ ] 外部认证委托：APISIX `forward-auth`；Kong 对应调用或扩展方案待核实。
-- [ ] JWE 解密：Kong 企业版；APISIX `jwe-decrypt`。
+- [ ] JWE 扩展算法、密钥管理与策略仍待完成；已有固定 dir/A256GCM 和内层 RS256 身份 profile（Kong 企业版；APISIX `jwe-decrypt`）。
 - [ ] JWT 验签与重新签发：Kong JWT Signer 企业版；APISIX 对应范围待核实。
 - [ ] 获取访问上游所需 OAuth Token：Kong Upstream OAuth 企业版；APISIX 方案待核实。
 - [ ] 客户端证书认证：Kong mTLS Authentication 企业版；APISIX mTLS 配置。

@@ -99,6 +99,7 @@ enum class Op : u8 {
     OauthClientBasicAuthorization,
     OauthPkceS256,
     OauthFormComponent,
+    JweNestedIdentity,
 
 };
 

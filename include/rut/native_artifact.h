@@ -32,13 +32,14 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 45 records one-shot timers and supports persistent scalar locals across waits.
 // Version 46 permits timer callbacks without an automatic schedule.
 // Version 47 combines timer support with signed 64-bit rate-limit policy fields and IDs.
-constexpr u32 kVersion = 47;
+// Version 48 records nested JWE policy metadata in the route layout.
 struct StreamHeader {
     u64 magic;
     u32 version;
     char build_id[sizeof(kBuildId)];
     u64 artifact_size;
 };
+constexpr decltype(StreamHeader::version) kVersion = 48;
 using ArtifactMetadataSize = u32;  // RUT_32BIT: ABI version 47 stores this field in four bytes.
 using ArtifactRouteCount = u32;    // RUT_32BIT: ABI version 47 stores this field in four bytes.
 struct Header {
@@ -120,6 +121,8 @@ template <typename F>
     for (auto& p : c.strict_local_response_policies)
         if (!f(p.reason) || !f(p.content_type) || !f(p.server) || !f(p.body)) return false;
     for (auto& configuration : c.rs256_configurations)
+        if (!f(configuration)) return false;
+    for (auto& configuration : c.jwe_configurations)
         if (!f(configuration)) return false;
     for (auto& configuration : c.es256_configurations)
         if (!f(configuration)) return false;
@@ -207,6 +210,9 @@ bool visit_views(RouteConfig& c, F f) {
     if (c.rs256_configuration_count > Rs256Policies::kMaxPolicies) return false;
     for (u32 i = 0; i < c.rs256_configuration_count; ++i)
         if (!str(c.rs256_configurations[i])) return false;
+    if (range_int{c.jwe_configuration_count}.value() > JwePolicies::kMaxPolicies) return false;
+    for (i64 i = 0; i < range_int{c.jwe_configuration_count}.value(); ++i)
+        if (!str(c.jwe_configurations[i])) return false;
     if (c.es256_configuration_count > Es256Policies::kMaxPolicies) return false;
     for (u32 i = 0; i < c.es256_configuration_count; ++i)
         if (!str(c.es256_configurations[i])) return false;

@@ -5147,3 +5147,11 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+### Nested JWE authentication
+
+`jweNestedIdentity(token, policy) -> str?` accepts only a trusted configured
+`dir`/`A256GCM` compact JWE whose plaintext independently verifies under a
+fixed RS256 policy. It returns only the verified subject. A private CEK file is
+read when the program is loaded, not embedded in its native artifact. See the
+[bounded profile and lifecycle](jwe-nested-auth.md).

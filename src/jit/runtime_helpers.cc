@@ -4177,6 +4177,51 @@ void oauth_string_result(json::Op op,
 }
 }  // namespace
 
+namespace {
+void jwe_identity_result(void* conn,
+                         SliceArena* arena,
+                         Str token,
+                         Str configuration,
+                         u8* has_value,
+                         const char** out_ptr,
+                         i64* out_len) {
+    auto* connection = reinterpret_cast<ConnectionBase*>(conn);
+    const auto* config = connection ? connection->request_config : nullptr;
+    if (!config || !config->jwe) return;
+    struct timespec now{};
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||
+        now.tv_nsec >= 1000000000)
+        return;
+    struct Identity {
+        char bytes[json::kMaxBytes];
+        ~Identity() { rut_crypto_clear_v1(this, sizeof(*this)); }
+    } identity;
+    i64 length = 0;
+    if (!config->jwe->verify(connection->shard_id,
+                             configuration,
+                             token,
+                             now.tv_sec,
+                             identity.bytes,
+                             sizeof(identity.bytes),
+                             &length))
+        return;
+    if (!arena) {
+        auto& owned = connection->json_arena;
+        if (!owned.backend.pool || (!owned.current && !owned.init(owned.backend.pool))) return;
+        arena = &owned;
+    }
+    range_int<1, __int128_t{json::kMaxBytes} + 1> size;
+    if (!size.try_set(length) || arena->space_used() > 262144 - size.to_u64()) return;
+    void* raw = arena->alloc(size.value());
+    if (!raw) return;
+    auto* output = reinterpret_cast<char*>(raw);
+    __builtin_memcpy(output, identity.bytes, size.to_u64());
+    *has_value = 1;
+    *out_ptr = output;
+    *out_len = length;
+}
+}  // namespace
+
 extern "C" void rut_helper_json(void* conn,
                                 SliceArena* arena,
                                 u32 op,
@@ -4197,6 +4242,10 @@ extern "C" void rut_helper_json(void* conn,
     *out_number = 0;
     if (a_len < 0 || b_len < 0 || c_len < 0 || (a_len && !a) || (b_len && !b) || (c_len && !c))
         return;
+    if (op == u8(json::Op::JweNestedIdentity)) {
+        jwe_identity_result(conn, arena, {a, a_len}, {b, b_len}, has_value, out_ptr, out_len);
+        return;
+    }
     if (op == u8(json::Op::OauthClientBasicAuthorization) || op == u8(json::Op::OauthPkceS256) ||
         op == u8(json::Op::OauthFormComponent)) {
         oauth_string_result(

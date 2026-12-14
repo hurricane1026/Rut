@@ -1,0 +1,8 @@
+// The trusted policy holds an absolute path to a private 32-byte CEK and an
+// independent fixed RS256 signing policy. Only authenticated sub is exposed.
+route GET "/private" {
+    guard req.isTls else { return 403 }
+    guard let token = bearerToken(req.uniqueHeader("Authorization").or("")) else { return 401 }
+    guard let subject = jweNestedIdentity(token, env("JWE_NESTED_POLICY")) else { return 401 }
+    return response(200, body: subject)
+}
