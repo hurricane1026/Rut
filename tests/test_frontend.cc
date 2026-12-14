@@ -50393,6 +50393,68 @@ route POST "/" {
     rir.destroy();
 }
 
+TEST(frontend, analyze_race_nested_decision_counts_eight_arms_and_four_prelude_guards) {
+    const char* source = R"rut(
+variant Choice { a, b, c, d, e, f, g, h }
+func choose(_ flag: bool) -> Choice { if flag { Choice.a } else { Choice.h } }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let selected = choose(req.http11)
+      match selected {
+        .a => {
+          guard let g0 = req.header("X-0") else { return 401 }
+          guard let g1 = req.header("X-1") else { return 402 }
+          guard let g2 = req.header("X-2") else { return 403 }
+          guard let g3 = req.header("X-3") else { return 404 }
+          return 200
+        }
+        .b => return 201
+        .c => return 202
+        .d => return 203
+        .e => return 204
+        .f => return 205
+        .g => return 206
+        .h => return 207
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_GT(hir->routes[0].terminal_decisions.len, 0u);
+    bool saw_eight_arms = false;
+    bool saw_four_guards = false;
+    bool saw_empty_guards = false;
+    for (i64 i = 0; i < hir->routes[0].terminal_decisions.len; ++i) {
+        const auto& decision = hir->routes[0].terminal_decisions[i];
+        if (decision.arms.len != HirTerminalDecision::kMaxArms) continue;
+        saw_eight_arms = true;
+        for (i64 ai = 0; ai < decision.arms.len; ++ai) {
+            saw_four_guards |= decision.arms[ai].guards.len == HirMatchArm::kMaxPreludeGuards;
+            saw_empty_guards |= decision.arms[ai].guards.len == 0;
+        }
+    }
+    CHECK(saw_eight_arms);
+    CHECK(saw_four_guards);
+    CHECK(saw_empty_guards);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    rir.destroy();
+}
+
 TEST(frontend, analyze_race_match_guarded_case_falls_through_to_unguarded_case) {
     const char* source = R"rut(
 route POST "/" {

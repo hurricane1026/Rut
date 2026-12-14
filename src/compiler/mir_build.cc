@@ -3948,13 +3948,22 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (visited != source_route.terminal_decisions.len) {
                         return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
                     }
-                    auto count_extra = [&](i64 index, auto&& self) -> void {
+                    auto count_extra = [&](i64 index, auto&& self) -> bool {
+                        if (index < 0 || index >= source_route.terminal_decisions.len) return false;
                         const auto& node = source_route.terminal_decisions[index];
+                        checked_index_range<HirTerminalDecision::kMaxArms> arm_slots;
+                        if (!checked_index_range<HirTerminalDecision::kMaxArms>::try_make(
+                                node.arms.len, &arm_slots))
+                            return false;
                         // The entry block already hosts the first non-wildcard test.
                         bool first = true;
                         bool wildcard = false;
-                        for (i64 ai = 0; ai < node.arms.len; ++ai) {
-                            const auto& child = node.arms[ai];
+                        for (const auto arm_slot : arm_slots) {
+                            const auto& child = node.arms[arm_slot.index()];
+                            checked_index_range<HirMatchArm::kMaxPreludeGuards> guard_slots;
+                            if (!checked_index_range<HirMatchArm::kMaxPreludeGuards>::try_make(
+                                    child.guards.len, &guard_slots))
+                                return false;
                             if (child.is_wildcard)
                                 wildcard = true;
                             else if (first)
@@ -3970,20 +3979,27 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 else if (child.guards.len > 0)
                                     plan.advance(child.guards.last_index(), child.span);
                             }
-                            for (i64 gi = 0; gi < child.guards.len; ++gi)
-                                plan.advance(guard_fail_block_count(child.guards[gi]),
-                                             child.guards[gi].span);
+                            for (const auto guard_slot : guard_slots) {
+                                const auto& guard = child.guards[guard_slot.index()];
+                                plan.advance(guard_fail_block_count(guard), guard.span);
+                            }
                             if (child.body_kind == HirMatchArm::BodyKind::If)
                                 plan.advance(2, child.span);
                             if (child.body_kind == HirMatchArm::BodyKind::Decision)
-                                self(child.decision_index, self);
+                                if (!self(child.decision_index, self)) return false;
                         }
                         if (!wildcard) plan.advance(1, node.span);
+                        return true;
                     };
-                    for (i64 ai = 0; ai < match_arm_count; ++ai) {
-                        const auto& root = source_route.control.match_arms[ai];
+                    checked_index_range<HirControl::kMaxMatchArms> root_slots;
+                    if (!checked_index_range<HirControl::kMaxMatchArms>::try_make(match_arm_count,
+                                                                                  &root_slots))
+                        return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+                    for (const auto root_slot : root_slots) {
+                        const auto& root = source_route.control.match_arms[root_slot.index()];
                         if (root.body_kind == HirMatchArm::BodyKind::Decision)
-                            count_extra(root.decision_index, count_extra);
+                            if (!count_extra(root.decision_index, count_extra))
+                                return frontend_error(FrontendError::UnsupportedSyntax, root.span);
                     }
                 }
                 match_end_index = plan.count.to<decltype(match_end_index)>();
