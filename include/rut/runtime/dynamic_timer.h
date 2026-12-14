@@ -1,8 +1,24 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
+
+namespace detail {
+
+inline constexpr i64 kDynamicTimerSequenceLimit = (INT64_MAX / 64) - 1;
+using DynamicTimerSequence = range_int<0, kDynamicTimerSequenceLimit + 1>;
+using DynamicTimerNonzeroSequence = range_int<1, kDynamicTimerSequenceLimit + 1>;
+
+[[nodiscard]] inline bool try_next_dynamic_timer_sequence(DynamicTimerSequence current,
+                                                          DynamicTimerNonzeroSequence* next) {
+    if (!next) return false;
+    const auto candidate = current + range_constant<1>();
+    return next->try_set(candidate.value());
+}
+
+}  // namespace detail
 
 struct DynamicTimerHandle {
     i64 sequence = 0;
@@ -17,6 +33,9 @@ struct DynamicTimerHandle {
 class DynamicTimers {
 public:
     static constexpr i32 kCapacity = 64;
+    // A token is sequence * 64 + shard.  Keep the final product and shard
+    // addition representable as a positive i64.
+    static constexpr i64 kSequenceLimit = detail::kDynamicTimerSequenceLimit;
     struct Due {
         DynamicTimerHandle handle;
         i64 config_generation;
@@ -32,36 +51,52 @@ private:
         u32 timer = 0;
     };
     Entry entries_[kCapacity]{};
-    i64 last_sequence_ = 0;
+    detail::DynamicTimerSequence last_sequence_;
 
     Entry* find(DynamicTimerHandle handle, u32 shard) {
-        if (handle.shard != shard || handle.slot < 0 || handle.slot >= kCapacity ||
+        range_int<0, kCapacity> bounded_slot;
+        if (handle.shard != shard || shard >= 64 || !bounded_slot.try_set(handle.slot) ||
             handle.sequence == 0)
             return nullptr;
-        auto& entry = entries_[handle.slot];
+        auto& entry = bounded_slot.at(entries_);
         return entry.sequence == handle.sequence ? &entry : nullptr;
     }
 
 public:
     DynamicTimerHandle schedule(u32 shard, u32 timer, i64 generation, u64 deadline_ns) {
-        if (generation <= 0 || deadline_ns == 0 || last_sequence_ >= (INT64_MAX / 64) - 1)
+        if (shard >= 64 || generation <= 0 || deadline_ns == 0 || last_sequence_ >= kSequenceLimit)
             return {};
-        for (i32 slot = 0; slot < kCapacity; ++slot) {
-            if (entries_[slot].sequence != 0) continue;
-            const i64 sequence = ++last_sequence_;
-            entries_[slot] = {sequence, generation, deadline_ns, timer};
-            return {sequence, slot, shard};
+        range_int<0, kCapacity> slot;
+        while (slot < kCapacity) {
+            if (slot.at(entries_).sequence == 0) {
+                detail::DynamicTimerNonzeroSequence sequence;
+                if (!detail::try_next_dynamic_timer_sequence(last_sequence_, &sequence)) return {};
+                last_sequence_ = sequence;
+                slot.at(entries_) = {sequence.value(), generation, deadline_ns, timer};
+                return {sequence.value(), slot.template to<i32>(), shard};
+            }
+            if (!slot.try_set((slot + range_constant<1>()).value())) return {};
         }
         return {};
     }
 
-    bool sequence_exhausted() const { return last_sequence_ >= (INT64_MAX / 64) - 1; }
+    bool sequence_exhausted() const { return last_sequence_ >= kSequenceLimit; }
 
     DynamicTimerHandle from_token(i64 token, u32 shard) const {
-        if (token <= 0 || token % 64 != range_int{shard}.to<i64>()) return {};
-        const i64 sequence = token / 64;
-        for (i32 slot = 0; slot < kCapacity; ++slot)
-            if (entries_[slot].sequence == sequence) return {sequence, slot, shard};
+        if (shard >= 64) return {};
+        range_int<1, kI64ExclusiveEnd> bounded_token;
+        if (!bounded_token.try_set(token)) return {};
+        const auto token_value = bounded_token.to_u64();
+        if (bounded_remainder<64>(token_value) != shard) return {};
+        const auto quotient = bounded_quotient<64>(token_value);
+        range_int<1, kSequenceLimit + 1> sequence;
+        if (!sequence.try_set(quotient.value())) return {};
+        range_int<0, kCapacity> slot;
+        while (slot < kCapacity) {
+            if (slot.at(entries_).sequence == sequence.value())
+                return {sequence.value(), slot.template to<i32>(), shard};
+            if (!slot.try_set((slot + range_constant<1>()).value())) return {};
+        }
         return {};
     }
 
@@ -80,19 +115,30 @@ public:
     }
 
     void cancel_callback(u32 timer) {
-        for (auto& entry : entries_)
+        range_int<0, kCapacity> slot;
+        while (slot < kCapacity) {
+            auto& entry = slot.at(entries_);
             if (entry.sequence != 0 && entry.timer == timer) entry = {};
+            if (!slot.try_set((slot + range_constant<1>()).value())) return;
+        }
     }
 
     void clear() {
-        for (auto& entry : entries_) entry = {};
+        range_int<0, kCapacity> slot;
+        while (slot < kCapacity) {
+            slot.at(entries_) = {};
+            if (!slot.try_set((slot + range_constant<1>()).value())) return;
+        }
     }
 
     u64 next_deadline() const {
         u64 deadline = 0;
-        for (const auto& entry : entries_) {
+        range_int<0, kCapacity> slot;
+        while (slot < kCapacity) {
+            const auto& entry = slot.at(entries_);
             if (entry.sequence != 0 && (deadline == 0 || entry.deadline_ns < deadline))
                 deadline = entry.deadline_ns;
+            if (!slot.try_set((slot + range_constant<1>()).value())) return deadline;
         }
         return deadline;
     }
@@ -100,22 +146,29 @@ public:
     // Detach only the selected firing. Other due entries remain cancellable
     // while its callback runs.
     bool pop_due(u32 shard, u64 now, Due& due) {
-        i32 selected = -1;
-        for (i32 slot = 0; slot < kCapacity; ++slot) {
-            const auto& entry = entries_[slot];
-            if (entry.sequence == 0 || entry.deadline_ns > now) continue;
-            if (selected < 0 || entry.deadline_ns < entries_[selected].deadline_ns ||
-                (entry.deadline_ns == entries_[selected].deadline_ns &&
-                 entry.sequence < entries_[selected].sequence))
-                selected = slot;
+        if (shard >= 64) return false;
+        bool found = false;
+        range_int<0, kCapacity> selected;
+        range_int<0, kCapacity> slot;
+        while (slot < kCapacity) {
+            const auto& entry = slot.at(entries_);
+            if (entry.sequence != 0 && entry.deadline_ns <= now) {
+                if (!found || entry.deadline_ns < selected.at(entries_).deadline_ns ||
+                    (entry.deadline_ns == selected.at(entries_).deadline_ns &&
+                     entry.sequence < selected.at(entries_).sequence)) {
+                    selected = slot;
+                    found = true;
+                }
+            }
+            if (!slot.try_set((slot + range_constant<1>()).value())) break;
         }
-        if (selected < 0) return false;
-        const auto entry = entries_[selected];
-        due = {{entry.sequence, selected, shard},
+        if (!found) return false;
+        const auto entry = selected.at(entries_);
+        due = {{entry.sequence, selected.template to<i32>(), shard},
                entry.config_generation,
                entry.timer,
                entry.deadline_ns};
-        entries_[selected] = {};
+        selected.at(entries_) = {};
         return true;
     }
 };

@@ -892,19 +892,22 @@ public:
         }
         DynamicTimers::Due due{};
         const u64 now = monotonic_ns();
-        for (i32 count = 0; count < 8 && dynamic_timers.pop_due(self().shard_id, now, due);
-             ++count) {
+        range_int<0, 9> fired;
+        while (fired < 8 && dynamic_timers.pop_due(self().shard_id, now, due)) {
             const RouteConfig* cfg = pinned_config_ptr(self().config_ptr);
-            if (!cfg || cfg->timer_generation != due.config_generation ||
-                due.timer >= cfg->timer_count || cancelled_timers[due.timer])
-                continue;
-            SliceArena scratch{};
-            if (!scratch.init(&self().pool)) continue;
-            jit::HandlerCtx context{};
-            record_background_timer(BackgroundTimerEvent::Started);
-            if (now > due.deadline_ns) record_background_timer(BackgroundTimerEvent::LateStart);
-            (void)cfg->timers[due.timer].fn(nullptr, &context, nullptr, 0, &scratch);
-            scratch.destroy();
+            if (cfg && cfg->timer_generation == due.config_generation &&
+                due.timer < cfg->timer_count && !cancelled_timers[due.timer]) {
+                SliceArena scratch{};
+                if (scratch.init(&self().pool)) {
+                    jit::HandlerCtx context{};
+                    record_background_timer(BackgroundTimerEvent::Started);
+                    if (now > due.deadline_ns)
+                        record_background_timer(BackgroundTimerEvent::LateStart);
+                    (void)cfg->timers[due.timer].fn(nullptr, &context, nullptr, 0, &scratch);
+                    scratch.destroy();
+                }
+            }
+            if (!fired.try_set((fired + range_constant<1>()).value())) return;
         }
     }
 
@@ -952,8 +955,14 @@ public:
                     static_cast<u32>(cfg->timers[i].shard) != loop.shard_id)
                     return fail(TimerScheduleFailure::ShardMismatch);
                 const auto handle = loop.schedule_dynamic_timer(i, static_cast<u32>(delay));
-                if (handle.sequence != 0)
-                    return handle.sequence * 64 + range_int{handle.shard}.template to<i64>();
+                if (handle.sequence != 0) {
+                    range_int<1, DynamicTimers::kSequenceLimit + 1> sequence;
+                    range_int<0, 64> shard;
+                    if (!sequence.try_set(handle.sequence) || !shard.try_set(handle.shard))
+                        return fail(TimerScheduleFailure::SequenceExhausted);
+                    const auto token = sequence * range_constant<64>() + shard;
+                    return token.template to<i64>();
+                }
                 return fail(loop.dynamic_timers.sequence_exhausted()
                                 ? TimerScheduleFailure::SequenceExhausted
                                 : TimerScheduleFailure::Capacity);

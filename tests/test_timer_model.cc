@@ -418,10 +418,16 @@ TEST(cross_shard, wake_only_once_per_idle_arm) {
 
 namespace {
 i32 cross_shard_execution_order = 0;
+i32 dynamic_timer_callback_count = 0;
 
 template <i32 Id>
 u64 record_timer_order(void*, jit::HandlerCtx*, const u8*, u32, void*) {
     cross_shard_execution_order = cross_shard_execution_order * 10 + Id;
+    return 0;
+}
+
+u64 count_dynamic_timer_callback(void*, jit::HandlerCtx*, const u8*, u32, void*) {
+    ++dynamic_timer_callback_count;
     return 0;
 }
 }  // namespace
@@ -568,6 +574,46 @@ TEST(timer, dynamic_handles_reject_reuse_cross_shard_and_preserve_reset_order) {
     timers.clear();
     CHECK_EQ(timers.next_deadline(), 0u);
     CHECK(timers.schedule(1, 0, 8, 50).sequence > second.sequence);
+}
+
+TEST(timer, dynamic_timer_bounds_keep_last_slot_and_token_failures_safe) {
+    DynamicTimers timers;
+    CHECK_EQ(timers.schedule(64, 0, 7, 1).sequence, 0);
+    CHECK_EQ(timers.from_token(INT64_MAX, 63).sequence, 0);
+    CHECK_EQ(timers.from_token(1, 64).sequence, 0);
+    DynamicTimers::Due invalid_due{};
+    CHECK_FALSE(timers.pop_due(64, 1, invalid_due));
+    CHECK_FALSE(timers.cancel({1, 64, 63}, 63));
+    CHECK_FALSE(timers.reschedule({1, 64, 63}, 63, 2));
+    CHECK_FALSE(timers.cancel({1, -1, 63}, 63));
+    CHECK_FALSE(timers.cancel({INT64_MAX, 0, 63}, 63));
+
+    DynamicTimerHandle handles[DynamicTimers::kCapacity]{};
+    for (i32 i = 0; i < DynamicTimers::kCapacity; ++i)
+        REQUIRE((handles[i] = timers.schedule(63, static_cast<u32>(i), 7, 1)).sequence != 0);
+    for (i32 i = 0; i < DynamicTimers::kCapacity - 1; ++i) CHECK(timers.cancel(handles[i], 63));
+
+    DynamicTimers::Due due{};
+    REQUIRE(timers.pop_due(63, 1, due));
+    CHECK(due.handle == handles[DynamicTimers::kCapacity - 1]);
+    CHECK_FALSE(timers.pop_due(63, 1, due));
+    timers.clear();
+    CHECK(timers.schedule(63, 0, 7, 1).sequence > handles[DynamicTimers::kCapacity - 1].sequence);
+}
+
+TEST(timer, dynamic_timer_sequence_boundary_keeps_final_token_representable) {
+    detail::DynamicTimerSequence current;
+    REQUIRE(current.try_set(DynamicTimers::kSequenceLimit - 1));
+    detail::DynamicTimerNonzeroSequence next;
+    REQUIRE(detail::try_next_dynamic_timer_sequence(current, &next));
+    CHECK_EQ(next.value(), DynamicTimers::kSequenceLimit);
+
+    const auto final_token = next * range_constant<64>() + range_constant<63>();
+    CHECK_EQ(final_token.template to<i64>(), INT64_MAX - 64);
+
+    REQUIRE(current.try_set(DynamicTimers::kSequenceLimit));
+    CHECK_FALSE(detail::try_next_dynamic_timer_sequence(current, &next));
+    CHECK_EQ(next.value(), DynamicTimers::kSequenceLimit);
 }
 
 TEST(timer, language_timer_tokens_keep_shards_and_invalid_changes_separate) {
@@ -722,6 +768,27 @@ TEST(timer, dynamic_timer_executes_registered_callback_and_reload_invalidates_ha
     CHECK_FALSE(loop.cancel_dynamic_timer(handle));
     CHECK_EQ(loop.dynamic_timers.next_deadline(), 0u);
     CHECK_EQ(loop.schedule_dynamic_timer(0, 1000).sequence, 0);
+    loop.pool.destroy();
+}
+
+TEST(timer, dynamic_timer_firing_budget_leaves_later_due_entries_queued) {
+    EpollEventLoop loop;
+    REQUIRE(loop.pool.init(8));
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_timer("callback", 8, 60000, &count_dynamic_timer_callback));
+    const RouteConfig* active = &cfg;
+    loop.config_ptr = &active;
+    DynamicTimerHandle handles[9]{};
+    for (i32 i = 0; i < 9; ++i) {
+        handles[i] = loop.schedule_dynamic_timer(0, 1000);
+        REQUIRE(handles[i].sequence != 0);
+        REQUIRE(loop.dynamic_timers.reschedule(handles[i], 0, 1));
+    }
+    dynamic_timer_callback_count = 0;
+    loop.fire_dynamic_timers();
+    CHECK_EQ(dynamic_timer_callback_count, 8);
+    loop.fire_dynamic_timers();
+    CHECK_EQ(dynamic_timer_callback_count, 9);
     loop.pool.destroy();
 }
 
