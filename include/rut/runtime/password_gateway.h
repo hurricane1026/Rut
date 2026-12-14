@@ -83,11 +83,10 @@ public:
 
 private:
     PasswordGateway* previous_gateway;
-    void* previous_connection;
     u32 previous_stream = 0;
     bool engaged = false;
     bool previous_pending = false;
-    bool pushed_h2 = false;
+    bool pushed_scope = false;
     i32 previous_net_error = 0;
 };
 

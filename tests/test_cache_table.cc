@@ -152,10 +152,11 @@ TEST(cache_table, owned_publication_only_unpublishes_matching_owner) {
     cache_registry_publish(caps, identities, 1, &second_owner);
     CHECK_FALSE(cache_registry_unpublish_if_owner(&first_owner));
     CHECK_EQ(cache_registry().count.load(std::memory_order_acquire), 1u);
-    CHECK(cache_registry().owner.load(std::memory_order_acquire) == &second_owner);
+    CHECK(cache_registry().owner.load(std::memory_order_acquire) ==
+          reinterpret_cast<uintptr_t>(&second_owner));
     CHECK(cache_registry_unpublish_if_owner(&second_owner));
     CHECK_EQ(cache_registry().count.load(std::memory_order_acquire), 0u);
-    CHECK(cache_registry().owner.load(std::memory_order_acquire) == nullptr);
+    CHECK_EQ(cache_registry().owner.load(std::memory_order_acquire), uintptr_t{0});
 }
 
 TEST(cache_table, malformed_registry_inputs_leave_publication_intact) {
@@ -171,7 +172,7 @@ TEST(cache_table, malformed_registry_inputs_leave_publication_intact) {
     CHECK_EQ(reg.generation.load(std::memory_order_acquire), generation);
     CHECK_EQ(reg.count.load(std::memory_order_relaxed), 1);
     CHECK_EQ(reg.capacities[0].load(std::memory_order_relaxed), caps[0]);
-    CHECK_EQ(reg.owner.load(std::memory_order_relaxed), &owner);
+    CHECK_EQ(reg.owner.load(std::memory_order_relaxed), reinterpret_cast<uintptr_t>(&owner));
     REQUIRE(cache_registry_unpublish_if_owner(&owner));
 }
 
@@ -198,7 +199,7 @@ TEST(cache_table, owner_withdrawal_revalidates_under_writer_lock) {
 
     CHECK_FALSE(withdrew);
     CHECK_EQ(reg.count.load(std::memory_order_acquire), 1u);
-    CHECK(reg.owner.load(std::memory_order_acquire) == &new_owner);
+    CHECK(reg.owner.load(std::memory_order_acquire) == reinterpret_cast<uintptr_t>(&new_owner));
     CHECK(cache_registry_unpublish_if_owner(&new_owner));
 }
 

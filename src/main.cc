@@ -117,8 +117,10 @@ void live_dns_tick() {
                      live_dns_query.result.count,
                      live_dns_deadline(expires))) {
         live_dns_control.slots[i].snapshot = snapshot;
-        live_dns_pending_message = {
-            live_dns_config, i, snapshot, expires > now ? expires : now + 1000};
+        live_dns_pending_message = {LiveDnsConfigToken::from_config(live_dns_config),
+                                    i,
+                                    snapshot,
+                                    expires > now ? expires : now + 1000};
         const bool delivered =
             !live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message);
         live_dns_pending = !delivered;

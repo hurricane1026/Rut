@@ -19,6 +19,7 @@
 #include "rut/common/upstream_tls.h"
 #include "rut/jit/art_jit_codegen.h"  // ArtJitMatchFn typedef (LLVM-free)
 #include "rut/jit/handler_abi.h"
+#include "rut/runtime/epoch_pin.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/es256_policy.h"
 #include "rut/runtime/http_cache.h"
@@ -987,33 +988,37 @@ public:
     // mutation; create a fresh view after each such boundary.
     class StrictLocalResponseView {
         friend struct RouteConfig;
-        const RouteConfig* config_;
+        PinnedConfigSlot config_;
         explicit StrictLocalResponseView(const RouteConfig* config)
-            : config_(config && config->strict_local_response_table_is_valid() ? config : nullptr) {
+            : config_{nullptr,
+                      config && config->strict_local_response_table_is_valid() ? config : nullptr} {
         }
 
     public:
         StrictLocalResponseView(const StrictLocalResponseView&) = delete;
         StrictLocalResponseView& operator=(const StrictLocalResponseView&) = delete;
-        bool valid_for(const RouteConfig* config) const {
-            return config_ != nullptr && config_ == config;
+        [[nodiscard]] bool valid_for(const RouteConfig* config) const {
+            return config_.config_ptr() != nullptr && config_.config_ptr() == config;
         }
-        u16 pre_route_policy_id(u8 method) const {
-            return config_ ? config_->pre_route_policy_id_validated(method) : 0;
+        [[nodiscard]] u16 pre_route_policy_id(u8 method) const {
+            const RouteConfig* cfg = config_.config_ptr();
+            return cfg ? cfg->pre_route_policy_id_validated(method) : 0;
         }
-        bool has_slash_normalized_exact_strict_local_response_inventory() const {
-            return config_ &&
-                   config_->has_slash_normalized_exact_strict_local_response_inventory_validated();
+        [[nodiscard]] bool has_slash_normalized_exact_strict_local_response_inventory() const {
+            const RouteConfig* cfg = config_.config_ptr();
+            return cfg &&
+                   cfg->has_slash_normalized_exact_strict_local_response_inventory_validated();
         }
-        u16 match_exact_strict_local_response(Str target, u8 method) const {
-            return config_ ? config_->match_exact_strict_local_response_validated(target, method)
-                           : 0;
+        [[nodiscard]] u16 match_exact_strict_local_response(Str target, u8 method) const {
+            const RouteConfig* cfg = config_.config_ptr();
+            return cfg ? cfg->match_exact_strict_local_response_validated(target, method) : 0;
         }
-        ExactStrictLocalResponseMatchResult match_exact_strict_local_response_views(
+        [[nodiscard]] ExactStrictLocalResponseMatchResult match_exact_strict_local_response_views(
             Str raw, Str normalized, u8 method) const {
-            return config_ ? config_->match_exact_strict_local_response_views_validated(
-                                 raw, normalized, method)
-                           : ExactStrictLocalResponseMatchResult{};
+            const RouteConfig* cfg = config_.config_ptr();
+            return cfg ? cfg->match_exact_strict_local_response_views_validated(
+                             raw, normalized, method)
+                       : ExactStrictLocalResponseMatchResult{};
         }
     };
 

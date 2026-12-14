@@ -91,7 +91,7 @@ private:
     DnsResolver resolver{};
     Parked parked[kCapacity]{};  // touched only by the worker
     u64 pool_epoch = 1;
-    const void* pool_config = nullptr;  // producer shard only
+    uintptr_t pool_config_token = 0;  // producer shard identity token only
     MmapArena storage;
     Slot* slots = nullptr;
     pthread_t thread{};

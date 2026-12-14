@@ -109,13 +109,30 @@ enum class TlsFill : u8 {
     Fatal,     // crypto error or raw-send submission failure — caller closes
 };
 
+// Restricted-operator identity token for a logical TLS send source pointer.
+// Used strictly for witness identity comparison without retaining a raw pointer.
+struct TlsSendSourceToken {
+    uintptr_t addr = 0;
+
+    [[nodiscard]] static TlsSendSourceToken from_ptr(const u8* ptr) {
+        return TlsSendSourceToken{reinterpret_cast<uintptr_t>(ptr)};
+    }
+    [[nodiscard]] constexpr bool valid() const { return addr != 0; }
+    [[nodiscard]] friend constexpr bool operator==(TlsSendSourceToken a, TlsSendSourceToken b) {
+        return a.addr == b.addr;
+    }
+    [[nodiscard]] friend constexpr bool operator!=(TlsSendSourceToken a, TlsSendSourceToken b) {
+        return a.addr != b.addr;
+    }
+};
+
 // Synchronous witness for the one logical plaintext completion. It is copied
 // before the owner is detached and never retained as a reusable cache.
 struct TlsLogicalSendCompletionWitness {
     u32 generation = 0;
     i32 fd = -1;
     u32 handler_generation = 0;
-    const u8* src = nullptr;
+    TlsSendSourceToken src{};
     u32 len = 0;
 };
 
@@ -159,7 +176,7 @@ bool tls_finish_single_shot_send(Self* loop, Connection& c) {
     const TlsLogicalSendCompletionWitness witness{c.tls_send_owner_generation,
                                                   c.tls_send_owner_fd,
                                                   c.tls_send_owner_handler_generation,
-                                                  c.tls_send_src,
+                                                  TlsSendSourceToken::from_ptr(c.tls_send_src),
                                                   c.tls_send_len};
     const auto continuation = c.tls_pending_on_send;
     c.on_send = continuation;

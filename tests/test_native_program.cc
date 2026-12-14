@@ -884,7 +884,7 @@ TEST(native_program, timer_cache_activation_and_fail_closed) {
     activate_native_program(*owner.p);
     CHECK_EQ(cache_registry().capacities[0].load(std::memory_order_relaxed), 128u);
     owner.p->destroy();
-    CHECK_EQ(cache_registry().owner.load(std::memory_order_relaxed), nullptr);
+    CHECK_EQ(cache_registry().owner.load(std::memory_order_relaxed), uintptr_t{0});
     Source bad;
     REQUIRE(bad.append("route GET \"/\" { broken\n"));
     char error[512];

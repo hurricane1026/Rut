@@ -146,8 +146,9 @@ void NetClientWorker::stop() {
     started = false;
 }
 void NetClientWorker::adopt_config(const void* config) {
-    if (pool_config == config) return;
-    pool_config = config;
+    const uintptr_t token = reinterpret_cast<uintptr_t>(config);
+    if (pool_config_token == token) return;
+    pool_config_token = token;
     // Epoch zero disables reuse. Never wrap into an old pool generation.
     const u64 epoch = __atomic_load_n(&pool_epoch, __ATOMIC_RELAXED);
     const u64 next = epoch ? wrapping_add(epoch, u64{1}) : 0;
@@ -244,8 +245,9 @@ NetReply NetClientWorker::call(u32 owner,
         found->generation = generation;
         found->token = ++next_token;
         found->datagram = operation == NetOp::Udp;
-        found->pool_epoch =
-            config == pool_config ? __atomic_load_n(&pool_epoch, __ATOMIC_ACQUIRE) : 0;
+        found->pool_epoch = reinterpret_cast<uintptr_t>(config) == pool_config_token
+                                ? __atomic_load_n(&pool_epoch, __ATOMIC_ACQUIRE)
+                                : 0;
     }
     auto& s = *found;
     IoCount requested;

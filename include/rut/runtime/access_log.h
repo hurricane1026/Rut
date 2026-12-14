@@ -12,6 +12,8 @@
 #include <time.h>
 #include <unistd.h>
 
+struct ZSTD_CCtx_s;
+
 namespace rut {
 
 // HTTP methods (compact enum for log entries).
@@ -228,8 +230,8 @@ struct AccessLogFlusher {
     pthread_t thread;
     std::atomic<bool> running;  // cross-thread: accessed via std::atomic
 
-    // Opaque zstd state (ZSTD_CStream*), managed in access_log.cc.
-    void* zstd_ctx;
+    // Opaque zstd streaming context (ZSTD_CStream*), managed in access_log.cc.
+    ZSTD_CCtx_s* zstd_ctx;
 
     // Max supported level — higher levels require strategies we excluded at build time.
     static constexpr i32 kMinLevel = 1;

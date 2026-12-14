@@ -19,8 +19,9 @@ thread_local PasswordGateway* current_gateway = nullptr;
 thread_local void* current_connection = nullptr;
 thread_local u32 current_stream = 0;
 thread_local Http2Conn* current_h2 = nullptr;
+thread_local void* saved_connection_stack[kMaxPasswordH2ScopeDepth]{};
 thread_local Http2Conn* saved_h2_stack[kMaxPasswordH2ScopeDepth]{};
-thread_local i64 saved_h2_depth = 0;
+thread_local i64 saved_scope_depth = 0;
 thread_local bool current_pending = false;
 thread_local i32 current_net_error = 0;
 }  // namespace
@@ -28,17 +29,17 @@ static u64 auth_request_generation(void* connection);
 PasswordHandlerScope::PasswordHandlerScope(PasswordGateway* gateway,
                                            void* connection,
                                            u32 stream_id)
-    : previous_gateway(current_gateway),
-      previous_connection(current_connection),
-      previous_stream(current_stream) {
+    : previous_gateway(current_gateway), previous_stream(current_stream) {
     if (!gateway && !current_gateway) return;
-    if (saved_h2_depth >= kMaxPasswordH2ScopeDepth)
-        RUT_TRAP("PasswordHandlerScope H2 nesting depth exceeded");
+    if (saved_scope_depth >= kMaxPasswordH2ScopeDepth)
+        RUT_TRAP("PasswordHandlerScope nesting depth exceeded");
     engaged = true;
     previous_pending = current_pending;
     previous_net_error = current_net_error;
-    saved_h2_stack[saved_h2_depth++] = current_h2;
-    pushed_h2 = true;
+    saved_connection_stack[saved_scope_depth] = current_connection;
+    saved_h2_stack[saved_scope_depth] = current_h2;
+    ++saved_scope_depth;
+    pushed_scope = true;
     current_pending = false;
     current_net_error = 0;
     current_gateway = gateway;
@@ -60,12 +61,15 @@ PasswordHandlerScope::~PasswordHandlerScope() {
     current_pending = previous_pending;
     current_net_error = previous_net_error;
     current_gateway = previous_gateway;
-    current_connection = previous_connection;
     current_stream = previous_stream;
-    if (pushed_h2 && saved_h2_depth > 0) {
-        current_h2 = saved_h2_stack[--saved_h2_depth];
-        saved_h2_stack[saved_h2_depth] = nullptr;
-    } else if (pushed_h2) {
+    if (pushed_scope && saved_scope_depth > 0) {
+        --saved_scope_depth;
+        current_connection = saved_connection_stack[saved_scope_depth];
+        saved_connection_stack[saved_scope_depth] = nullptr;
+        current_h2 = saved_h2_stack[saved_scope_depth];
+        saved_h2_stack[saved_scope_depth] = nullptr;
+    } else if (pushed_scope) {
+        current_connection = nullptr;
         current_h2 = nullptr;
     }
 }

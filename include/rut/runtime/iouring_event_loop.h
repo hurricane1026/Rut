@@ -3790,7 +3790,7 @@ public:
         const bool valid =
             c.id < connection_capacity && c.tls_active && c.fd == witness.fd &&
             witness.generation != 0 && (witness.generation & kNonUpstreamSendCancelBit) == 0 &&
-            c.handler_gen == witness.handler_generation && witness.src != nullptr &&
+            c.handler_gen == witness.handler_generation && witness.src.valid() &&
             witness.len != 0 && witness.len <= static_cast<u32>(INT32_MAX) && !c.send_armed &&
             c.tls_raw_send_owner_is_neutral() && c.tls_single_shot_send_owner_is_neutral();
         if (!valid) {
@@ -3818,7 +3818,7 @@ public:
                 c.response_read_deadline_send_owner_active &&
                 c.response_read_deadline_send_owner_generation == witness.generation &&
                 c.response_read_deadline_send_fd == witness.fd &&
-                c.response_read_deadline_send_src == witness.src &&
+                TlsSendSourceToken::from_ptr(c.response_read_deadline_send_src) == witness.src &&
                 c.response_read_deadline_send_len == witness.len &&
                 c.response_read_deadline_send_tombstone_generation < witness.generation &&
                 c.response_read_deadline_send_deadline_generation ==
@@ -3826,7 +3826,7 @@ public:
                 c.response_read_deadline_send_upstream_episode ==
                     c.response_read_deadline_post_commit_episode &&
                 response_read_deadline_tls_send_frame_is_valid(
-                    c, strict_kind, continuation, witness.src, witness.len);
+                    c, strict_kind, continuation, c.response_read_deadline_send_src, witness.len);
             if (!owner_matches) {
                 close_conn(c);
                 return;
@@ -3844,7 +3844,7 @@ public:
                    c.http1_prebuilt_disposition != Http1RequestBufferDisposition::None) {
             const bool owner_matches =
                 continuation == &on_prebuilt_http1_header_sent<Self> && c.on_send == continuation &&
-                witness.src == c.response_header_buf.data() &&
+                witness.src == TlsSendSourceToken::from_ptr(c.response_header_buf.data()) &&
                 witness.len == c.http1_prebuilt_total_len &&
                 response_read_deadline_send_fields_are_neutral(c) &&
                 c.response_read_deadline_send_tombstone_generation < witness.generation &&

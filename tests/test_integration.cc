@@ -9534,7 +9534,7 @@ struct TlsIouringHarness : SmallLoop {
                                    Connection::Callback continuation) {
         if (!conn.tls_active || conn.fd != witness.fd ||
             conn.handler_gen != witness.handler_generation || witness.generation == 0 ||
-            witness.src == nullptr || witness.len == 0 || conn.send_armed ||
+            !witness.src.valid() || witness.len == 0 || conn.send_armed ||
             !conn.tls_raw_send_owner_is_neutral() ||
             !conn.tls_single_shot_send_owner_is_neutral()) {
             close_conn(conn);

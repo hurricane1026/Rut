@@ -24,7 +24,7 @@ TEST(live_dns_dispatch, destinations_drain_independently) {
     dispatch.attach(0, wake0);
     dispatch.attach(1, wake1);
     RouteConfig config{};
-    LiveDnsMessage message{&config, 3};
+    LiveDnsMessage message{LiveDnsConfigToken::from_config(&config), 3};
     const u32 ips[] = {0x0100007fu};
     REQUIRE(message.snapshot.set(ips, 1, 100));
     REQUIRE(dispatch.publish(message));
@@ -46,7 +46,7 @@ TEST(live_dns_dispatch, full_destination_has_no_partial_publish_and_retries) {
     dispatch.attach(0, wake0);
     dispatch.attach(1, wake1);
     RouteConfig config{};
-    LiveDnsMessage message{&config, 1};
+    LiveDnsMessage message{LiveDnsConfigToken::from_config(&config), 1};
     message.snapshot.count = 1;
     for (u32 i = 0; i < RouteConfig::kMaxUpstreams; ++i) {
         message.snapshot.addresses[0] = static_cast<u32>(i + 1);

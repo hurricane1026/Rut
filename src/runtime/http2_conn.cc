@@ -1,5 +1,6 @@
 #include "rut/runtime/http2_conn.h"
 
+#include "rut/common/buffer.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
@@ -753,19 +754,21 @@ namespace {
 
 // Append-and-bounds helper bound to one process() call.
 struct OutWriter {
-    u8* out;
-    i64 cap;
-    i64 len;
-    [[nodiscard]] bool room(i64 n) const { return n <= cap - len; }
+    Buffer buf;
+    OutWriter(u8* ptr, i64 capacity) noexcept : buf(ptr, capacity) {}
+    [[nodiscard]] bool room(i64 n) const { return n <= buf.write_avail(); }
+    [[nodiscard]] i64 len() const { return buf.len(); }
+    [[nodiscard]] u8* write_ptr() { return buf.write_ptr(); }
+    void commit(i64 n) { buf.commit(n); }
 
     // Fixed-width control frames already have a protocol size. Reserve that
     // exact span before calling their serializers.
-    template <u32 Size, typename Write, typename... Args>
+    template <i64 Size, typename Write, typename... Args>
     [[nodiscard]] bool emit(Write write, Args... args) {
         constexpr i64 kSize = Size;
         if (!room(kSize)) return false;
-        write(out + len, args...);
-        len += kSize;
+        write(buf.write_ptr(), args...);
+        buf.commit(kSize);
         return true;
     }
 };
@@ -1312,14 +1315,14 @@ struct FrameResult {
     if (!out_written) return {0, true};
     *out_written = 0;
     if (len < 0 || out_cap < 0 || (!in && len) || (!out && out_cap)) return {0, true};
-    OutWriter w{out, out_cap, 0};
+    OutWriter w{out, out_cap};
     i64 pos = 0;
 
     if (recv_credit_failed) {
         goaway_sent =
             w.emit<kLongControlFrame>(write_goaway, last_stream_id, Http2Error::FlowControlError) ||
             goaway_sent;
-        *out_written = w.len;
+        *out_written = w.len();
         return {0, true};
     }
 
@@ -1329,7 +1332,7 @@ struct FrameResult {
             goaway_sent = w.emit<kLongControlFrame>(
                               write_goaway, last_stream_id, Http2Error::ProtocolError) ||
                           goaway_sent;
-            *out_written = w.len;
+            *out_written = w.len();
             return {0, true};
         }
         if (kPs == ParseStatus::Incomplete) {
@@ -1339,8 +1342,8 @@ struct FrameResult {
         pos = kClientPrefaceLen;
         preface_seen = true;
         if (!our_settings_sent && w.room(64)) {
-            const i64 written = write_settings_frame(w.out + w.len, our_settings).value();
-            w.len += written;
+            const i64 written = write_settings_frame(w.write_ptr(), our_settings).value();
+            w.commit(written);
             our_settings_sent = true;
         }
     }
@@ -1352,7 +1355,7 @@ struct FrameResult {
                 goaway_sent = w.emit<kLongControlFrame>(
                                   write_goaway, last_stream_id, Http2Error::FlowControlError) ||
                               goaway_sent;
-                *out_written = w.len;
+                *out_written = w.len();
                 return {pos, true};
             }
             if (w.emit<kShortControlFrame>(write_window_update, u32{0}, conn_recv_credit)) {
@@ -1371,7 +1374,7 @@ struct FrameResult {
                             w.emit<kLongControlFrame>(
                                 write_goaway, last_stream_id, Http2Error::FlowControlError) ||
                             goaway_sent;
-                        *out_written = w.len;
+                        *out_written = w.len();
                         return {pos, true};
                     }
                     if (!w.emit<kShortControlFrame>(write_window_update, s.id, s.recv_credit))
@@ -1389,7 +1392,7 @@ struct FrameResult {
             goaway_sent = w.emit<kLongControlFrame>(
                               write_goaway, last_stream_id, Http2Error::FrameSizeError) ||
                           goaway_sent;
-            *out_written = w.len;
+            *out_written = w.len();
             return {pos, true};
         }
         const auto frame_size = kFrameHeader + range_int(h.length);
@@ -1399,7 +1402,7 @@ struct FrameResult {
         const Http2FrameType kType{h.type};
         if (client && !peer_settings_seen &&
             (kType != Http2FrameType::Settings || (h.flags & http2_flag::kAck))) {
-            *out_written = w.len;
+            *out_written = w.len();
             return {pos, true};
         }
 
@@ -1465,12 +1468,12 @@ struct FrameResult {
                               last_stream_id,
                               recv_credit_failed ? Http2Error::FlowControlError : result.error) ||
                           goaway_sent;
-            *out_written = w.len;
+            *out_written = w.len();
             return {pos, true};
         }
     }
 
-    *out_written = w.len;
+    *out_written = w.len();
     return {pos, false};
 }
 

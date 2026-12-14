@@ -744,7 +744,7 @@ core::Expected<void, Error> AccessLogFlusher::start() {
     if (rc != 0) {
         running.store(false, std::memory_order_relaxed);
         if (zstd_ctx) {
-            ZSTD_freeCStream(static_cast<ZSTD_CStream*>(zstd_ctx));
+            ZSTD_freeCStream(zstd_ctx);
             zstd_ctx = nullptr;
         }
         return core::make_unexpected(Error::make(rc, Error::Source::Thread));
@@ -759,7 +759,7 @@ void AccessLogFlusher::stop() {
 
     // Flush remaining zstd data and free context.
     if (zstd_ctx) {
-        auto* cstream = static_cast<ZSTD_CStream*>(zstd_ctx);
+        ZSTD_CStream* cstream = zstd_ctx;
         // End the zstd frame to produce a valid .zst file.
         // ZSTD_endStream must be called repeatedly until it returns 0,
         // indicating all compressed data (including the end marker) has
@@ -798,7 +798,7 @@ void AccessLogFlusher::stop() {
     }
 
     // Compress with zstd streaming and write compressed output.
-    auto* cstream = static_cast<ZSTD_CStream*>(zstd_ctx);
+    ZSTD_CStream* cstream = zstd_ctx;
     size_t native_size = 0;
     if (!input_size.try_to_unsigned(&native_size)) return false;
     ZSTD_inBuffer input = {data, native_size, 0};

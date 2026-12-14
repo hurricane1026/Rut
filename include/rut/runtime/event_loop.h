@@ -1044,7 +1044,8 @@ public:
         if (!live_dns_dispatch) return;
         LiveDnsMessage message{};
         while (live_dns_dispatch->consume(self().shard_id, message)) {
-            if (message.config != live_dns_config || message.upstream >= RouteConfig::kMaxUpstreams)
+            if (message.config != LiveDnsConfigToken::from_config(live_dns_config) ||
+                message.upstream >= RouteConfig::kMaxUpstreams)
                 continue;
             live_dns_slots[message.upstream].snapshot = message.snapshot;
         }
