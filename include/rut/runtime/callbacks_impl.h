@@ -4636,15 +4636,25 @@ inline bool collect_effective_response_headers(const Connection& conn,
         if (ref.count > capacity || ref.count > RouteConfig::kMaxHeadersPerSet ||
             range_int{ref.offset} + range_int{ref.count} > RouteConfig::kMaxHeaderPoolEntries)
             return false;
-        for (u16 i = 0; i < ref.count; i++) {
-            const auto index = range_int{ref.offset} + range_int{i};
-            const auto& key = cfg->header_keys[index.index()];
-            const auto& value = cfg->header_values[index.index()];
-            if (!append({key.data, key.len, value.data, value.len})) return false;
+        if (ref.count != 0) {
+            range_int<0, RouteConfig::kMaxHeaderPoolEntries> pool_start;
+            if (!pool_start.try_set(ref.offset)) return false;
+            using StaticHeaderIndex = range_int<0, RouteConfig::kMaxHeadersPerSet>;
+            for (StaticHeaderIndex i; i.value() < ref.count;) {
+                range_int<0, RouteConfig::kMaxHeaderPoolEntries> index;
+                if (!index.try_set((pool_start + i).value())) return false;
+                const auto& key = cfg->header_keys[index.index()];
+                const auto& value = cfg->header_values[index.index()];
+                if (!append({key.data, key.len, value.data, value.len})) return false;
+                const auto next = i + range_constant<1>();
+                if (next.value() == ref.count) break;
+                if (!i.try_set(next.value())) return false;
+            }
         }
     }
-    for (u32 mi = 0; mi < conn.resp_header_mutation_count; mi++) {
-        const auto& mutation = conn.resp_header_mutations[mi];
+    using MutationIndex = range_int<0, Connection::kMaxRespHeaderMutations>;
+    for (MutationIndex mi; mi.value() < conn.resp_header_mutation_count;) {
+        const auto& mutation = conn.resp_header_mutations[mi.index()];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
                                      mutation.name.len,
@@ -4673,6 +4683,9 @@ inline bool collect_effective_response_headers(const Connection& conn,
                                 mutation.value.ptr,
                                 mutation.value.len.value()}))
             return false;
+        const auto next = mi + range_constant<1>();
+        if (next.value() == conn.resp_header_mutation_count) break;
+        if (!mi.try_set(next.value())) return false;
     }
     return count.to(out_count);
 }

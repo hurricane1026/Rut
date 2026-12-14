@@ -88782,6 +88782,84 @@ TEST(response_headers, dynamic_mutations_merge_with_static_headers_in_order) {
         conn, &cfg, 1, out, static_cast<u32>(std::size(out)), &count));
 }
 
+TEST(response_headers, effective_header_collection_covers_static_and_mutation_limits) {
+    RouteConfig cfg{};
+    const char* static_keys[] = {
+        "X-S00", "X-S01", "X-S02", "X-S03", "X-S04", "X-S05", "X-S06", "X-S07",
+        "X-S08", "X-S09", "X-S10", "X-S11", "X-S12", "X-S13", "X-S14", "X-S15",
+        "X-S16", "X-S17", "X-S18", "X-S19", "X-S20", "X-S21", "X-S22", "X-S23",
+        "X-S24", "X-S25", "X-S26", "X-S27", "X-S28", "X-S29", "X-S30", "X-S31",
+    };
+    u32 static_key_lengths[RouteConfig::kMaxHeadersPerSet];
+    const char* static_values[RouteConfig::kMaxHeadersPerSet];
+    u32 static_value_lengths[RouteConfig::kMaxHeadersPerSet];
+    for (u32 i = 0; i < RouteConfig::kMaxHeadersPerSet; ++i) {
+        static_key_lengths[i] = 5;
+        static_values[i] = static_keys[i] + 2;
+        static_value_lengths[i] = 3;
+    }
+    REQUIRE_EQ(cfg.add_response_header_set(static_keys,
+                                           static_key_lengths,
+                                           static_values,
+                                           static_value_lengths,
+                                           RouteConfig::kMaxHeadersPerSet),
+               1u);
+
+    Connection conn;
+    conn.reset();
+    const char* mutation_keys[] = {
+        "X-M00",
+        "X-M01",
+        "X-M02",
+        "X-M03",
+        "X-M04",
+        "X-M05",
+        "X-M06",
+        "X-M07",
+        "X-M08",
+        "X-M09",
+        "X-M10",
+        "X-M11",
+        "X-M12",
+        "X-M13",
+        "X-M14",
+        "X-M15",
+    };
+    for (u32 i = 0; i < Connection::kMaxRespHeaderMutations; ++i) {
+        auto& mutation = conn.resp_header_mutations[i];
+        mutation.mode = ConnectionBase::RespHeaderMutationMode::Add;
+        mutation.name = {mutation_keys[i], 5};
+        mutation.value = {mutation_keys[i] + 2, 3};
+    }
+    conn.resp_header_mutation_count = Connection::kMaxRespHeaderMutations;
+
+    ResponseHeaderKV out[RouteConfig::kMaxHeadersPerSet + Connection::kMaxRespHeaderMutations];
+    u32 count = 0;
+    REQUIRE(collect_effective_response_headers(
+        conn, &cfg, 1, out, static_cast<u32>(std::size(out)), &count));
+    REQUIRE_EQ(count, 48u);
+    CHECK((Str{out[0].key_data, out[0].key_len}.eq(lit_str("X-S00"))));
+    CHECK((Str{out[0].value_data, out[0].value_len}.eq(lit_str("S00"))));
+    CHECK((Str{out[31].key_data, out[31].key_len}.eq(lit_str("X-S31"))));
+    CHECK((Str{out[31].value_data, out[31].value_len}.eq(lit_str("S31"))));
+    CHECK((Str{out[32].key_data, out[32].key_len}.eq(lit_str("X-M00"))));
+    CHECK((Str{out[32].value_data, out[32].value_len}.eq(lit_str("M00"))));
+    CHECK((Str{out[47].key_data, out[47].key_len}.eq(lit_str("X-M15"))));
+    CHECK((Str{out[47].value_data, out[47].value_len}.eq(lit_str("M15"))));
+
+    count = 99;
+    CHECK_FALSE(collect_effective_response_headers(conn, &cfg, 1, out, 47, &count));
+    CHECK_EQ(count, 0u);
+
+    RouteConfig empty_cfg{};
+    empty_cfg.response_header_set_count = 1;
+    empty_cfg.response_header_sets[0] = {RouteConfig::kMaxHeaderPoolEntries, 0};
+    conn.resp_header_mutation_count = 0;
+    count = 99;
+    CHECK(collect_effective_response_headers(conn, &empty_cfg, 1, out, 0, &count));
+    CHECK_EQ(count, 0u);
+}
+
 TEST(response_headers, content_type_removal_suppresses_direct_response_default) {
     RouteConfig cfg{};
     const char* keys[] = {"Content-Type"};
