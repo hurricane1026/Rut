@@ -31,7 +31,8 @@ struct Fixture {
         int in = open(RUT_TESTDATA_DIR "/localhost_key.pem", O_RDONLY);
         char bytes[4096];
         ssize_t count = in >= 0 ? read(in, bytes, sizeof(bytes)) : -1;
-        ready = out >= 0 && count > 0 && write(out, bytes, static_cast<size_t>(count)) == count;
+        range_int<1, 4097> size;
+        ready = out >= 0 && size.try_set(count) && write(out, bytes, size.to_u64()) == count;
         if (out >= 0) close(out);
         if (in >= 0) close(in);
     }
@@ -52,11 +53,11 @@ bool verify(Str message, const u8* signature, u32 length) {
     if (file) fclose(file);
     EVP_PKEY* key = certificate ? X509_get_pubkey(certificate) : nullptr;
     EVP_MD_CTX* context = EVP_MD_CTX_new();
-    const bool valid =
-        key && context && EVP_DigestVerifyInit(context, nullptr, EVP_sha256(), nullptr, key) == 1 &&
-        EVP_DigestVerifyUpdate(context, message.ptr, static_cast<size_t>(message.len.value())) ==
-            1 &&
-        EVP_DigestVerifyFinal(context, signature, length) == 1;
+    range_int<1, RsaSignWorker::kMaxMessageBytes + 1> size;
+    const bool valid = size.try_set(message.len.value()) && key && context &&
+                       EVP_DigestVerifyInit(context, nullptr, EVP_sha256(), nullptr, key) == 1 &&
+                       EVP_DigestVerifyUpdate(context, message.ptr, size.to_u64()) == 1 &&
+                       EVP_DigestVerifyFinal(context, signature, length) == 1;
     EVP_MD_CTX_free(context);
     EVP_PKEY_free(key);
     X509_free(certificate);
@@ -176,7 +177,7 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                             "{\"keys\":[{\"kid\":\"key-1\",\"kty\":\"RSA\",\"alg\":\"RS256\",\"n\":"
                             "\"%s\",\"e\":\"AQAB\"}]}",
                             encoded_modulus);
-    REQUIRE(jwks_len > 0 && jwks_len < static_cast<int>(sizeof(jwks)));
+    REQUIRE(jwks_len > 0 && jwks_len < range_constant<sizeof(jwks)>().value());
     char policy_text[1600], no_type_text[1600], revoked_text[1600], external_text[1600];
     int policy_len = snprintf(policy_text,
                               sizeof(policy_text),
@@ -194,9 +195,9 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                  "{\"issuer\":\"issuer\",\"audience\":\"gateway\",\"requiredType\":\"JWT\","
                  "\"issuedAfter\":1700000000,\"kids\":[\"key-1\"],\"jwks\":%s}",
                  jwks);
-    REQUIRE(policy_len > 0 && policy_len < static_cast<int>(sizeof(policy_text)));
-    REQUIRE(no_type_len > 0 && no_type_len < static_cast<int>(sizeof(no_type_text)));
-    REQUIRE(revoked_len > 0 && revoked_len < static_cast<int>(sizeof(revoked_text)));
+    REQUIRE(policy_len > 0 && policy_len < range_constant<sizeof(policy_text)>().value());
+    REQUIRE(no_type_len > 0 && no_type_len < range_constant<sizeof(no_type_text)>().value());
+    REQUIRE(revoked_len > 0 && revoked_len < range_constant<sizeof(revoked_text)>().value());
     int external_len =
         snprintf(external_text,
                  sizeof(external_text),
@@ -204,7 +205,7 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                  "\"kids\":[\"current\"],\"jwks\":{\"keys\":[{\"kid\":\"current\",\"kty\":\"RSA\","
                  "\"alg\":\"RS256\",\"n\":\"%s\",\"e\":\"AQAB\"}]}}",
                  kReissueModulus);
-    REQUIRE(external_len > 0 && external_len < static_cast<int>(sizeof(external_text)));
+    REQUIRE(external_len > 0 && external_len < range_constant<sizeof(external_text)>().value());
     Str configurations[] = {{policy_text, policy_len},
                             {no_type_text, no_type_len},
                             {revoked_text, revoked_len},
