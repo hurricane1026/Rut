@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import hashlib
 import http.client
+import json
 import os
 from pathlib import Path
 import shutil
@@ -87,7 +88,14 @@ def gateway(args, root, crl, keep_file=False, strict_issuer=False, reload=False)
     for name in ('auth.rut', 'mtls.rut'):
         shutil.copyfile(original.parent / 'middleware' / name, folder / 'middleware' / name)
     source = folder / 'auth.rut'
-    source.write_text(original.read_text())
+    live_route = """
+route GET "/live" {
+    guard let identity = consumerAuthenticateMtls("@live") else { return 401 }
+    guard let id = json.string(json.get(identity, "/consumerId").or(identity)) else { return 503 }
+    return response(200, body: id)
+}
+"""
+    source.write_text(original.read_text() + (live_route if reload else ''))
     snapshot = folder / 'clients.crl'
     shutil.copyfile(root / crl, snapshot)
     registry = folder / 'consumers.json'
@@ -245,13 +253,18 @@ def exercise(args, root):
                 while 'Consumer registry active on all shards' not in log.read_text():
                     assert time.monotonic() < deadline, log.read_text()
                     time.sleep(.025)
+                # A broken Consumer snapshot must not veto a newer CRL.
+                registry = snapshot.with_name('consumers.json')
+                registry.write_text('{')
+                live = context(args, root, 'second.pem', ssl.TLSVersion.TLSv1_3, True)
+                assert h2_request(port, '/live', [], tls_context=live)[0] == 401
                 snapshot.write_bytes((root / 'reload-revoked.pem').read_bytes())
                 process.send_signal(signal.SIGHUP)
                 deadline = time.monotonic() + 10
                 while 'TLS client CRL active on all shards' not in log.read_text():
                     assert time.monotonic() < deadline, log.read_text()
                     time.sleep(.025)
-                while log.read_text().count('Consumer registry active on all shards') < 2:
+                while 'Consumer registry reload rejected' not in log.read_text():
                     assert time.monotonic() < deadline, log.read_text()
                     time.sleep(.025)
                 assert h1(existing, close=False) == (200, b'alice')
@@ -264,6 +277,13 @@ def exercise(args, root):
                                 args, root, 'second.pem', version, True)) == (200, b'bob')
                         else:
                             allowed(port, context(args, root, 'second.pem', version), b'bob')
+                # A bad CRL must not veto a valid Consumer for the second leaf.
+                assert h2_request(port, '/live', [], tls_context=live)[0] == 401
+                pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / 'second.pem').read_text())).hexdigest()
+                registry.write_text(json.dumps(dict(
+                    version=1, consumers=[dict(id='live-bob', enabled=True, groups=[])],
+                    credentials=[dict(id='leaf', consumerId='live-bob', method='mtls',
+                                      secret=pin, enabled=True)])))
                 for invalid in ('reload-clear.pem', 'reload-old-time.pem', 'reload-bad-signature.pem',
                                 'bad-signature.pem'):
                     before = log.read_text().count('TLS client CRL reload rejected')
@@ -273,6 +293,10 @@ def exercise(args, root):
                     while log.read_text().count('TLS client CRL reload rejected') == before:
                         assert time.monotonic() < deadline, log.read_text()
                         time.sleep(.025)
+                    while log.read_text().count('Consumer registry active on all shards') < 2:
+                        assert time.monotonic() < deadline, log.read_text()
+                        time.sleep(.025)
+                    assert h2_request(port, '/live', [], tls_context=live) == (200, b'live-bob')
                     denied(port, ctx)
                 snapshot.write_bytes((root / 'reload-clear-again.pem').read_bytes())
                 process.send_signal(signal.SIGHUP)
