@@ -85,7 +85,7 @@ struct Shard {
     // Route config — set before spawning threads, read-only during runtime.
     // Phase 3 hot reload will use std::atomic store/load for
     // cross-thread swap + epoch-based reclamation. Currently immutable.
-    const RouteConfig* route_config = nullptr;
+    PinnedConfigSlot route_config{};
 
     // Per-shard control block (control plane → shard thread).
     ShardControlBlock control{};
@@ -93,11 +93,11 @@ struct Shard {
     // Per-shard RCU epoch (shard thread → control plane reads).
     ShardEpoch epoch{};
 
-    // Active config pointer — updated atomically by poll_command().
-    const RouteConfig* active_config = nullptr;
+    // Active config slot — updated atomically by poll_command().
+    PinnedConfigSlot active_config{};
 
     // Active JIT code pointer — updated atomically by poll_command().
-    void* jit_code = nullptr;
+    OpaqueJitCode* jit_code = nullptr;
 
     // Thread
     pthread_t thread = 0;
@@ -389,7 +389,8 @@ struct Shard {
         if (thread_spawned)
             return core::make_unexpected(Error::make(EEXIST, Error::Source::Thread));
         // Validate before seeding so a rejected config is never left installed.
-        const RouteConfig* seed = active_config ? active_config : route_config;
+        const RouteConfig* seed =
+            active_config.pinned() ? active_config.config_ptr() : route_config.config_ptr();
         if (seed != nullptr &&
             (!seed->rate_limit_ids_valid() || !seed->forward_policy_tables_valid() ||
              !seed->password_gateway_metadata_valid()))
@@ -401,7 +402,7 @@ struct Shard {
                 return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
             }
         }
-        active_config = seed;
+        active_config.set_borrowed(seed);
 
         pthread_attr_t attr;
         i32 attr_rc = pthread_attr_init(&attr);
@@ -523,7 +524,7 @@ struct Shard {
             // endpoints) would survive into the new config and be handed out for a
             // now-different (upstream_id, backend_idx). drain() is a no-op on an
             // empty pool, so an apply-before-spawn is harmless.
-            active_config = cfg;
+            active_config.set_borrowed(cfg);
             if (upstream) upstream->drain();
             return true;
         }
@@ -539,7 +540,7 @@ struct Shard {
     }
 
     // Send a JIT swap to the shard (fire-and-forget).
-    void swap_jit(void* code) {
+    void swap_jit(OpaqueJitCode* code) {
         if (!thread_spawned) {
             jit_code = code;
             return;
@@ -567,7 +568,7 @@ struct Shard {
                 // path must also drop idle sockets parked under the old config, or
                 // a stop/join → reload → spawn sequence could hand a stale backend
                 // fd to a now-different (upstream_id, backend_idx).
-                active_config = cfg;
+                active_config.set_borrowed(cfg);
                 if (upstream) upstream->drain();
             }
             auto* jit = control.pending_jit.exchange(nullptr, std::memory_order_acq_rel);

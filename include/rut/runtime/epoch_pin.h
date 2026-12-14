@@ -4,13 +4,32 @@
 #include "rut/common/linear_type.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
-#include "rut/runtime/shard_control.h"
 #include <atomic>
 
 namespace rut {
 
 struct RouteConfig;
 struct PinnedConfigSlot;
+
+// Per-shard monotonic epoch for RCU progress tracking.
+// Incremented on every request enter AND leave/close.
+//
+// LIMITATION: This epoch alone is NOT sufficient for safe reclamation
+// when multiple requests overlap on one shard. A long-running request
+// that started before a config swap can still be active while a newer
+// request advances the epoch past the control plane's snapshot.
+//
+// For safe reclamation, the control plane must ALSO ensure no request
+// that could reference the old config is still in flight. Options:
+//   1. Pin config per-request (Connection holds the config pointer it
+//      started with) — most precise, enables instant reclamation.
+//   2. Drain all connections before reclaiming (simplest, current plan
+//      for hot reload: drain old shard → swap config → re-accept).
+//
+// Shard thread writes, control plane reads via epoch.load(acquire).
+struct alignas(64) ShardEpoch {
+    std::atomic<u64> epoch{0};
+};
 
 inline void advance_shard_epoch(ShardEpoch* epoch) {
     if (epoch != nullptr) {
@@ -110,8 +129,35 @@ struct PinnedConfigSlot {
     ShardEpoch* epoch_slot;
     const RouteConfig* route_config;
 
+    struct Atomic {
+        std::atomic<const RouteConfig*> slot{nullptr};
+
+        [[nodiscard]] const RouteConfig* load(
+            std::memory_order order = std::memory_order_seq_cst) const {
+            return slot.load(order);
+        }
+
+        void store(const RouteConfig* cfg, std::memory_order order = std::memory_order_seq_cst) {
+            slot.store(cfg, order);
+        }
+
+        [[nodiscard]] const RouteConfig* exchange(
+            const RouteConfig* cfg, std::memory_order order = std::memory_order_seq_cst) {
+            return slot.exchange(cfg, order);
+        }
+
+        [[nodiscard]] bool operator==(const RouteConfig* other) const {
+            return slot.load(std::memory_order_seq_cst) == other;
+        }
+    };
+
     [[nodiscard]] static constexpr PinnedConfigSlot borrowed(const RouteConfig* cfg) {
         return PinnedConfigSlot{nullptr, cfg};
+    }
+
+    void set_borrowed(const RouteConfig* cfg) {
+        release();
+        route_config = cfg;
     }
 
     [[nodiscard]] bool pinned() const { return route_config != nullptr; }
@@ -147,5 +193,9 @@ static_assert(__is_trivially_constructible(PinnedConfigSlot),
               "PinnedConfigSlot must remain trivially constructible for SlabPool/mmap storage");
 static_assert(__is_trivially_destructible(PinnedConfigSlot),
               "PinnedConfigSlot must remain trivially destructible for SlabPool/mmap storage");
+
+[[nodiscard]] inline const RouteConfig* pinned_config_ptr(const PinnedConfigSlot* slot) {
+    return slot ? slot->config_ptr() : nullptr;
+}
 
 }  // namespace rut

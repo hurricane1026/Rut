@@ -36,6 +36,7 @@
 #include "rut/runtime/timer_control.h"
 #include "rut/runtime/timer_wheel.h"
 #include "rut/runtime/tls.h"
+#include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/upstream_concurrency.h"
 #include <atomic>
 
@@ -74,11 +75,11 @@ class EventLoopCRTP {
 
 public:
     LiveDnsDispatch* live_dns_dispatch = nullptr;
-    const RouteConfig* live_dns_config = nullptr;
+    PinnedConfigSlot live_dns_config{};
     LiveDnsShardSlot live_dns_slots[RouteConfig::kMaxUpstreams]{};
     bool live_dns_target(const RouteConfig* cfg, u32 id) const {
-        return live_dns_dispatch && cfg == live_dns_config && id < RouteConfig::kMaxUpstreams &&
-               live_dns_slots[id].enabled;
+        return live_dns_dispatch && cfg == live_dns_config.config_ptr() &&
+               id < RouteConfig::kMaxUpstreams && live_dns_slots[id].enabled;
     }
     u16 live_dns_cursor[kMaxForwardSites]{};
     bool pin_live_dns(Connection& c, const RouteConfig* cfg, u32 id) {
@@ -839,7 +840,7 @@ public:
     i64 timer_control_generation = 0;
 
     void sync_timer_control() {
-        const RouteConfig* cfg = self().config_ptr ? *self().config_ptr : nullptr;
+        const RouteConfig* cfg = pinned_config_ptr(self().config_ptr);
         const i64 generation = cfg ? cfg->timer_generation : 0;
         if (generation == timer_control_generation) return;
         timer_control_generation = generation;
@@ -849,7 +850,7 @@ public:
 
     DynamicTimerHandle schedule_dynamic_timer(u32 timer_index, u32 delay_ms) {
         sync_timer_control();
-        const RouteConfig* cfg = self().config_ptr ? *self().config_ptr : nullptr;
+        const RouteConfig* cfg = pinned_config_ptr(self().config_ptr);
         if (!cfg || timer_index >= cfg->timer_count || delay_ms == 0 ||
             cancelled_timers[timer_index] ||
             (cfg->timers[timer_index].shard >= 0 &&
@@ -889,7 +890,7 @@ public:
         const u64 now = monotonic_ns();
         for (i32 count = 0; count < 8 && dynamic_timers.pop_due(self().shard_id, now, due);
              ++count) {
-            const RouteConfig* cfg = self().config_ptr ? *self().config_ptr : nullptr;
+            const RouteConfig* cfg = pinned_config_ptr(self().config_ptr);
             if (!cfg || cfg->timer_generation != due.config_generation ||
                 due.timer >= cfg->timer_count || cancelled_timers[due.timer])
                 continue;
@@ -910,7 +911,7 @@ public:
                 if (len < 0 || (len != 0 && !name)) return false;
                 auto& loop = TimerControl::target<Derived>(context);
                 loop.sync_timer_control();
-                const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
+                const auto* cfg = pinned_config_ptr(loop.config_ptr);
                 if (!cfg) return false;
                 range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
                 if (!bounded_name.try_set(len)) return false;
@@ -933,7 +934,7 @@ public:
             if (length < 0 || (length != 0 && !name))
                 return fail(TimerScheduleFailure::Unavailable);
             loop.sync_timer_control();
-            const auto* cfg = loop.config_ptr ? *loop.config_ptr : nullptr;
+            const auto* cfg = pinned_config_ptr(loop.config_ptr);
             if (!cfg) return fail(TimerScheduleFailure::Unavailable);
             if constexpr (requires { loop.is_draining(); })
                 if (loop.is_draining()) return fail(TimerScheduleFailure::Shutdown);
@@ -1046,7 +1047,7 @@ public:
         if (!live_dns_dispatch) return;
         LiveDnsMessage message{};
         while (live_dns_dispatch->consume(self().shard_id, message)) {
-            if (message.config != LiveDnsConfigToken::from_config(live_dns_config) ||
+            if (message.config != LiveDnsConfigToken::from_config(live_dns_config.config_ptr()) ||
                 message.upstream >= RouteConfig::kMaxUpstreams)
                 continue;
             live_dns_slots[message.upstream].snapshot = message.snapshot;
@@ -1056,7 +1057,7 @@ public:
     void fire_due_timers() {
         fire_dynamic_timers();
         sync_timer_control();
-        const RouteConfig* cfg = self().config_ptr ? *self().config_ptr : nullptr;
+        const RouteConfig* cfg = pinned_config_ptr(self().config_ptr);
         auto* incoming = incoming_timer_target();
         bool draining = false;
         if constexpr (requires { self().is_draining(); }) draining = self().is_draining();
@@ -1119,7 +1120,7 @@ public:
         if (add_overflow(now, delay, &deadline)) return UINT64_MAX;
         return deadline;
     }
-    const RouteConfig* health_armed_config = nullptr;
+    PinnedConfigSlot health_armed_config{};
     u64 health_armed_identity = 0;
     u32 health_probe_sweep_cursor = 0;
 
@@ -1143,12 +1144,11 @@ public:
     // change and does NOT double-reset (reset happens exactly once per swap).
     // Runs before request dispatch on both backends.
     bool arm_health_on_config_change() {
-        const RouteConfig** cfg_ptr = self().config_ptr;
-        const RouteConfig* cfg = cfg_ptr ? *cfg_ptr : nullptr;
-        if (cfg == health_armed_config &&
+        const RouteConfig* cfg = pinned_config_ptr(self().config_ptr);
+        if (cfg == health_armed_config.config_ptr() &&
             (cfg == nullptr || cfg->http_cache_identity == health_armed_identity))
             return false;
-        health_armed_config = cfg;
+        health_armed_config.set_borrowed(cfg);
         health_armed_identity = cfg ? cfg->http_cache_identity : 0;
         if (password_gateway) password_gateway->net_clients.adopt_config(cfg);
         health_probe_sweep_cursor = 0;
@@ -1177,8 +1177,7 @@ public:
         // no-op there — but tests drive sweep_health_probes() directly, where this
         // is the install path.
         if (arm_health_on_config_change()) return;
-        const RouteConfig** cfg_ptr = self().config_ptr;
-        const RouteConfig* cfg = cfg_ptr ? *cfg_ptr : nullptr;
+        const RouteConfig* cfg = pinned_config_ptr(self().config_ptr);
         const u64 now = monotonic_ns();
         if (cfg == nullptr || cfg->upstream_count == 0) return;
         if constexpr (requires { self().is_draining(); }) {
@@ -1405,7 +1404,7 @@ public:
     // Per-shard traffic capture ring. Use set_capture() to change.
     struct CaptureRing* capture_ring = nullptr;
     static constexpr u32 kCaptureSliceSize = 8192;  // must match CaptureEntry::kMaxHeaderLen
-    u8* capture_region_ = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
 
     core::Expected<void, Error> init_slot_storage(u32 capacity, u32 id = 0) {
         if (!validate_connection_capacity(capacity))
@@ -1460,29 +1459,15 @@ public:
     bool set_capture(CaptureRing* ring) {
         capture_ring = ring;
         if (!ring) return true;
-        if (connection_capacity == 0 || static_cast<u64>(connection_capacity) >
-                                            static_cast<u64>(SIZE_MAX) / kCaptureSliceSize) {
-            capture_ring = nullptr;
-            return false;
-        }
-        if (!capture_region_) {
-            void* region = mmap(nullptr,
-                                static_cast<size_t>(connection_capacity) * kCaptureSliceSize,
-                                PROT_READ | PROT_WRITE,
-                                MAP_PRIVATE | MAP_ANONYMOUS,
-                                -1,
-                                0);
-            if (region == MAP_FAILED) {
+        if (!capture_region_.initialized()) {
+            if (!capture_region_.init_lazy(connection_capacity)) {
                 capture_ring = nullptr;
                 return false;
             }
-            capture_region_ = static_cast<u8*>(region);
         }
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf =
-                    capture_region_ + range_int{i}.template to<i64>() *
-                                          range_int{kCaptureSliceSize}.template to<i64>();
+                conns[i].capture_buf = capture_region_[i].data;
         }
         return true;
     }
@@ -1493,10 +1478,10 @@ public:
     // Per-shard control plane pointers. Set by Shard::init(), read by
     // poll_command() / epoch_enter() / epoch_leave() on the shard thread.
     // Null = no control plane (standalone EventLoop in tests).
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     ShardControlBlock* control = nullptr;
     ShardEpoch* epoch = nullptr;
-    void** jit_code_ptr = nullptr;
+    OpaqueJitCode** jit_code_ptr = nullptr;
 
     core::Expected<void, Error> init(u32 id,
                                      i32 lfd,
@@ -1517,7 +1502,7 @@ public:
         upstream_timeout = kDefaultUpstreamTimeout;
         live_access_log = nullptr;
         capture_ring = nullptr;
-        capture_region_ = nullptr;
+        capture_region_.destroy();
         config_ptr = nullptr;
         control = nullptr;
         epoch = nullptr;
@@ -1551,8 +1536,10 @@ public:
     void run() {
         // Crypto scratch and thread-local crypto state are warmed on their
         // execution shard, before any accept. A failed row stays fail-closed.
-        if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_rs256(shard_id);
-        if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_es256(shard_id);
+        if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) {
+            cfg->activate_rs256(shard_id);
+            cfg->activate_es256(shard_id);
+        }
         backend.add_accept();
         IoEvent events[kMaxEventsPerWait];
 
@@ -1589,7 +1576,7 @@ public:
                 }
             }
         }
-        if (config_ptr && *config_ptr) (*config_ptr)->cancel_jwks(shard_id);
+        if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) cfg->cancel_jwks(shard_id);
     }
 
     void stop() { running_.store(false, std::memory_order_release); }
@@ -1598,7 +1585,7 @@ public:
 
     // Poll the per-shard control block between dispatch batches.
     void poll_command() {
-        if (config_ptr && *config_ptr) (*config_ptr)->refresh_jwks(shard_id);
+        if (const RouteConfig* cur = pinned_config_ptr(config_ptr)) cur->refresh_jwks(shard_id);
         if (!control) return;
         control->adopt_consumers();
         // Single atomic exchange per slot: read + clear in one op.
@@ -1610,10 +1597,11 @@ public:
                 control->pending_password_gateway.exchange(nullptr, std::memory_order_acq_rel))
             this->password_gateway = passwords;
         if (cfg && config_ptr) {
-            if (*config_ptr && *config_ptr != cfg) (*config_ptr)->cancel_jwks(shard_id);
+            const RouteConfig* prev = config_ptr->config_ptr();
+            if (prev && prev != cfg) prev->cancel_jwks(shard_id);
             (void)cfg->activate_rs256(shard_id);
             (void)cfg->activate_es256(shard_id);
-            *config_ptr = cfg;
+            config_ptr->set_borrowed(cfg);
         }
 
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
@@ -1647,10 +1635,7 @@ public:
         if constexpr (Backend::kAsyncIo) reclaim_pending();
         backend.shutdown();
         pool.destroy();
-        if (capture_region_) {
-            munmap(capture_region_, static_cast<u64>(connection_capacity) * kCaptureSliceSize);
-            capture_region_ = nullptr;
-        }
+        capture_region_.destroy();
         destroy_slot_storage();
     }
 
@@ -1862,10 +1847,7 @@ public:
         u8* const send_ptr = ss.release_ownership();
         conns[id].send_slice = send_ptr;
         conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_)
-            conns[id].capture_buf =
-                capture_region_ +
-                range_int{id}.template to<i64>() * range_int{kCaptureSliceSize}.template to<i64>();
+        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
         return &conns[id];
     }
 

@@ -110,7 +110,7 @@ TEST_F(ShardF, password_gateway_starts_lazily_on_reload_and_survives_join) {
     self.shard.join();
     CHECK(self.shard.password_gateway_started);
     CHECK(self.shard.loop->password_gateway == &self.shard.automatic_password_gateway);
-    CHECK(self.shard.active_config == &cfg);
+    CHECK(self.shard.active_config.config_ptr() == &cfg);
     CHECK(self.shard.control.pending_password_gateway == nullptr);
     REQUIRE(self.shard.spawn().has_value());
     self.shard.stop();
@@ -128,7 +128,7 @@ TEST_F(ShardF, password_gateway_startup_rejects_invalid_metadata) {
     cfg.route_count = 1;
     cfg.routes[0].action = RouteAction::JitHandler;
     cfg.routes[0].needs_password_gateway = 2;
-    self.shard.route_config = &cfg;
+    self.shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     CHECK_FALSE(self.shard.spawn().has_value());
     CHECK_FALSE(self.shard.password_gateway_started);
     CHECK_FALSE(self.shard.reload_config_unchecked(&cfg));
@@ -158,9 +158,9 @@ TEST(shard_control, control_block_config_write_read) {
 
 TEST(shard_control, control_block_jit_write_read) {
     ShardControlBlock cb{};
-    u8 fake_code = 0xCC;
+    OpaqueJitCode fake_code{};
 
-    cb.pending_jit.store(static_cast<void*>(&fake_code), std::memory_order_release);
+    cb.pending_jit.store(&fake_code, std::memory_order_release);
 
     CHECK(cb.pending_jit.load(std::memory_order_acquire) == &fake_code);
 }
@@ -211,7 +211,7 @@ TEST_F(RealLoopF, poll_command_noop_when_null) {
 
 TEST_F(RealLoopF, poll_command_reload) {
     REQUIRE(self.ok);
-    const RouteConfig* active_config = nullptr;
+    PinnedConfigSlot active_config{};
     ShardControlBlock cb{};
     RouteConfig cfg{};
     cfg.route_count = 7;
@@ -221,8 +221,8 @@ TEST_F(RealLoopF, poll_command_reload) {
     cb.pending_config.store(&cfg, std::memory_order_release);
     self.loop->poll_command();
 
-    CHECK(active_config == &cfg);
-    CHECK_EQ(active_config->route_count, 7u);
+    CHECK(active_config.config_ptr() == &cfg);
+    CHECK_EQ(active_config.config_ptr()->route_count, 7u);
     CHECK(cb.pending_config == nullptr);
 }
 
@@ -241,7 +241,7 @@ TEST_F(RealLoopF, poll_command_rate_limit_adopts_semantic_ids) {
     CHECK_EQ(reordered.routes[1].rate_limit_ids[0], initial.routes[0].rate_limit_ids[1]);
     CHECK_EQ(reordered.routes[1].rate_limit_ids[1], initial.routes[0].rate_limit_ids[0]);
 
-    const RouteConfig* active_config = &initial;
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(&initial);
     ShardControlBlock cb{};
     GlobalRateLimiter global{};
     global.reset();
@@ -255,7 +255,7 @@ TEST_F(RealLoopF, poll_command_rate_limit_adopts_semantic_ids) {
 
     cb.pending_config.store(&reordered, std::memory_order_release);
     self.loop->poll_command();
-    CHECK(active_config == &reordered);
+    CHECK(active_config.config_ptr() == &reordered);
     CHECK(rate_limit_exceeded(self.loop,
                               reordered.routes[1].rate_limit,
                               reordered.routes[1].rate_limit_ids,
@@ -330,7 +330,7 @@ TEST_F(RealLoopF, poll_command_shard_rate_limit_preserves_history) {
     REQUIRE(reordered.add_route_rate_limit_rule(1, 1, 60));
     CHECK_EQ(reordered.routes[1].rate_limit_ids[0], initial.routes[0].rate_limit_ids[0]);
 
-    const RouteConfig* active_config = &initial;
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(&initial);
     ShardControlBlock cb{};
     self.loop->config_ptr = &active_config;
     self.loop->control = &cb;
@@ -339,7 +339,7 @@ TEST_F(RealLoopF, poll_command_shard_rate_limit_preserves_history) {
         self.loop, initial.routes[0].rate_limit, initial.routes[0].rate_limit_ids, input, 1000));
     cb.pending_config.store(&reordered, std::memory_order_release);
     self.loop->poll_command();
-    CHECK(active_config == &reordered);
+    CHECK(active_config.config_ptr() == &reordered);
     CHECK(rate_limit_exceeded(self.loop,
                               reordered.routes[1].rate_limit,
                               reordered.routes[1].rate_limit_ids,
@@ -360,7 +360,7 @@ TEST_F(RealLoopF, poll_command_header_case_rate_limit_preserves_history) {
     REQUIRE(reloaded.add_route_rate_limit_key(0, RateLimitKeyKind::Header, "x-key", 5));
     CHECK_EQ(reloaded.routes[0].rate_limit_ids[0], initial.routes[0].rate_limit_ids[0]);
 
-    const RouteConfig* active_config = &initial;
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(&initial);
     ShardControlBlock cb{};
     self.loop->config_ptr = &active_config;
     self.loop->control = &cb;
@@ -373,7 +373,7 @@ TEST_F(RealLoopF, poll_command_header_case_rate_limit_preserves_history) {
 
     cb.pending_config.store(&reloaded, std::memory_order_release);
     self.loop->poll_command();
-    CHECK(active_config == &reloaded);
+    CHECK(active_config.config_ptr() == &reloaded);
     CHECK(rate_limit_exceeded(
         self.loop, reloaded.routes[0].rate_limit, reloaded.routes[0].rate_limit_ids, input, 1000));
 }
@@ -389,7 +389,7 @@ TEST_F(RealLoopF, poll_command_global_rate_limit_preserves_history) {
     REQUIRE(reordered.add_route_rate_limit_rule(1, 1, 60, RateLimitScope::Global));
     CHECK_EQ(reordered.routes[1].rate_limit_ids[0], initial.routes[0].rate_limit_ids[0]);
 
-    const RouteConfig* active_config = &initial;
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(&initial);
     ShardControlBlock cb{};
     GlobalRateLimiter global{};
     global.reset();
@@ -401,7 +401,7 @@ TEST_F(RealLoopF, poll_command_global_rate_limit_preserves_history) {
         self.loop, initial.routes[0].rate_limit, initial.routes[0].rate_limit_ids, input, 1000));
     cb.pending_config.store(&reordered, std::memory_order_release);
     self.loop->poll_command();
-    CHECK(active_config == &reordered);
+    CHECK(active_config.config_ptr() == &reordered);
     CHECK(rate_limit_exceeded(self.loop,
                               reordered.routes[1].rate_limit,
                               reordered.routes[1].rate_limit_ids,
@@ -528,13 +528,13 @@ TEST(shard_control, rate_limit_ids_follow_route_and_policy_semantics) {
 
 TEST_F(RealLoopF, poll_command_swap_jit) {
     REQUIRE(self.ok);
-    void* jit_code = nullptr;
+    OpaqueJitCode* jit_code = nullptr;
     ShardControlBlock cb{};
     self.loop->control = &cb;
     self.loop->jit_code_ptr = &jit_code;
 
-    u8 fake_code = 0xCC;
-    cb.pending_jit.store(static_cast<void*>(&fake_code), std::memory_order_release);
+    OpaqueJitCode fake_code{};
+    cb.pending_jit.store(&fake_code, std::memory_order_release);
     self.loop->poll_command();
 
     CHECK(jit_code == &fake_code);
@@ -543,19 +543,19 @@ TEST_F(RealLoopF, poll_command_swap_jit) {
 
 TEST_F(RealLoopF, poll_command_none_is_noop) {
     REQUIRE(self.ok);
-    const RouteConfig* active_config = nullptr;
+    PinnedConfigSlot active_config{};
     ShardControlBlock cb{};
     self.loop->config_ptr = &active_config;
     self.loop->control = &cb;
 
     self.loop->poll_command();
-    CHECK(active_config == nullptr);
+    CHECK(active_config.config_ptr() == nullptr);
 }
 
 TEST_F(RealLoopF, poll_command_simultaneous_config_and_jit) {
     REQUIRE(self.ok);
-    const RouteConfig* active_config = nullptr;
-    void* jit_code = nullptr;
+    PinnedConfigSlot active_config{};
+    OpaqueJitCode* jit_code = nullptr;
     ShardControlBlock cb{};
 
     self.loop->config_ptr = &active_config;
@@ -564,14 +564,14 @@ TEST_F(RealLoopF, poll_command_simultaneous_config_and_jit) {
 
     RouteConfig cfg{};
     cfg.route_count = 55;
-    u8 fake_jit = 0x90;
+    OpaqueJitCode fake_jit{};
 
     cb.pending_config.store(&cfg, std::memory_order_release);
-    cb.pending_jit.store(static_cast<void*>(&fake_jit), std::memory_order_release);
+    cb.pending_jit.store(&fake_jit, std::memory_order_release);
     self.loop->poll_command();
 
-    CHECK(active_config == &cfg);
-    CHECK_EQ(active_config->route_count, 55u);
+    CHECK(active_config.config_ptr() == &cfg);
+    CHECK_EQ(active_config.config_ptr()->route_count, 55u);
     CHECK(jit_code == &fake_jit);
     CHECK(cb.pending_config == nullptr);
     CHECK(cb.pending_jit == nullptr);
@@ -603,9 +603,9 @@ TEST(shard_control, reload_config_refuses_out_of_range_timer_shard) {
         /*shard=*/5));
     Shard<RealLoop> shard{};
     CHECK(!shard.reload_config(&cfg, /*shard_count=*/2));  // dead pin refused
-    CHECK(shard.active_config == nullptr);                 // nothing installed
+    CHECK(shard.active_config.config_ptr() == nullptr);    // nothing installed
     CHECK(shard.reload_config(&cfg, /*shard_count=*/8));   // in range: installs
-    CHECK(shard.active_config == &cfg);
+    CHECK(shard.active_config.config_ptr() == &cfg);
 }
 
 // Release builds skip the byte-level re-scan of admitted forward policies on
@@ -644,14 +644,14 @@ TEST(shard_control, publish_refuses_hand_built_invalid_forward_policies) {
     Shard<RealLoop> shard{};
     CHECK_FALSE(shard.reload_config(&cfg, /*shard_count=*/1));
     CHECK_FALSE(shard.reload_config_unchecked(&cfg));
-    CHECK(shard.active_config == nullptr);
+    CHECK(shard.active_config.config_ptr() == nullptr);
 
     cfg.response_policies[0] = saved_response;
     const ForwardFailurePolicySpec owned_failure = cfg.failure_policies[0];
     cfg.failure_policies[0].reason = {"bad\r", 4};
     CHECK_FALSE(cfg.forward_policy_tables_valid());
     CHECK_FALSE(shard.reload_config(&cfg, /*shard_count=*/1));
-    CHECK(shard.active_config == nullptr);
+    CHECK(shard.active_config.config_ptr() == nullptr);
 
     // Valid bytes are not enough: a string outside the config's own pool
     // (here a caller-owned literal) could change after publication.
@@ -684,7 +684,7 @@ TEST(shard_control, publish_refuses_hand_built_invalid_forward_policies) {
     cfg.response_policy_bytes_used = saved_used;
 
     CHECK(shard.reload_config(&cfg, /*shard_count=*/1));
-    CHECK(shard.active_config == &cfg);
+    CHECK(shard.active_config.config_ptr() == &cfg);
 }
 
 TEST(shard_control, publish_refuses_stale_or_malformed_rate_limit_ids) {
@@ -696,7 +696,7 @@ TEST(shard_control, publish_refuses_stale_or_malformed_rate_limit_ids) {
     CHECK_FALSE(cfg.rate_limit_ids_valid());
     Shard<RealLoop> shard{};
     CHECK_FALSE(shard.reload_config(&cfg, /*shard_count=*/1));
-    CHECK(shard.active_config == nullptr);
+    CHECK(shard.active_config.config_ptr() == nullptr);
 
     cfg.routes[0].rate_limit.rules[0].max = 1;
     CHECK(cfg.refresh_route_rate_limit_ids(0));
@@ -728,9 +728,9 @@ TEST(shard_control, publish_refuses_stale_or_malformed_rate_limit_ids) {
     const i32 lfd = lfd_result.value();
     Shard<RealLoop> spawn_shard;
     REQUIRE(spawn_shard.init(0, lfd).has_value());
-    spawn_shard.route_config = &stale_spawn;
+    spawn_shard.route_config = PinnedConfigSlot::borrowed(&stale_spawn);
     CHECK_FALSE(spawn_shard.spawn().has_value());
-    CHECK(spawn_shard.active_config == nullptr);
+    CHECK(spawn_shard.active_config.config_ptr() == nullptr);
     spawn_shard.shutdown();
     close(lfd);
 }
@@ -758,12 +758,12 @@ TEST(shard_control, spawn_rejects_invalid_seed_without_installing_it) {
     const i32 lfd = lfd_result.value();
     Shard<RealLoop> shard;
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &bad;
+    shard.route_config = PinnedConfigSlot::borrowed(&bad);
     CHECK_FALSE(shard.spawn().has_value());
-    CHECK(shard.active_config == nullptr);
-    shard.route_config = &good;
+    CHECK(shard.active_config.config_ptr() == nullptr);
+    shard.route_config = PinnedConfigSlot::borrowed(&good);
     REQUIRE(shard.spawn().has_value());
-    CHECK(shard.active_config == &good);
+    CHECK(shard.active_config.config_ptr() == &good);
     shard.stop();
     shard.join();
     shard.shutdown();
@@ -783,19 +783,19 @@ TEST(shard_control, password_config_rejected_for_loop_without_gateway_capability
     Shard<ProbeLoop> shard;
     shard.loop = &probe;
     CHECK_FALSE(shard.reload_config(&cfg, 1));
-    CHECK(shard.active_config == nullptr);
+    CHECK(shard.active_config.config_ptr() == nullptr);
     CHECK_FALSE(shard.password_gateway_started);
     CHECK(shard.control.pending_config.load(std::memory_order_acquire) == nullptr);
     CHECK(shard.control.pending_password_gateway.load(std::memory_order_acquire) == nullptr);
 
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     CHECK_FALSE(shard.spawn().has_value());
-    CHECK(shard.active_config == nullptr);
+    CHECK(shard.active_config.config_ptr() == nullptr);
     CHECK_FALSE(shard.password_gateway_started);
-    shard.route_config = nullptr;
+    shard.route_config = PinnedConfigSlot::borrowed(nullptr);
     REQUIRE(shard.spawn().has_value());
     CHECK_FALSE(shard.reload_config(&cfg, 1));
-    CHECK(shard.active_config == nullptr);
+    CHECK(shard.active_config.config_ptr() == nullptr);
     CHECK_FALSE(shard.password_gateway_started);
     CHECK(shard.control.pending_config.load(std::memory_order_acquire) == nullptr);
     CHECK(shard.control.pending_password_gateway.load(std::memory_order_acquire) == nullptr);
@@ -812,7 +812,7 @@ TEST(shard_control, shard_reload_config) {
     Shard<RealLoop> shard;
     auto rc = shard.init(0, lfd);
     REQUIRE(rc.has_value());
-    CHECK(shard.active_config == nullptr);
+    CHECK(shard.active_config.config_ptr() == nullptr);
 
     auto spawn_rc = shard.spawn();
     REQUIRE(spawn_rc.has_value());
@@ -829,12 +829,12 @@ TEST(shard_control, shard_reload_config) {
     // Give the shard thread time to process the command.
     // Poll until active_config is updated or timeout after ~100ms.
     for (u32 i = 0; i < 2000; i++) {
-        const RouteConfig* cur = shard.active_config;
+        const RouteConfig* cur = shard.active_config.config_ptr();
         if (cur == cfg) break;
         usleep(1000);
     }
 
-    const RouteConfig* cur = shard.active_config;
+    const RouteConfig* cur = shard.active_config.config_ptr();
     CHECK(cur == cfg);
 
     shard.stop();
@@ -858,17 +858,17 @@ TEST(shard_control, shard_swap_jit) {
     auto spawn_rc = shard.spawn();
     REQUIRE(spawn_rc.has_value());
 
-    u8 fake_jit = 0x90;  // NOP
+    OpaqueJitCode fake_jit{};  // NOP
     shard.swap_jit(&fake_jit);
 
     // Poll until jit_code is updated.
     for (u32 i = 0; i < 2000; i++) {
-        void* cur = shard.jit_code;
+        OpaqueJitCode* cur = shard.jit_code;
         if (cur == &fake_jit) break;
         usleep(1000);
     }
 
-    void* cur = shard.jit_code;
+    OpaqueJitCode* cur = shard.jit_code;
     CHECK(cur == &fake_jit);
 
     shard.stop();
@@ -942,18 +942,18 @@ TEST_F(EpochLoopF, on_error_close) {
 
 TEST(shard_control, config_ptr_readable_in_loop) {
     // Set loop.config_ptr to point to a local RouteConfig*.
-    // Verify *loop.config_ptr reads the config.
+    // Verify loop.config_ptr->config_ptr() reads the config.
     SmallLoop loop;
     loop.setup();
 
     RouteConfig cfg{};
     cfg.route_count = 77;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     CHECK(loop.config_ptr != nullptr);
-    CHECK(*loop.config_ptr == &cfg);
-    CHECK_EQ((*loop.config_ptr)->route_count, 77u);
+    CHECK(loop.config_ptr->config_ptr() == &cfg);
+    CHECK_EQ(loop.config_ptr->config_ptr()->route_count, 77u);
 }
 
 TEST(shard_control, consumer_snapshot_acknowledges_adoption_before_reuse) {
@@ -989,20 +989,20 @@ TEST(shard_control, reload_config_updates_ptr) {
     RouteConfig& cfg2 = configs[1];
     cfg2.route_count = 20;
 
-    const RouteConfig* active = &cfg1;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg1);
     ShardControlBlock cb{};
 
     loop.config_ptr = &active;
     loop.control = &cb;
 
-    CHECK(active == &cfg1);
+    CHECK(active.config_ptr() == &cfg1);
 
     // Send config update.
     cb.pending_config.store(&cfg2, std::memory_order_release);
     loop.poll_command();
 
-    CHECK(active == &cfg2);
-    CHECK_EQ(active->route_count, 20u);
+    CHECK(active.config_ptr() == &cfg2);
+    CHECK_EQ(active.config_ptr()->route_count, 20u);
     CHECK(cb.pending_config == nullptr);
 }
 
@@ -1015,8 +1015,8 @@ TEST(shard_control, sequential_commands) {
 
     RouteConfig cfg{};
     cfg.route_count = 42;
-    const RouteConfig* active = nullptr;
-    void* jit_code = nullptr;
+    PinnedConfigSlot active{};
+    OpaqueJitCode* jit_code = nullptr;
     ShardControlBlock cb{};
 
     loop.config_ptr = &active;
@@ -1026,18 +1026,18 @@ TEST(shard_control, sequential_commands) {
     // First: config reload.
     cb.pending_config.store(&cfg, std::memory_order_release);
     loop.poll_command();
-    CHECK(active == &cfg);
+    CHECK(active.config_ptr() == &cfg);
     CHECK(cb.pending_config == nullptr);
 
     // Second: JIT swap.
-    u8 fake_jit = 0x90;
-    cb.pending_jit.store(static_cast<void*>(&fake_jit), std::memory_order_release);
+    OpaqueJitCode fake_jit{};
+    cb.pending_jit.store(&fake_jit, std::memory_order_release);
     loop.poll_command();
     CHECK(jit_code == &fake_jit);
     CHECK(cb.pending_jit == nullptr);
 
     // Both were applied.
-    CHECK(active == &cfg);
+    CHECK(active.config_ptr() == &cfg);
     CHECK(jit_code == &fake_jit);
 }
 
@@ -1085,21 +1085,21 @@ TEST(shard_control, jit_swap_updates_ptr) {
     SmallLoop loop;
     loop.setup();
 
-    void* jit_code = nullptr;
+    OpaqueJitCode* jit_code = nullptr;
     ShardControlBlock cb{};
     loop.jit_code_ptr = &jit_code;
     loop.control = &cb;
 
-    u8 code_a = 0xCC;
-    u8 code_b = 0x90;
+    OpaqueJitCode code_a{};
+    OpaqueJitCode code_b{};
 
     // First swap.
-    cb.pending_jit.store(static_cast<void*>(&code_a), std::memory_order_release);
+    cb.pending_jit.store(&code_a, std::memory_order_release);
     loop.poll_command();
     CHECK(jit_code == &code_a);
 
     // Second swap overwrites.
-    cb.pending_jit.store(static_cast<void*>(&code_b), std::memory_order_release);
+    cb.pending_jit.store(&code_b, std::memory_order_release);
     loop.poll_command();
     CHECK(jit_code == &code_b);
 }
@@ -1115,7 +1115,7 @@ TEST(shard_control, command_processed_within_timer_tick) {
 
     Shard<RealLoop> shard;
     REQUIRE(shard.init(0, lfd).has_value());
-    CHECK(shard.active_config == nullptr);
+    CHECK(shard.active_config.config_ptr() == nullptr);
 
     REQUIRE(shard.spawn().has_value());
 
@@ -1131,7 +1131,7 @@ TEST(shard_control, command_processed_within_timer_tick) {
     struct timespec ts = {1, 500000000L};
     nanosleep(&ts, nullptr);
 
-    const RouteConfig* cur = shard.active_config;
+    const RouteConfig* cur = shard.active_config.config_ptr();
     CHECK(cur == cfg);
     CHECK_EQ(cur->route_count, 123u);
 
@@ -1164,8 +1164,8 @@ TEST_F(RealLoopF, poll_command_without_jit_ptr) {
     self.loop->control = &cb;
     self.loop->jit_code_ptr = nullptr;
 
-    u8 fake_code = 0xCC;
-    cb.pending_jit.store(static_cast<void*>(&fake_code), std::memory_order_release);
+    OpaqueJitCode fake_code{};
+    cb.pending_jit.store(&fake_code, std::memory_order_release);
 
     self.loop->poll_command();
     CHECK(cb.pending_jit == nullptr);
@@ -1177,12 +1177,12 @@ TEST_F(ShardF, reload_before_spawn_applies_directly) {
     REQUIRE(self.ok);
     RouteConfig cfg{};
     self.shard.reload_config_unchecked(&cfg);
-    CHECK_EQ(self.shard.active_config, &cfg);
+    CHECK_EQ(self.shard.active_config.config_ptr(), &cfg);
 }
 
 TEST_F(ShardF, swap_jit_before_spawn_applies_directly) {
     REQUIRE(self.ok);
-    i32 dummy = 42;
+    OpaqueJitCode dummy{};
     self.shard.swap_jit(&dummy);
     CHECK_EQ(self.shard.jit_code, &dummy);
 }
@@ -1202,7 +1202,7 @@ TEST(shard_control, reload_after_stop_applies_directly) {
 
     RouteConfig cfg{};
     s.reload_config_unchecked(&cfg);  // must not hang
-    CHECK_EQ(s.active_config, &cfg);
+    CHECK_EQ(s.active_config.config_ptr(), &cfg);
 
     s.shutdown();
     close(lfd);
@@ -1224,12 +1224,12 @@ TEST(shard_control, spawn_seeds_active_config_from_route_config) {
     // route_config set AFTER init, BEFORE spawn (standard pattern).
     RouteConfig cfg{};
     cfg.route_count = 42;
-    s.route_config = &cfg;
+    s.route_config = PinnedConfigSlot::borrowed(&cfg);
 
     REQUIRE(s.spawn(false).has_value());
 
     // active_config should be seeded from route_config.
-    CHECK_EQ(s.active_config, &cfg);
+    CHECK_EQ(s.active_config.config_ptr(), &cfg);
 
     s.stop();
     s.join();
@@ -1263,7 +1263,7 @@ TEST(shard_control, reload_after_stop_before_join) {
     s.join();
 
     // After join, reload should have taken effect.
-    CHECK_EQ(s.active_config, &new_cfg);
+    CHECK_EQ(s.active_config.config_ptr(), &new_cfg);
 
     s.shutdown();
     close(lfd);
@@ -1294,8 +1294,8 @@ TEST(shard_control, join_clears_stale_pending_without_overwrite) {
 
     s.join();  // applies whatever is pending (new_cfg, since it overwrote old_cfg)
 
-    CHECK_EQ(s.active_config, &new_cfg);
-    CHECK_EQ(s.active_config->route_count, 99u);
+    CHECK_EQ(s.active_config.config_ptr(), &new_cfg);
+    CHECK_EQ(s.active_config.config_ptr()->route_count, 99u);
 
     s.shutdown();
     close(lfd);
@@ -1321,7 +1321,7 @@ TEST_F(ShardF, reload_before_spawn_drains_idle_pool) {
 
     RouteConfig cfg{};
     self.shard.reload_config_unchecked(&cfg);  // not-running direct-apply path
-    CHECK_EQ(self.shard.active_config, &cfg);
+    CHECK_EQ(self.shard.active_config.config_ptr(), &cfg);
     CHECK_EQ(self.shard.upstream->idle_count, 0u);  // drained (fd closed by drain())
 }
 
@@ -1375,7 +1375,7 @@ TEST(shard_control, reload_after_join_drains_idle_pool) {
     RouteConfig cfg{};
     cfg.route_count = 7;
     s.reload_config_unchecked(&cfg);  // direct apply (not running)
-    CHECK_EQ(s.active_config, &cfg);
+    CHECK_EQ(s.active_config.config_ptr(), &cfg);
     CHECK_EQ(s.upstream->idle_count, 0u);  // drained
 
     s.shutdown();
@@ -1409,7 +1409,7 @@ TEST(shard_control, join_applies_pending_reload_drains_idle_pool) {
     s.reload_config_unchecked(&new_cfg);  // thread_spawned still true → queues to pending_config
 
     s.join();  // applies new_cfg AND drains the pool
-    CHECK_EQ(s.active_config, &new_cfg);
+    CHECK_EQ(s.active_config.config_ptr(), &new_cfg);
     CHECK_EQ(s.upstream->idle_count, 0u);  // drained on the pending-apply path
 
     s.shutdown();
@@ -1497,29 +1497,29 @@ TEST(shard_control, config_ptr_updates_after_reload) {
     RouteConfig& cfg3 = configs[2];
     cfg3.route_count = 30;
 
-    const RouteConfig* active = &cfg1;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg1);
     ShardControlBlock cb{};
 
     loop.config_ptr = &active;
     loop.control = &cb;
 
-    CHECK(active == &cfg1);
-    CHECK_EQ(active->route_count, 10u);
+    CHECK(active.config_ptr() == &cfg1);
+    CHECK_EQ(active.config_ptr()->route_count, 10u);
 
     // First reload: cfg1 → cfg2.
     cb.pending_config.store(&cfg2, std::memory_order_release);
     loop.poll_command();
 
-    CHECK(active == &cfg2);
-    CHECK_EQ(active->route_count, 20u);
+    CHECK(active.config_ptr() == &cfg2);
+    CHECK_EQ(active.config_ptr()->route_count, 20u);
     CHECK(cb.pending_config == nullptr);
 
     // Second reload: cfg2 → cfg3.
     cb.pending_config.store(&cfg3, std::memory_order_release);
     loop.poll_command();
 
-    CHECK(active == &cfg3);
-    CHECK_EQ(active->route_count, 30u);
+    CHECK(active.config_ptr() == &cfg3);
+    CHECK_EQ(active.config_ptr()->route_count, 30u);
     CHECK(cb.pending_config == nullptr);
 }
 
@@ -1543,7 +1543,7 @@ TEST(shard_control, swap_jit_after_stop_before_join) {
     struct timespec ts = {0, 100000000L};  // 100ms
     nanosleep(&ts, nullptr);
 
-    u8 fake_jit = 0x90;         // NOP
+    OpaqueJitCode fake_jit{};   // NOP
     shard.swap_jit(&fake_jit);  // must not deadlock
 
     shard.join();
@@ -1563,7 +1563,7 @@ TEST(shard_control, consecutive_reload_last_wins) {
     SmallLoop loop;
     loop.setup();
 
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     ShardControlBlock cb{};
     loop.config_ptr = &active;
     loop.control = &cb;
@@ -1581,24 +1581,24 @@ TEST(shard_control, consecutive_reload_last_wins) {
     cb.pending_config.store(&cfg2, std::memory_order_release);
 
     loop.poll_command();
-    CHECK_EQ(active, &cfg2);
-    CHECK_EQ(active->route_count, 22u);
+    CHECK_EQ(active.config_ptr(), &cfg2);
+    CHECK_EQ(active.config_ptr()->route_count, 22u);
 }
 
 TEST(shard_control, consecutive_swap_jit_last_wins) {
     SmallLoop loop;
     loop.setup();
 
-    void* active_jit = nullptr;
+    OpaqueJitCode* active_jit = nullptr;
     ShardControlBlock cb{};
     loop.jit_code_ptr = &active_jit;
     loop.control = &cb;
 
-    i32 jit1 = 1;
-    i32 jit2 = 2;
+    OpaqueJitCode jit1{};
+    OpaqueJitCode jit2{};
 
-    cb.pending_jit.store(static_cast<void*>(&jit1), std::memory_order_release);
-    cb.pending_jit.store(static_cast<void*>(&jit2), std::memory_order_release);
+    cb.pending_jit.store(&jit1, std::memory_order_release);
+    cb.pending_jit.store(&jit2, std::memory_order_release);
 
     loop.poll_command();
     CHECK_EQ(active_jit, &jit2);
@@ -1621,7 +1621,7 @@ TEST(shard_control, reload_after_join_applies_directly) {
     RouteConfig cfg{};
     cfg.route_count = 88;
     REQUIRE(s.reload_config_unchecked(&cfg));
-    CHECK_EQ(s.active_config, &cfg);
+    CHECK_EQ(s.active_config.config_ptr(), &cfg);
 
     s.shutdown();
     close(lfd);
@@ -1666,7 +1666,7 @@ TEST(shard_control, real_shard_simultaneous_config_and_jit) {
     auto* cfg = new (cfg_mem) RouteConfig();
     cfg->route_count = 55;
 
-    i32 fake_jit = 99;
+    OpaqueJitCode fake_jit{};
 
     // Fire both simultaneously.
     shard.reload_config_unchecked(cfg);
@@ -1674,14 +1674,14 @@ TEST(shard_control, real_shard_simultaneous_config_and_jit) {
 
     // Poll until both applied (up to 2s).
     for (u32 i = 0; i < 2000; i++) {
-        const RouteConfig* cur_cfg = shard.active_config;
-        void* cur_jit = shard.jit_code;
+        const RouteConfig* cur_cfg = shard.active_config.config_ptr();
+        OpaqueJitCode* cur_jit = shard.jit_code;
         if (cur_cfg == cfg && cur_jit == &fake_jit) break;
         usleep(1000);
     }
 
-    CHECK_EQ(shard.active_config, cfg);
-    CHECK_EQ(shard.jit_code, static_cast<void*>(&fake_jit));
+    CHECK_EQ(shard.active_config.config_ptr(), cfg);
+    CHECK_EQ(shard.jit_code, &fake_jit);
 
     shard.stop();
     shard.join();
@@ -1832,14 +1832,14 @@ void rs256_reload_activates_only_the_adopting_shard(rut::test::TestCase* _tc) {
     before->rs256 = &old_owner;
     after->rs256 = &new_owner;
     REQUIRE(before->activate_rs256(3));
-    const RouteConfig* active = before;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(before);
     ShardControlBlock control;
     loop->shard_id = 3;
     loop->control = &control;
     loop->config_ptr = &active;
     control.pending_config.store(after, std::memory_order_release);
     loop->poll_command();
-    CHECK(active == after);
+    CHECK(active.config_ptr() == after);
     CHECK(control.pending_config.load(std::memory_order_acquire) == nullptr);
     json::Document document;
     char payload[8192];
@@ -1918,7 +1918,7 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
     before->es256 = &old_owner;
     after->es256 = &new_owner;
     CHECK(before->jwks_fetch_busy(3));
-    const RouteConfig* active = before;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(before);
     ShardControlBlock control;
     auto* loop = loops.data();
     loop->shard_id = 3;
@@ -1926,7 +1926,7 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
     loop->config_ptr = &active;
     control.pending_config.store(after, std::memory_order_release);
     loop->poll_command();
-    CHECK(active == after);
+    CHECK(active.config_ptr() == after);
     CHECK(!before->jwks_fetch_busy(3));
     CHECK(before->jwks_fetch_busy(4));
     before->cancel_jwks(4);

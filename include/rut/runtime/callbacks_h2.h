@@ -2680,7 +2680,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     // Released at the bottom of this batch when nothing stays parked; held across
     // batches otherwise (and dropped on resume or close_conn).
     h2_async_epoch_enter(loop, conn);
-    conn.request_config = loop->config_ptr ? *loop->config_ptr : nullptr;
+    conn.request_config = pinned_config_ptr(loop->config_ptr);
 
     i64 ctrl_len = 0;
     if constexpr (requires { loop->is_draining(); }) {

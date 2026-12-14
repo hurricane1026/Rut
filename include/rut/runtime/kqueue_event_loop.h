@@ -14,6 +14,7 @@
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/jit_dispatch.h"
 #include "rut/runtime/kqueue_backend.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/rate_limit.h"
 #include "rut/runtime/shard_control.h"
@@ -21,6 +22,7 @@
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/timer_wheel.h"
 #include "rut/runtime/tls.h"
+#include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/upstream_concurrency.h"
 #include "rut/runtime/upstream_pool.h"
 #include "rut/runtime/yield_heap.h"
@@ -181,27 +183,20 @@ public:
 
     struct CaptureRing* capture_ring = nullptr;
     static constexpr u32 kCaptureSliceSize = 8192;
-    u8* capture_region_ = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
 
     bool set_capture(CaptureRing* ring) {
         capture_ring = ring;
         if (!ring) return true;
-        if (!capture_region_) {
-            void* region = mmap(nullptr,
-                                static_cast<u64>(kMaxConns) * kCaptureSliceSize,
-                                PROT_READ | PROT_WRITE,
-                                MAP_PRIVATE | MAP_ANONYMOUS,
-                                -1,
-                                0);
-            if (region == MAP_FAILED) {
+        if (!capture_region_.initialized()) {
+            if (!capture_region_.init_lazy(kMaxConns)) {
                 capture_ring = nullptr;
                 return false;
             }
-            capture_region_ = static_cast<u8*>(region);
         }
         for (u32 i = 0; i < kMaxConns; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = capture_region_ + static_cast<u64>(i) * kCaptureSliceSize;
+                conns[i].capture_buf = capture_region_[i].data;
         }
         return true;
     }
@@ -215,10 +210,10 @@ public:
     // the shard; null in tests/mocks that don't exercise reuse.
     UpstreamPool* upstream = nullptr;
 
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     ShardControlBlock* control = nullptr;
     ShardEpoch* epoch = nullptr;
-    void** jit_code_ptr = nullptr;
+    OpaqueJitCode** jit_code_ptr = nullptr;
 
     core::Expected<void, Error> init(u32 id, i32 lfd, u32 pool_prealloc = 0) {
         shard_id = id;
@@ -232,7 +227,7 @@ public:
         upstream_timeout = kDefaultUpstreamTimeout;
         live_access_log = nullptr;
         capture_ring = nullptr;
-        capture_region_ = nullptr;
+        capture_region_.destroy();
         config_ptr = nullptr;
         control = nullptr;
         epoch = nullptr;
@@ -275,8 +270,10 @@ public:
     void run() {
         ScopedTimerControl timer_scope(this->timer_control());
         ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
-        if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_rs256(shard_id);
-        if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_es256(shard_id);
+        if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) {
+            cfg->activate_rs256(shard_id);
+            cfg->activate_es256(shard_id);
+        }
         backend.add_accept();
         // Measure the first background interval from config activation.
         this->fire_due_timers();
@@ -288,8 +285,8 @@ public:
 
         while (is_running() && backend.failure_code() == 0) {
             this->drain_ready_jit_handlers();
-            const bool fetch_busy =
-                config_ptr && *config_ptr && (*config_ptr)->jwks_fetch_busy(shard_id);
+            const RouteConfig* active_cfg = pinned_config_ptr(config_ptr);
+            const bool fetch_busy = active_cfg && active_cfg->jwks_fetch_busy(shard_id);
             const bool can_block =
                 !this->has_ready_jit_handlers() && this->prepare_background_wait();
             const i64 wait_ms = can_block ? this->background_timer_wait_ms(
@@ -337,7 +334,7 @@ public:
         // stop()/fatal-backend exits also own live sockets, TLS and pending
         // buffers. Release them before Shard tears down pools and config state.
         force_close_all();
-        if (config_ptr && *config_ptr) (*config_ptr)->cancel_jwks(shard_id);
+        if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) cfg->cancel_jwks(shard_id);
     }
 
     void stop() {
@@ -348,7 +345,7 @@ public:
     bool is_draining() const { return draining_.load(std::memory_order_acquire); }
 
     void poll_command() {
-        if (config_ptr && *config_ptr) (*config_ptr)->refresh_jwks(shard_id);
+        if (const RouteConfig* cur = pinned_config_ptr(config_ptr)) cur->refresh_jwks(shard_id);
         if (!control) return;
         control->adopt_consumers();
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
@@ -358,10 +355,11 @@ public:
                 control->pending_password_gateway.exchange(nullptr, std::memory_order_acq_rel))
             this->password_gateway = passwords;
         if (cfg && config_ptr) {
-            if (*config_ptr && *config_ptr != cfg) (*config_ptr)->cancel_jwks(shard_id);
+            const RouteConfig* prev = config_ptr->config_ptr();
+            if (prev && prev != cfg) prev->cancel_jwks(shard_id);
             (void)cfg->activate_rs256(shard_id);
             (void)cfg->activate_es256(shard_id);
-            *config_ptr = cfg;
+            config_ptr->set_borrowed(cfg);
             // A reload may repoint an upstream endpoint under the same
             // (upstream_id, backend_idx); drop idle sockets parked under the old
             // config so post-reload requests don't reuse a stale connection.
@@ -395,10 +393,7 @@ public:
         conn_generations.destroy();
         h2_pool.destroy();
         pool.destroy();
-        if (capture_region_) {
-            munmap(capture_region_, static_cast<u64>(kMaxConns) * kCaptureSliceSize);
-            capture_region_ = nullptr;
-        }
+        capture_region_.destroy();
     }
 
     void drain(i64 period_secs) {
@@ -593,8 +588,7 @@ public:
         u8* const send_ptr = ss.release_ownership();
         conns[id].send_slice = send_ptr;
         conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_)
-            conns[id].capture_buf = capture_region_ + static_cast<u64>(id) * kCaptureSliceSize;
+        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
         return &conns[id];
     }
 

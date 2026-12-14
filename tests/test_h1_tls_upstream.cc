@@ -289,7 +289,7 @@ void exercise(rut::test::TestCase* _tc,
         snprintf(spec.key, sizeof(spec.key), "%s", RUT_TLS_FIXTURES "/localhost_key.pem");
     }
     REQUIRE(cfg.value->add_proxy("/", upload ? 'P' : 'G', 0));
-    shard.value->route_config = cfg.value;
+    shard.value->route_config = PinnedConfigSlot::borrowed(cfg.value);
     if (response_timeout) shard.value->loop->upstream_timeout = 1;
     TlsServerContext* inbound = nullptr;
     if (downstream_tls) {

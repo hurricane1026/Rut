@@ -25,7 +25,7 @@ struct RetryRig {
     SmallLoop loop;
     Http2Conn h2{};
     Connection* conn = nullptr;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
 
     bool init(u32 count = 2) {
         if (!owner.config) return false;
@@ -37,7 +37,7 @@ struct RetryRig {
         for (u32 i = 1; i < count; ++i)
             if (!cfg.add_upstream_backend(0, 0x7f000001, static_cast<u16>(9000 + i))) return false;
         for (u32 i = 0; i < count; ++i) *backend_health(0, i) = {};
-        active = &cfg;
+        active = PinnedConfigSlot::borrowed(&cfg);
         loop.config_ptr = &active;
         h2.init();
         h2.nstreams = 1;
@@ -158,7 +158,7 @@ TEST(h2_failover, rejects_retired_config_cancel_local_error_and_started_request)
         REQUIRE(rig.init());
         switch (scenario) {
             case 0:
-                rig.active = nullptr;
+                rig.active = PinnedConfigSlot::borrowed(nullptr);
                 break;
             case 1:
                 rig.h2.async_synth_sent = 1;

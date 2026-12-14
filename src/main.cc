@@ -635,9 +635,9 @@ template <typename EventLoopType>
         // state, not the immutable config). spawn() seeds active_config
         // from this pointer. A null config keeps the legacy route-less
         // behavior (every request falls through to the default action).
-        shards[i].route_config = route_config;
+        shards[i].route_config = PinnedConfigSlot::borrowed(route_config);
         shards[i].loop->live_dns_dispatch = live_dns_config ? &live_dns_dispatch_storage : nullptr;
-        shards[i].loop->live_dns_config = live_dns_config;
+        shards[i].loop->live_dns_config = PinnedConfigSlot::borrowed(live_dns_config);
         if (live_dns_config)
             for (u32 j = 0; j < route_config->upstream_count; ++j) {
                 shards[i].loop->live_dns_slots[j].enabled = live_dns_control.slots[j].enabled;

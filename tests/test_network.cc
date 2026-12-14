@@ -3755,7 +3755,7 @@ TEST(response_read_timeout, h1_route_preflight_closes_before_body_wait_or_handle
     REQUIRE_EQ(config.add_policy_bundle(0, 0, 0, 5), 1u);
     REQUIRE(
         config.add_jit_handler("/upload", 'P', &response_read_timeout_preflight_handler, true, 1));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     response_read_timeout_preflight_handler_calls = 0;
 
@@ -3810,7 +3810,7 @@ TEST(response_read_timeout,
             ListenerAddress::IPv4Wildcard, ListenerTransport::Cleartext, static_cast<u16>(8080)};
         auto config = std::make_unique<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
-        const RouteConfig* active = config.get();
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
         deferred_preflight_test_outcome = DeferredPreflightTestOutcome::Redirect;
         deferred_preflight_handler_calls = 0;
@@ -3845,7 +3845,7 @@ TEST(response_read_timeout,
             ListenerAddress::IPv4Wildcard, ListenerTransport::Cleartext, static_cast<u16>(8080)};
         auto config = std::make_unique<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
-        const RouteConfig* active = config.get();
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
         deferred_preflight_test_outcome = DeferredPreflightTestOutcome::ForwardBundle;
         deferred_preflight_handler_calls = 0;
@@ -3881,7 +3881,7 @@ TEST(response_read_timeout,
         loop.setup();
         auto config = std::make_unique<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
-        const RouteConfig* active = config.get();
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
         deferred_preflight_test_outcome = outcome;
         deferred_preflight_handler_calls = 0;
@@ -3957,7 +3957,7 @@ TEST(response_buffering, unsupported_loop_rejects_before_handler_or_forward_effe
         1u);
     REQUIRE(config.add_jit_handler(
         "/buffered", kRouteMethodGet, &response_read_timeout_preflight_handler, false, 1));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     response_read_timeout_preflight_handler_calls = 0;
 
@@ -7759,7 +7759,7 @@ TEST(redirect, h1_timer_resume_uses_pinned_config_and_succeeds) {
     REQUIRE_EQ(pinned.add_redirect_policy(pinned_policy), 1u);
     REQUIRE_EQ(swapped.add_redirect_policy(swapped_policy), 1u);
     REQUIRE(pinned.add_jit_handler("/api", 'G', &h1_timer_then_redirect_handler, false));
-    const RouteConfig* active = &pinned;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
     loop.config_ptr = &active;
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -7774,7 +7774,7 @@ TEST(redirect, h1_timer_resume_uses_pinned_config_and_succeeds) {
     for (u32 i = 0; i < count; i++) loop.dispatch(events[i]);
     CHECK_EQ(conn->state, ConnState::ExecHandler);
     CHECK_EQ(conn->pending_handler_fn, &h1_timer_then_redirect_handler);
-    active = &swapped;
+    active = PinnedConfigSlot::borrowed(&swapped);
     loop.backend.clear_ops();
     resume_jit_handler(&loop, *conn);
     CHECK_EQ(conn->resp_status, 301u);
@@ -8038,7 +8038,7 @@ TEST(response_read_timeout,
     REQUIRE(
         config.add_jit_handler("/upload", 'P', &response_read_timeout_preflight_handler, true, 1));
     REQUIRE(config.add_jit_handler("/later", 'G', &response_read_timeout_later_handler, false, 0));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     response_read_timeout_preflight_handler_calls = 0;
     response_read_timeout_later_handler_calls = 0;
@@ -8442,7 +8442,7 @@ TEST(redirect, h1_timer_resume_rejects_without_proxy) {
     policy.target_path = {"/api/", 5};
     REQUIRE_EQ(cfg.add_redirect_policy(policy), 1u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &h1_timer_then_redirect_handler, false));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -11541,7 +11541,7 @@ TEST(http2, cache_hit_finish_does_not_report_origin_passive_health) {
     policy.successes = 1;
     policy.healthy_statuses[0] = 1;
     policy.unhealthy_statuses[(503 - 200) / 64] = u64{1} << ((503 - 200) % 64);
-    const RouteConfig* current = &config;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &current;
     h2.async_cfg = PinnedConfigSlot::borrowed(&config);
     h2_proxy_finish(&loop, *conn, parsed, 0, 0, false);
@@ -12207,7 +12207,7 @@ TEST(http2, rst_owner_processes_next_headers_after_parked_cancel) {
     RouteConfig config{};
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &rst_owner_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12305,7 +12305,7 @@ TEST(http2, window_update_owner_processes_next_headers_after_local_reset) {
     RouteConfig config{};
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &rst_owner_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12414,7 +12414,7 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
                1u);
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &staged_next_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12502,7 +12502,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
                1u);
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &staged_next_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12682,7 +12682,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
                1u);
     REQUIRE_EQ(
         config.add_jit_handler("/body", kRouteMethodGet, &h2_owned_body_header_handler, false), 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12860,7 +12860,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
                1u);
     REQUIRE_EQ(
         config.add_jit_handler("/body", kRouteMethodGet, &h2_owned_body_header_handler, false), 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -13088,7 +13088,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
                1u);
     REQUIRE_EQ(
         config.add_jit_handler("/body", kRouteMethodGet, &h2_owned_body_header_handler, false), 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -13302,7 +13302,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
                1u);
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &staged_next_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -13398,7 +13398,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
                1u);
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &staged_next_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -14117,7 +14117,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
     g_pipelined_sync_sendfile_handler_calls = 0;
     REQUIRE(config.add_jit_handler("/big", kRouteMethodGet, &pipelined_sync_sendfile_handler));
     REQUIRE(config.add_static("/next", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -19741,7 +19741,7 @@ TEST(upstream_reuse, non_idempotent_empty_response_failure_closes_pipelined_clie
             failure.body = {"upstream failure", 16};
             REQUIRE_EQ(config.add_failure_policy(failure), 1u);
 
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop.config_ptr = &active;
             Connection* conn = loop.alloc_conn();
             REQUIRE(conn != nullptr);
@@ -20619,7 +20619,7 @@ TEST(upstream_reuse, reusable_true_for_clean_keepalive) {
     auto* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config = &cfg;
     c->upstream_keep_alive = true;
@@ -20642,7 +20642,7 @@ TEST(upstream_reuse, reusable_rejects_stale_config) {
     rut::test::RouteConfigFixture old_owner;
     REQUIRE(old_owner.config);
     RouteConfig& old = *old_owner.config;
-    const RouteConfig* active = &cur;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cur);
     loop.config_ptr = &active;
     c->request_config = &old;  // ran on a since-swapped config
     c->upstream_keep_alive = true;
@@ -20658,7 +20658,7 @@ TEST(upstream_reuse, reusable_rejects_incomplete_upload) {
     auto* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config = &cfg;
     c->upstream_keep_alive = true;
@@ -20677,7 +20677,7 @@ TEST(upstream_reuse, reusable_rejects_failed_body_send) {
     auto* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config = &cfg;
     c->upstream_keep_alive = true;
@@ -23963,7 +23963,7 @@ static u64 pre_route_root_handler(void*, jit::HandlerCtx*, const u8*, u32, void*
 static Connection* dispatch_unmatched_request(SmallLoop& loop,
                                               RouteConfig& config,
                                               const char* request) {
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     Connection* conn = loop.alloc_conn();
     if (conn == nullptr) return nullptr;
@@ -24134,7 +24134,7 @@ TEST(request_admission, origin_connect_rejected_before_handler_or_upstream) {
         loop.close_conn(*invalid_ipv6);
     }
     loop.backend.fail_send = true;
-    const RouteConfig* active = &local;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&local);
     loop.config_ptr = &active;
     rejected = loop.alloc_conn();
     REQUIRE(rejected != nullptr);
@@ -24231,7 +24231,7 @@ TEST(request_admission, absolute_target_rejected_before_handler_or_upstream) {
         loop.close_conn(*origin);
     }
     loop.backend.fail_send = true;
-    const RouteConfig* active = &local;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&local);
     loop.config_ptr = &active;
     rejected = loop.alloc_conn();
     REQUIRE(rejected != nullptr);
@@ -24462,7 +24462,7 @@ TEST(request_admission, h2_fragment_rejected_before_handler_or_upstream) {
     REQUIRE(config.add_static("/admin", kRouteMethodGet, 204));
     REQUIRE(config.add_jit_handler("/forward", kRouteMethodAny, &pre_route_root_handler, false));
     pre_route_root_handler_calls = 0;
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     const char* targets[] = {"/forward#frag", "/forward?x=1#frag", "/admin?x=%23frag"};
     for (const char* target : targets) {
@@ -24611,7 +24611,7 @@ static void check_transfer_encoding_rejection_response_version(rut::test::TestCa
     auto config = std::make_unique<RouteConfig>();
     REQUIRE(config->add_upstream("backend", 0x7f000001, 9000).has_value());
     REQUIRE(config->add_proxy("/", kRouteMethodAny, 0));
-    const RouteConfig* active = config.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
     loop->config_ptr = &active;
 
     Connection* conn = loop->alloc_conn();
@@ -24753,7 +24753,7 @@ TEST(request_admission, unsupported_transfer_framing_rejected_before_route_or_up
     // a later framing field cannot be hidden behind an invalid length prefix.
     pre_route_root_handler_calls = 0;
     loop.backend.clear_ops();
-    const RouteConfig* active = &jit_forward;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&jit_forward);
     loop.config_ptr = &active;
     Connection* fragmented = loop.alloc_conn();
     REQUIRE(fragmented != nullptr);
@@ -24883,7 +24883,7 @@ TEST(request_admission, fragmented_and_pipelined_fragment_targets_close) {
     loop.setup();
     RouteConfig config{};
     REQUIRE(config.add_static("/admin", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
@@ -24925,7 +24925,7 @@ TEST(request_admission, fragmented_and_pipelined_fragment_targets_close) {
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
 
     loop.backend.fail_send = true;
-    const RouteConfig* failed_active = &config;
+    PinnedConfigSlot failed_active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &failed_active;
     Connection* failed = loop.alloc_conn();
     REQUIRE(failed != nullptr);
@@ -25175,7 +25175,7 @@ TEST(pre_route_local_response,
     loop.inject_and_dispatch(make_ev(trace_id, IoEventType::Send, kPartial));
     CHECK_EQ(trace->send_progress, kPartial);
     auto replacement = std::make_unique<RouteConfig>();
-    const RouteConfig* replacement_active = replacement.get();
+    PinnedConfigSlot replacement_active = PinnedConfigSlot::borrowed(replacement.get());
     loop.config_ptr = &replacement_active;
     CHECK_EQ(trace->request_config, &config);
     CHECK_EQ(metrics.requests_total, 0u);
@@ -25391,7 +25391,7 @@ TEST(pre_route_local_response,
     loop.backend.clear_ops();
     REQUIRE_EQ(reused->recv_buf.write(reinterpret_cast<const u8*>(kTrace), sizeof(kTrace) - 1u),
                sizeof(kTrace) - 1u);
-    const RouteConfig* reused_active = &config;
+    PinnedConfigSlot reused_active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &reused_active;
     on_header_received<SmallLoop>(
         &loop,
@@ -25508,7 +25508,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(sequential->recv_buf.write(reinterpret_cast<const u8*>(kSequentialHead),
                                           sizeof(kSequentialHead) - 1),
                sizeof(kSequentialHead) - 1);
-    const RouteConfig* sequential_config = valid.get();
+    PinnedConfigSlot sequential_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &sequential_config;
     on_header_received<SmallLoop>(
         &loop,
@@ -25544,7 +25544,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(sequential_delete->recv_buf.write(reinterpret_cast<const u8*>(kSequentialDelete),
                                                  sizeof(kSequentialDelete) - 1u),
                sizeof(kSequentialDelete) - 1u);
-    const RouteConfig* sequential_delete_config = valid.get();
+    PinnedConfigSlot sequential_delete_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &sequential_delete_config;
     on_header_received<SmallLoop>(&loop,
                                   *sequential_delete,
@@ -25581,7 +25581,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(sequential_put->recv_buf.write(reinterpret_cast<const u8*>(kSequentialPut),
                                               sizeof(kSequentialPut) - 1u),
                sizeof(kSequentialPut) - 1u);
-    const RouteConfig* sequential_put_config = valid.get();
+    PinnedConfigSlot sequential_put_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &sequential_put_config;
     on_header_received<SmallLoop>(
         &loop,
@@ -25618,7 +25618,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(sequential_patch->recv_buf.write(reinterpret_cast<const u8*>(kSequentialPatch),
                                                 sizeof(kSequentialPatch) - 1u),
                sizeof(kSequentialPatch) - 1u);
-    const RouteConfig* sequential_patch_config = valid.get();
+    PinnedConfigSlot sequential_patch_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &sequential_patch_config;
     on_header_received<SmallLoop>(&loop,
                                   *sequential_patch,
@@ -25648,7 +25648,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(
         coalesced->recv_buf.write(reinterpret_cast<const u8*>(kCoalesced), sizeof(kCoalesced) - 1),
         sizeof(kCoalesced) - 1);
-    const RouteConfig* coalesced_config = valid.get();
+    PinnedConfigSlot coalesced_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &coalesced_config;
     on_header_received<SmallLoop>(
         &loop,
@@ -25863,13 +25863,13 @@ TEST(exact_local_response,
     closes_without_effect(*forged_count, "GET /miss HTTP/1.1\r\nHost: x\r\n\r\n", 0);
 
     auto omitted = std::make_unique<RouteConfig>();
-    const RouteConfig* active = valid.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(valid.get());
     ShardControlBlock control{};
     loop.config_ptr = &active;
     loop.control = &control;
     control.pending_config.store(omitted.get(), std::memory_order_release);
     loop.poll_command();
-    REQUIRE(active == omitted.get());
+    REQUIRE(active.config_ptr() == omitted.get());
     loop.backend.clear_ops();
     Connection* legacy = dispatch_unmatched_request(
         loop, *omitted, "GET /miss HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
@@ -26050,7 +26050,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(
         reused->recv_buf.write(reinterpret_cast<const u8*>(kSuccessor), sizeof(kSuccessor) - 1),
         sizeof(kSuccessor) - 1);
-    const RouteConfig* active = config.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
     loop.config_ptr = &active;
     on_header_received<SmallLoop>(
         &loop,
@@ -26074,7 +26074,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(
         pipelined->recv_buf.write(reinterpret_cast<const u8*>(kPipelined), sizeof(kPipelined) - 1),
         sizeof(kPipelined) - 1);
-    const RouteConfig* pipelined_active = config.get();
+    PinnedConfigSlot pipelined_active = PinnedConfigSlot::borrowed(config.get());
     loop.config_ptr = &pipelined_active;
     on_header_received<SmallLoop>(
         &loop,
@@ -26137,7 +26137,7 @@ TEST(exact_local_response,
 
     RouteConfig& config = *config_owner.config;
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     static constexpr char kCl0Post[] =
@@ -26353,7 +26353,7 @@ TEST(exact_local_response,
     const auto kConfigOwner = std::make_unique<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     static constexpr char kDelete[] =
         "DELETE /static HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
@@ -26415,7 +26415,7 @@ TEST(exact_local_response,
     replacement_exact[0] = make_exact_local_binding("/static", kRouteMethodAny, 1);
     REQUIRE(replacement.install_strict_local_response_table(
         &replacement_policy, 1, replacement_unmatched, replacement_exact, 1));
-    active = &replacement;
+    active = PinnedConfigSlot::borrowed(&replacement);
     loop.config_ptr = &active;
     CHECK_EQ(conn->request_config, &config);
     static constexpr u32 kPartial = 7;
@@ -26461,7 +26461,7 @@ TEST(exact_local_response,
 
     // EPIPE releases request/epoch ownership exactly once but never publishes
     // successful completion, access, capture, or an upstream attempt.
-    active = &config;
+    active = PinnedConfigSlot::borrowed(&config);
     loop.backend.clear_ops();
     Connection* failed = dispatch_unmatched_request(loop, config, kDelete);
     REQUIRE(failed != nullptr);
@@ -26501,7 +26501,7 @@ TEST(exact_local_response,
     const auto kConfigOwner = std::make_unique<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     static constexpr char kPut[] = "PUT /static HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
 
@@ -26562,7 +26562,7 @@ TEST(exact_local_response,
     replacement_exact[0] = make_exact_local_binding("/static", kRouteMethodAny, 1);
     REQUIRE(replacement.install_strict_local_response_table(
         &replacement_policy, 1, replacement_unmatched, replacement_exact, 1));
-    active = &replacement;
+    active = PinnedConfigSlot::borrowed(&replacement);
     loop.config_ptr = &active;
     CHECK_EQ(conn->request_config, &config);
     static constexpr u32 kPartial = 7;
@@ -26608,7 +26608,7 @@ TEST(exact_local_response,
 
     // EPIPE releases request/epoch ownership exactly once without publishing a
     // successful completion, access/capture entry, or upstream attempt.
-    active = &config;
+    active = PinnedConfigSlot::borrowed(&config);
     loop.backend.clear_ops();
     Connection* failed = dispatch_unmatched_request(loop, config, kPut);
     REQUIRE(failed != nullptr);
@@ -26648,7 +26648,7 @@ TEST(exact_local_response,
     const auto kConfigOwner = std::make_unique<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     static constexpr char kPatch[] =
         "PATCH /static HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
@@ -26710,7 +26710,7 @@ TEST(exact_local_response,
     replacement_exact[0] = make_exact_local_binding("/static", kRouteMethodAny, 1);
     REQUIRE(replacement.install_strict_local_response_table(
         &replacement_policy, 1, replacement_unmatched, replacement_exact, 1));
-    active = &replacement;
+    active = PinnedConfigSlot::borrowed(&replacement);
     loop.config_ptr = &active;
     CHECK_EQ(conn->request_config, &config);
     static constexpr u32 kPartial = 7;
@@ -26756,7 +26756,7 @@ TEST(exact_local_response,
 
     // EPIPE releases request/epoch ownership exactly once without publishing a
     // successful completion, access/capture entry, or upstream attempt.
-    active = &config;
+    active = PinnedConfigSlot::borrowed(&config);
     loop.backend.clear_ops();
     Connection* failed = dispatch_unmatched_request(loop, config, kPatch);
     REQUIRE(failed != nullptr);
@@ -27123,7 +27123,7 @@ TEST(exact_local_response, depth_one_matching_exclusions_fail_before_second_resp
         RouteConfig config{};
         REQUIRE(install_representation200_exact(config, "/static"));
         REQUIRE(config.add_static("/", kRouteMethodGet, 204));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop.config_ptr = &active;
         Connection* conn = loop.alloc_conn();
         REQUIRE(conn != nullptr);
@@ -27153,7 +27153,7 @@ TEST(exact_local_response,
     loop.setup();
     RouteConfig config{};
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
@@ -27398,7 +27398,7 @@ TEST(unmatched_local_response,
     REQUIRE_EQ(config.add_strict_local_response_policy(policy), 1u);
     REQUIRE(config.set_unmatched_policy_id(kRouteMethodAny, 1));
     REQUIRE(config.unmatched_policy_table_is_valid());
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -27585,7 +27585,7 @@ bool configure_strict_local_send_failure_loop(StrictLocalSendFailureLoop& loop,
                                               AccessLogRing& access,
                                               CaptureRing& capture,
                                               ShardEpoch& epoch,
-                                              const RouteConfig*& active,
+                                              PinnedConfigSlot& active,
                                               RouteConfig& config,
                                               bool no_content204 = false) {
     loop.setup();
@@ -27602,7 +27602,7 @@ bool configure_strict_local_send_failure_loop(StrictLocalSendFailureLoop& loop,
         !config.set_unmatched_policy_id(kRouteMethodAny, 1) ||
         !config.unmatched_policy_table_is_valid())
         return false;
-    active = &config;
+    active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     return true;
 }
@@ -27619,7 +27619,7 @@ TEST(unmatched_local_response,
         rut::test::RouteConfigFixture config_owner;
         REQUIRE(config_owner.config);
         RouteConfig& config = *config_owner.config;
-        const RouteConfig* active = nullptr;
+        PinnedConfigSlot active{};
         REQUIRE(configure_strict_local_send_failure_loop(
             loop, metrics, access, capture, epoch, active, config, true));
         REQUIRE_EQ(strict_local_response_policy_profile(config.strict_local_response_policies[0]),
@@ -27692,7 +27692,7 @@ TEST(unmatched_local_response,
     rut::test::RouteConfigFixture config_owner;
     REQUIRE(config_owner.config);
     RouteConfig& config = *config_owner.config;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     REQUIRE(configure_strict_local_send_failure_loop(
         loop, metrics, access, capture, epoch, active, config));
 
@@ -27754,7 +27754,7 @@ TEST(unmatched_local_response,
     rut::test::RouteConfigFixture config_owner;
     REQUIRE(config_owner.config);
     RouteConfig& config = *config_owner.config;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     REQUIRE(configure_strict_local_send_failure_loop(
         loop, metrics, access, capture, epoch, active, config));
 
@@ -27825,7 +27825,7 @@ TEST(unmatched_local_response,
     rut::test::RouteConfigFixture config_owner;
     REQUIRE(config_owner.config);
     RouteConfig& config = *config_owner.config;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     REQUIRE(configure_strict_local_send_failure_loop(
         loop, metrics, access, capture, epoch, active, config));
 
@@ -27885,7 +27885,7 @@ TEST(unmatched_local_response,
     rut::test::RouteConfigFixture config_owner;
     REQUIRE(config_owner.config);
     RouteConfig& config = *config_owner.config;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     REQUIRE(configure_strict_local_send_failure_loop(
         loop, metrics, access, capture, epoch, active, config));
 
@@ -28676,14 +28676,14 @@ TEST(unmatched_local_response, reload_publication_is_consumed_and_inflight_reque
     REQUIRE_EQ(configured->add_strict_local_response_policy(policy), 1u);
     REQUIRE(configured->set_unmatched_policy_id(kRouteMethodOptions, 1));
     REQUIRE(configured->unmatched_policy_table_is_valid());
-    const RouteConfig* active = omitted.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(omitted.get());
     ShardControlBlock control{};
     loop.config_ptr = &active;
     loop.control = &control;
 
     control.pending_config.store(configured.get(), std::memory_order_release);
     loop.poll_command();
-    REQUIRE(active == configured.get());
+    REQUIRE(active.config_ptr() == configured.get());
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
     static constexpr char kRequest[] = "OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -28702,7 +28702,7 @@ TEST(unmatched_local_response, reload_publication_is_consumed_and_inflight_reque
     // remains pinned to the config that owned its policy bytes.
     control.pending_config.store(omitted.get(), std::memory_order_release);
     loop.poll_command();
-    CHECK(active == omitted.get());
+    CHECK(active.config_ptr() == omitted.get());
     CHECK(conn->request_config == configured.get());
     const u32 send_len = conn->send_buf.len();
     loop.inject_and_dispatch(make_ev(conn->id, IoEventType::Send, static_cast<i32>(send_len)));
@@ -28732,7 +28732,7 @@ TEST(unmatched_local_response, representation200_reload_keeps_owned_bytes_pinned
     REQUIRE_EQ(configured->add_strict_local_response_policy(policy), 1u);
     REQUIRE(configured->set_unmatched_policy_id(kRouteMethodAny, 1));
     REQUIRE(configured->unmatched_policy_table_is_valid());
-    const RouteConfig* active = configured.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(configured.get());
     ShardControlBlock control{};
     loop.config_ptr = &active;
     loop.control = &control;
@@ -28753,7 +28753,7 @@ TEST(unmatched_local_response, representation200_reload_keeps_owned_bytes_pinned
 
     control.pending_config.store(omitted.get(), std::memory_order_release);
     loop.poll_command();
-    CHECK(active == omitted.get());
+    CHECK(active.config_ptr() == omitted.get());
     CHECK(conn->request_config == configured.get());
     const u32 send_len = conn->send_buf.len();
     loop.inject_and_dispatch(make_ev(conn->id, IoEventType::Send, static_cast<i32>(send_len)));
@@ -28809,7 +28809,7 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
         loop.setup();
         ShardEpoch epoch{};
         loop.epoch = &epoch;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop.config_ptr = &active;
         Connection* conn = loop.alloc_conn();
         REQUIRE(conn != nullptr);
@@ -29176,7 +29176,7 @@ TEST(pipeline, burst_past_depth_limit_serves_and_accounts_every_request) {
     loop.access_log = &access;
     loop.epoch = &epoch;
     REQUIRE(loop.set_capture(&capture));
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     loop.config_ptr = &active;
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -29435,7 +29435,7 @@ TEST(http1_header_admission, initial_incomplete_45_then_57_is_neutral_and_dispat
     RouteConfig config{};
     REQUIRE(
         config.add_jit_handler("/ledger", kRouteMethodGet, &http1_header_admission_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -29534,7 +29534,7 @@ TEST(http1_header_admission, initial_suffix_fragments_remain_neutral_until_compl
     RouteConfig config{};
     REQUIRE(
         config.add_jit_handler("/ledger", kRouteMethodGet, &http1_header_admission_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
@@ -31948,7 +31948,7 @@ TEST(access_request_size,
     REQUIRE(local_config_owner.config);
     RouteConfig& local_config = *local_config_owner.config;
     REQUIRE(local_config.add_static("/local", kRouteMethodGet, 204));
-    const RouteConfig* active = &local_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&local_config);
     loop.config_ptr = &active;
     on_header_received<SmallLoop>(
         &loop, *reused, make_ev(reused->id, IoEventType::Recv, static_cast<i32>(kLocalRequestLen)));
@@ -32017,7 +32017,7 @@ TEST(access_request_size,
     REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
     REQUIRE(config.add_jit_handler(
         "/upload", kRouteMethodPost, &access_request_size_fixed_body_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -32194,7 +32194,7 @@ TEST(access_request_size,
     REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
     REQUIRE(config.add_jit_handler(
         "/ledger", kRouteMethodGet, &access_request_size_connect_failure_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -32339,7 +32339,7 @@ TEST(access_request_size,
     REQUIRE_EQ(config.upstreams[0].addr_count, 1u);
     REQUIRE(config.add_jit_handler(
         "/ledger", kRouteMethodGet, &access_request_size_connect_failure_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -32565,7 +32565,7 @@ TEST(access_log_snapshot, production_start_successors_pipeline_and_reuse_are_iso
     REQUIRE_EQ(
         first->recv_buf.write(reinterpret_cast<const u8*>(kSuccessor), sizeof(kSuccessor) - 1u),
         sizeof(kSuccessor) - 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     on_header_received<SmallLoop>(
         &loop,
@@ -33951,12 +33951,12 @@ TEST(epoll_loop, poll_command_config_swap) {
     // Wire control block
     ShardControlBlock ctrl{};
     RouteConfig cfg{};
-    const RouteConfig* cfg_ptr = nullptr;
+    PinnedConfigSlot cfg_ptr{};
     loop->control = &ctrl;
     loop->config_ptr = &cfg_ptr;
     ctrl.pending_config.store(&cfg, std::memory_order_relaxed);
     loop->poll_command();
-    CHECK_EQ(cfg_ptr, &cfg);
+    CHECK_EQ(cfg_ptr.config_ptr(), &cfg);
     loop->shutdown();
     destroy_real_loop(loop);
 }
@@ -35042,7 +35042,7 @@ TEST(epoll_episode_lifecycle, pooled_same_fd_stale_raw_readiness_is_fenced_befor
 TEST(epoll_episode_lifecycle, failed_connect_retry_retires_before_replacement_begin) {
     ScopedBackendHealthReset health_reset{};
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
@@ -35209,7 +35209,7 @@ TEST(epoll_episode_lifecycle, failed_connect_retry_retires_before_replacement_be
 TEST(epoll_episode_lifecycle, production_health_probe_retires_before_same_slot_reprobe) {
     ScopedBackendHealthReset health_reset{};
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
@@ -36480,7 +36480,7 @@ TEST(epoll_loop, callbacks_static_route_send_keepalive) {
 
     RouteConfig cfg;
     cfg.add_static("/health", 0, 204);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
 
     auto* c = loop->alloc_conn();
@@ -36539,7 +36539,7 @@ TEST(connection_lifecycle,
     static constexpr char kSecond[] = "GET /second HTTP/1.1\r\nHost: x\r\n\r\n";
     REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kSecond), sizeof(kSecond) - 1u),
                sizeof(kSecond) - 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     on_header_received<SmallLoop>(
         &loop, *conn, make_ev(id, IoEventType::Recv, static_cast<i32>(sizeof(kSecond) - 1u)));
@@ -37624,7 +37624,7 @@ TEST(local_response_persistence, ordinary_jit_connection_close_owns_send_until_t
         RouteConfig config{};
         REQUIRE(config.add_jit_handler(
             "/local", kRouteMethodGet, &response_read_timeout_later_handler, false));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop.config_ptr = &active;
         loop.dispatch(make_ev(0, IoEventType::Accept, 42));
         Connection* conn = loop.find_fd(42);
@@ -37697,7 +37697,7 @@ TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_de
         return loop;
     };
     auto dispatch = [](SmallLoop& loop, RouteConfig* config, const char* request) -> Connection* {
-        const RouteConfig* active = config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(config);
         loop.config_ptr = config == nullptr ? nullptr : &active;
         loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
         Connection* conn = loop.find_fd(42);
@@ -39600,9 +39600,9 @@ TEST(legacy_loop, poll_command_updates_control_slots) {
 
     ShardControlBlock control;
     RouteConfig config{};
-    const RouteConfig* current_config = nullptr;
-    int jit_target = 0;
-    void* current_jit = nullptr;
+    PinnedConfigSlot current_config{};
+    OpaqueJitCode jit_target{};
+    OpaqueJitCode* current_jit = nullptr;
     ShardEpoch epoch;
     loop->control = &control;
     loop->config_ptr = &current_config;
@@ -39613,7 +39613,7 @@ TEST(legacy_loop, poll_command_updates_control_slots) {
     control.pending_jit.store(&jit_target, std::memory_order_release);
     control.pending_capture.store(kCaptureDisable, std::memory_order_release);
     loop->poll_command();
-    CHECK_EQ(current_config, &config);
+    CHECK_EQ(current_config.config_ptr(), &config);
     CHECK_EQ(current_jit, &jit_target);
     CHECK_EQ(loop->capture_ring, nullptr);
     CHECK_EQ(control.pending_config.load(std::memory_order_acquire), nullptr);
@@ -41259,7 +41259,7 @@ TEST(local_response_persistence, yielded_jit_uses_pinned_request_and_publication
         RouteConfig& replacement = *replacement_owner.config;
         REQUIRE(pinned.add_jit_handler(
             "/wait", kRouteMethodGet, &state_invariant_wait_then_status, false));
-        const RouteConfig* active = &pinned;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
         loop.config_ptr = &active;
         loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
         Connection* conn = loop.find_fd(42);
@@ -41273,7 +41273,7 @@ TEST(local_response_persistence, yielded_jit_uses_pinned_request_and_publication
         REQUIRE_EQ(conn->state, ConnState::ExecHandler);
         CHECK_EQ(conn->request_config, &pinned);
 
-        active = &replacement;
+        active = PinnedConfigSlot::borrowed(&replacement);
         loop.draining = drain_before_resume;
         loop.dispatch(make_ev(conn->id, IoEventType::Timeout, 0));
         loop.dispatch(make_ev(conn->id, IoEventType::Timeout, 0));
@@ -41334,7 +41334,7 @@ TEST(state_invariant, jit_content_length_body_waits_until_full_buffer) {
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_req_body_payload, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41377,7 +41377,7 @@ TEST(state_invariant, jit_request_body_eof_clears_body_read_slots) {
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_req_body_payload, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41404,7 +41404,7 @@ TEST(state_invariant, jit_request_body_error_clears_body_read_slots) {
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_req_body_payload, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41431,7 +41431,7 @@ TEST(state_invariant, jit_content_length_without_body_dependency_runs_immediatel
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_configured_jit_result));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41457,7 +41457,7 @@ TEST(state_invariant, jit_req_body_chunked_request_is_rejected) {
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_req_body_payload, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41484,7 +41484,7 @@ TEST(state_invariant, jit_body_completion_enters_exec_handler_before_resume) {
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler(
         "/upload", 'P', &state_invariant_wait_recv_then_status_always_204, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -42079,7 +42079,7 @@ TEST(state_invariant, response_sent_clears_send_buf_before_downstream_send_wait)
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/x", 'G', &state_invariant_wait_send_then_status));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -44280,7 +44280,7 @@ TEST(iouring_upstream_recv, one_shot_selector_is_narrow_and_episode_stable) {
     REQUIRE(hot_owner.config);
     RouteConfig& hot = *hot_owner.config;
     hot.upstream_count = 0;
-    const RouteConfig* hot_ptr = &hot;
+    PinnedConfigSlot hot_ptr = PinnedConfigSlot::borrowed(&hot);
     loop->config_ptr = &hot_ptr;
 
     i32 downstream[2] = {-1, -1};
@@ -44466,7 +44466,7 @@ TEST(iouring_upstream_recv, one_shot_selector_restored_after_deferred_idle_retur
 
     RouteConfig& cfg = *cfg_owner.config;
     cfg.upstream_count = 1;
-    const RouteConfig* live_ptr = &cfg;
+    PinnedConfigSlot live_ptr = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &live_ptr;
 
     i32 downstream[2] = {-1, -1};
@@ -48396,7 +48396,7 @@ void boundary_current_callback(void*, Connection&, IoEvent ev) {
 
 struct PrebuiltD2Fixture {
     Connection* conn = nullptr;
-    const RouteConfig* active_config = nullptr;
+    PinnedConfigSlot active_config{};
     i32 peer_fd = -1;
     u32 sq_tail_before = 0;
     u32 backend_pending_before = 0;
@@ -49158,7 +49158,7 @@ TEST(tls_iouring, deferred_504_boundary_decrypts_successor_tail_buffered_during_
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_read_deadline_get_framing_selection_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     TlsMemoryClientPeer client;
     REQUIRE(client.init());
@@ -49707,7 +49707,7 @@ TEST(response_read_deadline_request_framing_selection,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_read_deadline_get_framing_selection_handler, false, 2));
     config.routes[0].forward_preflight_mode = ForwardPreflightMode::AfterRequestFramingSelection;
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     const RouteEntry& route = config.routes[0];
     REQUIRE_EQ(route.forward_preflight_mode, ForwardPreflightMode::AfterRequestFramingSelection);
@@ -49862,7 +49862,7 @@ TEST(response_read_deadline_request_framing_selection,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodHead, &response_read_deadline_framing_selection_handler, false, 2));
     config.routes[0].forward_preflight_mode = ForwardPreflightMode::AfterRequestFramingSelection;
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     static constexpr u8 kRequest[] = "HEAD /one HTTP/1.1\r\nHost: client\r\n\r\n";
 
     DeferredPreflightMockLoop loop;
@@ -50035,7 +50035,7 @@ bool add_bodyless_non_head_response_read_deadline_bundle(
 
 struct CoalescedPhase1ArmedFixture {
     Connection* conn = nullptr;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     i32 peer_fd = -1;
     u32 sq_tail = 0;
     u32 backend_pending = 0;
@@ -50059,7 +50059,7 @@ bool stage_coalesced_phase1_armed(IoUringEventLoop* loop,
             "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2) ||
         !config.add_static("/two", kRouteMethodGet, 204))
         return false;
-    out->active = &config;
+    out->active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -50120,7 +50120,7 @@ bool stage_coalesced_phase1_preconnect(IoUringEventLoop* loop,
             "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2) ||
         !config.add_static("/two", kRouteMethodGet, 204))
         return false;
-    out->active = &config;
+    out->active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -50332,7 +50332,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -50430,7 +50430,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -50569,7 +50569,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         REQUIRE(config.add_jit_handler(
             "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
         REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -50679,7 +50679,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -51069,7 +51069,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         REQUIRE(config.add_jit_handler(
             "/one", route_method, &response_coalesced_phase1_handler, false, 2));
         REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -51172,7 +51172,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
             config, 5, ForwardResponseBufferingMode::CompleteContentLength));
         REQUIRE(config.add_jit_handler(
             "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -51362,7 +51362,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
 
 struct PreconnectConnectSubmitFixture {
     Connection* conn = nullptr;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     i32 peer_fd = -1;
     u32 sq_tail = 0;
     u32 backend_pending = 0;
@@ -51377,7 +51377,7 @@ bool stage_preconnect_connect_submit(IoUringEventLoop* loop,
         !add_bodyless_non_head_response_read_deadline_bundle(config) ||
         !config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2))
         return false;
-    out->active = &config;
+    out->active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -51433,7 +51433,7 @@ bool stage_async_connect_completion(
     const u8 route_method = head ? kRouteMethodHead : (upload ? kRouteMethodPost : kRouteMethodGet);
     auto* handler = upload ? &response_read_deadline_fixed_upload_handler : bodyless_handler;
     if (!config.add_jit_handler("/one", route_method, handler, false, 2)) return false;
-    out->active = &config;
+    out->active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -54555,7 +54555,7 @@ TEST(iouring_connect_completion_failure,
         hot.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
     REQUIRE(hot.add_static("/two", kRouteMethodGet, 204));
     hot.failure_policies[0].body = {"hot-reload", 10};
-    fixture.active = &hot;
+    fixture.active = PinnedConfigSlot::borrowed(&hot);
     Connection& conn = *fixture.conn;
     const u32 id = conn.id;
     const u32 old_episode = conn.upstream_episode;
@@ -54607,7 +54607,7 @@ TEST(iouring_connect_completion_failure,
     REQUIRE_EQ(conn.pending_ops, 1u);
     CHECK_EQ(conn.upstream_retiring_episode, old_episode);
 
-    fixture.active = &pinned;
+    fixture.active = PinnedConfigSlot::borrowed(&pinned);
     static constexpr u8 kSuccessor[] =
         "GET /two HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
     REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u), sizeof(kSuccessor) - 1u);
@@ -54803,7 +54803,7 @@ TEST(iouring_connect_completion_failure,
         hot.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
     REQUIRE(hot.add_static("/two", kRouteMethodGet, 204));
     hot.failure_policies[0].body = {"hot-reload", 10};
-    fixture.active = &hot;
+    fixture.active = PinnedConfigSlot::borrowed(&hot);
     Connection& conn = *fixture.conn;
     const u32 id = conn.id;
     BackendHealth* health = backend_health(0, 0);
@@ -54904,7 +54904,7 @@ TEST(iouring_connect_completion_failure,
     REQUIRE_EQ(conn.pending_ops, 1u);
     CHECK_EQ(conn.upstream_retiring_episode, old_episode);
 
-    fixture.active = &pinned;
+    fixture.active = PinnedConfigSlot::borrowed(&pinned);
     static constexpr u8 kSuccessor[] =
         "GET /two HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
     REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u), sizeof(kSuccessor) - 1u);
@@ -54974,7 +54974,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55058,7 +55058,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(config));
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     BackendHealth* health = backend_health(0, 0);
     REQUIRE(health != nullptr);
@@ -55122,7 +55122,7 @@ TEST(iouring_preconnect_failure, head_socket_create_suppresses_body_and_keeps_al
     REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
     REQUIRE(add_response_read_deadline_bundle(config));
     REQUIRE(config.add_jit_handler("/one", 'H', &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55171,7 +55171,7 @@ TEST(iouring_preconnect_failure, complete_buffered_get_socket_create_honors_expl
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     const u32 free_before = loop->free_top;
     Connection* conn = loop->alloc_conn();
@@ -55244,7 +55244,7 @@ TEST(iouring_preconnect_failure,
     hot.failure_policies[0].body = {"hot-reload", 10};
     REQUIRE(hot.add_jit_handler(
         "/one", kRouteMethodPost, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &pinned;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55266,7 +55266,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE_EQ(conn->on_recv, &on_request_policy_body_recvd<IoUringEventLoop>);
     REQUIRE_EQ(conn->request_config, &pinned);
 
-    active = &hot;
+    active = PinnedConfigSlot::borrowed(&hot);
     static constexpr u8 kRemainder[] = {'b', 'c'};
     REQUIRE_EQ(conn->recv_buf.write(kRemainder, sizeof(kRemainder)), sizeof(kRemainder));
     {
@@ -55323,7 +55323,7 @@ TEST(iouring_preconnect_failure,
     hot.failure_policies[0].body = {"hot-reload", 10};
     REQUIRE(hot.add_jit_handler(
         "/one", kRouteMethodPost, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &pinned;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55344,7 +55344,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE_EQ(conn->pending_ops, 1u);
     REQUIRE_EQ(conn->on_recv, &on_request_policy_body_recvd<IoUringEventLoop>);
 
-    active = &hot;
+    active = PinnedConfigSlot::borrowed(&hot);
     static constexpr u8 kRemainder[] = {'b', 'c'};
     REQUIRE_EQ(conn->recv_buf.write(kRemainder, sizeof(kRemainder)), sizeof(kRemainder));
     {
@@ -55363,7 +55363,7 @@ TEST(iouring_preconnect_failure,
     CHECK_FALSE(
         buf_has(conn->response_header_buf.data(), conn->response_header_buf.len(), "hot-reload"));
 
-    active = &pinned;
+    active = PinnedConfigSlot::borrowed(&pinned);
     const u32 response_len = conn->response_header_buf.len();
     __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending_before;
@@ -55486,7 +55486,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55555,7 +55555,7 @@ TEST(iouring_preconnect_failure,
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     const u32 free_before = loop->free_top;
     Connection* conn = loop->alloc_conn();
@@ -55615,7 +55615,7 @@ TEST(iouring_preconnect_failure,
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodPost, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55670,7 +55670,7 @@ TEST(iouring_preconnect_failure,
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodPost, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -56309,7 +56309,7 @@ TEST(http1_pipeline_generation_activation,
     REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
     REQUIRE(add_paired_head_timeout_policies(config));
     REQUIRE(config.add_static("/two", 0, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -56548,7 +56548,7 @@ bool stage_fixed_upload_complete_buffering_armed(IoUringEventLoop* loop,
         config->policy_bundles[1].response_buffering !=
             ForwardResponseBufferingMode::CompleteContentLength)
         return false;
-    out->active_config = config;
+    out->active_config = PinnedConfigSlot::borrowed(config);
     loop->config_ptr = &out->active_config;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -56721,7 +56721,7 @@ TEST(iouring_prebuilt, send_and_retirement_orderings_resume_only_at_batch_end) {
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, 209));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -56811,7 +56811,7 @@ TEST(iouring_prebuilt, one_backend_batch_composes_header_retirement_and_late_rec
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, header_first ? 211 : 212));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -56890,7 +56890,7 @@ TEST(iouring_prebuilt, exact_masks_and_buffer_dispositions_drain_in_both_orders)
         auto* loop = guard.loop;
         RouteConfig config{};
         REQUIRE(config.add_static("/two", 0, 207));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -56937,7 +56937,7 @@ TEST(iouring_prebuilt, retry_snapshot_is_pinned_until_both_owners_drain) {
     auto* loop = guard.loop;
     RouteConfig config{};
     REQUIRE(config.add_static("/two", 0, 208));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
     ShardMetrics metrics{};
@@ -57432,7 +57432,7 @@ TEST(iouring_parse_failure, malformed_positive_uses_d2_and_resumes_once_after_bo
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, header_first ? 218 : 219));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -57533,7 +57533,7 @@ TEST(iouring_parse_failure, terminal_and_incomplete_eof_use_zero_owner_only_afte
         auto* loop = guard.loop;
         RouteConfig config{};
         REQUIRE(add_paired_head_failure_policies(config));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -60884,7 +60884,7 @@ TEST(tls_iouring, deferred_boundary_drains_buffered_next_request_with_recv_still
     loop->metrics = &metrics;
 
     RouteConfig config{};
-    const RouteConfig* active_config = &config;
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active_config;
     TlsMemoryClientPeer client;
     REQUIRE(client.init());
@@ -61550,7 +61550,7 @@ TEST(iouring_timeout_policy, production_jit_forward_reaches_recv_only_timer_admi
     REQUIRE(upstream.has_value());
     config.upstreams[upstream.value()].max_inflight = 1;
     REQUIRE(add_paired_head_timeout_policies(config));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
     ShardMetrics metrics{};
@@ -61721,7 +61721,7 @@ TEST(iouring_timeout_policy, recv_only_timer_uses_d2_and_resumes_once_after_batc
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, header_first ? 226 : 227));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -62230,7 +62230,7 @@ TEST(response_read_deadline_fixed_upload_head_activation,
             REQUIRE(add_response_read_deadline_bundle(config));
             REQUIRE(config.add_jit_handler(
                 "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop->config_ptr = &active;
 
             Connection* conn = loop->alloc_conn();
@@ -62598,7 +62598,7 @@ bool stage_unreachable_fixed_upload_head_wait(
         !config.add_jit_handler(
             "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2))
         return false;
-    out->active_config = &config;
+    out->active_config = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active_config;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -63117,7 +63117,7 @@ TEST(response_read_deadline_fixed_upload_head_timeout_unreachable,
                 replacement.failure_policies[1].status_code = 598;
                 replacement.failure_policies[1].reason = {"Replacement", 11};
                 replacement.failure_policies[1].body = {"replacement", 11};
-                fixture.active_config = &replacement;
+                fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
                 Connection& conn = *fixture.conn;
                 const u32 id = conn.id;
                 BackendHealth* health = backend_health(0, 0);
@@ -63628,7 +63628,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
                 "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
             REQUIRE(replacement.add_static("/two", kRouteMethodGet, 204));
             replacement.failure_policies[0].body = {"replacement", 11};
-            fixture.active_config = &replacement;
+            fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
             Connection& conn = *fixture.conn;
             const u32 id = conn.id;
             const u32 failed_episode = conn.upstream_episode;
@@ -63727,7 +63727,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
         REQUIRE(replacement.add_jit_handler(
             "/one", kRouteMethodAny, &response_read_deadline_fixed_upload_handler, false, 2));
         replacement.failure_policies[0].body = {"replacement", 11};
-        fixture.active_config = &replacement;
+        fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
         Connection& conn = *fixture.conn;
         const u32 id = conn.id;
         const u32 episode = conn.upstream_episode;
@@ -64135,12 +64135,12 @@ TEST(response_read_deadline_fixed_upload_head_unreachable,
         REQUIRE(add_response_read_deadline_bundle(replacement));
         REQUIRE(replacement.add_jit_handler(
             "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
-        fixture.active_config = &replacement;
+        fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
         CHECK_EQ(conn.request_config, &config);
         CHECK(response_read_deadline_owner_is_stable(conn,
                                                      &on_upstream_response<IoUringEventLoop>,
                                                      ResponseReadDeadlineOwnerPhase::ArmedForCopy));
-        fixture.active_config = &config;
+        fixture.active_config = PinnedConfigSlot::borrowed(&config);
         CHECK_EQ(conn.response_header_buf.len(), 0u);
         errno = 0;
         CHECK_EQ(recv(fixture.peer_fd, &downstream_byte, 1, MSG_DONTWAIT), -1);
@@ -65138,7 +65138,7 @@ TEST(response_read_deadline_fixed_upload,
                                                       : &response_read_deadline_handler;
             REQUIRE(config.add_jit_handler(
                 "/one", get ? kRouteMethodGet : kRouteMethodPost, handler, false, 2));
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop->config_ptr = &active;
             Connection* conn = loop->alloc_conn();
             REQUIRE(conn != nullptr);
@@ -65304,7 +65304,7 @@ TEST(response_read_deadline_fixed_upload,
         REQUIRE(new_config_owner.config);
         RouteConfig& new_config = *new_config_owner.config;
         REQUIRE(new_config.add_static("/one", route_method, 299));
-        const RouteConfig* active = &old_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&old_config);
         loop->config_ptr = &active;
 
         Connection* conn = loop->alloc_conn();
@@ -65340,7 +65340,7 @@ TEST(response_read_deadline_fixed_upload,
         REQUIRE_FALSE(conn->upstream_recv_armed);
         REQUIRE_EQ(conn->upstream_fd, -1);
 
-        active = &new_config;
+        active = PinnedConfigSlot::borrowed(&new_config);
         REQUIRE_EQ(conn->recv_buf.write(kLast, sizeof(kLast)), sizeof(kLast));
         // Model two already-harvested one-byte CQEs: the first callback sees both
         // bytes in the cumulative recv buffer and must consume the exact boundary
@@ -65438,7 +65438,7 @@ TEST(response_read_deadline_fixed_upload,
             REQUIRE(replacement_owner.config);
             RouteConfig& replacement = *replacement_owner.config;
             REQUIRE(replacement.add_static("/one", route_method, 299));
-            const RouteConfig* active = &pinned;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
             loop->config_ptr = &active;
 
             Connection* conn = loop->alloc_conn();
@@ -65488,7 +65488,7 @@ TEST(response_read_deadline_fixed_upload,
             CHECK_EQ(recv(downstream[1], &downstream_byte, 1, MSG_DONTWAIT), -1);
             CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
 
-            active = &replacement;
+            active = PinnedConfigSlot::borrowed(&replacement);
             REQUIRE_EQ(conn->recv_buf.write(kLast, sizeof(kLast)), sizeof(kLast));
             __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
             loop->backend.pending = backend_pending_before;
@@ -65638,7 +65638,7 @@ TEST(response_read_deadline_fixed_upload,
                                        &response_read_deadline_fixed_upload_handler,
                                        false,
                                        2));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -65760,7 +65760,7 @@ TEST(response_read_deadline_fixed_upload,
             config, 5, ForwardResponseBufferingMode::CompleteContentLength));
         REQUIRE(config.add_jit_handler(
             "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -65936,7 +65936,7 @@ TEST(response_read_deadline_fixed_upload,
     REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(config, 1));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodAny, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -66044,7 +66044,7 @@ TEST(response_read_deadline_fixed_upload,
     REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(config, 1));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodPatch, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -66160,7 +66160,7 @@ TEST(response_read_deadline_fixed_upload,
                     : ForwardResponseBufferingMode::CompleteContentLength));
             REQUIRE(config.add_jit_handler(
                 "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop->config_ptr = &active;
             Connection* conn = loop->alloc_conn();
             REQUIRE(conn != nullptr);
@@ -68115,7 +68115,7 @@ TEST(response_buffering_explicit_close,
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(config.add_jit_handler(
         "/two", kRouteMethodGet, &response_buffering_runtime_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     response_buffering_runtime_handler_calls = 0;
     PrebuiltD2Fixture fixture{};
@@ -68494,7 +68494,7 @@ TEST(response_buffering_runtime,
                                            &response_buffering_request_policy_runtime_handler,
                                            false,
                                            2));
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop->config_ptr = &active;
             Connection* conn = loop->alloc_conn();
             REQUIRE(conn != nullptr);
@@ -68557,7 +68557,7 @@ TEST(response_buffering_runtime,
                                    &response_buffering_request_policy_runtime_handler,
                                    false,
                                    2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -68699,7 +68699,7 @@ TEST(response_buffering_runtime,
                                    &response_buffering_forged_request_policy_runtime_handler,
                                    false,
                                    2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -68775,7 +68775,7 @@ TEST(response_buffering_runtime,
             config, 5, ForwardResponseBufferingMode::CompleteContentLength));
         REQUIRE(config.add_jit_handler(
             "/buffered", kRouteMethodGet, &response_buffering_runtime_handler, false, 2));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -69139,7 +69139,7 @@ TEST(response_buffering_runtime, bounded_get_parks_only_settled_clean_origin) {
                                        ForwardResponseBufferingMode::Bounded,
                                        true));
         loop->upstream = &pool;
-        fixture.active_config = &config;
+        fixture.active_config = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &fixture.active_config;
         Connection& conn = *fixture.conn;
         // Replace the staging fixture's dummy fd with a real idle stream.
@@ -69153,7 +69153,7 @@ TEST(response_buffering_runtime, bounded_get_parks_only_settled_clean_origin) {
             ::close(origin[1]);
             origin[1] = -1;
         }
-        if (variant == 3u) fixture.active_config = nullptr;
+        if (variant == 3u) fixture.active_config = PinnedConfigSlot::borrowed(nullptr);
         static constexpr u8 kResponse[] = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
         REQUIRE_EQ(conn.upstream_recv_buf.write(kResponse, sizeof(kResponse) - 1u),
                    sizeof(kResponse) - 1u);
@@ -72708,7 +72708,7 @@ TEST(response_buffering_runtime,
         current_config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(current_config.add_jit_handler(
         "/two", kRouteMethodGet, &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &current_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
     ShardMetrics metrics{};
@@ -76407,7 +76407,7 @@ TEST(response_read_deadline_get_positive_cl,
     REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(current_config));
     REQUIRE(current_config.add_jit_handler(
         "/two", 'G', &response_read_deadline_handler, false, /*preflight bundle=*/2));
-    const RouteConfig* active = &current_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
     ShardMetrics metrics{};
@@ -76723,7 +76723,7 @@ TEST(response_read_deadline_get_cl0, success_rendezvous_releases_request2_on_suc
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, header_first ? 228 : 229));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -78957,7 +78957,7 @@ TEST(iouring_boundary, send_first_target_first_resumes_once_after_batch_with_cur
     RouteConfig& current_config = *current_config_owner.config;
     REQUIRE(old_config.add_static("/old", 'G', 201));
     REQUIRE(current_config.add_static("/next", 'G', 207));
-    const RouteConfig* active = &old_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&old_config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);  // request 1 entered
@@ -78996,7 +78996,7 @@ TEST(iouring_boundary, send_first_target_first_resumes_once_after_batch_with_cur
     ListNode* timer_next = conn->timer_node.next;
     const u32 timer_slot = conn->timer_slot;
 
-    active = &current_config;
+    active = PinnedConfigSlot::borrowed(&current_config);
     constexpr u32 kOld = 101;
     loop->dispatch({conn->id, -ECANCELED, 0, 0, IoEventType::UpstreamRecv, 0, 0, kOld});
     CHECK(conn->upstream_retirement_active);
@@ -79047,7 +79047,7 @@ TEST(iouring_boundary, send_first_cancel_first_and_retirement_first_preserve_ord
         REQUIRE(config_owner.config);
         RouteConfig& config = *config_owner.config;
         REQUIRE(config.add_static("/cancel-first", 'G', 208));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79098,7 +79098,7 @@ TEST(iouring_boundary, send_first_cancel_first_and_retirement_first_preserve_ord
         REQUIRE(config_owner.config);
         RouteConfig& config = *config_owner.config;
         REQUIRE(config.add_static("/direct", 'G', 209));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79146,7 +79146,7 @@ TEST(iouring_boundary, fragmented_terminal_recv_buffers_rearms_and_preserves_tim
     auto* loop = guard.loop;
     RouteConfig config{};
     REQUIRE(config.add_static("/fragment", 'G', 210));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79231,7 +79231,7 @@ TEST(iouring_boundary, pipeline_stash_precedes_late_bytes_after_retirement) {
     auto* loop = guard.loop;
     RouteConfig config{};
     REQUIRE(config.add_static("/stash", 'G', 211));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79289,7 +79289,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         auto* loop = guard.loop;
         auto config_owner = std::make_unique<RouteConfig>();
         auto& config = *config_owner;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79332,7 +79332,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         auto* loop = guard.loop;
         auto config_owner = std::make_unique<RouteConfig>();
         auto& config = *config_owner;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79373,7 +79373,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         auto* loop = guard.loop;
         auto config_owner = std::make_unique<RouteConfig>();
         auto& config = *config_owner;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79421,7 +79421,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         auto* loop = guard.loop;
         auto config_owner = std::make_unique<RouteConfig>();
         auto& config = *config_owner;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79456,7 +79456,7 @@ TEST(iouring_boundary, drain_after_park_and_quarantine_close_instead_of_resuming
         auto* loop = guard.loop;
         RouteConfig config{};
         REQUIRE(config.add_static("/blocked", 'G', 212));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79502,7 +79502,7 @@ TEST(iouring_boundary, max_episode_without_retirement_owner_closes_before_reques
     auto* loop = guard.loop;
     RouteConfig config{};
     REQUIRE(config.add_static("/must-not-run", 'G', 213));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79969,7 +79969,7 @@ TEST(iouring_boundary, resumed_forward_connect_closes_and_reclaims_after_exact_s
     const auto upstream = config.add_upstream("backend", 0x7F000001, 9);
     REQUIRE(upstream.has_value());
     REQUIRE(config.add_proxy("/next", 0, upstream.value()));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -80300,7 +80300,7 @@ TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_requ
     failure.body = {"bad", 3};
     REQUIRE_EQ(cfg.add_failure_policy(failure), 1u);
 
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);  // request 1 is already entered
@@ -81810,7 +81810,7 @@ static void run_direct_proxy_head_failure(rut::test::TestCase* _tc,
     cfg.upstreams[upstream.value()].max_inflight =
         failure == OrdinaryHeadFailure::Capacity ? 1u : 0u;
     REQUIRE(cfg.add_proxy("/api", 0, static_cast<u16>(upstream.value())));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     Loop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -82130,7 +82130,7 @@ TEST(state_invariant, connect_failure_envoy_503_omits_close_only_while_not_drain
     REQUIRE_EQ(cfg.add_failure_policy(failure), 1u);
     REQUIRE_EQ(cfg.add_policy_bundle(0, 1), 1u);
     REQUIRE(cfg.add_jit_handler("/api", kRouteMethodGet, &round4_drain_connect_failure_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -82219,7 +82219,7 @@ TEST(state_invariant, timeout_failure_policy_id_is_pinned_through_body_wait_and_
     rut::test::RouteConfigFixture replacement_owner;
     REQUIRE(replacement_owner.config);
     RouteConfig& replacement = *replacement_owner.config;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     static constexpr char kGet[] = "GET /api HTTP/1.1\r\nHost: client\r\n\r\n";
     auto* current = loop.alloc_conn();
@@ -82258,8 +82258,8 @@ TEST(state_invariant, timeout_failure_policy_id_is_pinned_through_body_wait_and_
     CHECK_EQ(pending->pending_forward_failure_policy_id, 1u);
     CHECK_EQ(pending->pending_forward_timeout_failure_policy_id, 2u);
     CHECK_EQ(pending->timeout_failure_policy_id, 0u);
-    active = &replacement;
-    CHECK_EQ(*loop.config_ptr, &replacement);
+    active = PinnedConfigSlot::borrowed(&replacement);
+    CHECK_EQ(loop.config_ptr->config_ptr(), &replacement);
     CHECK_EQ(pending->request_config, &cfg);
     REQUIRE_EQ(pending->recv_buf.write(reinterpret_cast<const u8*>("abc"), 3), 3u);
     on_request_policy_body_recvd<SmallLoop>(
@@ -85877,7 +85877,7 @@ TEST(state_transition, jit_body_complete_enters_exec_handler) {
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler(
         "/upload", 'P', &state_invariant_wait_recv_then_status_always_204, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -86711,7 +86711,7 @@ TEST(route_coverage, static_routes) {
     cfg.add_static("/e502", 0, 502);
     cfg.add_static("/e503", 0, 503);
     cfg.add_static("/e999", 0, 999);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     SmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -86789,7 +86789,7 @@ TEST(route_coverage, capture_stage_and_write) {
 TEST(route_coverage, drain_connection_close) {
     RouteConfig cfg;
     cfg.add_static("/", 0, 200);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     SmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -86818,7 +86818,7 @@ TEST(route_coverage, with_metrics_and_access_log) {
 
     RouteConfig cfg;
     cfg.add_static("/", 0, 200);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     SmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -86846,7 +86846,7 @@ TEST(route_coverage, firewall_deny_rule_returns_403) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/ok", 0, 200));
     REQUIRE(cfg.add_firewall_deny_ip(0x7f000001));  // 127.0.0.1
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -86872,7 +86872,7 @@ TEST(route_coverage, firewall_allowlist_blocks_non_members) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/ok", 0, 200));
     REQUIRE(cfg.add_firewall_allow_ip(0x7f000001));  // 127.0.0.1
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -86914,7 +86914,7 @@ TEST(route_coverage, firewall_port_rejects_in_request_path) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/ok", 0, 200));
     REQUIRE(cfg.add_firewall_deny_port(5555));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -86946,7 +86946,7 @@ TEST(route_coverage, firewall_cidr_allow_and_deny_rules) {
     CHECK(!cfg.firewall_allows_peer(htonl(0x0a010203)));  // deny subnet
     CHECK(cfg.firewall_allows_peer(htonl(0x0a020304)));   // allow subnet
     CHECK(!cfg.firewall_allows_peer(htonl(0xc0a80102)));  // outside allowlist
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     const char req[] = "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n";
     IoEvent events[8];
 
@@ -87716,7 +87716,7 @@ TEST(async_coverage, static_routes) {
     RouteConfig cfg;
     cfg.add_static("/health", 0, 200);
     cfg.add_static("/", 0, 404);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     AsyncSmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -87815,7 +87815,7 @@ TEST(route_coverage, proxy_route_creates_socket) {
     auto up = cfg.add_upstream("backend", 0x7F000001, 9999);
     REQUIRE(up.has_value());
     cfg.add_proxy("/api", 0, static_cast<u16>(up.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -87852,7 +87852,7 @@ TEST(route_coverage, proxy_route_connect_submit_failure_sends_502) {
     auto up = cfg.add_upstream("backend", 0x7F000001, 9999);
     REQUIRE(up.has_value());
     cfg.add_proxy("/api", 0, static_cast<u16>(up.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -87889,7 +87889,7 @@ TEST(async_coverage, proxy_route_creates_socket) {
     auto up = cfg.add_upstream("async-be", 0x7F000001, 9999);
     REQUIRE(up.has_value());
     cfg.add_proxy("/api", 0, static_cast<u16>(up.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     AsyncSmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -87964,7 +87964,7 @@ TEST(async_coverage, all_status_codes) {
     cfg.add_static("/e502", 0, 502);
     cfg.add_static("/e503", 0, 503);
     cfg.add_static("/e999", 0, 999);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     AsyncSmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -89287,7 +89287,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
             RouteConfig& replacement = *replacement_owner.config;
             REQUIRE(add_response_read_deadline_bundle(replacement));
             replacement.failure_policies[0].server = {"reloaded", 8};
-            fixture.active_config = &replacement;
+            fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
             const u32 len = static_cast<u32>(__builtin_strlen(vector.wire));
             REQUIRE_EQ(conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(vector.wire), len),
                        len);
@@ -90283,7 +90283,7 @@ TEST(response_read_deadline_fixed_upload_head_terminal_unreachable,
             REQUIRE(add_response_read_deadline_bundle(replacement));
             REQUIRE(replacement.add_static("/two", kRouteMethodGet, 204));
             replacement.failure_policies[0].server = {"reloaded", 8};
-            fixture.active_config = &replacement;
+            fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
             REQUIRE_EQ(conn.upstream_recv_buf.write(vector.wire, vector.len), vector.len);
             const IoEvent terminal =
                 response_read_copy_event(conn, vector.len, false, 0, vector.len);
@@ -92500,7 +92500,7 @@ TEST(weighted_load_balance, disabled_upstream_rejection_sends_503_or_reclaims_co
     REQUIRE(config.config->set_upstream_max_inflight(0, 1));
     REQUIRE(config.config->add_proxy("/api", kRouteMethodAny, 0));
     config.config->upstreams[0].weights[0] = 0;
-    const RouteConfig* active = config.config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.config);
 
     SmallLoop loop;
     loop.setup();
@@ -92603,9 +92603,9 @@ TEST(weighted_load_balance, reload_result_admission_uses_current_capacity_policy
     RouteConfig new_cfg;
     REQUIRE(old_cfg.add_upstream("api", 0x7f000001, 9001));
     REQUIRE(new_cfg.add_upstream("api", 0x7f000001, 9002));
-    const RouteConfig* current = &new_cfg;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(&new_cfg);
     struct Loop {
-        const RouteConfig** config_ptr;
+        PinnedConfigSlot* config_ptr;
     } loop{&current};
     CHECK(admit_passive_health_result(&loop, &old_cfg, 0));
     new_cfg.upstreams[0].minimum_healthy_weight_percent = 50;
@@ -92795,9 +92795,9 @@ TEST(passive_health, final_headers_once_per_attempt_and_reload_fence) {
     REQUIRE(config.add_upstream("api", 0x7f000001, 9001));
     REQUIRE(new_owner.config->add_upstream("api", 0x7f000001, 9002));
     config.upstreams[0].passive_health = test_passive_policy();
-    const RouteConfig* current = &config;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(&config);
     struct Loop {
-        const RouteConfig** config_ptr;
+        PinnedConfigSlot* config_ptr;
     } loop{&current};
     Connection conn{};
     conn.upstream_idx = 0;
@@ -92829,7 +92829,7 @@ TEST(passive_health, final_headers_once_per_attempt_and_reload_fence) {
     CHECK_EQ(backend_health(0, 0)->passive_tcp_failures, 1u);
     record_passive_connect_result(&loop, &config, conn, -ETIMEDOUT);
     CHECK_EQ(backend_health(0, 0)->passive_timeouts, 1u);
-    current = new_owner.config;
+    current = PinnedConfigSlot::borrowed(new_owner.config);
     REQUIRE(conn.next_upstream_episode());
     record_passive_response_status(&loop, &config, conn, 503);
     record_passive_connect_result(&loop, &config, conn, -ECONNREFUSED);
@@ -92837,7 +92837,7 @@ TEST(passive_health, final_headers_once_per_attempt_and_reload_fence) {
     CHECK_EQ(backend_health(0, 0)->passive_tcp_failures, 1u);
     new_owner.config->upstream_count = 0;  // removed upstream slot
     CHECK_FALSE(admit_passive_health_result(&loop, &config, 0));
-    current = nullptr;
+    current = PinnedConfigSlot::borrowed(nullptr);
     CHECK_FALSE(admit_passive_health_result(&loop, &config, 0));
 }
 
@@ -92848,9 +92848,9 @@ TEST(passive_health, timeout_once_and_never_from_retired_attempt) {
     auto& config = *owner.config;
     REQUIRE(config.add_upstream("api", 0x7f000001, 9001));
     config.upstreams[0].passive_health = test_passive_policy();
-    const RouteConfig* current = &config;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(&config);
     struct Loop {
-        const RouteConfig** config_ptr;
+        PinnedConfigSlot* config_ptr;
     } loop{&current};
     Connection conn{};
     conn.request_config = &config;
@@ -92874,7 +92874,7 @@ TEST(passive_health, timer_dispatch_records_pre_response_timeout_and_reclaims_at
     REQUIRE(owner.config->add_upstream("api", 0x7f000001, 9001));
     owner.config->upstreams[0].passive_health = test_passive_policy();
     owner.config->upstreams[0].passive_health.timeouts = 1;
-    const RouteConfig* current = owner.config;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(owner.config);
     auto loop = std::make_unique<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     loop->config_ptr = &current;
@@ -92884,7 +92884,7 @@ TEST(passive_health, timer_dispatch_records_pre_response_timeout_and_reclaims_at
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
     conn->fd = client[0];
-    conn->request_config = current;
+    conn->request_config = current.config_ptr();
     conn->state = ConnState::Proxying;
     conn->protocol = ConnProtocol::Http11;
     conn->upstream_fd = origin[0];

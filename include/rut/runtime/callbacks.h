@@ -283,7 +283,7 @@ void grpc_tls_ready(Loop* loop, Connection& conn);
 void grpc_record_handshake_result(Connection& conn, Http2Conn* h2, bool success, u64 now_us);
 template <typename Loop>
 inline void grpc_record_handshake_result(Loop* loop, Connection& conn, bool success, u64 now_us) {
-    const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
+    const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
     if (current != conn.request_config) return;
     grpc_record_handshake_result(conn, resolve_h2(loop, conn), success, now_us);
 }

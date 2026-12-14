@@ -151,7 +151,7 @@ struct TrimRig {
     void* storage = MAP_FAILED;
     IoUringEventLoop* loop = nullptr;
     RouteConfig cfg{};
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     i32 lfd = -1;
     u16 port = 0;
     bool listening = false;
@@ -221,7 +221,7 @@ struct TrimRig {
         up = true;
         if (need_trim && loop->idle_trim_pidfd < 0) return false;
         loop->config_ptr = &active;
-        active = &cfg;
+        active = PinnedConfigSlot::borrowed(&cfg);
         if (listening) {
             // Slow the loop's own 1 Hz timerfd so only injected ticks drive the test.
             itimerspec its{};

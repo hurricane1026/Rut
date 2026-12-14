@@ -3140,7 +3140,7 @@ struct FakeH2Loop {
     bool send_submitted = false;
     TimerWheel timer;
     u32 keepalive_timeout = 60;
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     FakeH2Loop() {
         timer.init();
         if (!pool.init(16, 0, SlicePool::kMaxCachedSlices, 2).has_value())

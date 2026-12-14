@@ -700,11 +700,11 @@ TEST(replay_e2e, capture_then_replay) {
 // Helper: set up SmallLoop with a RouteConfig wired into config_ptr.
 struct RoutedLoop {
     SmallLoop loop;
-    const RouteConfig* active_config;
+    PinnedConfigSlot active_config{};
 
     void setup(RouteConfig* cfg) {
         loop.setup();
-        active_config = cfg;
+        active_config = PinnedConfigSlot::borrowed(cfg);
         loop.config_ptr = &active_config;
     }
 };

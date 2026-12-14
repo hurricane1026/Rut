@@ -549,7 +549,7 @@ inline void grpc_record_connect_result(Loop* loop,
                                        const Connection& conn,
                                        bool success,
                                        u64 now_us) {
-    const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
+    const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
     if (current != conn.request_config) return;
     grpc_record_connect_result(conn, success, now_us);
 }
@@ -574,7 +574,7 @@ inline void grpc_record_session_failure(Loop* loop, Connection& conn, u64 now_us
 template <typename Loop>
 inline void grpc_record_rpc_success(Loop* loop, Connection& conn, u64 now_us) {
     if (conn.h2.empty()) return;
-    const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
+    const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
     if (current != conn.request_config) return;
     grpc_record_connect_result(conn, true, now_us);
 }
@@ -2236,8 +2236,8 @@ void grpc_tick(Loop* loop, Connection& conn) {
     }
     if (h.grpc.upstream) {
         const u64 connected_age = grpc_elapsed_us(now, h.grpc.connected_at_us);
-        const bool stale_config =
-            h.grpc.active == 0 && loop->config_ptr && *loop->config_ptr != conn.request_config;
+        const bool stale_config = h.grpc.active == 0 && loop->config_ptr &&
+                                  loop->config_ptr->config_ptr() != conn.request_config;
         if (((h.grpc.connecting || !h.peer_settings_seen) &&
              connected_age >= static_cast<u64>(loop->upstream_timeout) * 1000000) ||
             stale_config ||

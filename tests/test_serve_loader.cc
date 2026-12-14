@@ -8929,7 +8929,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         ScopedPublicIoUringLoop guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        const RouteConfig* active = &program.config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&program.config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -9118,7 +9118,7 @@ TEST(serve_loader, verified_get_framing_selection_owns_complete_buffering_after_
         ScopedPublicIoUringLoop guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        const RouteConfig* active = &program.config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&program.config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -9393,7 +9393,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
                 SKIP("io_uring unavailable");
             }
             auto* loop = guard.loop;
-            const RouteConfig* active = &program.config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&program.config);
             loop->config_ptr = &active;
             Connection* conn = loop->alloc_conn();
             REQUIRE(conn != nullptr);

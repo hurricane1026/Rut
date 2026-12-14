@@ -45,6 +45,14 @@ static_assert(offsetof(CaptureEntry, _reserved) == 58, "_reserved offset must be
 static_assert(offsetof(CaptureEntry, raw_headers) == 64, "raw_headers offset must be 64 bytes");
 static_assert(sizeof(CaptureEntry::_reserved) == 6, "reserved bytes count must remain 6");
 
+// Fixed-size per-connection capture slice stored inside MappedArray<CaptureSlice>.
+struct CaptureSlice {
+    static constexpr i64 kSize = CaptureEntry::kMaxHeaderLen;
+    u8 data[kSize];
+};
+static_assert(sizeof(CaptureSlice) == CaptureEntry::kMaxHeaderLen,
+              "CaptureSlice must match CaptureEntry::kMaxHeaderLen");
+
 // Flags for CaptureEntry::flags
 static constexpr u8 kCaptureFlagTruncated = 0x01;  // headers exceeded 8KB, truncated
 

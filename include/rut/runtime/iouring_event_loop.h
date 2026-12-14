@@ -558,7 +558,7 @@ public:
 
     struct CaptureRing* capture_ring = nullptr;
     static constexpr u32 kCaptureSliceSize = 8192;
-    u8* capture_region_ = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
 
     core::Expected<void, Error> init_slot_storage(u32 capacity) {
         if (!validate_connection_capacity(capacity))
@@ -656,29 +656,15 @@ public:
     bool set_capture(CaptureRing* ring) {
         capture_ring = ring;
         if (!ring) return true;
-        if (connection_capacity == 0 || static_cast<u64>(connection_capacity) >
-                                            static_cast<u64>(SIZE_MAX) / kCaptureSliceSize) {
-            capture_ring = nullptr;
-            return false;
-        }
-        if (!capture_region_) {
-            void* region = mmap(nullptr,
-                                static_cast<size_t>(connection_capacity) * kCaptureSliceSize,
-                                PROT_READ | PROT_WRITE,
-                                MAP_PRIVATE | MAP_ANONYMOUS,
-                                -1,
-                                0);
-            if (region == MAP_FAILED) {
+        if (!capture_region_.initialized()) {
+            if (!capture_region_.init_lazy(connection_capacity)) {
                 capture_ring = nullptr;
                 return false;
             }
-            capture_region_ = static_cast<u8*>(region);
         }
         for (u32 i = 0; i < slots_initialized; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf =
-                    capture_region_ + range_int{i}.template to<i64>() *
-                                          range_int{kCaptureSliceSize}.template to<i64>();
+                conns[i].capture_buf = capture_region_[i].data;
         }
         return true;
     }
@@ -692,10 +678,10 @@ public:
     // the shard; null in tests/mocks that don't exercise reuse.
     UpstreamPool* upstream = nullptr;
 
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     ShardControlBlock* control = nullptr;
     ShardEpoch* epoch = nullptr;
-    void** jit_code_ptr = nullptr;
+    OpaqueJitCode** jit_code_ptr = nullptr;
 
     core::Expected<void, Error> init(u32 id,
                                      i32 lfd,
@@ -718,7 +704,7 @@ public:
         upstream_timeout = kDefaultUpstreamTimeout;
         live_access_log = nullptr;
         capture_ring = nullptr;
-        capture_region_ = nullptr;
+        capture_region_.destroy();
         config_ptr = nullptr;
         control = nullptr;
         epoch = nullptr;
@@ -771,8 +757,10 @@ public:
     void run() {
         ScopedTimerControl timer_scope(this->timer_control());
         ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
-        if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_rs256(shard_id);
-        if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_es256(shard_id);
+        if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) {
+            cfg->activate_rs256(shard_id);
+            cfg->activate_es256(shard_id);
+        }
         rearm_accept();
         // Measure the first background interval from config activation.
         this->fire_due_timers();
@@ -784,8 +772,8 @@ public:
             this->drain_ready_jit_handlers();
             retry_strict_upstream_retirement_cancels();
             retry_response_splice_cancels();
-            const bool fetch_busy =
-                config_ptr && *config_ptr && (*config_ptr)->jwks_fetch_busy(shard_id);
+            const RouteConfig* active_cfg = pinned_config_ptr(config_ptr);
+            const bool fetch_busy = active_cfg && active_cfg->jwks_fetch_busy(shard_id);
             const bool can_block = deferred_relay_read_count == 0 && !fetch_busy &&
                                    !this->has_ready_jit_handlers() &&
                                    this->prepare_background_wait();
@@ -853,7 +841,7 @@ public:
                 }
             }
         }
-        if (config_ptr && *config_ptr) (*config_ptr)->cancel_jwks(shard_id);
+        if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) cfg->cancel_jwks(shard_id);
     }
 
     // A close-path relay cancel can fail transiently when the SQ is full.  Keep
@@ -905,7 +893,7 @@ public:
     bool is_draining() const { return draining_.load(std::memory_order_acquire); }
 
     void poll_command() {
-        if (config_ptr && *config_ptr) (*config_ptr)->refresh_jwks(shard_id);
+        if (const RouteConfig* cur = pinned_config_ptr(config_ptr)) cur->refresh_jwks(shard_id);
         if (!control) return;
         control->adopt_consumers();
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
@@ -915,10 +903,11 @@ public:
                 control->pending_password_gateway.exchange(nullptr, std::memory_order_acq_rel))
             this->password_gateway = passwords;
         if (cfg && config_ptr) {
-            if (*config_ptr && *config_ptr != cfg) (*config_ptr)->cancel_jwks(shard_id);
+            const RouteConfig* prev = config_ptr->config_ptr();
+            if (prev && prev != cfg) prev->cancel_jwks(shard_id);
             (void)cfg->activate_rs256(shard_id);
             (void)cfg->activate_es256(shard_id);
-            *config_ptr = cfg;
+            config_ptr->set_borrowed(cfg);
             // A reload may repoint an upstream endpoint under the same
             // (upstream_id, backend_idx); drop idle sockets parked under the old
             // config so post-reload requests don't reuse a stale connection.
@@ -995,10 +984,7 @@ public:
                       pool.study_bulk_borrowed,
                       pool.bulk_cached_count);
         pool.destroy();
-        if (capture_region_) {
-            munmap(capture_region_, static_cast<u64>(connection_capacity) * kCaptureSliceSize);
-            capture_region_ = nullptr;
-        }
+        capture_region_.destroy();
         destroy_slot_storage();
     }
 
@@ -3172,7 +3158,7 @@ public:
         // Pin the config this fd is parked under. If a reload swaps it before the
         // recv drains, the deferred put_idle would slip a stale-config socket past
         // poll_command's pool drain — try_deferred_upstream_rearm closes on mismatch.
-        c.idle_return_config = config_ptr ? *config_ptr : nullptr;
+        c.idle_return_config = pinned_config_ptr(config_ptr);
         c.upstream_fd = -1;
         c.upstream_send_armed = false;
     }
@@ -3476,10 +3462,7 @@ public:
         u8* const send_ptr = ss.release_ownership();
         conns[id].send_slice = send_ptr;
         conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_)
-            conns[id].capture_buf =
-                capture_region_ +
-                range_int{id}.template to<i64>() * range_int{kCaptureSliceSize}.template to<i64>();
+        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
         return &conns[id];
     }
 
@@ -6513,7 +6496,7 @@ public:
                !c.upstream_recv_cancel_inflight && !c.upstream_recv_pause_cancel_pending &&
                !c.upstream_recv_pause_rearm_pending && !c.upstream_retirement_active &&
                !c.upstream_episode_quarantined && c.idle_return_fd < 0 && upstream && config_ptr &&
-               *config_ptr == c.request_config && !is_draining();
+               config_ptr->config_ptr() == c.request_config && !is_draining();
     }
 
     void release_retired_bounded_origin(Connection& c, bool reusable) {
@@ -7784,7 +7767,7 @@ public:
             // A reload landed while the cancel drained: the pinned config no longer
             // matches the live one, so poll_command's pool drain already ran and this
             // fd's (uid, bidx) may now map to a different backend — close, don't pool.
-            const bool kConfigStale = !config_ptr || *config_ptr != kParkedConfig;
+            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
             // Stale bytes the backend wrote after the framed response were copied into
             // upstream_recv_buf while the cancel drained (on_upstream_recv was cleared,
             // so they were silently consumed off the socket). take_idle's MSG_PEEK can't
@@ -8134,7 +8117,7 @@ public:
             // Same refusals as the deferred drain in try_deferred_upstream_rearm: a
             // config swap (poll_command drained the pool) or surplus bytes copied into
             // upstream_recv_buf both desync reuse — close rather than pool.
-            const bool kConfigStale = !config_ptr || *config_ptr != kParkedConfig;
+            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
             const bool kStaleBytes =
                 c.buffered_response_len() != 0 || c.upstream_recv_idle_stale_bytes;
             const bool kDraining = is_draining();

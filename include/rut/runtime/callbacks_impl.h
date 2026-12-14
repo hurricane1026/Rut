@@ -157,7 +157,7 @@ inline const PassiveHealthPolicy* passive_health_policy(const RouteConfig* confi
 template <typename Loop>
 inline bool current_health_generation(Loop* loop, const RouteConfig* pinned) {
     if constexpr (requires { loop->config_ptr; }) {
-        const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
+        const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
         return !current || !pinned || current == pinned;
     }
     return true;
@@ -166,7 +166,7 @@ inline bool current_health_generation(Loop* loop, const RouteConfig* pinned) {
 template <typename Loop>
 inline bool admit_passive_health_result(Loop* loop, const RouteConfig* pinned, u16 uid) {
     if constexpr (requires { loop->config_ptr; }) {
-        const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
+        const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
         if (pinned && current != pinned) {
             const bool kOldPassive =
                 uid < pinned->upstream_count && (pinned->upstreams[uid].passive_health.enabled ||
@@ -665,7 +665,7 @@ void free_probe_conn(Loop* loop, Connection& conn) {
 // target after reload.
 template <typename Loop>
 inline const UpstreamTarget* current_probe_target(Loop* loop, const Connection& conn) {
-    const RouteConfig* cur = loop->config_ptr ? *loop->config_ptr : nullptr;
+    const RouteConfig* cur = pinned_config_ptr(loop->config_ptr);
     if (cur == nullptr || cur != conn.request_config ||
         cur->http_cache_identity != conn.health_probe_config_identity ||
         conn.upstream_idx >= cur->upstream_count)
@@ -702,7 +702,7 @@ void on_probe_connected(void* lp, Connection& conn, IoEvent ev);
 // against the reactor pending ring or io_uring SQ headroom.
 template <typename Loop>
 bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
-    const RouteConfig* config = loop->config_ptr ? *loop->config_ptr : nullptr;
+    const RouteConfig* config = pinned_config_ptr(loop->config_ptr);
     if (config == nullptr || upstream_idx >= config->upstream_count) return false;
     const UpstreamTarget& target = config->upstreams[upstream_idx];
     if (backend_idx >= target.addr_count || target.weights[backend_idx] == 0 ||
@@ -2842,7 +2842,7 @@ bool proxy_upstream_reusable(Loop* loop, Connection& conn) {
     // swap instant, so an in-flight old-config request completing afterward must not
     // park its fd under the now-reused numeric key.
     if constexpr (requires { loop->config_ptr; }) {
-        const RouteConfig* kCur = loop->config_ptr ? *loop->config_ptr : nullptr;
+        const RouteConfig* kCur = pinned_config_ptr(loop->config_ptr);
         if (conn.request_config != kCur) return false;
     }
     return true;
@@ -3525,7 +3525,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // the same config the route was matched against — hot-swap during a
     // long wait(ms) could otherwise resolve upstream_id against a
     // different upstream table.
-    const RouteConfig* config = loop->config_ptr ? *loop->config_ptr : nullptr;
+    const RouteConfig* config = pinned_config_ptr(loop->config_ptr);
     conn.request_config = config;
     const bool has_exact_inventory =
         config != nullptr && config->has_exact_strict_local_response_inventory();
@@ -6725,7 +6725,7 @@ bool connect_retry_identity_valid(Loop* loop, const Connection& c) {
         c.req_start_us != c.connect_retry_req_start_us || c.state != ConnState::Proxying ||
         c.protocol != ConnProtocol::Http11 || c.tls_active || c.proxy_resp_started ||
         c.request_config != c.connect_retry_config || !c.request_config || !loop->config_ptr ||
-        *loop->config_ptr != c.request_config ||
+        loop->config_ptr->config_ptr() != c.request_config ||
         c.request_config->http_cache_identity != c.connect_retry_config_identity ||
         c.upstream_idx != c.connect_retry_upstream_idx ||
         c.upstream_slot_held != c.connect_retry_slot_held ||
@@ -6822,11 +6822,11 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         }
     }
     record_passive_timeout(loop, c);
-    if (!c.request_config || !loop->config_ptr || *loop->config_ptr != c.request_config ||
-        c.fd < 0 || c.req_start_us == 0 || c.state != ConnState::Proxying ||
-        c.protocol != ConnProtocol::Http11 || c.tls_active || c.proxy_resp_started ||
-        c.on_upstream_send != &on_upstream_connected<Loop> || c.on_recv || c.on_send ||
-        c.on_upstream_recv || c.upstream_idx >= c.request_config->upstream_count ||
+    if (!c.request_config || !loop->config_ptr ||
+        loop->config_ptr->config_ptr() != c.request_config || c.fd < 0 || c.req_start_us == 0 ||
+        c.state != ConnState::Proxying || c.protocol != ConnProtocol::Http11 || c.tls_active ||
+        c.proxy_resp_started || c.on_upstream_send != &on_upstream_connected<Loop> || c.on_recv ||
+        c.on_send || c.on_upstream_recv || c.upstream_idx >= c.request_config->upstream_count ||
         !request_resendable_from_recv_buf(c) || loop->is_draining()) {
         loop->close_conn(c);
         return;
@@ -11202,7 +11202,7 @@ void h2_on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         // A reload may retire async_cfg while its epoch remains pinned: finish
         // that stream with an error instead of opening I/O for a retired config.
         const bool kCurrentConfig =
-            h2 && async_cfg && (!loop->config_ptr || *loop->config_ptr == async_cfg);
+            h2 && async_cfg && (!loop->config_ptr || loop->config_ptr->config_ptr() == async_cfg);
         if (kCurrentConfig && ev.type == IoEventType::UpstreamConnect && ev.result != -ECANCELED &&
             ev.aux != kLocalSubmitFailureAux && h2->async_stream != 0 &&
             h2->async_kind == H2AsyncKind::Proxy &&

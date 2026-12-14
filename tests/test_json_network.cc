@@ -2319,7 +2319,7 @@ route "/empty-config" {
     const std::string body = "first=one&second=two";
     const Headers good = ::rut::test::signed_request::make_headers("POST", target, body, kNow);
     REQUIRE(!good.authorization.empty());
-    const RouteConfig* active_config = program.config.get();
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(program.config.get());
     loop->config_ptr = &active_config;
     auto run_segmented_h1 = [&](const Headers& auth, u32 expected_status) {
         auto* segmented = loop->alloc_conn();
@@ -2584,7 +2584,7 @@ route "/partial" {
     SlicePool pool;
     REQUIRE(pool.init(32));
     conn->json_arena.backend.pool = &pool;
-    const RouteConfig* active_config = program.config.get();
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(program.config.get());
     loop->config_ptr = &active_config;
 
     const std::string body = "first=one&second=two";
