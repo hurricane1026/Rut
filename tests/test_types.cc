@@ -1,5 +1,6 @@
 // Tests for common/types.h: Str, FixedVec, ListNode
 #include "rut/common/byte_span.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/integer_conversion.h"
 #include "rut/common/strict_local_response.h"
 #include "rut/common/types.h"
@@ -555,6 +556,121 @@ constexpr bool signed_magnitude_boundaries() {
     return true;
 }
 static_assert(signed_magnitude_boundaries());
+
+using CheckedIndex = checked_index_range<4>;
+static_assert(__is_same(decltype(*CheckedIndex{}.begin()), CheckedIndex::body_type));
+
+constexpr bool checked_index_range_constexpr_checks() {
+    checked_index_range<4> empty;
+    if (empty.size() != 0 || empty.begin() != empty.end()) return false;
+
+    checked_index_range<4> zero;
+    if (!decltype(zero)::try_make(i64{2}, &zero)) return false;
+    if (!decltype(zero)::try_make(i64{0}, &zero)) return false;
+    if (zero.size() != 0 || zero.begin() != zero.end()) return false;
+    i64 zero_visited = 0;
+    for (const auto index : zero) zero_visited += index.value() + 1;
+    if (zero_visited != 0) return false;
+
+    checked_index_range<4> one;
+    if (!decltype(one)::try_make(i64{1}, &one)) return false;
+    if (one.size() != 1) return false;
+    i64 one_value = -1;
+    for (const auto index : one) one_value = index.value();
+    if (one_value != 0) return false;
+
+    checked_index_range<4> full;
+    if (!decltype(full)::try_make(i64{4}, &full)) return false;
+    i64 sum = 0;
+    i64 expected = 0;
+    for (const auto index : full) {
+        if (index.value() != expected) return false;
+        sum += index.value();
+        ++expected;
+    }
+    if (sum != 6 || expected != 4) return false;
+
+    i64 controlled = 0;
+    for (const auto index : full) {
+        if (index.value() == 1) continue;
+        if (index.value() == 3) break;
+        controlled += index.value();
+    }
+    if (controlled != 2) return false;
+
+    i64 nested = 0;
+    for (const auto outer : one) {
+        for (const auto inner : full) nested += outer.value() + inner.value();
+    }
+    if (nested != 6) return false;
+
+    checked_index_range<1> capacity_one;
+    if (!decltype(capacity_one)::try_make(i64{1}, &capacity_one)) return false;
+    i64 capacity_one_value = -1;
+    for (const auto index : capacity_one) capacity_one_value = index.value();
+    return capacity_one_value == 0;
+}
+static_assert(checked_index_range_constexpr_checks());
+
+static_assert([] {
+    using Maximum = checked_index_range<INT64_MAX>;
+    using Body = Maximum::body_type;
+    static_assert(Body::template constant<INT64_MAX - 1>().value() == INT64_MAX - 1);
+    const auto terminal = Body::template constant<INT64_MAX - 1>() + range_constant<1>();
+    return terminal.value() == INT64_MAX;
+}());
+
+TEST(checked_index_range, rejects_invalid_count_without_mutating_output) {
+    checked_index_range<4> range;
+    REQUIRE(checked_index_range<4>::try_make(i64{2}, &range));
+    CHECK_FALSE(checked_index_range<4>::try_make(i64{-1}, &range));
+    CHECK_EQ(range.size().value(), 2);
+    CHECK_FALSE(checked_index_range<4>::try_make(i64{5}, &range));
+    CHECK_EQ(range.size().value(), 2);
+    CHECK_FALSE(checked_index_range<4>::try_make(UINT64_MAX, &range));
+    CHECK_EQ(range.size().value(), 2);
+    CHECK_FALSE(checked_index_range<4>::try_make(i64{2}, nullptr));
+    CHECK_EQ(range.size().value(), 2);
+}
+
+TEST(checked_index_range, supports_unsigned_capacity_and_control_flow) {
+    checked_index_range<4> range;
+    REQUIRE(checked_index_range<4>::try_make(u64{4}, &range));
+    i64 sum = 0;
+    for (const auto index : range) {
+        if (index.value() == 1) continue;
+        if (index.value() == 3) break;
+        sum += index.value();
+    }
+    CHECK_EQ(sum, 2);
+
+    i64 nested = 0;
+    for (const auto outer : range) {
+        for (const auto inner : range) nested += outer.value() + inner.value();
+    }
+    CHECK_EQ(nested, 48);
+}
+
+TEST(checked_index_range, maximum_count_is_constructible_without_iteration) {
+    using Maximum = checked_index_range<INT64_MAX>;
+    Maximum range;
+    REQUIRE(Maximum::try_make(u64{INT64_MAX}, &range));
+    CHECK_EQ(range.size().value(), INT64_MAX);
+    CHECK_FALSE(Maximum::try_make(u64{INT64_MAX} + 1, &range));
+    Maximum max_small;
+    REQUIRE(Maximum::try_make(i64{2}, &max_small));
+    i64 sum = 0;
+    for (const auto index : max_small) sum += index.value();
+    CHECK_EQ(sum, 1);
+
+    FixedVec<u8, 4> malformed{};
+    malformed.len = 5;
+    checked_index_range<4> small_range;
+    REQUIRE(checked_index_range<4>::try_make(i64{1}, &small_range));
+    CHECK_FALSE(checked_index_range<4>::try_make(malformed.len, &small_range));
+    CHECK_EQ(small_range.size().value(), 1);
+    CHECK_EQ(range.size().value(), INT64_MAX);
+}
 
 TEST(integer_conversion, signed_magnitude_preserves_endpoints_and_failure_output) {
     CHECK(signed_magnitude_boundaries());
