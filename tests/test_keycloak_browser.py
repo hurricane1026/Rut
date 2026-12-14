@@ -58,7 +58,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 @contextmanager
-def provider(root, testdata):
+def provider(root, testdata, *, broker=None):
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
@@ -74,6 +74,8 @@ def provider(root, testdata):
                                credentials=[dict(type='password', value=PASSWORD, temporary=False)])])
     fixtures = root / 'import'
     fixtures.mkdir(mode=0o755)
+    if broker:
+        broker(fixtures, fixture, base, testdata)
     file = fixtures / 'shop-realm.json'
     file.write_text(json.dumps(fixture))
     file.chmod(0o644)
@@ -140,7 +142,22 @@ def gateway(args, store, idp, cert):
             yield gateway_port
 
 
-def exercise(args, store, idp, cert, port):
+def password_login(opener, location, issuer):
+    with opener.open(location, timeout=10) as reply:
+        form = LoginForm()
+        form.feed(reply.read().decode())
+    assert form.action and form.action.startswith(issuer + '/')
+    form.fields.update(username='alice', password=PASSWORD)
+    request = urllib.request.Request(form.action, urllib.parse.urlencode(form.fields).encode())
+    try:
+        opener.open(request, timeout=10)
+        raise AssertionError('Keycloak did not redirect after login')
+    except urllib.error.HTTPError as reply:
+        assert reply.code in (302, 303), reply.code
+        return reply.headers['Location']
+
+
+def exercise(args, store, idp, cert, port, *, login=None):
     issuer, metadata, _, tls, _ = idp
 
     def start():
@@ -162,18 +179,7 @@ def exercise(args, store, idp, cert, port):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                          urllib.request.HTTPSHandler(context=tls),
                                          urllib.request.HTTPCookieProcessor(jar), NoRedirect())
-    with opener.open(location, timeout=10) as reply:
-        form = LoginForm()
-        form.feed(reply.read().decode())
-    assert form.action and form.action.startswith(issuer + '/')
-    form.fields.update(username='alice', password=PASSWORD)
-    request = urllib.request.Request(form.action, urllib.parse.urlencode(form.fields).encode())
-    try:
-        opener.open(request, timeout=10)
-        raise AssertionError('Keycloak did not redirect after login')
-    except urllib.error.HTTPError as reply:
-        assert reply.code in (302, 303), reply.code
-        callback = reply.headers['Location']
+    callback = (login or password_login)(opener, location, issuer)
 
     def redeem(callback, query, flow_jar):
         assert callback.startswith(REDIRECT + '?'), (urllib.parse.urlsplit(callback)._replace(query='', fragment='').geturl(), sorted(urllib.parse.parse_qs(urllib.parse.urlsplit(callback).query)))
@@ -236,7 +242,7 @@ def exercise(args, store, idp, cert, port):
         session('/private', new_pair, expected=200)
 
 
-def main():
+def main(*, broker=None, login=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--server', required=True)
     parser.add_argument('--source', type=Path, required=True)
@@ -249,13 +255,13 @@ def main():
         return 77
     args.testdata = args.testdata.resolve()
     with tempfile.TemporaryDirectory(prefix='rut-keycloak-browser-') as directory:
-        with provider(Path(directory), args.testdata) as idp:
+        with provider(Path(directory), args.testdata, broker=broker) as idp:
             store = DurableStore(args)
             try:
                 provision(store)
                 configure(store)
                 with gateway(args, store, idp, args.testdata / 'localhost_cert.pem') as port:
-                    exercise(args, store, idp, args.testdata / 'localhost_cert.pem', port)
+                    exercise(args, store, idp, args.testdata / 'localhost_cert.pem', port, login=login)
             finally:
                 store.close()
     print(f'PASS: Keycloak browser login and local session ({args.backend})')

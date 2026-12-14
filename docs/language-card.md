@@ -4967,6 +4967,10 @@ implicit fallback. A query route can pass the verified identity and
 without rebuilding the request. See
 [the source/redaction contract](consumer-registry.md#explicit-query-and-form-credentials).
 
+The [delegated SAML test](keycloak-roles.md#delegated-saml-login) uses
+the existing provider-specific OIDC callback. SAML handling remains at the
+external broker. No XML parsing API or SAML assertion endpoint is exposed.
+
 ### Keycloak access-token role helpers
 
 `middleware/keycloak.rut` supplies `hasRealmRole(document, role)` and

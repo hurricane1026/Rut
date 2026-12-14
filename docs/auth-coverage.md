@@ -1833,6 +1833,14 @@ two replicated profiles. Each runs on epoll and io_uring.
 | Revocation, expiry, capacity and restart | `test_jwt_session_replicated_*_live_tls` verifies isolation of tokens sharing a subject and ID | `test_browser_login_replicated_live_*` verifies both digests, reuse and logout tombstones and the original family deadline |
 | Promotion and stale state | The live test isolates a missed logout with a fresh permit namespace | The live test rotates the namespace and both signing keys after a missed logout and ticket consumption |
 
+### Delegated SAML SSO
+
+The [Keycloak broker fixture](keycloak-roles.md#delegated-saml-login) exercises
+real SAML POST, a mismatched signing certificate, a repeated response, and
+OIDC enrollment and renewal through the existing gateway. Keycloak processes
+all SAML messages. Native SAML service provider support, XML validation tests
+and single logout remain open under #1069.
+
 ### Keycloak role claim adapter
 
 The free `keycloak` Rut module maps the documented `realm_access.roles` and
