@@ -1,0 +1,11 @@
+// Configure REISSUE_POLICY as trusted target and source verification policy.
+// Start rut with a TLS certificate and the process signing-key CLI options.
+// A failed source verification or unavailable signer returns no token.
+route POST "/token/reissue" {
+    guard req.isTls else { return 403 }
+    guard let authorization = req.uniqueHeader("Authorization") else { return 401 }
+    guard let source = bearerToken(authorization) else { return 401 }
+    let pending = jwtReissueRs256(env("REISSUE_POLICY"), source, 1000)
+    guard let token = pending else { return 503 }
+    return response(200, body: token, headers: {"Cache-Control": "no-store"})
+}

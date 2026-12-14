@@ -101,7 +101,8 @@ route GET "/reissue" {
         key.chmod(0o600)
         modulus, exponent = public_numbers(key)
         program = root / 'gateway.rut'
-        program.write_text(source)
+        example = Path(__file__).resolve().parent.parent / 'examples/jwt-rs256-reissue.rut'
+        program.write_text(example.read_text() + '\n' + source)
         env = dict(os.environ, ISSUE_POLICY=json.dumps(target, separators=(',', ':')),
                    REISSUE_POLICY=json.dumps(dict(target, source=trust), separators=(',', ':')))
         # Rejected trusted configuration must fail compilation, not turn into
@@ -145,13 +146,13 @@ route GET "/reissue" {
                 h2 = ssl.create_default_context(cafile=str(args.testdata / 'localhost_cert.pem'))
                 h2.set_alpn_protocols(['h2'])
 
-                def request(path, token=None, http2=False):
+                def request(path, token=None, http2=False, method='GET'):
                     headers = [('Authorization', 'Bearer ' + token)] if token else []
                     if http2:
-                        return h2_request(port, path, headers, tls_context=h2)
+                        return h2_request(port, path, headers, method=method, tls_context=h2)
                     connection = http.client.HTTPSConnection('localhost', port, context=tls, timeout=10)
                     try:
-                        connection.request('GET', path, headers=dict(headers))
+                        connection.request(method, path, headers=dict(headers))
                         response = connection.getresponse()
                         return response.status, response.read()
                     finally:
@@ -171,6 +172,16 @@ route GET "/reissue" {
                 claims = verified(token, modulus, exponent)
                 assert (claims['sub'], claims['scope']) == ('alice', 'read')
                 assert claims['exp'] <= base['exp'] and claims['jti'] != base['jti']
+                status, example_token = request('/token/reissue', incoming, http2=True, method='POST')
+                assert status == 200 and verified(example_token, modulus, exponent)['sub'] == 'alice'
+                conn = http.client.HTTPSConnection('localhost', port, context=tls, timeout=10)
+                try:
+                    conn.request('POST', '/token/reissue', headers={'Authorization': 'Bearer ' + incoming})
+                    response = conn.getresponse()
+                    assert response.status == 200 and response.getheader('Cache-Control') == 'no-store'
+                    assert verified(response.read(), modulus, exponent)['sub'] == 'alice'
+                finally:
+                    conn.close()
                 for invalid in (dict(base, scope='write'), dict(base, iss='wrong'),
                                 dict(base, cnf=dict(jkt='bound')), dict(base, exp=now - 1)):
                     assert request('/reissue', signed(invalid))[0] == 503
@@ -254,6 +265,35 @@ route GET "/reissue" {
                     missing.terminate()
                 missing.wait(timeout=20)
                 assert missing.returncode == 0, missing_log.read_text()
+        # The shipped example refuses cleartext before attempting issuance.
+        program.write_text(example.read_text() + '\n' + source)
+        clear_log = root / 'clear.log'
+        with clear_log.open('w+') as output:
+            clear = subprocess.Popen([args.server, '0', str(program), '--backend', args.backend,
+                                      '--shards', '1', '--no-pin', '--drain', '0'],
+                                     env=env, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 90
+                match = None
+                while time.monotonic() < deadline:
+                    match = re.search(r'Listening on port (\d+)', clear_log.read_text())
+                    if match or clear.poll() is not None:
+                        break
+                    time.sleep(.05)
+                assert match, clear_log.read_text()
+                conn = http.client.HTTPConnection('localhost', int(match[1]), timeout=10)
+                try:
+                    conn.request('POST', '/token/reissue', headers={'Authorization': 'Bearer ' + incoming})
+                    response = conn.getresponse()
+                    assert response.status == 403
+                    response.read()
+                finally:
+                    conn.close()
+            finally:
+                if clear.poll() is None:
+                    clear.terminate()
+                clear.wait(timeout=20)
+                assert clear.returncode == 0, clear_log.read_text()
     invalid = subprocess.run([args.server, '--jwt-signing-key-id', 'key-1', '--no-pin'],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
     assert invalid.returncode != 0 and b'must be provided together' in invalid.stdout

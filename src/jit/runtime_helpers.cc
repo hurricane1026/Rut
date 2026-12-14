@@ -745,13 +745,16 @@ struct JwtTokenScratch {
     *out = nullptr;
     *length = 0;
     if (!connection || !frame || !policy || policy_len <= 0 || !value || value_len <= 0) return 0;
-    if (!frame->http_call_active) {
+    const bool first_call = !frame->http_call_active;
+    if (first_call) {
         if (frame->http_calls_started >= 16) return 0;
         ++frame->http_calls_started;
         frame->http_call_active = 1;
     }
     JwtSignConfig config;
-    if (!config.parse({policy, policy_len}, reissue, false)) {
+    // The gateway snapshots all trusted fields on submission. A resume only
+    // polls that request and must not parse the same fixed policy again.
+    if (first_call && !config.parse({policy, policy_len}, reissue, false)) {
         frame->http_call_active = 0;
         return 0;
     }

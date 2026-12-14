@@ -524,3 +524,13 @@ TEST(jwt_sign_gateway, attaches_to_existing_auth_host) {
     host.stop();
     CHECK(!host.signing_gateway());
 }
+
+TEST(jwt_sign_gateway, publication_rejects_clock_rollback_and_expiry) {
+    CHECK(jwt_sign_publication_valid(100, 200, 1000, 2000, 100, 1000));
+    CHECK(jwt_sign_publication_valid(100, 200, 1000, 2000, 199, 1999));
+    CHECK(!jwt_sign_publication_valid(100, 200, 1000, 2000, 99, 1500));
+    CHECK(!jwt_sign_publication_valid(100, 200, 1000, 2000, 150, 999));
+    CHECK(!jwt_sign_publication_valid(100, 200, 1000, 2000, 200, 1500));
+    CHECK(!jwt_sign_publication_valid(100, 200, 1000, 2000, 150, 2000));
+    CHECK(!jwt_sign_publication_valid(100, 200, 1000, 2000, 150, 0));
+}

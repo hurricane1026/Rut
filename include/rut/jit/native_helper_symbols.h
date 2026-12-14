@@ -121,8 +121,6 @@
     X(rut_helper_net_call)                            \
     X(rut_helper_net_error)                           \
     X(rut_helper_http_call)                           \
-    X(rut_helper_jwt_issue_rs256_async)               \
-    X(rut_helper_jwt_reissue_rs256_async)             \
     X(rut_helper_http_race_two)                       \
     X(rut_helper_http_race_timer)                     \
     X(rut_helper_password_verify_header)              \
@@ -175,7 +173,9 @@
     X(rut_helper_cache_set_bound)                     \
     X(rut_helper_time_now_micros)                     \
     X(rut_helper_time_now_unix)                       \
-    X(rut_helper_time_unlatch)
+    X(rut_helper_time_unlatch)                        \
+    X(rut_helper_jwt_issue_rs256_async)               \
+    X(rut_helper_jwt_reissue_rs256_async)
 
 namespace rut {
 struct NativeHelperSymbol {

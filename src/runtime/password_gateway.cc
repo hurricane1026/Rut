@@ -244,6 +244,27 @@ static u64 auth_request_generation(void* connection) {
         return 0;
     return generation;
 }
+[[nodiscard]] static JwtRs256IssueStatus finish_jwt_sign(JwtRs256IssueStatus status,
+                                                         JwtSignGateway& signing,
+                                                         char* output,
+                                                         i64* length) {
+    if (status != JwtRs256IssueStatus::Issued) return status;
+    timespec published{};
+    const u64 published_ms = monotonic_us() / 1000;
+    if (clock_gettime(CLOCK_REALTIME, &published) == 0 && published.tv_nsec >= 0 &&
+        published.tv_nsec < 1000000000 &&
+        jwt_sign_publication_valid(signing.last_issued(),
+                                   signing.last_expiry(),
+                                   signing.last_started(),
+                                   signing.last_deadline(),
+                                   published.tv_sec,
+                                   published_ms))
+        return status;
+    range_int<0, JwtRs256IssueRequest::kMaxTokenBytes + 1> size;
+    if (output && size.try_set(*length)) OPENSSL_cleanse(output, size.to_u64());
+    *length = 0;
+    return JwtRs256IssueStatus::Failed;
+}
 JwtRs256IssueStatus jwt_issue_for_request(void* connection,
                                           const JwtRs256IssuePolicy& policy,
                                           Str subject,
@@ -272,21 +293,7 @@ JwtRs256IssueStatus jwt_issue_for_request(void* connection,
                                                                   capacity,
                                                                   length);
     if (status == JwtRs256IssueStatus::Pending) current_pending = true;
-    if (status == JwtRs256IssueStatus::Issued) {
-        timespec published{};
-        const u64 published_ms = monotonic_us() / 1000;
-        const auto* signing = current_gateway->signing_gateway();
-        if (clock_gettime(CLOCK_REALTIME, &published) != 0 || published.tv_sec <= 0 ||
-            published.tv_nsec < 0 || published.tv_nsec >= 1000000000 || !published_ms ||
-            published.tv_sec >= signing->last_expiry() ||
-            published_ms >= signing->last_deadline()) {
-            range_int<0, JwtRs256IssueRequest::kMaxTokenBytes + 1> size;
-            if (output && size.try_set(*length)) OPENSSL_cleanse(output, size.to_u64());
-            *length = 0;
-            return JwtRs256IssueStatus::Failed;
-        }
-    }
-    return status;
+    return finish_jwt_sign(status, *current_gateway->signing_gateway(), output, length);
 }
 JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
                                             Rs256Policies& sources,
@@ -322,21 +329,7 @@ JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
                                                                     capacity,
                                                                     length);
     if (status == JwtRs256IssueStatus::Pending) current_pending = true;
-    if (status == JwtRs256IssueStatus::Issued) {
-        timespec published{};
-        const u64 published_ms = monotonic_us() / 1000;
-        const auto* signing = current_gateway->signing_gateway();
-        if (clock_gettime(CLOCK_REALTIME, &published) != 0 || published.tv_sec <= 0 ||
-            published.tv_nsec < 0 || published.tv_nsec >= 1000000000 || !published_ms ||
-            published.tv_sec >= signing->last_expiry() ||
-            published_ms >= signing->last_deadline()) {
-            range_int<0, JwtRs256IssueRequest::kMaxTokenBytes + 1> size;
-            if (output && size.try_set(*length)) OPENSSL_cleanse(output, size.to_u64());
-            *length = 0;
-            return JwtRs256IssueStatus::Failed;
-        }
-    }
-    return status;
+    return finish_jwt_sign(status, *current_gateway->signing_gateway(), output, length);
 }
 ForwardAuthReply forward_auth_for_request(void* connection,
                                           Str header,

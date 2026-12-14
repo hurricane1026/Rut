@@ -12,19 +12,25 @@ The compile-time `policy` is an exact JSON object with `issuer`, `audience`,
 valid UTF-8 strings without controls, each at most 1024 bytes; kid is 1–128
 visible ASCII bytes. Scope is a nonempty OAuth scope list of at most 1024 bytes
 separated by single spaces, and TTL is 1–86400 seconds. The complete policy
-is bounded to 8192 bytes, and output to 14000 bytes. Reissue also requires `source`, an [RS256 verifier policy](jwt-access-profile.md)
-object with an explicit nonempty `requiredType`.
+is bounded to 8192 bytes, and output to 14000 bytes. Reissue also requires
+`source`, an [RS256 verifier policy](jwt-access-profile.md) object with an explicit nonempty `requiredType`.
 
 ```swift
 let pending = jwtReissueRs256(env("REISSUE_POLICY"), sourceToken, 1000)
 guard let token = pending else { return 503 }
 ```
 
-Configure source and target policies as trusted deployment configuration, not
-request values. The source verifier enforces its approved keys, signature,
+The [reissue example](../examples/jwt-rs256-reissue.rut) requires a TLS
+connection and returns the token with `Cache-Control: no-store`. For example,
+run it as `rut 8443 examples/jwt-rs256-reissue.rut --tls-cert CERT --tls-key
+TLS_KEY --jwt-signing-key-file SIGNING_KEY --jwt-signing-key-id ID`. Configure
+source and target policies as trusted deployment configuration, not request
+values. The source verifier enforces its approved keys, signature,
 protected type, issuer, audience, timestamps and existing revocation and remote
-JWKS freshness policy. Reissue requires a positive `iat` and limits source age
-and lifetime to 86400 seconds. It rejects any `cnf` member, requires the source
+JWKS freshness policy at submission. Revocation and JWKS freshness are a
+submission-time snapshot; while signing, the gateway rechecks only the clock,
+source-capped expiry and request deadline. Reissue requires a positive `iat`
+and limits source age and lifetime to 86400 seconds. It rejects any `cnf` member, requires the source
 to contain every target scope, and copies only `sub`. Target issuer, audience,
 kid and scope come from trusted policy; `jti` is a new random UUID. Target
 expiry is the earlier of the configured TTL and source expiry. Both monotonic

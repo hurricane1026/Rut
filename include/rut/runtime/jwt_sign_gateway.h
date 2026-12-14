@@ -3,6 +3,13 @@
 #include "rut/runtime/jwt_rs256_issue.h"
 
 namespace rut {
+// Times are trusted host samples. The upper bounds are exclusive; any clock
+// rollback relative to the original sample rejects publication.
+[[nodiscard]] inline bool jwt_sign_publication_valid(
+    i64 issued, i64 expires, u64 started, u64 deadline, i64 now, u64 now_ms) {
+    return issued > 0 && expires > issued && started != 0 && deadline > started && now > 0 &&
+           now >= issued && now < expires && now_ms != 0 && now_ms >= started && now_ms < deadline;
+}
 // Shard-owned request adapter. The caller supplies a stable, nonzero generation
 // for each connection or HTTP/2 stream and cancels it on close/reset. The worker
 // is started cold; only the trusted signer ID is compared during requests.
