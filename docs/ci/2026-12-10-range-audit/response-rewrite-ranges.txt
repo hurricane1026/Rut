@@ -1,0 +1,59 @@
+HTTP/1 header rewriting and raw field boundaries
+
+Base 0dec81dbf445313a95c26bd34271d52325ea3011
+Scope include/rut/runtime/callbacks_impl.h and tests/test_network.cc
+
+The response writer now uses one bounded CRLF cursor and one comma-list
+iterator. The writer requires the supplied span to end at the blank line
+and rejects a truncated field or an included body byte. Its first pass
+checks the block before writing, caches the first Connection value and
+records the start of any additional nominations. Searches then revisit
+only the suffix beginning at the second Connection field. This avoids
+repeated whole-block scans in the zero- and single-field cases. Multiple
+Connection fields can still cause repeated suffix scans.
+
+Unchanged lines retain their original bytes. Filtering preserves framing
+and the existing upgrade behavior. Local header folding uses stable
+compaction, bounds both the static set and mutation count, and publishes
+the count only after all writes succeed. Failure can leave scratch bytes
+in the output. The raw request Transfer-Encoding witness shares the bounded
+trailing whitespace scan and keeps its separate handling of bare CR and LF.
+
+The unchanged integer gate removed 63 response positions and six raw
+request positions, comprising 36 additions, 30 subtractions, two increments
+and one decrement. The three steps affected a caller-provided output count.
+Historical member-step tracking remains at 251. The header retains 159 of
+228 entries. The project inventory decreased from 3,004 to 2,935 with no
+new entries. Seven proof annotations and 2,928 unannotated candidates remain.
+
+Clang 22 Linux Debug native tests disabled JIT and eBPF. The integer gate
+checked 103,308 guard cases, 144 production commands and 321 total commands
+with the same three kqueue exclusions. HTTP and chunked parsing, cache,
+WebSocket upgrade admission and selected network and integration tests
+passed 497 cases and 13,970 checks. Runtime dependency, lexical type and
+changed-region formatting checks passed.
+
+Each char mode passed four focused tests with 246 checks under ASan, UBSan
+and bounds. The differential harness compiled the old and new callback
+headers with an instrumented SSE2 scanner and linked native libraries.
+For each mode, 16,384 generated responses compared emitted bytes, keepalive
+state and local mutation results. Another 732,672 raw request checks varied
+one byte at every offset through all byte values and all prefix lengths.
+The output streams matched byte for byte. Malformed response boundaries
+are tested directly because the new writer rejects incomplete spans.
+
+Local median thread CPU ns per call, nine alternating samples on a pinned
+CPU while other builds ran. Both the harness and SSE2 scanner used -O3.
+
+Fields before Content-Length          Base       Current     Change
+4 ordinary                            727.0642    249.9849    -65.6%
+4 ordinary plus 1 Connection          1218.5528    461.7731    -62.1%
+4 ordinary plus 2 Connection          1677.0594    882.3989    -47.4%
+32 ordinary plus 1 Connection        19190.6632   1736.0447    -91.0%
+
+The initial mixed build linked the Debug scanner to the optimized harness.
+It measured +25.9%, +4.8%, +64.5% and -68.2% respectively (debug-simd.log).
+The new path calls that scanner directly. The final comparison compiles
+it at the same optimization level as the callbacks. These timings cover
+only the stated inputs. No whole-server throughput, full sanitizer build,
+LLVM JIT or cross-platform run.

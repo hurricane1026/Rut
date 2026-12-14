@@ -3321,6 +3321,23 @@ void pipeline_dispatch(Loop* loop, Connection& conn) {
     on_header_received<Loop>(static_cast<void*>(loop), conn, kSynth);
 }
 
+namespace detail {
+[[nodiscard]] inline bool header_ows(u8 c) {
+    return c == ' ' || c == '\t';
+}
+
+[[nodiscard]] inline Http1BufferExtent trim_header_end(const u8* data,
+                                                       Http1BufferExtent start,
+                                                       Http1BufferExtent end) {
+    while (end > start.value()) {
+        const auto last = (end - range_constant<1>()).max(range_constant<0>());
+        if (!header_ows(data[last.index()])) break;
+        end = last;
+    }
+    return end;
+}
+}  // namespace detail
+
 // Parse-error framing admission needs a raw field-name witness because the
 // semantic parser can stop before visiting Transfer-Encoding (or before it
 // records a malformed Content-Length). CR and LF are cold-path boundary
@@ -3343,40 +3360,35 @@ inline bool http1_raw_header_has_leading_line_break_prefix(const u8* data, u32 h
 inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_end) {
     if (data == nullptr || header_end < 4u) return false;
 
-    const i64 end = range_int{header_end}.value();
-    i64 pos = 0;
+    const auto end = range_int{header_end};
+    constexpr auto one = range_constant<1>();
+    Http1BufferExtent pos;
     bool request_line = true;
-    while (pos < end) {
-        i64 line_end = pos;
-        while (line_end < end && data[line_end] != '\r' && data[line_end] != '\n') line_end++;
-        if (line_end == end) return false;
-        const i64 content_end = line_end;
+    while (pos < end.value()) {
+        const auto start = pos;
+        while (pos < end.value() && data[pos.index()] != '\r' && data[pos.index()] != '\n')
+            pos = (pos + one).min(end);
+        if (pos == end.value()) return false;
 
         if (!request_line) {
-            i64 colon = pos;
-            while (colon < content_end && data[colon] != ':') colon++;
-            if (colon < content_end) {
-                i64 name_start = pos;
-                i64 name_end = colon;
-                while (name_start < name_end &&
-                       (data[name_start] == ' ' || data[name_start] == '\t'))
-                    name_start++;
-                while (name_end > name_start &&
-                       (data[name_end - 1] == ' ' || data[name_end - 1] == '\t'))
-                    name_end--;
-                if (name_end - name_start == 17 &&
-                    http_header_name_eq_ci(reinterpret_cast<const char*>(data + name_start),
-                                           17,
-                                           "transfer-encoding",
-                                           17))
-                    return true;
-            }
+            auto name = start;
+            while (name < pos.value() && detail::header_ows(data[name.index()]))
+                name = (name + one).min(pos);
+            auto colon = name;
+            while (colon < pos.value() && data[colon.index()] != ':')
+                colon = (colon + one).min(pos);
+            if (colon < pos.value() && detail::trim_header_end(data, name, colon) - name == 17 &&
+                http_header_name_eq_ci(reinterpret_cast<const char*>(data + name.index()),
+                                       17,
+                                       "transfer-encoding",
+                                       17))
+                return true;
         }
 
         request_line = false;
-        const i64 line_break =
-            data[line_end] == '\r' && line_end + 1 < end && data[line_end + 1] == '\n' ? 2 : 1;
-        pos = line_end + line_break;
+        const bool cr = data[pos.index()] == '\r';
+        pos = (pos + one).min(end);
+        if (cr && pos < end.value() && data[pos.index()] == '\n') pos = (pos + one).min(end);
     }
     return false;
 }
@@ -4573,20 +4585,31 @@ inline bool collect_effective_response_headers(const Connection& conn,
                                                bool* out_suppress_default_content_type = nullptr) {
     *out_count = 0;
     if (out_suppress_default_content_type != nullptr) *out_suppress_default_content_type = false;
-    if (conn.resp_header_mutation_overflow) return false;
+    if (conn.resp_header_mutation_overflow ||
+        conn.resp_header_mutation_count > Connection::kMaxRespHeaderMutations)
+        return false;
+    constexpr auto max_fields = range_constant<RouteConfig::kMaxHeadersPerSet>() +
+                                range_constant<Connection::kMaxRespHeaderMutations>();
+    range_int<0, max_fields.value() + 1> count;
+    auto append = [&](ResponseHeaderKV field) {
+        const auto slot = count;
+        if (slot >= capacity || !count.try_set((slot + range_constant<1>()).value())) return false;
+        out[slot.index()] = field;
+        return true;
+    };
     if (static_set_index != 0 && cfg != nullptr &&
         static_set_index <= cfg->response_header_set_count) {
-        const auto& ref = cfg->response_header_sets[wrapping_sub(
-            range_int{static_set_index}.template to<u16>(), u16{1})];
-        if (ref.count > capacity) return false;
+        range_int<1, RouteConfig::kMaxResponseHeaderSets + 1> set;
+        if (!set.try_set(static_set_index)) return false;
+        const auto& ref = cfg->response_header_sets[(set - range_constant<1>()).index()];
+        if (ref.count > capacity || ref.count > RouteConfig::kMaxHeadersPerSet ||
+            range_int{ref.offset} + range_int{ref.count} > RouteConfig::kMaxHeaderPoolEntries)
+            return false;
         for (u16 i = 0; i < ref.count; i++) {
-            const u32 index = wrapping_add(range_int{ref.offset}.template to<u32>(),
-                                           range_int{i}.template to<u32>());
-            out[*out_count] = {cfg->header_keys[index].data,
-                               cfg->header_keys[index].len,
-                               cfg->header_values[index].data,
-                               cfg->header_values[index].len};
-            (*out_count)++;
+            const auto index = range_int{ref.offset} + range_int{i};
+            const auto& key = cfg->header_keys[index.index()];
+            const auto& value = cfg->header_values[index.index()];
+            if (!append({key.data, key.len, value.data, value.len})) return false;
         }
     }
     for (u32 mi = 0; mi < conn.resp_header_mutation_count; mi++) {
@@ -4603,38 +4626,36 @@ inline bool collect_effective_response_headers(const Connection& conn,
                 mutation.name.ptr, mutation.name.len.value(), "content-type", 12))
             *out_suppress_default_content_type = remove;
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
-            for (u32 i = 0; i < *out_count;) {
-                if (!http_header_name_eq_ci(out[i].key_data,
-                                            out[i].key_len,
-                                            mutation.name.ptr,
-                                            mutation.name.len.value())) {
-                    i++;
+            // Compact in source order. The write cursor never overtakes the read cursor.
+            const auto previous = count;
+            count = {};
+            for (i64 i = 0; i < previous.value(); ++i) {
+                const auto& field = out[i];
+                if (http_header_name_eq_ci(field.key_data,
+                                           field.key_len,
+                                           mutation.name.ptr,
+                                           mutation.name.len.value()))
                     continue;
-                }
-                for (u32 move = wrapping_add(range_int{i}.template to<u32>(), u32{1});
-                     move < *out_count;
-                     move++)
-                    out[wrapping_sub(range_int{move}.template to<u32>(), u32{1})] = out[move];
-                (*out_count)--;
+                if (!append(field)) return false;
             }
         }
-        if (!remove) {
-            if (*out_count >= capacity) return false;
-            out[(*out_count)++] = {mutation.name.ptr,
-                                   mutation.name.len.value(),
-                                   mutation.value.ptr,
-                                   mutation.value.len.value()};
-        }
+        if (!remove && !append({mutation.name.ptr,
+                                mutation.name.len.value(),
+                                mutation.value.ptr,
+                                mutation.value.len.value()}))
+            return false;
     }
-    return true;
+    return count.to(out_count);
 }
 
 inline bool response_mutation_survives(const Connection& conn, u32 index) {
+    if (index >= conn.resp_header_mutation_count ||
+        conn.resp_header_mutation_count > Connection::kMaxRespHeaderMutations)
+        return false;
     const auto& current = conn.resp_header_mutations[index];
     if (current.mode == Connection::RespHeaderMutationMode::Remove) return false;
-    for (u32 i = wrapping_add(range_int{index}.template to<u32>(), u32{1});
-         i < conn.resp_header_mutation_count;
-         i++) {
+    const auto count = range_int{conn.resp_header_mutation_count};
+    for (i64 i = (range_int{index} + range_constant<1>()).value(); i < count.value(); ++i) {
         const auto& later = conn.resp_header_mutations[i];
         if (later.mode != Connection::RespHeaderMutationMode::Add &&
             http_header_name_eq_ci(
@@ -4662,6 +4683,82 @@ inline bool request_policy_downstream_close_shape(const Connection& conn) {
            !conn.resp_header_mutation_pending_overflow && !conn.resp_header_mutation_overflow;
 }
 
+namespace detail {
+// Connection options are comma-delimited. Trim only outer OWS and skip empty
+// items. Internal whitespace does not split an option into two nominations.
+struct ConnectionOptions {
+    const u8* data = nullptr;
+    Http1BufferExtent length;
+    Http1BufferExtent pos{};
+
+    [[nodiscard]] bool next(Str* token) {
+        constexpr auto one = range_constant<1>();
+        while (pos < length.value() && (data[pos.index()] == ',' || header_ows(data[pos.index()])))
+            pos = (pos + one).min(length);
+        if (pos == length.value()) return false;
+        const auto start = pos;
+        while (pos < length.value() && data[pos.index()] != ',') pos = (pos + one).min(length);
+        const auto end = trim_header_end(data, start, pos);
+        *token = {reinterpret_cast<const char*>(data + start.index()),
+                  (end - start).max(range_constant<0>())};
+        return true;
+    }
+
+    [[nodiscard]] bool nominates(Str name) const {
+        auto options = *this;
+        Str token;
+        while (options.next(&token))
+            if (http_header_name_eq_ci(token.ptr, token.len.value(), name.ptr, name.len.value()))
+                return true;
+        return false;
+    }
+};
+
+struct ForwardField {
+    Str raw;
+    Str name;
+    ConnectionOptions value;
+    [[nodiscard]] bool is_connection() const {
+        return http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10);
+    }
+};
+
+// Scan the entire wire block, including fields beyond the semantic parser's
+// retained array. Raw lines include their CRLF so unchanged fields copy exactly.
+struct ForwardHeaderCursor {
+    const u8* data;
+    Http1BufferExtent length;
+    Http1BufferExtent pos{};
+
+    [[nodiscard]] bool line(Str* raw, Http1BufferExtent* end) {
+        const auto start = pos;
+        if (!end->try_set(simd::scan_header_value(data, start, length))) return false;
+        const auto lf = *end + range_constant<1>();
+        if (lf >= length.value() || data[lf.index()] != '\n' ||
+            !pos.try_set_at_most(lf + range_constant<1>(), length))
+            return false;
+        *raw = {reinterpret_cast<const char*>(data + start.index()),
+                (pos - start).max(range_constant<0>())};
+        return true;
+    }
+
+    [[nodiscard]] bool field(ForwardField* out) {
+        const auto start = pos;
+        Http1BufferExtent end;
+        if (!line(&out->raw, &end)) return false;
+        auto colon = start;
+        while (colon < end.value() && data[colon.index()] != ':')
+            colon = (colon + range_constant<1>()).min(end);
+        if (colon == end.value()) return false;
+        const auto name_end = trim_header_end(data, start, colon);
+        out->name = {out->raw.ptr, (name_end - start).max(range_constant<0>())};
+        const auto value = colon + range_constant<1>();
+        out->value = {data + value.index(), (end - value).max(range_constant<0>())};
+        return true;
+    }
+};
+}  // namespace detail
+
 // Serialize only the rewritten upstream HTTP/1 header block into dedicated,
 // response-lifetime storage. The original upstream buffer (including its body)
 // stays untouched and is streamed after this header send completes.
@@ -4670,7 +4767,9 @@ inline bool build_h1_forward_response_headers(Connection& conn,
                                               bool draining,
                                               bool force_connection_close) {
     if ((conn.resp_header_mutation_count == 0 && !force_connection_close) ||
-        conn.resp_header_mutation_overflow || !conn.response_header_buf.valid() || header_len < 4 ||
+        conn.resp_header_mutation_overflow ||
+        conn.resp_header_mutation_count > Connection::kMaxRespHeaderMutations ||
+        !conn.response_header_buf.valid() || header_len < 4 ||
         header_len > conn.upstream_recv_buf.len())
         return false;
 
@@ -4706,68 +4805,47 @@ inline bool build_h1_forward_response_headers(Connection& conn,
             return false;
     }
 
-    // The admitted upstream span is at most UINT32_MAX bytes; every cursor
-    // remains within that span, leaving ample room for delimiter lookahead.
-    const i64 kHeaderLen = range_int{header_len}.template to<i64>();
-    const u8* data = conn.upstream_recv_buf.data();
-    auto write = [&](const void* src, i64 len) {
-        return conn.response_header_buf.write(src, len) == len;
-    };
-    auto connection_value_nominates =
-        [&](const u8* value, i64 value_len, const char* name, i64 name_len) {
-            i64 pos = 0;
-            while (pos < value_len) {
-                while (pos < value_len &&
-                       (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                    pos = pos + 1;
-                const i64 start = pos;
-                while (pos < value_len && value[pos] != ',') pos = pos + 1;
-                i64 end = pos;
-                while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t'))
-                    end = end - 1;
-                if (end > start &&
-                    http_header_name_eq_ci(
-                        reinterpret_cast<const char*>(value + start), end - start, name, name_len))
-                    return true;
-            }
-            return false;
-        };
-    auto upstream_connection_nominates = [&](const char* name, i64 name_len) {
-        // A successful 101 switches to a raw tunnel, whose Connection/Upgrade
-        // handshake must remain byte-compatible with the upstream response.
-        if (conn.resp_status == 101) return false;
-        i64 line_start = 0;
-        while (line_start + 1 < kHeaderLen &&
-               (data[line_start] != '\r' || data[line_start + 1] != '\n'))
-            line_start = line_start + 1;
-        if (line_start + 1 >= kHeaderLen) return false;
-        line_start = line_start + 2;
-        while (line_start + 1 < kHeaderLen &&
-               (data[line_start] != '\r' || data[line_start + 1] != '\n')) {
-            i64 line_end = line_start;
-            while (line_end + 1 < kHeaderLen &&
-                   (data[line_end] != '\r' || data[line_end + 1] != '\n'))
-                line_end = line_end + 1;
-            if (line_end + 1 >= kHeaderLen) return false;
-            i64 colon = line_start;
-            while (colon < line_end && data[colon] != ':') colon = colon + 1;
-            if (colon == line_end) return false;
-            i64 field_name_end = colon;
-            while (field_name_end > line_start &&
-                   (data[field_name_end - 1] == ' ' || data[field_name_end - 1] == '\t'))
-                field_name_end = field_name_end - 1;
-            if (http_header_name_eq_ci(reinterpret_cast<const char*>(data + line_start),
-                                       field_name_end - line_start,
-                                       "connection",
-                                       10) &&
-                connection_value_nominates(data + colon + 1, line_end - colon - 1, name, name_len))
-                return true;
-            line_start = line_end + 2;
+    const auto length = range_int{header_len};
+    const auto* data = conn.upstream_recv_buf.data();
+    const auto end = (length - range_constant<2>()).max(range_constant<0>());
+    if (data[end.index()] != '\r' || data[(end + range_constant<1>()).index()] != '\n')
+        return false;
+    detail::ForwardHeaderCursor fields{data, end};
+    Str status;
+    Http1BufferExtent status_end;
+    if (!fields.line(&status, &status_end)) return false;
+
+    // Most responses have zero or one Connection field. Retain the first
+    // value and rescan only the suffix containing additional nominations.
+    detail::ConnectionOptions first;
+    auto extra = fields;
+    extra.pos = end;
+    auto scan = fields;
+    while (scan.pos < end.value()) {
+        const auto before = scan;
+        detail::ForwardField field;
+        if (!scan.field(&field)) return false;
+        if (conn.resp_status == 101 || !field.is_connection()) continue;
+        if (!first.data)
+            first = field.value;
+        else if (extra.pos == end.value())
+            extra = before;
+    }
+    auto upstream_connection_nominates = [&](Str name) {
+        if (first.nominates(name)) return true;
+        auto cursor = extra;
+        while (cursor.pos < end.value()) {
+            detail::ForwardField field;
+            if (!cursor.field(&field)) return false;
+            if (field.is_connection() && field.value.nominates(name)) return true;
         }
         return false;
     };
-    const bool nominated_framing = upstream_connection_nominates("content-length", 14) ||
-                                   upstream_connection_nominates("transfer-encoding", 17);
+    const bool nominated_framing = upstream_connection_nominates(lit_str("content-length")) ||
+                                   upstream_connection_nominates(lit_str("transfer-encoding"));
+    auto write = [&](const void* src, i64 len) {
+        return range_int{conn.response_header_buf.write(src, len)} == len;
+    };
     auto base_suppressed = [&](const char* name, i64 name_len) {
         const bool framing = http_header_name_eq_ci(name, name_len, "content-length", 14) ||
                              http_header_name_eq_ci(name, name_len, "transfer-encoding", 17);
@@ -4778,7 +4856,7 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         if ((draining || force_connection_close || nominated_framing) &&
             http_header_name_eq_ci(name, name_len, "connection", 10))
             return true;
-        if (upstream_connection_nominates(name, name_len)) return true;
+        if (upstream_connection_nominates({name, name_len})) return true;
         for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
             const auto& mutation = conn.resp_header_mutations[i];
             if (mutation.mode != Connection::RespHeaderMutationMode::Add &&
@@ -4788,7 +4866,7 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         }
         return false;
     };
-    auto nominated_mutation = [&](const u8* token, i64 token_len) {
+    auto nominated_mutation = [&](Str token) {
         for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
             const auto& mutation = conn.resp_header_mutations[i];
             // A final Remove has no emitted mutation, but it still removes the
@@ -4797,89 +4875,43 @@ inline bool build_h1_forward_response_headers(Connection& conn,
             if (mutation.mode != Connection::RespHeaderMutationMode::Remove &&
                 !response_mutation_survives(conn, i))
                 continue;
-            if (http_header_name_eq_ci(reinterpret_cast<const char*>(token),
-                                       token_len,
-                                       mutation.name.ptr,
-                                       mutation.name.len.value()))
+            if (http_header_name_eq_ci(
+                    token.ptr, token.len.value(), mutation.name.ptr, mutation.name.len.value()))
                 return true;
         }
         return false;
     };
-    auto connection_nominates_mutation = [&](const u8* value, i64 value_len) {
-        i64 pos = 0;
-        while (pos < value_len) {
-            while (pos < value_len &&
-                   (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                pos = pos + 1;
-            const i64 start = pos;
-            while (pos < value_len && value[pos] != ',') pos = pos + 1;
-            i64 end = pos;
-            while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t')) end = end - 1;
-            if (end > start && nominated_mutation(value + start, end - start)) return true;
-        }
-        return false;
-    };
-    auto write_filtered_connection = [&](const u8* value, i64 value_len) {
-        static constexpr char kConnection[] = "Connection: ";
-        static constexpr char kCommaSpace[] = ", ";
-        static constexpr char kCrLf[] = "\r\n";
-        bool wrote_header = false;
-        i64 pos = 0;
-        while (pos < value_len) {
-            while (pos < value_len &&
-                   (value[pos] == ',' || value[pos] == ' ' || value[pos] == '\t'))
-                pos = pos + 1;
-            const i64 start = pos;
-            while (pos < value_len && value[pos] != ',') pos = pos + 1;
-            i64 end = pos;
-            while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t')) end = end - 1;
-            if (end == start || nominated_mutation(value + start, end - start)) continue;
-            if (!wrote_header) {
-                if (!write(kConnection, sizeof(kConnection) - 1)) return false;
-                wrote_header = true;
-            } else if (!write(kCommaSpace, sizeof(kCommaSpace) - 1)) {
-                return false;
+    auto write_connection = [&](const detail::ForwardField& field) {
+        auto options = field.value;
+        Str token;
+        while (options.next(&token)) {
+            if (!nominated_mutation(token)) continue;
+            // Only normalize separators if the list actually needs editing.
+            options = field.value;
+            bool emitted = false;
+            while (options.next(&token)) {
+                if (nominated_mutation(token)) continue;
+                const auto prefix = emitted ? lit_str(", ") : lit_str("Connection: ");
+                if (!write(prefix.ptr, prefix.len.value()) || !write(token.ptr, token.len.value()))
+                    return false;
+                emitted = true;
             }
-            if (!write(value + start, end - start)) return false;
+            return !emitted || write("\r\n", 2);
         }
-        return !wrote_header || write(kCrLf, sizeof(kCrLf) - 1);
+        return write(field.raw.ptr, field.raw.len.value());
     };
 
     conn.response_header_buf.reset();
-    i64 line_start = 0;
-    i64 line_end = 0;
-    while (line_end + 1 < kHeaderLen && (data[line_end] != '\r' || data[line_end + 1] != '\n'))
-        line_end = line_end + 1;
-    if (line_end + 1 >= kHeaderLen || !write(data, line_end + 2)) return false;
-    line_start = line_end + 2;
-    while (line_start + 1 < kHeaderLen &&
-           (data[line_start] != '\r' || data[line_start + 1] != '\n')) {
-        line_end = line_start;
-        while (line_end + 1 < kHeaderLen && (data[line_end] != '\r' || data[line_end + 1] != '\n'))
-            line_end = line_end + 1;
-        if (line_end + 1 >= kHeaderLen) return false;
-        i64 colon = line_start;
-        while (colon < line_end && data[colon] != ':') colon++;
-        if (colon == line_end) return false;
-        i64 name_end = colon;
-        while (name_end > line_start && (data[name_end - 1] == ' ' || data[name_end - 1] == '\t'))
-            name_end = name_end - 1;
-        const bool is_connection =
-            http_header_name_eq_ci(reinterpret_cast<const char*>(data + line_start),
-                                   name_end - line_start,
-                                   "connection",
-                                   10);
-        if (!base_suppressed(reinterpret_cast<const char*>(data + line_start),
-                             name_end - line_start)) {
-            const u8* value = data + colon + 1;
-            const i64 value_len = line_end - colon - 1;
-            if (is_connection && connection_nominates_mutation(value, value_len)) {
-                if (!write_filtered_connection(value, value_len)) return false;
-            } else if (!write(data + line_start, line_end + 2 - line_start)) {
-                return false;
-            }
+    if (!write(status.ptr, status.len.value())) return false;
+    while (fields.pos < end.value()) {
+        detail::ForwardField field;
+        if (!fields.field(&field)) return false;
+        if (base_suppressed(field.name.ptr, field.name.len.value())) continue;
+        if (field.is_connection()) {
+            if (!write_connection(field)) return false;
+        } else if (!write(field.raw.ptr, field.raw.len.value())) {
+            return false;
         }
-        line_start = line_end + 2;
     }
 
     static const char kColonSpace[] = ": ";

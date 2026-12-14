@@ -88936,6 +88936,102 @@ TEST(response_headers, committed_mutations_rewrite_forwarded_h1_headers) {
     CHECK(__builtin_memcmp(conn.upstream_recv_buf.data() + kHeaderLen, "body", 4) == 0);
 }
 
+TEST(response_rewrite, repeated_connection_fields_preserve_unedited_wire_bytes) {
+    Connection conn{};
+    u8 upstream[512]{};
+    constexpr char original[] =
+        "HTTP/1.1 200 OK\r\n"
+        "X-First: old\r\n"
+        "Connection:\t, X-First  ,keep-alive,\r\n"
+        "X-Last: stale\r\n"
+        "X-Keep:\tvalue: detail  \r\n"
+        "cOnNeCtIoN: ,, X-Last\t, ,, Upgrade ,\r\n"
+        "Content-Length: 4\r\n\r\nbody";
+    constexpr char expected[] =
+        "HTTP/1.1 200 OK\r\n"
+        "Connection:\t, X-First  ,keep-alive,\r\n"
+        "X-Keep:\tvalue: detail  \r\n"
+        "Connection: Upgrade\r\n"
+        "Content-Length: 4\r\n"
+        "X-Last: new\r\n\r\n";
+    u8 rewritten[sizeof(expected)]{};
+    conn.upstream_recv_buf.bind(upstream, sizeof(upstream));
+    REQUIRE_EQ(conn.upstream_recv_buf.write(original, sizeof(original) - 1), sizeof(original) - 1);
+    conn.resp_header_mutation_count = 1;
+    conn.resp_header_mutations[0] = {
+        lit_str("X-Last"), lit_str("new"), Connection::RespHeaderMutationMode::Add};
+    conn.response_header_buf.bind(rewritten, sizeof(expected) - 2);
+    constexpr auto header = sizeof(original) - 1 - 4;
+    CHECK_FALSE(build_h1_forward_response_headers(conn, header, false));
+    CHECK_EQ(rewritten[sizeof(expected) - 2], 0);
+    conn.response_header_buf.bind(rewritten, sizeof(expected) - 1);
+    REQUIRE(build_h1_forward_response_headers(conn, header, false));
+    CHECK_EQ(conn.response_header_buf.len(), sizeof(expected) - 1);
+    CHECK_EQ(__builtin_memcmp(rewritten, expected, sizeof(expected) - 1), 0);
+    CHECK_EQ(__builtin_memcmp(upstream, original, sizeof(original) - 1), 0);
+}
+
+TEST(response_rewrite, exact_terminator_and_multiple_framing_nominations) {
+    Connection conn{};
+    u8 input[256]{}, output[256]{};
+    conn.upstream_recv_buf.bind(input, sizeof(input));
+    conn.response_header_buf.bind(output, sizeof(output));
+    constexpr char original[] =
+        "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 1\r\n"
+        "Connection: x-test\r\nConnection: CONTENT-LENGTH\r\n\r\nx";
+    constexpr char expected[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX-Extra: y\r\nConnection: close\r\n\r\n";
+    REQUIRE_EQ(conn.upstream_recv_buf.write(original, sizeof(original) - 1), sizeof(original) - 1);
+    conn.keep_alive = true;
+    conn.resp_header_mutation_count = 1;
+    conn.resp_header_mutations[0] = {
+        lit_str("X-Extra"), lit_str("y"), Connection::RespHeaderMutationMode::Set};
+    constexpr auto header = range_constant<sizeof(original) - 2>();
+    for (i64 i = 0; i < header.value(); ++i) {
+        Http1BufferExtent prefix;
+        REQUIRE(prefix.try_set(i));
+        CHECK_FALSE(build_h1_forward_response_headers(
+            conn, prefix.to<decltype(conn.req_header_end)>(), false));
+    }
+    CHECK_FALSE(build_h1_forward_response_headers(conn, sizeof(original) - 1, false));
+    CHECK_EQ(conn.response_header_buf.len(), 0u);
+    CHECK(conn.keep_alive);
+    REQUIRE(build_h1_forward_response_headers(conn, sizeof(original) - 2, false));
+    CHECK_FALSE(conn.keep_alive);
+    CHECK_EQ(conn.response_header_buf.len(), sizeof(expected) - 1);
+    CHECK_EQ(__builtin_memcmp(output, expected, sizeof(expected) - 1), 0);
+}
+
+TEST(response_rewrite, duplicate_compaction_and_capacity) {
+    Connection conn{};
+    using Mode = Connection::RespHeaderMutationMode;
+    conn.resp_header_mutations[0] = {lit_str("X-A"), lit_str("1"), Mode::Add};
+    conn.resp_header_mutations[1] = {lit_str("X-B"), lit_str("2"), Mode::Add};
+    conn.resp_header_mutations[2] = {lit_str("x-a"), lit_str("3"), Mode::Add};
+    conn.resp_header_mutations[3] = {lit_str("X-C"), lit_str("4"), Mode::Add};
+    conn.resp_header_mutations[4] = {lit_str("x-A"), lit_str("5"), Mode::Set};
+    conn.resp_header_mutation_count = 5;
+    ResponseHeaderKV out[4]{};
+    decltype(conn.req_header_end) count = 0;
+    CHECK_FALSE(collect_effective_response_headers(conn, nullptr, 0, out, 3, &count));
+    CHECK_EQ(count, 0u);
+    REQUIRE(collect_effective_response_headers(conn, nullptr, 0, out, 4, &count));
+    CHECK_EQ(count, 3u);
+    CHECK_EQ(out[0].value_data[0], '2');
+    CHECK_EQ(out[1].value_data[0], '4');
+    CHECK_EQ(out[2].value_data[0], '5');
+    conn.resp_header_mutation_count = 17;
+    CHECK_FALSE(collect_effective_response_headers(conn, nullptr, 0, out, 4, &count));
+    CHECK_EQ(count, 0u);
+}
+
+TEST(response_rewrite, raw_transfer_encoding_tolerates_malformed_line_boundaries) {
+    constexpr char raw[] = "POST / HTTP/1.1\r\rX: 1\n\t Transfer-Encoding \t: chunked\r";
+    const auto* data = reinterpret_cast<const u8*>(raw);
+    CHECK(http1_raw_header_has_transfer_encoding(data, sizeof(raw) - 1));
+    CHECK_FALSE(http1_raw_header_has_transfer_encoding(data, sizeof(raw) - 2));
+}
+
 TEST(response_headers, forwarded_mutations_fold_in_source_order) {
     Connection conn;
     conn.reset();

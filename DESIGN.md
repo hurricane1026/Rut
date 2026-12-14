@@ -781,6 +781,19 @@ after saturation. Both directions reject signs before calling the shared
 integer parser. Strict request transfer-coding classification remains
 separate from the legacy chunked token flag.
 
+HTTP/1 response rewriting scans the complete upstream header span, including
+fields beyond the parser's retained array. The final blank line must end at
+the supplied boundary. The first pass validates line boundaries and retains
+the first Connection value. When more Connection fields occur, nomination
+checks also scan the suffix starting at the second one. A 101 response skips
+upstream nomination suppression to preserve the upgrade handshake.
+
+Connection options are comma-separated with outer spaces and tabs trimmed.
+Unchanged lines retain their original bytes. A rewritten list omits stale
+nominations, and a nomination of a framing field preserves the field and
+forces downstream close. Local header replacement compacts matching entries
+in source order and publishes a count only after all mutations fit.
+
 HTTP/1 upload accounting separates physical buffer extents from cumulative
 request sizes. A fixed upload must fit both the 32-bit extent and the actual
 receive slice, including its headers. Buffered JIT and request-policy reads
