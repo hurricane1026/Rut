@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -82,9 +83,13 @@ struct RedirectPolicySpec {
 [[nodiscard]] inline bool redirect_policy_safe_text(Str value, i64 cap) {
     if (cap < 0 || value.ptr == nullptr || value.len.value() <= 0 || value.len.value() > cap)
         return false;
-    for (i64 i = 0; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    range_int<0, INT64_MAX> cursor;
+    while (cursor < value.len.value()) {
+        const u8 c = byte_value(value.ptr[cursor.index()]);
         if (c < 0x20 || c == 0x7f) return false;
+        const auto next_cursor = cursor + range_constant<1>();
+        if (next_cursor.value() == value.len.value()) break;
+        if (!cursor.try_set(next_cursor.value())) return false;
     }
     return true;
 }
@@ -93,11 +98,15 @@ inline bool redirect_policy_safe_target_path(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > kMaxRedirectTargetPathLen || value.ptr[0] != '/')
         return false;
-    for (i64 i = 0; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    range_int<0, kMaxRedirectTargetPathLen> cursor;
+    while (cursor < value.len.value()) {
+        const u8 c = byte_value(value.ptr[cursor.index()]);
         // Query and fragment are separate policy dimensions.  Keeping them
         // out of this field makes raw-query preservation unambiguous.
         if (c < 0x21 || c == 0x7f || c == '?' || c == '#') return false;
+        const auto next_cursor = cursor + range_constant<1>();
+        if (next_cursor.value() == value.len.value()) break;
+        if (!cursor.try_set(next_cursor.value())) return false;
     }
     return true;
 }
@@ -106,24 +115,30 @@ inline bool redirect_policy_safe_static_authority(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > kMaxRedirectStaticAuthorityLen)
         return false;
-    i64 label_len = 0;
+    range_int<0, 64> label_len;
     bool previous_hyphen = false;
-    for (i64 i = 0; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    range_int<0, kMaxRedirectStaticAuthorityLen> cursor;
+    while (cursor < value.len.value()) {
+        const u8 c = byte_value(value.ptr[cursor.index()]);
         if (c == '.') {
-            if (label_len == 0 || previous_hyphen) return false;
-            label_len = 0;
+            if (label_len.value() == 0 || previous_hyphen) return false;
+            label_len = {};
             previous_hyphen = false;
-            continue;
+        } else {
+            const bool alphanumeric =
+                (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+            if ((!alphanumeric && c != '-') || (label_len.value() == 0 && !alphanumeric) ||
+                label_len == 63)
+                return false;
+            const auto next_label_len = label_len + range_constant<1>();
+            if (!label_len.try_set(next_label_len.value())) return false;
+            previous_hyphen = c == '-';
         }
-        const bool alphanumeric =
-            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-        if ((!alphanumeric && c != '-') || (label_len == 0 && !alphanumeric) || label_len == 63)
-            return false;
-        label_len++;
-        previous_hyphen = c == '-';
+        const auto next_cursor = cursor + range_constant<1>();
+        if (next_cursor.value() == value.len.value()) break;
+        if (!cursor.try_set(next_cursor.value())) return false;
     }
-    return label_len != 0 && !previous_hyphen;
+    return label_len.value() != 0 && !previous_hyphen;
 }
 
 inline bool redirect_policy_safe_body(Str value) {
@@ -176,24 +191,33 @@ inline bool redirect_policy_spec_equal(const RedirectPolicySpec& a, const Redire
 
 inline bool redirect_policy_table_valid(const RedirectPolicySpec* specs, u32 count) {
     if (count > kMaxRedirectPolicies || (count != 0 && specs == nullptr)) return false;
+    range_int<0, kMaxRedirectPolicies + 1> bounded_count;
+    if (!bounded_count.try_set(count)) return false;
     range_int<0, __int128_t{kRedirectPolicyBytes} + 1> total;
-    for (u32 i = 0; i < count; i++) {
-        if (!redirect_policy_spec_valid(specs[i])) return false;
-        const Str fields[] = {specs[i].reason,
-                              specs[i].server,
-                              specs[i].content_type,
-                              specs[i].static_authority,
-                              specs[i].target_path,
-                              specs[i].body};
-        for (const Str field : fields) {
+    range_int<0, kMaxRedirectPolicies + 1> i;
+    while (i < bounded_count.value()) {
+        if (!redirect_policy_spec_valid(specs[i.index()])) return false;
+        const Str fields[] = {specs[i.index()].reason,
+                              specs[i.index()].server,
+                              specs[i.index()].content_type,
+                              specs[i.index()].static_authority,
+                              specs[i.index()].target_path,
+                              specs[i.index()].body};
+        range_int<0, 7> field_index;
+        while (field_index < 6) {
+            const Str field = fields[field_index.index()];
             range_int<0, __int128_t{kRedirectPolicyBytes} + 1> field_len;
             if (!field_len.try_set(field.len.value())) return false;
             const auto kNext = total + field_len;
-            if (!total.try_set(kNext.to<i64>())) return false;
+            if (!total.try_set(kNext.value())) return false;
+            if (!field_index.try_set((field_index + range_constant<1>()).value())) return false;
         }
-        for (u32 j = 0; j < i; j++) {
-            if (redirect_policy_spec_equal(specs[i], specs[j])) return false;
+        range_int<0, kMaxRedirectPolicies + 1> j;
+        while (j < i.value()) {
+            if (redirect_policy_spec_equal(specs[i.index()], specs[j.index()])) return false;
+            if (!j.try_set((j + range_constant<1>()).value())) return false;
         }
+        if (!i.try_set((i + range_constant<1>()).value())) return false;
     }
     return true;
 }
