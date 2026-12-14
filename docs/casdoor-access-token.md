@@ -124,3 +124,15 @@ audience or organization, and denied group policies. The refresh token has no
 `kid` in this provider version, so the configured verifier rejects it before
 the token-type policy. The fixture uses local test credentials and certificates;
 it is not a full provider conformance or production deployment test.
+
+
+## Local key lifecycle matrix
+
+`test_idp_remote_jwks` also runs this adapter with independently signed
+Casdoor-shaped claims and a loopback HTTPS JWKS origin. On epoll and io_uring,
+HTTP/1.1 and HTTP/2 exercise group denial alongside overlapping and removed RSA
+keys, configured `revokedJtis` and `issuedAfter`, cold and warm provider failure, cache expiry,
+recovery and an authoritative empty key set. This fixture simulates the JWKS
+origin; it does not establish live Casdoor key-rotation or administrative
+revocation behavior. The revocation controls are trusted Rut snapshots and do
+not invoke a provider revocation endpoint.

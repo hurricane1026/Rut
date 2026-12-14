@@ -4402,6 +4402,16 @@ if(RUT_ENABLE_JIT)
                         LABELS "integration;auth" TIMEOUT 300 SKIP_RETURN_CODE 77)
                 endforeach()
             endforeach()
+            foreach(idp_jwks_backend epoll io_uring)
+                add_test(NAME test_idp_remote_jwks_${idp_jwks_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_idp_remote_jwks.py
+                        --server $<TARGET_FILE:rut>
+                        --keycloak-source ${PROJECT_SOURCE_DIR}/examples/keycloak-role-auth.rut
+                        --casdoor-source ${PROJECT_SOURCE_DIR}/examples/casdoor-access-auth.rut
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${idp_jwks_backend})
+                set_tests_properties(test_idp_remote_jwks_${idp_jwks_backend} PROPERTIES
+                    LABELS "integration;auth;tls" TIMEOUT 180 SKIP_RETURN_CODE 77)
+            endforeach()
             foreach(keycloak_backend epoll io_uring)
                 foreach(keycloak_opt 0 2)
                     add_test(NAME test_keycloak_roles_${keycloak_backend}_opt${keycloak_opt}
