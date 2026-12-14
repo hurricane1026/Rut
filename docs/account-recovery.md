@@ -87,10 +87,24 @@ The [integration adapter](../tests/test_recovery_keycloak.py) uses Keycloak
 26.2.5 with the built-in forgot-password entry disabled. It calls the
 [execute-actions-email operation](https://www.keycloak.org/docs-api/26.2.5/rest-api/index.html)
 for a fixed synthetic user with `UPDATE_PASSWORD`, a fixed client/redirect
-and a 300-second lifespan. Keycloak requires user management authorization.
-The test administrator is confined to the disposable fixture. Production
-must independently constrain the worker's account and administrative scope.
-Rut does not receive administrator credentials.
+and a 300-second lifespan. In the disposable realm, a separate confidential
+client authenticates as a service account with no `realm-management` roles.
+Keycloak fine-grained admin permissions v2 grants that client the `manage`
+scope for the one synthetic user. The test confirms dispatch succeeds for
+that user and receives 403 for a second synthetic user before any SMTP
+delivery. Bootstrap administrator credentials configure the fixture. The
+adapter sends using the delegated client. Rut receives neither credential.
+
+Keycloak limits this permission to a single account. It also permits
+operations beyond UPDATE_PASSWORD. Keycloak 26.2.5 requires user `manage` for
+`execute-actions-email`. The test demonstrates that this permission can also
+change the target user's profile. The API accepts other required actions. The
+worker's fixed request body is enforced by the application. Production must
+independently provision and audit the IdP permissions and protect the worker
+credential. Use a narrower broker or IdP capability when action-only
+authorization is required. The test covers local users in Keycloak 26.2.5 and
+the operations described above. Federated users, other versions and other
+administrative APIs require separate evaluation.
 
 An email request, claim or successful send does not revoke sessions.
 After the IdP actually changes a credential, deliver the ordered reset event

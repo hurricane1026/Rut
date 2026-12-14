@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Local Keycloak delivery adapter for the delegated recovery integration.
 
-The master administrator and execute-actions-email are synthetic test adapter
-credentials and authority, not a production worker permission model.
+The bootstrap administrator configures a delegated test service account;
+only that account is used by the test delivery adapter.
 """
 from pathlib import Path
 import tempfile
@@ -10,6 +10,41 @@ import urllib.parse
 
 from test_idp_keycloak_lifecycle import ADMIN_PASSWORD, CLIENT, OLD_PASSWORD, USER, provider
 from test_idp_keycloak_reset import Browser, RESET_PASSWORD, mailbox, reset_link
+
+
+def configure_worker(request, token, user):
+    """Configure one-user FGAP v2 permission in the disposable realm."""
+    base = '/admin/realms/lifecycle'
+    request(base, method='PUT', token=token, data=dict(adminPermissionsEnabled=True), expected=204)
+    _, realm = request(base, token=token)
+    assert realm['adminPermissionsEnabled'] is True
+    secret = 'fixture-worker-secret'
+    headers, _ = request(base + '/clients', method='POST', token=token, expected=201,
+                         data=dict(clientId='fixture-recovery-worker', enabled=True, publicClient=False,
+                                   serviceAccountsEnabled=True, standardFlowEnabled=False, secret=secret))
+    worker_id = headers['Location'].rsplit('/', 1)[1]
+    _, service = request(base + '/clients/' + worker_id + '/service-account-user', token=token)
+    _, management = request(base + '/clients?clientId=realm-management', token=token)
+    assert len(management) == 1
+    _, roles = request(base + '/users/' + service['id'] + '/role-mappings/clients/' +
+                       management[0]['id'] + '/composite', token=token)
+    assert not roles
+    _, clients = request(base + '/clients?clientId=admin-permissions', token=token)
+    assert len(clients) == 1
+    authz = base + '/clients/' + clients[0]['id'] + '/authz/resource-server'
+    request(authz + '/policy/client', method='POST', token=token, expected=201,
+            data=dict(name='fixture-worker-policy', logic='POSITIVE', clients=[worker_id]))
+    request(authz + '/permission/scope', method='POST', token=token, expected=201,
+            data=dict(name='fixture-user-manage', resourceType='Users', scopes=['manage'],
+                      resources=[user], policies=['fixture-worker-policy']))
+
+    def worker_token():
+        _, result = request('/realms/lifecycle/protocol/openid-connect/token', method='POST', form=True,
+                            data=dict(grant_type='client_credentials', client_id='fixture-recovery-worker',
+                                      client_secret=secret))
+        return result['access_token']
+
+    return worker_token
 
 
 def run_delivery(root, submit, claim, advance, *, testdata=None):
@@ -40,17 +75,32 @@ def run_delivery(root, submit, claim, advance, *, testdata=None):
             headers, _ = request('/admin/realms/lifecycle/users', method='POST', token=token,
                                  data=account, expected=201)
             user = headers['Location'].rsplit('/', 1)[1]
+            other = dict(username='fixture-other', enabled=True, firstName='Other', lastName='Fixture',
+                         email='fixture-other@example.test', emailVerified=True,
+                         credentials=[dict(type='password', value=OLD_PASSWORD, temporary=False)])
+            headers, _ = request('/admin/realms/lifecycle/users', method='POST', token=token,
+                                 data=other, expected=201)
+            other_user = headers['Location'].rsplit('/', 1)[1]
+            worker_token = configure_worker(request, token, user)
+            # FGAP's manage scope is broader than email: demonstrate a benign
+            # profile update on this synthetic account and restore it.
+            request('/admin/realms/lifecycle/users/' + user, method='PUT', token=worker_token(),
+                    data=dict(firstName='ScopedFixture'), expected=204)
+            _, edited = request('/admin/realms/lifecycle/users/' + user, token=token)
+            assert edited['firstName'] == 'ScopedFixture'
+            request('/admin/realms/lifecycle/users/' + user, method='PUT', token=token,
+                    data=dict(firstName='Fixture'), expected=204)
 
             def grant(password, expected):
                 request('/realms/lifecycle/protocol/openid-connect/token', method='POST', form=True,
                         data=dict(grant_type='password', client_id=CLIENT, username=USER,
                                   password=password), expected=expected)
 
-            def deliver(expected):
+            def deliver(expected, target=user):
                 query = urllib.parse.urlencode(dict(client_id=CLIENT, redirect_uri='https://localhost/callback',
                                                    lifespan=300))
-                request('/admin/realms/lifecycle/users/' + user + '/execute-actions-email?' + query,
-                        method='PUT', token=admin_token(), data=['UPDATE_PASSWORD'], expected=expected)
+                request('/admin/realms/lifecycle/users/' + target + '/execute-actions-email?' + query,
+                        method='PUT', token=worker_token(), data=['UPDATE_PASSWORD'], expected=expected)
 
             # The realm's normal browser login offers no built-in forgot-password flow.
             browser = Browser(request)
@@ -63,6 +113,8 @@ def run_delivery(root, submit, claim, advance, *, testdata=None):
                                            + urllib.parse.urlencode(dict(client_id=CLIENT)))
             assert direct.status == 400 and 'kc-reset-password-form' not in direct.forms
             grant(OLD_PASSWORD, 200)
+            deliver(403, other_user)
+            assert not server.messages and server.connections == 0
             server.reject = True
             submit()
             assert claim() is True
