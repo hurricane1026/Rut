@@ -411,8 +411,8 @@ TEST(wait_scheduler, stale_conn_handle_in_jit_ready_links_fails_closed) {
     auto* a = loop.alloc_conn();
     auto* b = loop.alloc_conn();
     REQUIRE(a && b);
-    const u32 a_id = a->id;
-    const u32 b_id = b->id;
+    const auto a_id = a->id;
+    const auto b_id = b->id;
     publish(loop, *a, a_id);
     publish(loop, *b, b_id);
     CHECK(a->jit_ready_next == loop.conn_handle_of(*b));

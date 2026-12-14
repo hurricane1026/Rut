@@ -54,18 +54,18 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     Connection conns[kMaxConns];
     ConnGenerationTable conn_generations;
     Connection* external_conns = nullptr;
-    u32 external_conns_count = 0;
+    i64 external_conns_count = 0;
     u32 free_stack[kMaxConns];
     u32 free_top = 0;
 
     ~SmallLoop() { conn_generations.destroy(); }
 
-    void setup_external_conns(Connection* storage, u32 count) {
+    void setup_external_conns(Connection* storage, i64 count) {
         external_conns = storage;
-        external_conns_count = count;
+        external_conns_count = count > 0 ? count : 0;
         conn_generations.destroy();
-        if (count > 0 && conn_generations.init(count).has_value()) {
-            for (u32 i = 0; i < count; ++i) {
+        if (external_conns_count > 0 && conn_generations.init(external_conns_count).has_value()) {
+            for (i64 i = 0; i < external_conns_count; ++i) {
                 if (!conn_generations.acquire(i))
                     RUT_TRAP("SmallLoop::setup_external_conns failed to acquire generation");
             }
