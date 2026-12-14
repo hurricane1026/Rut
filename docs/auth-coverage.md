@@ -1880,7 +1880,10 @@ With `--tls-client-crl-reload`, SIGHUP checks the same issuer, an increasing
 CRL Number and nondecreasing thisUpdate before publication to all shards.
 Failed candidates preserve the old CRL until expiry. Local fixtures cover both
 backends, TLS1.2/1.3, HTTP1/2, malformed input, revocation and snapshot/keep-alive
-boundaries. See [the exact contract](mtls-client-crl.md). Automatic fetching, OCSP,
+boundaries, plus a held TLS handshake across all-shard adoption and an already
+authorized Consumer callout across pin removal, followed by denial on the same
+HTTP/1.1 or HTTP/2 connection. See [the exact contract](mtls-client-crl.md).
+Automatic fetching, OCSP,
 intermediate revocation and cancellation of established connections remain open.
 
 ### Optional upstream grant lifetime ceiling

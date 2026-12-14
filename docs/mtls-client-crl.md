@@ -90,6 +90,10 @@ both updates independently. Freshness is compared only with the active CRL in
 this process; there is no persistent rollback registry across restarts or
 cross-node synchronization.
 
+A handshake that has already reached the server TLS flight retains the CRL store
+selected for that SSL object, even if the client certificate is verified after
+the all-shard reload acknowledgement. New handshakes use the replacement store.
+
 Existing TLS connections keep their established authentication. Keep-alive and
 HTTP/2 requests admitted on those connections can continue after CRL expiry or
 a replacement listener's revocation. Route reload does not re-run a TLS
@@ -106,7 +110,12 @@ for TLS 1.2/1.3, HTTP/1.0, HTTP/1.1 and negotiated HTTP/2. They exercise revoked
 versus non-revoked serials, absent certificates, wrong issuer, forged signatures,
 startup input/time rejection, delta CRLs, no TLS resumption, source/CRL removal
 after loading, file replacement and old keep-alive connection continuity, plus
-new-handshake rejection after `nextUpdate`. These are local CRL fixtures, not an
+new-handshake rejection after `nextUpdate`. A MemoryBIO barrier holds the client
+handshake flight across the all-shard acknowledgement for TLS 1.2 and 1.3.
+A separate HTTPS callout barrier holds an already authorized Consumer request
+across a pin removal: that request finishes with its original identity, while
+the next request on the same HTTP/1.1 or HTTP/2 connection is denied. Both
+fixtures cover epoll and io_uring. These are local CRL fixtures, not an
 OCSP responder or live PKI refresh conformance suite. A separate context test
 runs without JIT, including ASan/UBSan builds, checking CRL ownership,
 issuer/signature/revocation rejection, session settings and CA-only compatibility.

@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import hashlib
 import http.client
+import http.server
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 
 from auth_h2_fixture import request as h2_request
@@ -27,11 +29,17 @@ class HeldH2:
         self.conn.sendall(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + frame(4, 0, 0))
         self.stream = 1
 
-    def request(self):
+    def start(self, path="/private"):
         stream = self.stream
         self.stream += 2
-        headers = b'\x82\x86\x04' + string('/private') + b'\x01' + string('localhost')
+        headers = b'\x82\x86\x04' + string(path) + b'\x01' + string('localhost')
         self.conn.sendall(frame(1, 5, stream, headers))
+        return stream
+
+    def request(self, path='/private'):
+        return self.finish(self.start(path))
+
+    def finish(self, stream):
         code, body = None, b''
 
         def exact(n):
@@ -80,7 +88,7 @@ def base_command(args, source, port):
 
 
 @contextmanager
-def gateway(args, root, crl, keep_file=False, strict_issuer=False, reload=False):
+def gateway(args, root, crl, keep_file=False, strict_issuer=False, reload=False, barrier_port=None):
     folder = root / str(time.monotonic_ns())
     folder.mkdir()
     original = Path(args.source).resolve()
@@ -95,7 +103,18 @@ route GET "/live" {
     return response(200, body: id)
 }
 """
-    source.write_text(original.read_text() + (live_route if reload else ''))
+    hold_route = """
+route GET "/held" {
+    guard let identity = consumerAuthenticateMtls("@live") else { return 401 }
+    guard let id = json.string(json.get(identity, "/consumerId").or(identity)) else { return 503 }
+    guard let request = json.parse("{\\"method\\":\\"GET\\"}") else { return 503 }
+    let pending = httpCall(env("HOLD_ENDPOINT"), request, 10000)
+    guard let reply = pending else { return 503 }
+    return response(200, body: id)
+}
+"""
+    source.write_text(original.read_text() + (live_route if reload else '') +
+                      (hold_route if barrier_port is not None else ''))
     snapshot = folder / 'clients.crl'
     shutil.copyfile(root / crl, snapshot)
     registry = folder / 'consumers.json'
@@ -110,6 +129,10 @@ route GET "/live" {
     env = dict(os.environ, MTLS_FIRST_CONSUMER='alice', MTLS_SECOND_CONSUMER='bob',
                MTLS_FIRST_PIN=pin('first.pem'), MTLS_SECOND_PIN=pin('second.pem'),
                MTLS_FIRST_ID='alice-cert', MTLS_SECOND_ID='bob-cert')
+    if barrier_port is not None:
+        env['HOLD_ENDPOINT'] = json.dumps(dict(address='127.0.0.1', port=barrier_port,
+            serverName='localhost', caFile=str(Path(args.testdata).resolve() / 'localhost_cert.pem'),
+            path='/held'))
     log = folder / 'gateway.log'
     command = base_command(args, source, port)
     if reload:
@@ -191,6 +214,172 @@ def denied(port, ctx, h2=False):
     raise AssertionError('unverified client reached an HTTP response')
 
 
+class PausedHandshake:
+    """Hold the client's flight after the server has sent its TLS flight."""
+    def __init__(self, port, ctx):
+        self.raw = socket.create_connection(('127.0.0.1', port), timeout=10)
+        self.incoming = ssl.MemoryBIO()
+        self.outgoing = ssl.MemoryBIO()
+        self.tls = ctx.wrap_bio(self.incoming, self.outgoing, server_hostname='localhost')
+        try:
+            self.tls.do_handshake()
+            raise AssertionError('handshake completed before server flight')
+        except ssl.SSLWantReadError:
+            pass
+        hello = self.outgoing.read()
+        assert hello
+        self.raw.sendall(hello)
+        while not self.outgoing.pending:
+            data = self.raw.recv(16384)
+            assert data, 'server closed before sending handshake flight'
+            self.incoming.write(data)
+            try:
+                self.tls.do_handshake()
+            except ssl.SSLWantReadError:
+                pass
+        # The server has processed ClientHello using its chosen SSL/store.
+        # Keep all subsequent client handshake bytes unsent until release.
+
+    def finish_and_request(self):
+        self.raw.sendall(self.outgoing.read())
+        while True:
+            try:
+                self.tls.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                outgoing = self.outgoing.read()
+                if outgoing:
+                    self.raw.sendall(outgoing)
+                incoming = self.raw.recv(16384)
+                assert incoming, 'handshake closed after release'
+                self.incoming.write(incoming)
+        self.tls.write(b'GET /private HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+        outgoing = self.outgoing.read()
+        assert outgoing
+        self.raw.sendall(outgoing)
+        response = b''
+        while b'\r\n\r\n' not in response or not response.endswith(b'alice'):
+            try:
+                response += self.tls.read(4096)
+            except ssl.SSLWantReadError:
+                incoming = self.raw.recv(16384)
+                assert incoming, response
+                self.incoming.write(incoming)
+        assert response.startswith(b'HTTP/1.1 200 '), response
+
+    def close(self):
+        self.raw.close()
+
+
+def handshake_reload_boundary(args, root):
+    with gateway(args, root, 'reload-clear.pem', keep_file=True, reload=True) as (port, snapshot, process, log):
+        pending = []
+        try:
+            for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                pending.append(PausedHandshake(port, context(args, root, 'first.pem', version)))
+            snapshot.write_bytes((root / 'reload-revoked.pem').read_bytes())
+            process.send_signal(signal.SIGHUP)
+            deadline = time.monotonic() + 10
+            while 'TLS client CRL active on all shards' not in log.read_text():
+                assert time.monotonic() < deadline, log.read_text()
+                time.sleep(.025)
+            for client in pending:
+                client.finish_and_request()
+            for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                denied(port, context(args, root, 'first.pem', version))
+                allowed(port, context(args, root, 'second.pem', version), b'bob')
+        finally:
+            for client in pending:
+                client.close()
+
+@contextmanager
+def hold_origin(args):
+    arrived = threading.Event()
+    release = threading.Event()
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            arrived.set()
+            if not release.wait(15):
+                return
+            self.send_response(200)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'ok')
+        def log_message(self, *unused):
+            pass
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.daemon_threads = True
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(Path(args.testdata) / 'localhost_cert.pem'),
+                        str(Path(args.testdata) / 'localhost_key.pem'))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield server.server_port, arrived, release
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+
+def consumer_inflight_boundary(args, root):
+    pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / 'first.pem').read_text())).hexdigest()
+    active = json.dumps(dict(version=1, consumers=[dict(id='live-alice', enabled=True, groups=[])],
+        credentials=[dict(id='leaf', consumerId='live-alice', method='mtls', secret=pin, enabled=True)]))
+    empty = '{"version":1,"consumers":[],"credentials":[]}'
+    with hold_origin(args) as (origin_port, arrived, release):
+        with gateway(args, root, 'reload-clear.pem', keep_file=True, reload=True,
+                     barrier_port=origin_port) as (port, snapshot, process, log):
+            registry = snapshot.with_name('consumers.json')
+            deadline = time.monotonic() + 10
+            while 'Consumer registry active on all shards' not in log.read_text():
+                assert time.monotonic() < deadline, log.read_text()
+                time.sleep(.025)
+            def publish(value):
+                count = log.read_text().count('Consumer registry active on all shards')
+                registry.write_text(value)
+                process.send_signal(signal.SIGHUP)
+                deadline = time.monotonic() + 10
+                while log.read_text().count('Consumer registry active on all shards') <= count:
+                    assert time.monotonic() < deadline, log.read_text()
+                    time.sleep(.025)
+            for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                for h2 in (False, True):
+                    publish(active)
+                    arrived.clear()
+                    release.clear()
+                    ctx = context(args, root, 'first.pem', version, h2)
+                    if h2:
+                        connection = HeldH2(port, ctx)
+                        stream = connection.start('/held')
+                    else:
+                        raw = socket.create_connection(('127.0.0.1', port), timeout=10)
+                        connection = ctx.wrap_socket(raw, server_hostname='localhost')
+                        connection.sendall(b'GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                    try:
+                        assert arrived.wait(10), 'authorized request did not reach held origin'
+                        publish(empty)
+                        release.set()
+                        if h2:
+                            assert connection.finish(stream) == (200, b'live-alice')
+                            assert connection.request('/live')[0] == 401
+                        else:
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            assert (response.status, response.read()) == (200, b'live-alice')
+                            response.close()
+                            connection.sendall(b'GET /live HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            assert response.status == 401
+                            response.read()
+                            response.close()
+                    finally:
+                        release.set()
+                        connection.close()
+
 def startup_rejections(args, root):
     source = root / 'invalid.rut'
     source.write_text('route "/" { return 200 }\n')
@@ -242,6 +431,8 @@ def startup_rejections(args, root):
 def exercise(args, root):
     subprocess.run([args.helper, args.testdata, str(root)], check=True, timeout=10)
     startup_rejections(args, root)
+    handshake_reload_boundary(args, root)
+    consumer_inflight_boundary(args, root)
     with gateway(args, root, 'reload-clear.pem', keep_file=True, reload=True) as (port, snapshot, process, log):
         ctx = context(args, root, 'first.pem', ssl.TLSVersion.TLSv1_3)
         with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
