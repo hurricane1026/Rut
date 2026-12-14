@@ -3,7 +3,9 @@
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_rs256.h"
 #include "rut/runtime/jwt_rs256_issue.h"
+#include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/jwt_sign_gateway.h"
+#include "rut/runtime/password_gateway.h"
 #include "rut/runtime/public_key.h"
 #include "rut/runtime/rs256_policy.h"
 #include "rut/runtime/rsa_sign_worker.h"
@@ -484,4 +486,35 @@ TEST(rsa_sign_worker, shared_startup_key_survives_owner_release) {
     CHECK(verify(lit_str("first"), signature, length));
     REQUIRE(await(second, two, signature, length) == RsaSignStatus::Signed);
     CHECK(verify(lit_str("second"), signature, length));
+}
+
+TEST(jwt_sign_config, validates_fixed_policy) {
+    JwtSignConfig config;
+    CHECK(config.parse(
+        lit_str(R"({"issuer":"i","audience":"a","kid":"k","scope":"read write","ttl":60})"),
+        false,
+        true));
+    CHECK(config.policy().issuer.eq(lit_str("i")));
+    CHECK(!config.parse(
+        lit_str(R"({"issuer":"i","audience":"a","kid":"k","scope":"read","ttl":86401})"),
+        false,
+        true));
+    CHECK(!config.parse(
+        lit_str(R"({"issuer":"i","audience":"a","kid":"k","scope":"read","ttl":60})"), true, true));
+    CHECK(!config.parse(
+        lit_str(R"({"issuer":"i","audience":"a","kid":"bad key","scope":"read","ttl":60})"),
+        false,
+        true));
+}
+TEST(jwt_sign_gateway, attaches_to_existing_auth_host) {
+    Fixture fixture;
+    REQUIRE(fixture.ready);
+    RsaSigningKey key;
+    REQUIRE(key.load(fixture.path));
+    PasswordGateway host;
+    host.configure_signer(&key, lit_str("key-1"));
+    REQUIRE(host.start());
+    REQUIRE(host.signing_gateway());
+    host.stop();
+    CHECK(!host.signing_gateway());
 }

@@ -177,6 +177,7 @@ add_library(rut_runtime STATIC
     runtime/jwt_hs256.cc
     runtime/jwt_rs256_issue.cc
     runtime/jwt_sign_gateway.cc
+    runtime/jwt_sign_config.cc
     runtime/https_fetch.cc
     runtime/forward_auth.cc
     runtime/dns.cc

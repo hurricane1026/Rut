@@ -3,6 +3,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/forward_auth.h"
 #include "rut/runtime/http_call.h"
+#include "rut/runtime/jwt_sign_gateway.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/password_request.h"
 
@@ -35,6 +36,12 @@ public:
     PasswordGateway& operator=(const PasswordGateway&) = delete;
     // Shared async authentication lifecycle host; keeps the existing native feature flag.
     core::Expected<void, Error> start();
+    // Cold process configuration; key and ID outlive this gateway and any restart.
+    void configure_signer(const RsaSigningKey* key, Str id) {
+        signer_key = key;
+        signer_id = id;
+    }
+    JwtSignGateway* signing_gateway() { return signer; }
     ForwardAuthWorker forward_auth;
     HttpCallWorker http_calls;
     NetClientWorker net_clients;
@@ -59,6 +66,9 @@ private:
     };
     // Member order ensures request adapters are destroyed before the worker.
     PasswordWorker worker;
+    const RsaSigningKey* signer_key = nullptr;
+    Str signer_id{};
+    JwtSignGateway* signer = nullptr;
     Entry entries[PasswordWorker::kCapacity]{};
 };
 
@@ -125,6 +135,24 @@ NetReply net_call_for_request(void* connection,
                               u32 timeout_ms);
 i32 net_error_for_request(void* connection);
 void net_set_error_for_request(void* connection, i32 status);
+
+JwtRs256IssueStatus jwt_issue_for_request(void* connection,
+                                          const JwtRs256IssuePolicy& policy,
+                                          Str subject,
+                                          u32 timeout_ms,
+                                          char* output,
+                                          u32 capacity,
+                                          u32& length);
+JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
+                                            Rs256Policies& sources,
+                                            u32 shard,
+                                            Str token,
+                                            Str source_configuration,
+                                            const JwtRs256IssuePolicy& policy,
+                                            u32 timeout_ms,
+                                            char* output,
+                                            u32 capacity,
+                                            u32& length);
 
 // Native HandlerFn API, also used by the bounded Rut/JIT header helper.
 // First call copies credentials; subsequent calls for this request only poll the
