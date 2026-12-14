@@ -152,6 +152,212 @@ struct ReloadOrigin {
     }
 };
 
+// A resolver with a controllable response, shared by the TCP and DoH cases.
+struct ReloadResolver {
+    TlsServerContext* context = nullptr;
+    int listener = -1;
+    pthread_t thread{};
+    bool started = false;
+    bool https = false;
+    bool udp = false;
+    std::atomic<bool> sent{false};
+    i64 hold_request = 0;
+    std::atomic<bool> stopping{false}, release{false}, holding{false}, disconnected{false};
+    std::atomic<bool> error{false};
+    std::atomic<i64> requests{0};
+
+    bool init(bool use_https, i64 hold, bool use_udp = false) {
+        https = use_https;
+        udp = use_udp;
+        hold_request = hold;
+        if (https) {
+            auto tls = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
+                                                 RUT_TESTDATA_DIR "/localhost_key.pem");
+            if (!tls) return false;
+            context = tls.value();
+        }
+        if (udp) {
+            listener = socket(AF_INET, SOCK_DGRAM, 0);
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (listener < 0 ||
+                bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
+                return false;
+        } else {
+            auto result = create_listen_socket(0);
+            if (!result) return false;
+            listener = result.value();
+        }
+        started = pthread_create(&thread, nullptr, run, this) == 0;
+        return started;
+    }
+    u16 port() const { return get_port(listener); }
+    static int read_some(SSL* ssl, int fd, void* out, int size) {
+        return ssl ? SSL_read(ssl, out, size) : recv(fd, out, size, 0);
+    }
+    static bool write_all(SSL* ssl, int fd, const char* data, int size) {
+        int used = 0;
+        while (used < size) {
+            const int count = ssl ? SSL_write(ssl, data + used, size - used)
+                                  : send(fd, data + used, size - used, MSG_NOSIGNAL);
+            if (count <= 0 || count > size - used) return false;
+            used += count;
+        }
+        return true;
+    }
+    static void* run(void* raw) {
+        auto& self = *reinterpret_cast<ReloadResolver*>(raw);
+        if (self.udp) {
+            while (!self.stopping.load(std::memory_order_acquire)) {
+                pollfd ready{self.listener, POLLIN, 0};
+                if (poll(&ready, 1, 10) <= 0) continue;
+                char packet[512]{};
+                sockaddr_in peer{};
+                socklen_t peer_size = sizeof(peer);
+                const auto n = recvfrom(
+                    self.listener, packet, 480, 0, reinterpret_cast<sockaddr*>(&peer), &peer_size);
+                if (n < 12 || n > 480) {
+                    self.error.store(true, std::memory_order_release);
+                    continue;
+                }
+                const i64 number = self.requests.fetch_add(1, std::memory_order_acq_rel) + 1;
+                if (number == self.hold_request) {
+                    self.holding.store(true, std::memory_order_release);
+                    while (!self.stopping.load(std::memory_order_acquire) &&
+                           !self.release.load(std::memory_order_acquire))
+                        usleep(1000);
+                    self.holding.store(false, std::memory_order_release);
+                }
+                if (self.stopping.load(std::memory_order_acquire)) break;
+                packet[2] = static_cast<char>(0x81);
+                packet[3] = static_cast<char>(0x80);
+                packet[7] = 1;
+                const unsigned char answer[] = {
+                    0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1};
+                memcpy(packet + n, answer, sizeof(answer));
+                const auto total = n + 16;
+                if (sendto(self.listener,
+                           packet,
+                           total,
+                           0,
+                           reinterpret_cast<sockaddr*>(&peer),
+                           peer_size) != total)
+                    self.error.store(true, std::memory_order_release);
+                if (number == self.hold_request) self.sent.store(true, std::memory_order_release);
+            }
+            return nullptr;
+        }
+        while (!self.stopping.load(std::memory_order_acquire)) {
+            pollfd ready{self.listener, POLLIN, 0};
+            if (poll(&ready, 1, 10) <= 0) continue;
+            const int fd = accept(self.listener, nullptr, nullptr);
+            if (fd < 0) continue;
+            timeval timeout{2, 0};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+            SSL* ssl = nullptr;
+            if (self.https) {
+                auto session = create_tls_server_ssl(self.context, fd);
+                ssl = session ? session.value() : nullptr;
+                if (!ssl || SSL_accept(ssl) != 1) {
+                    destroy_tls_server_ssl(ssl);
+                    close(fd);
+                    continue;
+                }
+            }
+            char buffer[2048]{};
+            int used = 0, offset = 0, length = -1;
+            while (used < 2047) {
+                const int count = read_some(ssl, fd, buffer + used, 2047 - used);
+                if (count <= 0 || count > 2047 - used) break;
+                used += count;
+                buffer[used] = 0;
+                if (self.https) {
+                    char* end = strstr(buffer, "\r\n\r\n");
+                    char* header = strstr(buffer, "Content-Length: ");
+                    if (end && header && sscanf(header, "Content-Length: %d", &length) == 1)
+                        (void)range_int{end + 4 - buffer}.to(&offset);
+                } else if (used >= 2) {
+                    length = (static_cast<unsigned char>(buffer[0]) << 8) |
+                             static_cast<unsigned char>(buffer[1]);
+                    offset = 2;
+                }
+                if (offset && length >= 12 && length <= 512 && used - offset >= length) break;
+            }
+            if (offset && length >= 12 && length <= 512 && used - offset >= length) {
+                const i64 number = self.requests.fetch_add(1, std::memory_order_acq_rel) + 1;
+                if (number == self.hold_request) {
+                    const int flags = fcntl(fd, F_GETFL, 0);
+                    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+                        self.error.store(true, std::memory_order_release);
+                    } else {
+                        self.holding.store(true, std::memory_order_release);
+                        while (!self.stopping.load(std::memory_order_acquire) &&
+                               !self.release.load(std::memory_order_acquire)) {
+                            char byte;
+                            const int count = read_some(ssl, fd, &byte, 1);
+                            if (count <= 0) {
+                                if (ssl) {
+                                    const int why = SSL_get_error(ssl, count);
+                                    if (why != SSL_ERROR_WANT_READ && why != SSL_ERROR_WANT_WRITE) {
+                                        self.disconnected.store(true, std::memory_order_release);
+                                        break;
+                                    }
+                                } else if (count == 0 ||
+                                           (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                                    self.disconnected.store(true, std::memory_order_release);
+                                    break;
+                                }
+                            }
+                            usleep(1000);
+                        }
+                        self.holding.store(false, std::memory_order_release);
+                        fcntl(fd, F_SETFL, flags);
+                    }
+                }
+                if (!self.disconnected.load(std::memory_order_acquire) &&
+                    !self.stopping.load(std::memory_order_acquire)) {
+                    char* query = buffer + offset;
+                    query[2] = static_cast<char>(0x81);
+                    query[3] = static_cast<char>(0x80);
+                    query[7] = 1;
+                    const unsigned char answer[] = {
+                        0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1};
+                    memcpy(query + length, answer, sizeof(answer));
+                    const int total = length + sizeof(answer);
+                    if (self.https) {
+                        char header[200];
+                        const int n = snprintf(header,
+                                               sizeof(header),
+                                               "HTTP/1.1 200 OK\r\nContent-Type: "
+                                               "application/dns-message\r\nContent-Length: "
+                                               "%d\r\nConnection: close\r\n\r\n",
+                                               total);
+                        if (n > 0) (void)write_all(ssl, fd, header, n);
+                    } else {
+                        char prefix[] = {static_cast<char>(total >> 8),
+                                         static_cast<char>(total & 255)};
+                        (void)write_all(nullptr, fd, prefix, 2);
+                    }
+                    (void)write_all(ssl, fd, query, total);
+                }
+            } else {
+                self.error.store(true, std::memory_order_release);
+            }
+            destroy_tls_server_ssl(ssl);
+            close(fd);
+        }
+        return nullptr;
+    }
+    ~ReloadResolver() {
+        stopping.store(true, std::memory_order_release);
+        if (started) pthread_join(thread, nullptr);
+        if (listener >= 0) close(listener);
+        destroy_tls_server_context(context);
+    }
+};
+
 template <typename Fixture>
 Str jwks_from(Fixture& fixture, json::Document& document) {
     if (!document.parse(fixture.policy)) return {};
@@ -251,7 +457,8 @@ bool configure(RouteConfig& before,
 }
 
 template <typename Fixture, typename Policies, typename Loop>
-void exercise_reload(rut::test::TestCase* _tc, bool may_skip) {
+void exercise_reload(
+    rut::test::TestCase* _tc, bool may_skip, bool dns = false, bool doh = false, bool udp = false) {
     Fixture old_key, new_key;
     REQUIRE(old_key.init());
     REQUIRE(new_key.init());
@@ -260,20 +467,45 @@ void exercise_reload(rut::test::TestCase* _tc, bool may_skip) {
     const Str new_jwks = jwks_from(new_key, document);
     REQUIRE(old_jwks.len.value() > 0 && new_jwks.len.value() > 0);
     ReloadOrigin old_origin, new_origin;
-    REQUIRE(old_origin.init(old_jwks, 2));
-    REQUIRE(new_origin.init(new_jwks, 1));
+    REQUIRE(old_origin.init(old_jwks, dns ? 0 : 2));
+    REQUIRE(new_origin.init(new_jwks, dns ? 0 : 1));
+    ReloadResolver old_resolver, new_resolver;
+    if (dns) {
+        REQUIRE(old_resolver.init(doh, 2, udp));
+        REQUIRE(new_resolver.init(doh, 1, udp));
+    }
     char old_config[8192], new_config[8192];
-    auto config = [](Fixture& key, u16 port, char* out, size_t capacity) -> Str {
+    auto config = [dns, doh, udp](
+                      Fixture& key, u16 port, u16 resolver, char* out, size_t capacity) -> Str {
+        char dns_config[1024]{};
+        if (dns) {
+            if (doh)
+                snprintf(dns_config,
+                         sizeof(dns_config),
+                         ",\"dnsAddress\":\"127.0.0.1\",\"allowedAddresses\":[\"127.0.0.1\"],"
+                         "\"dnsTransport\":\"https\",\"dnsHttpsPort\":%u,\"dnsHttpsPath\":\"/"
+                         "resolver\",\"dnsTlsServerName\":\"localhost\",\"dnsTlsCa\":\"%s\"",
+                         resolver,
+                         RUT_TESTDATA_DIR "/localhost_cert.pem");
+            else
+                snprintf(dns_config,
+                         sizeof(dns_config),
+                         ",\"dnsAddress\":\"127.0.0.1\",\"allowedAddresses\":[\"127.0.0.1\"],"
+                         "\"dnsTransport\":\"%s\",\"dnsPort\":%u",
+                         udp ? "udp" : "tcp",
+                         resolver);
+        }
         const int size = snprintf(out,
                                   capacity,
                                   "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,"
                                   "\"serverName\":\"localhost\",\"ca\":\"%s\",\"path\":\"/keys\","
                                   "\"refreshSeconds\":1,\"maxAgeSeconds\":30,\"timeoutSeconds\":10,"
-                                  "\"admitNewKids\":true}}",
+                                  "\"admitNewKids\":true%s}}",
                                   test::format_precision(key.policy.len.value() - 1),
                                   key.policy.ptr,
                                   port,
-                                  RUT_TESTDATA_DIR "/localhost_cert.pem");
+                                  RUT_TESTDATA_DIR "/localhost_cert.pem",
+                                  dns_config);
         Str value;
         range_int<0, 8193> bound;
         if (size <= 0 || !bound.try_set(capacity) || !Str::try_make(out, size, &value) ||
@@ -281,8 +513,10 @@ void exercise_reload(rut::test::TestCase* _tc, bool may_skip) {
             return {};
         return value;
     };
-    const Str old_policy = config(old_key, old_origin.port(), old_config, sizeof(old_config));
-    const Str new_policy = config(new_key, new_origin.port(), new_config, sizeof(new_config));
+    const Str old_policy = config(
+        old_key, old_origin.port(), dns ? old_resolver.port() : 0, old_config, sizeof(old_config));
+    const Str new_policy = config(
+        new_key, new_origin.port(), dns ? new_resolver.port() : 0, new_config, sizeof(new_config));
     REQUIRE(old_policy.len.value() && new_policy.len.value());
     Policies old_owner, new_owner;
     REQUIRE(old_owner.load(&old_policy, 1));
@@ -336,12 +570,18 @@ void exercise_reload(rut::test::TestCase* _tc, bool may_skip) {
     }
     REQUIRE(first_ready);
     CHECK_EQ(http_status(port, "/new"), 401);
-    for (i64 i = 0; i < 500 && old_origin.requests.load(std::memory_order_acquire) < 2; ++i)
-        usleep(10000);
-    REQUIRE_EQ(old_origin.requests.load(std::memory_order_acquire), 2);
-    for (i64 i = 0; i < 500 && !old_origin.holding.load(std::memory_order_acquire); ++i)
-        usleep(10000);
-    REQUIRE(old_origin.holding.load(std::memory_order_acquire));
+    if (dns) {
+        for (i64 i = 0; i < 500 && !old_resolver.holding.load(std::memory_order_acquire); ++i)
+            usleep(10000);
+        REQUIRE(old_resolver.holding.load(std::memory_order_acquire));
+    } else {
+        for (i64 i = 0; i < 500 && old_origin.requests.load(std::memory_order_acquire) < 2; ++i)
+            usleep(10000);
+        REQUIRE_EQ(old_origin.requests.load(std::memory_order_acquire), 2);
+        for (i64 i = 0; i < 500 && !old_origin.holding.load(std::memory_order_acquire); ++i)
+            usleep(10000);
+        REQUIRE(old_origin.holding.load(std::memory_order_acquire));
+    }
     // Multiple simultaneous unknown-kid HTTP requests run on the real shard
     // while its scheduled refresh is held at the first endpoint.
     OpenFds clients;
@@ -357,7 +597,7 @@ void exercise_reload(rut::test::TestCase* _tc, bool may_skip) {
         clients.fds[i] = -1;
     }
     usleep(50000);  // Give the held origin time to detect any queued connection.
-    CHECK_EQ(old_origin.requests.load(std::memory_order_acquire), 2);
+    CHECK_EQ(old_origin.requests.load(std::memory_order_acquire), dns ? 1 : 2);
     CHECK_FALSE(old_origin.extra_waiting.load(std::memory_order_acquire));
     REQUIRE(running.shard.reload_config(after, 1));
     bool adopted = false;
@@ -366,20 +606,47 @@ void exercise_reload(rut::test::TestCase* _tc, bool may_skip) {
         if (!adopted) usleep(10000);
     }
     REQUIRE(adopted);
-    for (i64 i = 0; i < 500 && !old_origin.disconnected.load(std::memory_order_acquire); ++i)
-        usleep(10000);
-    REQUIRE(old_origin.disconnected.load(std::memory_order_acquire));
-    CHECK_FALSE(old_origin.control_error.load(std::memory_order_acquire));
-    for (i64 i = 0; i < 500 && new_origin.requests.load(std::memory_order_acquire) < 1; ++i)
-        usleep(10000);
-    REQUIRE_EQ(new_origin.requests.load(std::memory_order_acquire), 1);
-    for (i64 i = 0; i < 500 && !new_origin.holding.load(std::memory_order_acquire); ++i)
-        usleep(10000);
-    REQUIRE(new_origin.holding.load(std::memory_order_acquire));
-    CHECK_FALSE(new_origin.control_error.load(std::memory_order_acquire));
-    CHECK_EQ(http_status(port, "/new"), 401);  // New remote generation starts cold.
-    CHECK_EQ(http_status(port, "/old"), 401);
-    new_origin.release.store(true, std::memory_order_release);
+    if (dns) {
+        if (!udp) {
+            for (i64 i = 0; i < 500 && !old_resolver.disconnected.load(std::memory_order_acquire);
+                 ++i)
+                usleep(10000);
+            REQUIRE(old_resolver.disconnected.load(std::memory_order_acquire));
+        }
+        REQUIRE_FALSE(old_resolver.error.load(std::memory_order_acquire));
+        for (i64 i = 0; i < 500 && !new_resolver.holding.load(std::memory_order_acquire); ++i)
+            usleep(10000);
+        REQUIRE(new_resolver.holding.load(std::memory_order_acquire));
+        CHECK_EQ(old_origin.requests.load(std::memory_order_acquire), 1);
+        CHECK_EQ(new_origin.requests.load(std::memory_order_acquire), 0);
+        CHECK_EQ(http_status(port, "/new"), 401);
+        CHECK_EQ(http_status(port, "/old"), 401);
+        old_resolver.release.store(true, std::memory_order_release);
+        if (udp) {
+            for (i64 i = 0; i < 500 && !old_resolver.sent.load(std::memory_order_acquire); ++i)
+                usleep(10000);
+            REQUIRE(old_resolver.sent.load(std::memory_order_acquire));
+            CHECK_EQ(old_origin.requests.load(std::memory_order_acquire), 1);
+            CHECK_EQ(new_origin.requests.load(std::memory_order_acquire), 0);
+            CHECK_EQ(http_status(port, "/new"), 401);
+        }
+        new_resolver.release.store(true, std::memory_order_release);
+    } else {
+        for (i64 i = 0; i < 500 && !old_origin.disconnected.load(std::memory_order_acquire); ++i)
+            usleep(10000);
+        REQUIRE(old_origin.disconnected.load(std::memory_order_acquire));
+        CHECK_FALSE(old_origin.control_error.load(std::memory_order_acquire));
+        for (i64 i = 0; i < 500 && new_origin.requests.load(std::memory_order_acquire) < 1; ++i)
+            usleep(10000);
+        REQUIRE_EQ(new_origin.requests.load(std::memory_order_acquire), 1);
+        for (i64 i = 0; i < 500 && !new_origin.holding.load(std::memory_order_acquire); ++i)
+            usleep(10000);
+        REQUIRE(new_origin.holding.load(std::memory_order_acquire));
+        CHECK_FALSE(new_origin.control_error.load(std::memory_order_acquire));
+        CHECK_EQ(http_status(port, "/new"), 401);  // New remote generation starts cold.
+        CHECK_EQ(http_status(port, "/old"), 401);
+        new_origin.release.store(true, std::memory_order_release);
+    }
     bool new_ready = false;
     for (i64 i = 0; i < 500 && !new_ready; ++i) {
         new_ready = http_status(port, "/new") == 200;
@@ -420,5 +687,30 @@ TEST(shard_control, rs256_remote_reload_running_iouring) {
 }
 TEST(shard_control, es256_remote_reload_running_iouring) {
     exercise_reload<test::Es256Fixture, Es256Policies, IoUringEventLoop>(_tc, true);
+}
+#endif
+
+TEST(shard_control, dns_reload_running_epoll) {
+    exercise_reload<test::Es256Fixture, Es256Policies, RealLoop>(_tc, false, true, false);
+}
+TEST(shard_control, doh_reload_running_epoll) {
+    exercise_reload<test::Es256Fixture, Es256Policies, RealLoop>(_tc, false, true, true);
+}
+#ifdef __linux__
+TEST(shard_control, dns_reload_running_iouring) {
+    exercise_reload<test::Es256Fixture, Es256Policies, IoUringEventLoop>(_tc, true, true, false);
+}
+TEST(shard_control, doh_reload_running_iouring) {
+    exercise_reload<test::Es256Fixture, Es256Policies, IoUringEventLoop>(_tc, true, true, true);
+}
+#endif
+
+TEST(shard_control, udp_dns_reload_running_epoll) {
+    exercise_reload<test::Es256Fixture, Es256Policies, RealLoop>(_tc, false, true, false, true);
+}
+#ifdef __linux__
+TEST(shard_control, udp_dns_reload_running_iouring) {
+    exercise_reload<test::Es256Fixture, Es256Policies, IoUringEventLoop>(
+        _tc, true, true, false, true);
 }
 #endif
