@@ -18,11 +18,11 @@ whether a competing open-source edition includes them.
 | Password storage | Native C++ fixed-cost PBKDF2-HMAC-SHA256 record hashing and verification; OS-generated or caller-provided 16-byte salt, an offline hash/verify provisioning CLI with private no-replace files, bounded password bytes, strict canonical records, constant-time derived-key comparison and an eight-slot off-shard verification worker with deadline/completion-FD adapters, HTTP/1 + HTTP/2 timer bridges, a bounded Rut/JIT/native-artifact header prefix and automatic shard lifecycle | User registry, password lifecycle and durable sessions |
 | Password/JWT login | Fixed-account Rut composition: strict terminal-result Identity mapping, process-shared peer-IP admission before KDF, UUID jti, short-lived HS256 token with a trusted single- or multi-scope list and strict protected-route policy; native-loaded two-shard TLS tests | User registry, registration, password reset/change and account policies. See the [fixed-account browser flow](browser-session-login.md) for renewal and logout. |
 | Bearer and multi-auth | Basic/Bearer OR for one Consumer or a bounded pair; required header-key AND Basic policy and a required pair of distinct custom-header keys; disabled slots and ambiguous ownership rejection; absence-only guest access for the bounded pair without invalid-credential downgrade | Dynamic Consumer registry and credential lifecycle |
-| JWT verification and issuance | HS256/384/512 policy helpers with static two-secret rotation; configured RS256/JWKS and ES256/P-256 verification through Rut, JIT and native programs; approved kid selection with opt-in authenticated new-kid admission from the configured refresh set, bounded remote TLS refresh, bounded A/AAAA DNS over UDP, TCP, DNS-over-TLS or DNS-over-HTTPS with CNAME support and exact issuer/JWKS-URI discovery; static rotation and policy revocation snapshots; strict claims policy through Rut, JIT and native programs with mandatory `iat` and bounded age/lifetime; RFC 9068-inspired bounded RS256/ES256 resource profile with exact protected-header type, `client_id`, `jti`, scope and revocation checks composed with remote JWKS; two-ID static JWT revocation helper; exact scope and `groups` authorization after verification, including two-group union/intersection policies; fixed-profile native and Rut/JIT HS256 issuance with five, six or seven claims and request-owned Rut/JIT results | Other EC profiles, live/durable token revocation; arbitrary claims and non-HS256 signing |
+| JWT verification and issuance | HS256/384/512 policy helpers with static two-secret rotation; configured RS256/JWKS and ES256/P-256 verification through Rut, JIT and native programs; approved kid selection with opt-in authenticated new-kid admission from the configured refresh set, bounded remote TLS refresh, bounded A/AAAA DNS over UDP, TCP, DNS-over-TLS or DNS-over-HTTPS with CNAME support and exact issuer/JWKS-URI discovery; static rotation and policy revocation snapshots; strict claims policy through Rut, JIT and native programs with mandatory `iat` and bounded age/lifetime; RFC 9068-inspired bounded RS256/ES256 resource profile with exact protected-header type, `client_id`, `jti`, scope and revocation checks composed with remote JWKS; two-ID static JWT revocation helper; exact scope and `groups` authorization after verification, including two-group union/intersection policies; fixed-profile native and Rut/JIT HS256 issuance with five, six or seven claims; bounded RS256 issuance and controlled reissue with request-owned output | Other signing algorithms, arbitrary claims, live/durable token revocation |
 | HMAC and webhooks | Generic MD5/SHA-1/SHA-2 digest/HMAC primitives, fixed SHA-256 verification, exact binary bytes, two-key rotation including the strict GitHub sha256 profile; native bounded Standard Webhooks v1 verification and freshness; fixed APISIX-style HMAC-SHA256 signed-request native verifier plus Rut/JIT `auth.signedRequest`, static two-key `auth.rotatingSignedRequest` and a bounded eight-key signed-request/Standard Webhooks registry snapshot; authoritative Redis atomic replay claims for bounded signed-message profiles, plus GitHub signed-body digest claims, opt-in local AOF confirmation and single-instance crash recovery | Full Kong/APISIX plugin compatibility, online signing-key refresh and replicated persistence/failover |
 | ACL / Consumer restriction | Exact Consumer allow/deny and two-Consumer allow union; static two-Consumer/two-group membership, single/either/both-group allow, single/either-group deny, deny-before-allow composition and unknown-Consumer default deny; bounded verified-Consumer role to tenant/resource/action rules with exact matching, deny override and default deny; optional exact static Consumer-ID-to-route-tenant binding before RBAC | Larger policy sets, intrinsic tenant claims/ownership and storage isolation, administrative membership management; bounded registry snapshots can replace memberships |
 | JWE | Pending | Algorithm/enc allowlists, authenticated decryption, nested JWT policy, malformed/truncated ciphertext vectors |
-| JWT signing / re-signing | Fixed-profile five-claim HS256 issuance through native and Rut/JIT APIs; six-claim `jti` variant through native and Rut/JIT; static two-ID revocation helper | General token re-signing, arbitrary claims, non-HS256 signing, live or durable revocation |
+| JWT signing / re-signing | Fixed-profile HS256 issuance; bounded RS256 issuance and controlled reissue from a verified RS256 source, with fixed target scope, a fresh `jti` and source-capped expiry. See [RS256 issuance](jwt-rs256-issuance.md). | Arbitrary claims, other signing algorithms, proof-of-possession reissue, online private-key reload, and live or durable revocation |
 | Replicated webhook and signed-request replay | Opt-in primary and replica AOF confirmation, [cross-gateway key rotation](auth-replay.md#key-rotation-across-gateways) and controlled promotion of an acknowledging replica. Both Linux backends are tested. | Automatic failover and stale-replica fencing |
 | Forward auth / OPA | **Bounded profiles implemented** | `forwardAuthHeader` retains its specialized fixed HTTPS prefix. Composable `httpCall` plus `opa.request`, `opa.requireAllow` and `opa.requireDecision` implement OPA Data API Boolean/structured authorization, explicit JSON input and decision-field consumption, fail-closed deny/undefined/error handling and native-loaded two-backend TLS tests. See [OPA authorization](opa-authorization.md). Embedded Rego, automatic arbitrary field mapping and distributed decision caching are outside this slice. |
 | OAuth2 introspection | **Bounded per-request profile implemented** | Authenticated RFC 7662 form POST over fixed verified HTTPS; exact active/expiry/audience and optional time/scope/token-type/subject checks; explicit single/either/both and bounded any/all/deny scope policy, exact principal binding and optional token age/lifetime limits; no cached allows, so remote revocation applies on the next request; fail-closed outage and native-loaded two-backend HTTP/1 + HTTP/2 tests. See [the contract](oauth-introspection.md). Cached refresh/invalidation, discovery and other endpoint client-auth methods remain outside this profile. |
@@ -602,7 +602,8 @@ same identity-based subject convenience. Issuance does not guarantee
 uniqueness or prevent replay. `auth.requireUnrevokedJwt` checks only its
 configured static two-ID snapshot. Tests cover strict claims round-trip,
 failures, tampering, zero allocations, and JIT request-arena ownership.
-Arbitrary claims and other signing algorithms are not supported.
+This HS256 profile does not support arbitrary claims; the separate bounded
+RS256 profile is described below.
 
 The native and Rut/JIT `jwtIssueHs256WithIdAndScope` APIs add exactly one
 trusted `scope` string claim to the `jti` profile. The value is a nonempty
@@ -612,6 +613,23 @@ Identity helpers require callers to authenticate first.
 Consumers verify signature and issuer/audience/lifetime, apply the static jti
 snapshot check, then authorize scope. There is no live revocation or replay
 protection.
+
+## Bounded RS256 issuance and reissue
+
+Rut/JIT and native programs can issue a fixed-claim RS256 token or reissue from
+a source verified by the configured RS256 policy. Reissue projects only `sub`,
+requires the source to contain every configured target scope, rejects `cnf`,
+generates a fresh `jti` and never extends source expiry. Direct issuance relies
+on the caller to authenticate and authorize its subject. A single private RSA
+key is loaded at process startup; bounded per-shard workers sign off-shard and
+request/stream cancellation discards pending output. The registered TLS
+HTTP/1 and HTTP/2 tests exercise epoll and io_uring, including simultaneous
+streams, cancellation and independent signature verification. Source revocation
+and JWKS freshness are snapshots taken at submission.
+
+This does not supply arbitrary claim mapping, non-RS256 signing, reissue of
+proof-of-possession tokens, online private-key reload, live revocation or a
+general token endpoint. See the [contract and TLS example](jwt-rs256-issuance.md).
 
 ## Asymmetric key ownership foundation
 
