@@ -659,6 +659,7 @@ private:
         self->control.adopt_consumers();
         self->loop->run();
         set_shard_consumers(nullptr);
+        set_shard_tls_client_store(nullptr);
         return nullptr;
     }
 

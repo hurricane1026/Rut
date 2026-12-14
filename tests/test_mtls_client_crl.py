@@ -7,6 +7,7 @@ import http.client
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -14,6 +15,50 @@ import tempfile
 import time
 
 from auth_h2_fixture import request as h2_request
+from auth_h2_fixture import frame, status, string
+
+
+class HeldH2:
+    def __init__(self, port, ctx):
+        raw = socket.create_connection(('127.0.0.1', port), timeout=5)
+        self.conn = ctx.wrap_socket(raw, server_hostname='localhost')
+        assert self.conn.selected_alpn_protocol() == 'h2'
+        self.conn.sendall(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + frame(4, 0, 0))
+        self.stream = 1
+
+    def request(self):
+        stream = self.stream
+        self.stream += 2
+        headers = b'\x82\x86\x04' + string('/private') + b'\x01' + string('localhost')
+        self.conn.sendall(frame(1, 5, stream, headers))
+        code, body = None, b''
+
+        def exact(n):
+            result = b''
+            while len(result) < n:
+                chunk = self.conn.recv(n - len(result))
+                assert chunk, 'HTTP/2 response closed early'
+                result += chunk
+            return result
+
+        for _ in range(40):
+            header = exact(9)
+            payload = exact(int.from_bytes(header[:3], 'big'))
+            kind, flags = header[3:5]
+            current = int.from_bytes(header[5:], 'big') & 0x7fffffff
+            assert kind not in (3, 7), (kind, payload)
+            if kind == 4 and not flags & 1:
+                self.conn.sendall(frame(4, 1, 0))
+            if current == stream and kind == 1:
+                code = status(payload)
+            if current == stream and kind == 0:
+                body += payload
+            if current == stream and kind in (0, 1) and flags & 1:
+                return code, body
+        raise AssertionError('HTTP/2 response did not finish')
+
+    def close(self):
+        self.conn.close()
 
 
 def context(args, root, name, version, h2=False):
@@ -34,7 +79,7 @@ def base_command(args, source, port):
 
 
 @contextmanager
-def gateway(args, root, crl, keep_file=False, strict_issuer=False):
+def gateway(args, root, crl, keep_file=False, strict_issuer=False, reload=False):
     folder = root / str(time.monotonic_ns())
     folder.mkdir()
     original = Path(args.source).resolve()
@@ -45,6 +90,10 @@ def gateway(args, root, crl, keep_file=False, strict_issuer=False):
     source.write_text(original.read_text())
     snapshot = folder / 'clients.crl'
     shutil.copyfile(root / crl, snapshot)
+    registry = folder / 'consumers.json'
+    if reload:
+        registry.write_text('{"version":1,"consumers":[],"credentials":[]}')
+        registry.chmod(0o600)
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
@@ -54,9 +103,18 @@ def gateway(args, root, crl, keep_file=False, strict_issuer=False):
                MTLS_FIRST_PIN=pin('first.pem'), MTLS_SECOND_PIN=pin('second.pem'),
                MTLS_FIRST_ID='alice-cert', MTLS_SECOND_ID='bob-cert')
     log = folder / 'gateway.log'
+    command = base_command(args, source, port)
+    if reload:
+        for option in ('--tls-cert', '--tls-key', '--tls-client-ca'):
+            index = command.index(option) + 1
+            copy = folder / (option[2:] + '.pem')
+            shutil.copyfile(command[index], copy)
+            command[index] = str(copy)
     with log.open('w') as out:
-        process = subprocess.Popen(base_command(args, source, port) + ['--tls-client-crl', str(snapshot)] +
-                                   (['--tls-client-crl-verify-issuer'] if strict_issuer else []),
+        process = subprocess.Popen(command + ['--tls-client-crl', str(snapshot)] +
+                                   (['--tls-client-crl-verify-issuer'] if strict_issuer else []) +
+                                   (['--tls-client-crl-reload', '--consumer-registry-file', str(registry)]
+                                    if reload else []),
                                    env=env, stdout=out, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 60
@@ -73,9 +131,12 @@ def gateway(args, root, crl, keep_file=False, strict_issuer=False):
                 time.sleep(.025)
         source.unlink()
         shutil.rmtree(folder / 'middleware')
+        if reload:
+            for option in ('tls-cert', 'tls-key', 'tls-client-ca'):
+                (folder / (option + '.pem')).unlink()
         if not keep_file:
             snapshot.unlink()  # Verification must use the owned, parsed CRL.
-        yield port, snapshot
+        yield (port, snapshot, process, log) if reload else (port, snapshot)
     finally:
         process.terminate()
         try:
@@ -149,6 +210,13 @@ def startup_rejections(args, root):
     result = subprocess.run([args.server, '0', str(source), '--tls-client-crl-verify-issuer'],
                             capture_output=True, timeout=10)
     assert result.returncode == 1 and b'--tls-client-crl-verify-issuer requires' in result.stderr + result.stdout
+    result = subprocess.run([args.server, '0', str(source), '--tls-client-crl-reload'],
+                            capture_output=True, timeout=10)
+    assert result.returncode == 1 and b'--tls-client-crl-reload requires' in result.stderr + result.stdout
+    result = subprocess.run(base_command(args, source, 0) +
+                            ['--tls-client-crl', str(root / 'clear.pem'), '--tls-client-crl-reload'],
+                            capture_output=True, timeout=10)
+    assert result.returncode == 1 and b'Failed to initialize TLS' in result.stderr + result.stdout
     bundle = root / 'ca-with-crl.pem'
     bundle.write_bytes((Path(args.testdata) / 'localhost_cert.pem').read_bytes() +
                        (root / 'clear.pem').read_bytes())
@@ -166,6 +234,56 @@ def startup_rejections(args, root):
 def exercise(args, root):
     subprocess.run([args.helper, args.testdata, str(root)], check=True, timeout=10)
     startup_rejections(args, root)
+    with gateway(args, root, 'reload-clear.pem', keep_file=True, reload=True) as (port, snapshot, process, log):
+        ctx = context(args, root, 'first.pem', ssl.TLSVersion.TLSv1_3)
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
+            with ctx.wrap_socket(raw, server_hostname='localhost') as existing:
+                assert h1(existing, close=False) == (200, b'alice')
+                held_h2 = HeldH2(port, context(args, root, 'first.pem', ssl.TLSVersion.TLSv1_3, True))
+                assert held_h2.request() == (200, b'alice')
+                deadline = time.monotonic() + 10
+                while 'Consumer registry active on all shards' not in log.read_text():
+                    assert time.monotonic() < deadline, log.read_text()
+                    time.sleep(.025)
+                snapshot.write_bytes((root / 'reload-revoked.pem').read_bytes())
+                process.send_signal(signal.SIGHUP)
+                deadline = time.monotonic() + 10
+                while 'TLS client CRL active on all shards' not in log.read_text():
+                    assert time.monotonic() < deadline, log.read_text()
+                    time.sleep(.025)
+                while log.read_text().count('Consumer registry active on all shards') < 2:
+                    assert time.monotonic() < deadline, log.read_text()
+                    time.sleep(.025)
+                assert h1(existing, close=False) == (200, b'alice')
+                assert held_h2.request() == (200, b'alice')
+                for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                    for h2 in (False, True):
+                        denied(port, context(args, root, 'first.pem', version, h2), h2)
+                        if h2:
+                            assert h2_request(port, '/private', [], tls_context=context(
+                                args, root, 'second.pem', version, True)) == (200, b'bob')
+                        else:
+                            allowed(port, context(args, root, 'second.pem', version), b'bob')
+                for invalid in ('reload-clear.pem', 'reload-old-time.pem', 'reload-bad-signature.pem',
+                                'bad-signature.pem'):
+                    before = log.read_text().count('TLS client CRL reload rejected')
+                    snapshot.write_bytes((root / invalid).read_bytes())
+                    process.send_signal(signal.SIGHUP)
+                    deadline = time.monotonic() + 10
+                    while log.read_text().count('TLS client CRL reload rejected') == before:
+                        assert time.monotonic() < deadline, log.read_text()
+                        time.sleep(.025)
+                    denied(port, ctx)
+                snapshot.write_bytes((root / 'reload-clear-again.pem').read_bytes())
+                process.send_signal(signal.SIGHUP)
+                deadline = time.monotonic() + 10
+                while log.read_text().count('TLS client CRL active on all shards') < 2:
+                    assert time.monotonic() < deadline, log.read_text()
+                    time.sleep(.025)
+                allowed(port, ctx, b'alice')
+                assert held_h2.request() == (200, b'alice')
+                held_h2.close()
+                assert h1(existing) == (200, b'alice')
     with gateway(args, root, 'revoked.pem', strict_issuer=True) as (port, _):
         denied(port, context(args, root, 'first.pem', ssl.TLSVersion.TLSv1_3))
         allowed(port, context(args, root, 'second.pem', ssl.TLSVersion.TLSv1_3), b'bob')
@@ -210,14 +328,21 @@ def exercise(args, root):
                     denied(new_port, ctx)
                     allowed(new_port, context(args, root, 'second.pem', ssl.TLSVersion.TLSv1_3), b'bob')
                     assert h1(existing) == (200, b'alice')
-    # A fresh full handshake must fail after nextUpdate, even though the CRL
-    # was current at listener creation. Existing TLS connections remain usable.
+    # Rejected replacement preserves the old CRL only until its nextUpdate;
+    # established TLS connections remain usable after expiry.
     deadline = int(subprocess.check_output([args.helper, args.testdata, str(root), '--short'], timeout=10))
-    with gateway(args, root, 'short.pem') as (port, _):
+    with gateway(args, root, 'short.pem', keep_file=True, reload=True) as (port, snapshot, process, log):
         ctx = context(args, root, 'first.pem', ssl.TLSVersion.TLSv1_3)
         with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
             with ctx.wrap_socket(raw, server_hostname='localhost') as existing:
                 assert h1(existing, close=False) == (200, b'alice')
+                snapshot.write_bytes((root / 'bad-signature.pem').read_bytes())
+                process.send_signal(signal.SIGHUP)
+                reject_deadline = time.monotonic() + 10
+                while 'TLS client CRL reload rejected' not in log.read_text():
+                    assert time.monotonic() < reject_deadline, log.read_text()
+                    time.sleep(.025)
+                allowed(port, ctx, b'alice')
                 while time.time() < deadline + 1:
                     # Keep the authenticated connection active: ordinary idle
                     # retirement is independent of CRL expiry on either backend.

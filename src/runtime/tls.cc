@@ -36,12 +36,15 @@ namespace rut {
 
 namespace {
 
-// Cold startup only: one complete direct-issuer PEM CRL, at most 64 KiB.
+// Control thread: one complete direct-issuer PEM CRL, at most 64 KiB.
 // Import CRLs explicitly so this file can never add a trusted CA certificate.
 // The store owns its reference; no BIO/file/input views outlive this function.
-bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
+bool load_client_crl(X509_STORE* store,
+                     const char* path,
+                     bool verify_issuer,
+                     bool require_number = false,
+                     X509_CRL* previous = nullptr) {
     if (!path || path[0] == '\0') return false;
-    X509_STORE* store = SSL_CTX_get_cert_store(ctx);
     if (!store) return false;
     // A certificate-only CA bundle keeps this explicit CRL authoritative.
     // Do not let another CRL imported by the CA loader compete with it.
@@ -129,6 +132,26 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
                  X509_CRL_verify(crl, key) == 1;
             EVP_PKEY_free(key);
         }
+    }
+    if (ok && require_number) {
+        int critical = -1;
+        auto* number = static_cast<ASN1_INTEGER*>(
+            X509_CRL_get_ext_d2i(crl, NID_crl_number, &critical, nullptr));
+        ASN1_INTEGER* old_number = nullptr;
+        if (previous) {
+            int old_critical = -1;
+            old_number = static_cast<ASN1_INTEGER*>(
+                X509_CRL_get_ext_d2i(previous, NID_crl_number, &old_critical, nullptr));
+        }
+        ok = number && ASN1_STRING_type(number) != V_ASN1_NEG_INTEGER &&
+             (!previous ||
+              (old_number &&
+               X509_NAME_cmp(X509_CRL_get_issuer(crl), X509_CRL_get_issuer(previous)) == 0 &&
+               ASN1_INTEGER_cmp(number, old_number) > 0 &&
+               ASN1_TIME_compare(X509_CRL_get0_lastUpdate(crl),
+                                 X509_CRL_get0_lastUpdate(previous)) >= 0));
+        ASN1_INTEGER_free(old_number);
+        ASN1_INTEGER_free(number);
     }
     if (ok) {
         ok = X509_STORE_add_crl(store, crl) == 1 &&
@@ -311,8 +334,10 @@ core::Expected<TlsServerContext*, Error> create_tls_server_context(const char* c
                                                                    bool offer_h2,
                                                                    const char* client_ca_path,
                                                                    const char* client_crl_path,
-                                                                   bool verify_crl_issuer) {
-    if ((client_crl_path && !client_ca_path) || (verify_crl_issuer && !client_crl_path))
+                                                                   bool verify_crl_issuer,
+                                                                   bool reload_client_crl) {
+    if ((client_crl_path && !client_ca_path) || (verify_crl_issuer && !client_crl_path) ||
+        (reload_client_crl && !client_crl_path))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     if (OPENSSL_init_ssl(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr) != 1)
         return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
@@ -359,7 +384,10 @@ core::Expected<TlsServerContext*, Error> create_tls_server_context(const char* c
     if (kRequireClientCertificate) {
         if (client_ca_path[0] == '\0' ||
             SSL_CTX_load_verify_locations(ssl_ctx, client_ca_path, nullptr) != 1 ||
-            (client_crl_path && !load_client_crl(ssl_ctx, client_crl_path, verify_crl_issuer))) {
+            (client_crl_path && !load_client_crl(SSL_CTX_get_cert_store(ssl_ctx),
+                                                 client_crl_path,
+                                                 verify_crl_issuer || reload_client_crl,
+                                                 reload_client_crl))) {
             SSL_CTX_free(ssl_ctx);
             BIO_meth_free(bridge_bio_method);
             BIO_meth_free(socket_bio_method);
@@ -396,6 +424,58 @@ core::Expected<TlsServerContext*, Error> create_tls_server_context(const char* c
     return ctx;
 }
 
+namespace {
+thread_local X509_STORE* shard_tls_client_store = nullptr;
+}
+
+void set_shard_tls_client_store(X509_STORE* store) {
+    shard_tls_client_store = store;
+}
+
+bool set_tls_client_store(SSL* ssl) {
+    return !shard_tls_client_store || SSL_set1_verify_cert_store(ssl, shard_tls_client_store) == 1;
+}
+
+void release_tls_client_store(X509_STORE* store) {
+    X509_STORE_free(store);
+}
+
+X509_STORE* reload_tls_client_crl(TlsServerContext* ctx, const char* path, X509_STORE* previous) {
+    if (!ctx || !ctx->ssl_ctx) return nullptr;
+    X509_STORE* original = SSL_CTX_get_cert_store(ctx->ssl_ctx);
+    if (!original) return nullptr;
+    if (!previous) previous = original;
+    X509_CRL* previous_crl = nullptr;
+    STACK_OF(X509_OBJECT)* old_objects = X509_STORE_get1_objects(previous);
+    if (!old_objects) return nullptr;
+    bool ok = true;
+    for (int i = 0; i < sk_X509_OBJECT_num(old_objects); ++i) {
+        X509_OBJECT* object = sk_X509_OBJECT_value(old_objects, i);
+        if (X509_OBJECT_get_type(object) == X509_LU_CRL) {
+            if (previous_crl) ok = false;
+            previous_crl = X509_OBJECT_get0_X509_CRL(object);
+        }
+    }
+    if (!previous_crl) ok = false;
+    X509_STORE* candidate = X509_STORE_new();
+    if (!candidate) ok = false;
+    STACK_OF(X509_OBJECT)* objects = X509_STORE_get1_objects(original);
+    if (!objects) ok = false;
+    for (int i = 0; ok && i < sk_X509_OBJECT_num(objects); ++i) {
+        X509_OBJECT* object = sk_X509_OBJECT_value(objects, i);
+        if (X509_OBJECT_get_type(object) == X509_LU_X509)
+            ok = X509_STORE_add_cert(candidate, X509_OBJECT_get0_X509(object)) == 1;
+    }
+    if (ok) ok = load_client_crl(candidate, path, true, true, previous_crl);
+    if (objects) sk_X509_OBJECT_pop_free(objects, X509_OBJECT_free);
+    sk_X509_OBJECT_pop_free(old_objects, X509_OBJECT_free);
+    if (!ok) {
+        X509_STORE_free(candidate);
+        return nullptr;
+    }
+    return candidate;
+}
+
 void destroy_tls_server_context(TlsServerContext* ctx) {
     if (!ctx) return;
     if (ctx->ssl_ctx) SSL_CTX_free(ctx->ssl_ctx);
@@ -409,6 +489,10 @@ core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd)
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     SSL* ssl = SSL_new(ctx->ssl_ctx);
     if (!ssl) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    if (!set_tls_client_store(ssl)) {
+        SSL_free(ssl);
+        return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    }
 
     BIO* bio = new_nosigpipe_socket_bio(ctx->socket_bio_method, fd);
     if (!bio) {

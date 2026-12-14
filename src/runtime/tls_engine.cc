@@ -124,6 +124,10 @@ core::Expected<void, Error> tls_engine_init(TlsEngine& eng, TlsServerContext* ct
 
     SSL* ssl = SSL_new(ctx->ssl_ctx);
     if (!ssl) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    if (!set_tls_client_store(ssl)) {
+        SSL_free(ssl);
+        return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    }
     const u64 session_tickets = SSL_get_num_tickets(ssl);
     if (SSL_set_num_tickets(ssl, 0) != 1) {
         SSL_free(ssl);
