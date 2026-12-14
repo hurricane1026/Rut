@@ -72,7 +72,8 @@ JwtRs256IssueStatus JwtSignGateway::issue(i64 connection,
     Entry* entry = find(connection, generation);
     if (entry && entry->is_reissue) return JwtRs256IssueStatus::Invalid;
     if (!entry) {
-        if (!policy.kid.eq({id, id_len}) || !(entry = vacant()) ||
+        entry = vacant();
+        if (!policy.kid.eq({id, id_len}) || !entry ||
             !entry->request.begin(worker, policy, subject, now_seconds, now_ms, timeout_ms))
             return JwtRs256IssueStatus::Failed;
         entry->connection = connection;
@@ -112,7 +113,8 @@ JwtRs256IssueStatus JwtSignGateway::reissue(i64 connection,
     Entry* entry = find(connection, generation);
     if (entry && !entry->is_reissue) return JwtRs256IssueStatus::Invalid;
     if (!entry) {
-        if (!policy.kid.eq({id, id_len}) || !(entry = vacant()) ||
+        entry = vacant();
+        if (!policy.kid.eq({id, id_len}) || !entry ||
             !entry->request.begin_resign(worker,
                                          source_policies,
                                          shard,

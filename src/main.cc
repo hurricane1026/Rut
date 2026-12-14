@@ -66,6 +66,13 @@ DnsQuery live_dns_query;
 bool live_dns_pending = false;
 LiveDnsMessage live_dns_pending_message{};
 const RouteConfig* live_dns_config = nullptr;
+// Read only during shard setup on the main thread. The owner and this snapshot
+// remain alive until run_shards has joined every shard.
+struct SigningStartupConfig {
+    const RsaSigningKey* key;
+    Str id;
+};
+const SigningStartupConfig* signing_startup_config = nullptr;
 u64 live_dns_next[RouteConfig::kMaxUpstreams]{};
 u64 live_dns_started = 0;
 u64 live_dns_stale_ms = 0;
@@ -513,9 +520,7 @@ template <typename EventLoopType>
                                                  AccessLogFormatProfile source_live_format,
                                                  const RouteConfig* route_config,
                                                  bool serve_metrics,
-                                                 bool relay_stats_enabled,
-                                                 const RsaSigningKey* signing_key,
-                                                 Str signing_id) {
+                                                 bool relay_stats_enabled) {
     u16 port = listener.port;
     ListenerContext bound_listener_context{};
     // The control thread owns both generations until all shard threads join.
@@ -590,7 +595,9 @@ template <typename EventLoopType>
         auto rc =
             shards[i].init(i, lfd, pool_prealloc, connection_capacity, upstream_pool_capacity);
         if (rc) {
-            shards[i].automatic_password_gateway.configure_signer(signing_key, signing_id);
+            if (signing_startup_config)
+                shards[i].automatic_password_gateway.configure_signer(signing_startup_config->key,
+                                                                      signing_startup_config->id);
             shards[i].upstream->idle_timeout_configured = upstream_idle_timeout_set;
             shards[i].upstream->idle_timeout_sec = upstream_idle_timeout;
             shards[i].upstream->max_requests = upstream_max_requests;
@@ -2022,6 +2029,9 @@ int main(int argc, char** argv) {
         }
     }
 
+    const SigningStartupConfig signing_startup{jwt_signing_key_file ? &signing_key : nullptr,
+                                               signing_id};
+    signing_startup_config = &signing_startup;
     RunShardsOutcome outcome{};
     const bool access_log_path_only =
         resolved_access_log->legacy_path_only || (access_log_syslog && cli_access_log_path_only);
@@ -2056,9 +2066,7 @@ int main(int argc, char** argv) {
                                           source_live_format,
                                           route_config,
                                           serve_metrics,
-                                          relay_stats_enabled,
-                                          jwt_signing_key_file ? &signing_key : nullptr,
-                                          signing_id);
+                                          relay_stats_enabled);
 #else
     // io_uring now terminates TLS too (event-loop TlsEngine), so it is preferred
     // whenever available — TLS no longer forces the epoll fallback.
@@ -2096,9 +2104,7 @@ int main(int argc, char** argv) {
             source_live_format,
             route_config,
             serve_metrics,
-            relay_stats_enabled,
-            jwt_signing_key_file ? &signing_key : nullptr,
-            signing_id);
+            relay_stats_enabled);
         if (outcome.kind == RunShardsOutcomeKind::IoUringStartupFailure && tls_server &&
             backend_selection == BackendSelection::Auto) {
             write_str("Backend: io_uring TLS startup failed; falling back to epoll (TLS)\n");
@@ -2124,9 +2130,7 @@ int main(int argc, char** argv) {
                                                  source_live_format,
                                                  route_config,
                                                  serve_metrics,
-                                                 relay_stats_enabled,
-                                                 jwt_signing_key_file ? &signing_key : nullptr,
-                                                 signing_id);
+                                                 relay_stats_enabled);
         }
     } else {
         write_str(tls_server ? "Backend: epoll (TLS)\n" : "Backend: epoll\n");
@@ -2152,11 +2156,10 @@ int main(int argc, char** argv) {
                                              source_live_format,
                                              route_config,
                                              serve_metrics,
-                                             relay_stats_enabled,
-                                             jwt_signing_key_file ? &signing_key : nullptr,
-                                             signing_id);
+                                             relay_stats_enabled);
     }
 #endif
+    signing_startup_config = nullptr;
     destroy_tls_server_context(tls_server);
 #ifdef RUT_ENABLE_JIT
     // Shards have joined inside run_shards; safe to release native code
