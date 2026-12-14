@@ -5106,3 +5106,16 @@ Bind. Username mapping, empty-password rejection, response validation,
 cancellation, secret lifetime and the intentionally unsupported directory
 features are specified in the [LDAPS contract](ldaps-login.md). This adds no
 language syntax or native LDAP dependency.
+
+### Version-pinned Casbin domain-RBAC adapter
+
+`middleware/casbin.rut` composes the existing `httpCall` with a fixed verified
+HTTPS decision service. `casbin.request(subject, tenant, resource, action,
+revision)` builds an optional request for `domain-rbac-v1`;
+`casbin.requireAllow(reply, subject, tenant, resource, action, revision)` permits
+only an exact, fully bound Boolean allow. An explicit deny is 403; missing,
+malformed, mismatched or failed results are 503. Supply an authenticated subject
+and trusted route selectors/revision. The adapter must evaluate the documented
+flat-domain Casbin model on one immutable snapshot, returning its actual
+revision. This is ordinary Rut, not an embedded Casbin engine or generic service
+API. See [Casbin authorization](casbin-authorization.md).

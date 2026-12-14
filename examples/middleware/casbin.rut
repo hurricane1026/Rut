@@ -1,0 +1,45 @@
+// Fixed, version-pinned decision-service contract for the documented Casbin model.
+// Only pass authenticated subjects and trusted tenant/resource/action selectors.
+func validField(_ value: str, _ limit: i32) -> bool {
+    value != "" && Bytes(value).count <= limit
+}
+
+func request(_ subject: str, _ tenant: str, _ resource: str, _ action: str, _ revision: str) -> Json {
+    guard validField(subject, 256) && validField(tenant, 256) &&
+        validField(resource, 256) && validField(action, 64) &&
+        validField(revision, 256) else { nil }
+    guard let input = json.value({subject: subject, tenant: tenant, resource: resource, action: action, model: "domain-rbac-v1", revision: revision}) else { nil }
+    guard let body = json(input) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method: "POST", headers: headers, body: body})
+}
+
+func fieldMatches(_ parsed: Json, _ field: str, _ expected: str) -> bool {
+    json.string(json.get(parsed, field).or(parsed)).or("") == expected
+}
+
+func decisionStatus(_ parsed: Json) -> i32 {
+    if json.bool(json.get(parsed, "/allow").or(parsed)).or(false) { 200 } else { 403 }
+}
+
+// Parse only a successful HTTP exchange. Callers pass an actual httpCall result.
+func document(_ reply: Json) -> Json {
+    guard json.bool(json.get(reply, "/ok").or(reply)).or(false) &&
+        json.int(json.get(reply, "/status").or(reply)).or(0) == 200 else { nil }
+    guard let parsed = json.parse(json.string(json.get(reply, "/body").or(reply)).or("")) else { nil }
+    guard json.kind(parsed).or("") == "object" else { nil }
+    parsed
+}
+
+// Bind all selectors and the two deployment-controlled version pins.
+func requireAllow(_ reply: Json, _ subject: str, _ tenant: str, _ resource: str, _ action: str, _ revision: str) -> Json {
+    guard let parsed = document(reply) else { respond 503 }
+    guard validField(subject, 256) && validField(tenant, 256) &&
+        validField(resource, 256) && validField(action, 64) && validField(revision, 256) &&
+        fieldMatches(parsed, "/subject", subject) && fieldMatches(parsed, "/tenant", tenant) &&
+        fieldMatches(parsed, "/resource", resource) && fieldMatches(parsed, "/action", action) &&
+        fieldMatches(parsed, "/model", "domain-rbac-v1") && fieldMatches(parsed, "/revision", revision) else { respond 503 }
+    guard let allow = json.bool(json.get(parsed, "/allow").or(parsed)) else { respond 503 }
+    guard allow else { respond 403 }
+    parsed
+}

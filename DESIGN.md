@@ -12514,3 +12514,15 @@ request-selected usernames to a safe RDN component, rejects empty passwords,
 validates the complete bounded BindResponse and always closes the connection.
 Search, StartTLS, SASL, arbitrary DN escaping and directory/group mapping remain
 separate work.
+
+### Version-pinned Casbin domain-RBAC adapter
+
+Ordinary Rut `middleware/casbin.rut` composes `httpCall` with a fixed
+`domain-rbac-v1` decision-service contract. It binds an authenticated subject,
+trusted tenant/resource/action and pinned immutable policy revision to a
+verified HTTPS response before allowing. The documented fixed Casbin model uses
+flat domain role bindings and an allow-and-deny effect; mismatches, missing
+values and service failures fail closed. The external service must evaluate a
+single immutable snapshot and honestly report its revision. There is no Casbin
+runtime dependency, automatic policy distribution or generic Casbin/Wolf API.
+See [the adapter contract](docs/casbin-authorization.md).
