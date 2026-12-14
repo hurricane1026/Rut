@@ -101,6 +101,7 @@ struct Fixture {
     EVP_PKEY* key = in ? PEM_read_PrivateKey(in, nullptr, nullptr, nullptr) : nullptr;
     if (in) fclose(in);
     const Fixture fixtures[] = {
+        {"initial.der", V_OCSP_CERTSTATUS_GOOD, -140, 3600, false, false, false, false},
         {"good.der", V_OCSP_CERTSTATUS_GOOD, -120, 3600, false, false, false, false},
         {"tie-revoked.der", V_OCSP_CERTSTATUS_REVOKED, -120, 3600, false, false, false, false},
         {"revoked.der", V_OCSP_CERTSTATUS_REVOKED, -100, 3600, false, false, false, false},

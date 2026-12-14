@@ -182,7 +182,8 @@ struct Window {
         store ? reinterpret_cast<const ASN1_INTEGER*>(X509_STORE_get_ex_data(store, serial_index))
               : nullptr;
     Window window;
-    if (leaf && serial && basic && sk_X509_num(X509_STORE_CTX_get0_chain(context)) == 2 &&
+    if (leaf && serial && basic && X509_check_ca(leaf) == 0 &&
+        sk_X509_num(X509_STORE_CTX_get0_chain(context)) == 2 &&
         ASN1_INTEGER_cmp(serial, X509_get0_serialNumber(leaf)) == 0 && window.current(basic) &&
         window.good)
         return 1;

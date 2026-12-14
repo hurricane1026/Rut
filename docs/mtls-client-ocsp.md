@@ -17,7 +17,7 @@ and configure `MTLS_CONSUMER_ID` and `MTLS_CREDENTIAL_ID` before compilation. St
 route identity. Supply one trusted issuing CA, no intermediates and no
 [client CRL](mtls-client-crl.md). The listener requires a client certificate,
 disables session resumption and renegotiation, and keeps normal TLS chain,
-usage and lifetime checks. Only a two-certificate verified chain with the
+usage and lifetime checks. Only a non-CA leaf in a two-certificate verified chain with the
 configured issuer and matching serial can pass. Other clients of that CA fail.
 
 ## Provisioning contract
@@ -38,7 +38,10 @@ configured issuer and matching serial can pass. Other clients of that CA fail.
   assign unique serials and use its subject encoding for the leaf issuer.
 - Use UTC whole seconds with `thisUpdate <= producedAt <= now < nextUpdate`.
   The full interval from thisUpdate to nextUpdate may span at most 24 hours.
-  Keep clocks synchronized. Choose a shorter lifetime when a full day of
+  Keep clocks synchronized. Verification uses the real-time clock on every
+  handshake. A clock rollback into a previous validity window can make an
+  expired response current again. Stop admission and provision fresh
+  status after such a rollback. Choose a shorter lifetime when a full day of
   stale status during a provider outage would be unacceptable.
 
 ## Refresh and failure behavior

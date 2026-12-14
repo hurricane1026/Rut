@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from auth_h2_fixture import request as h2_request
-from test_mtls_client_crl import allowed, base_command, context, denied
+from test_mtls_client_crl import HeldH2, PausedHandshake, allowed, base_command, context, denied
 
 
 @contextmanager
@@ -108,8 +108,11 @@ def startup_rejections(args, root):
     (root / 'empty.der').write_bytes(b'')
     (root / 'garbage.der').write_bytes(b'not an OCSP response')
     (root / 'trailing.der').write_bytes((root / 'good.der').read_bytes() + b'junk')
+    (root / 'oversized.der').write_bytes(bytes(65537))
+    (root / 'link.der').symlink_to(root / 'good.der')
     os.mkfifo(root / 'fifo.der')
     for name in ('empty.der', 'garbage.der', 'trailing.der', 'fifo.der', 'missing.der',
+                 'oversized.der', 'link.der',
                  'bad-signature.der', 'wrong-issuer.der', 'duplicate.der', 'expired.der',
                  'future.der', 'long.der'):
         result = subprocess.run(base_command(args, source, 0) + ['--tls-client-ocsp', str(root / name)],
@@ -118,6 +121,14 @@ def startup_rejections(args, root):
         if args.backend == 'io_uring' and b'io_uring is unavailable' in output:
             raise SystemExit(77)
         assert result.returncode == 1 and b'Failed to initialize TLS' in output, (name, output)
+    certs = Path(args.testdata)
+    bundle = root / 'multiple.pem'
+    bundle.write_bytes((certs / 'localhost_cert.pem').read_bytes() + (root / 'second.pem').read_bytes())
+    command = base_command(args, source, 0)
+    command[command.index('--tls-client-ca') + 1] = str(bundle)
+    result = subprocess.run(command + ['--tls-client-ocsp', str(root / 'good.der')],
+                            capture_output=True, timeout=10)
+    assert result.returncode == 1 and b'Failed to initialize TLS' in result.stdout + result.stderr
     for tail in (['--tls-client-ocsp'], ['--tls-client-ocsp', str(root / 'good.der')]):
         result = subprocess.run([args.server, '0', str(source), *tail], capture_output=True, timeout=10)
         assert result.returncode == 1 and b'--tls-client-ocsp requires' in result.stdout + result.stderr
@@ -132,10 +143,27 @@ def exercise(args, root):
     subprocess.run([args.crl_helper, args.testdata, str(root)], check=True, timeout=10)
     subprocess.run([args.helper, args.testdata, str(root)], check=True, timeout=10)
     startup_rejections(args, root)
-    with gateway(args, root, 'good.der') as (port, snapshot, process, log):
+    with gateway(args, root, 'initial.der') as (port, snapshot, process, log):
         matrix(args, root, port, True)
-        # A same-time definitive denial may narrow GOOD but cannot be rolled back.
-        publish(root, snapshot, process, log, 'tie-revoked.der', True)
+        # The startup store lives as long as the SSL_CTX. Pin a replacement so
+        # retirement drops the publisher's final reference during this test.
+        publish(root, snapshot, process, log, 'good.der', True)
+        pending = []
+        established = []
+        try:
+            for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                pending.append(PausedHandshake(port, context(args, root, 'first.pem', version)))
+                established.append(HeldH2(port, context(args, root, 'first.pem', version, True)))
+                assert established[-1].request() == (200, b'alice')
+            # A same-time definitive denial can narrow GOOD.
+            publish(root, snapshot, process, log, 'tie-revoked.der', True)
+            for client in pending:
+                client.finish_and_request()
+            for client in established:
+                assert client.request() == (200, b'alice')
+        finally:
+            for client in pending + established:
+                client.close()
         matrix(args, root, port, False)
         publish(root, snapshot, process, log, 'good.der', False)
         publish(root, snapshot, process, log, 'revoked.der', True)
