@@ -10225,9 +10225,13 @@ cannot regress. Shards adopt the new verification store between dispatch batches
 The control thread releases the previous store after all shards acknowledge the
 change. In-flight TLS objects retain their own references. A rejected update
 leaves the existing expiry in force. Existing connections retain their handshake
-identity. Automatic downloading,
-OCSP, intermediate revocation, dynamic mapping and immediate established-session
-revocation remain separate; see `docs/mtls-client-crl.md`. See
+identity. The alternative [client OCSP mode](docs/mtls-client-ocsp.md)
+uses the same publication path. A signed single-client status is attached
+to the verification store. The TLS callback checks the serial, status and
+remaining lifetime of that handshake's pinned response. Only the control
+thread decodes and verifies issuer-signed responses. Automatic downloading,
+intermediate revocation and immediate established-session revocation remain
+separate. See [client CRLs](docs/mtls-client-crl.md) and
 [`mtls-pinned-auth.rut`](examples/mtls-pinned-auth.rut). OpenSSL verification
 and session options follow the [verify API](https://docs.openssl.org/3.5/man3/SSL_CTX_set_verify/)
 and [context options](https://docs.openssl.org/3.5/man3/SSL_CTX_set_options/).

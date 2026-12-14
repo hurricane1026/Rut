@@ -66,6 +66,7 @@ bool tls_handshake_finished(SSL* ssl);
 // CRL signature/issuer/serial/time validation occurs in each new full handshake.
 // verify_crl_issuer additionally requires a unique directly matching CA in the
 // bundle and verifies its CRL signature before publishing the context.
+// client_ocsp_path selects one signed DER response and excludes CRL mode.
 // offer_h2: advertise HTTP/2 over ALPN. Leave false until the HTTP/2 data
 // path is wired, otherwise an h2 client would be handed to the HTTP/1 parser.
 [[nodiscard]] core::Expected<TlsServerContext*, Error> create_tls_server_context(
@@ -75,10 +76,12 @@ bool tls_handshake_finished(SSL* ssl);
     const char* client_ca_path = nullptr,
     const char* client_crl_path = nullptr,
     bool verify_crl_issuer = false,
-    bool reload_client_crl = false);
-[[nodiscard]] X509_STORE* reload_tls_client_crl(TlsServerContext* ctx,
-                                                const char* path,
-                                                X509_STORE* previous);
+    bool reload_client_crl = false,
+    const char* client_ocsp_path = nullptr);
+[[nodiscard]] X509_STORE* reload_tls_client_store(TlsServerContext* ctx,
+                                                  const char* path,
+                                                  X509_STORE* previous,
+                                                  bool ocsp);
 void release_tls_client_store(X509_STORE* store);
 void set_shard_tls_client_store(X509_STORE* store);
 [[nodiscard]] bool set_tls_client_store(SSL* ssl);

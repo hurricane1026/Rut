@@ -198,6 +198,7 @@ add_library(rut_runtime STATIC
     runtime/socket.cc
     runtime/send_progress.cc
     runtime/tls.cc
+    runtime/tls_ocsp.cc
     runtime/tls_engine.cc
     runtime/response_read_timer_transport.cc
     runtime/http_parser.cc
