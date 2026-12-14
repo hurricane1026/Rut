@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/runtime/arena.h"
 
 namespace rut {
@@ -67,6 +68,15 @@ public:
         ::new (slot) T{};
         return slot;
     }
+
+    // Call only after a successful append or a nonempty check.
+    [[nodiscard]] decltype(len) last_index() const {
+        range_int<1, __int128_t{UINT32_MAX} + 1> count;
+        if (!count.try_set(len)) RUT_TRAP("Invalid NodePool length for last element");
+        return (count - range_constant<1>()).template to<decltype(len)>();
+    }
+    [[nodiscard]] T& back() { return (*this)[last_index()]; }
+    [[nodiscard]] const T& back() const { return (*this)[last_index()]; }
 
     [[nodiscard]] T& operator[](i64 i) { return chunks_[i / kChunkSize][i % kChunkSize]; }
     [[nodiscard]] const T& operator[](i64 i) const {

@@ -397,6 +397,12 @@ return: outstanding kernel/timer/relay owners and quarantined slots retain their
 prior treatment. Numerical bounds do not replace single-return ownership.
 Active-count differences use admitted capacity/free witnesses rather than
 modular subtraction. Backends keep their existing stored field/array layouts.
+FixedVec and NodePool callers use `back()` or `last_index()` after a
+successful append or an explicit nonempty check. Both admit a positive count
+before subtracting one. An empty tail access is an internal invariant violation.
+Reverse scans start with the element count and use `try_decrement()` to select
+the preceding index. A failed step leaves the lower bound unchanged.
+
 NodePool shares one append-preparation path for push and emplace. Native
 compact lengths remain storage boundaries; typed positions, directory-growth
 requests, search endpoints and memmove extents carry their ranges until access

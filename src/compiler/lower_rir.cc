@@ -1361,8 +1361,8 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
         auto result = b.emit_const_bool(false, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         const auto& st = mir.structs[struct_slot.index()];
-        for (i32 i = static_cast<i32>(st.fields.len) - 1; i >= 0; i--) {
-            const auto& field = st.fields[i];
+        for (auto i = range_int{st.fields.len}; i.try_decrement();) {
+            const auto& field = st.fields[i.index()];
             const auto field_shape = resolved_shape(mir, field);
             if (field.is_error_type) return frontend_error(FrontendError::UnsupportedSyntax, span);
             auto field_ty = rir_type_for_flat_shape(field_shape,
@@ -1438,12 +1438,15 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
         if (!initial) return frontend_error(FrontendError::OutOfMemory, span);
         auto result = initial.value();
         const auto& variant = mir.variants[variant_slot.index()];
-        for (i32 i = static_cast<i32>(variant.cases.len) - 1; i >= 0; i--) {
-            const auto& c = variant.cases[i];
+        range_int<0, MirVariant::kMaxCases + 1> i;
+        if (!i.try_set(variant.cases.len))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        while (i.try_decrement()) {
+            const auto& c = variant.cases[i.index()];
             if (!c.has_payload) continue;
             const auto payload_shape = resolved_shape(mir, c);
             const auto payload_kind = payload_shape.type;
-            auto case_tag = b.emit_const_i32(i, {span.line, span.col});
+            auto case_tag = b.emit_const_i32(i.to<int>(), {span.line, span.col});
             if (!case_tag) return frontend_error(FrontendError::OutOfMemory, span);
             auto case_match = b.emit_cmp(
                 rir::Opcode::CmpEq, lhs_tag.value(), case_tag.value(), {span.line, span.col});

@@ -552,7 +552,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!input) return core::make_unexpected(input.error());
         if (!fn->values.push(input.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         v.type = mir_type_kind(expr.type);
         v.struct_index = expr.struct_index;
         if (expr.kind == HirExprKind::CollectedCount) {
@@ -564,7 +564,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!state) return core::make_unexpected(state.error());
         if (!fn->values.push(state.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.rhs = &fn->values[fn->values.len - 1];
+        v.rhs = &fn->values.back();
         if (expr.kind == HirExprKind::CollectedGet) {
             v.kind = MirValueKind::CollectedGet;
             return v;
@@ -583,7 +583,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!step) return core::make_unexpected(step.error());
         if (!fn->values.push(step.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.args.push(&fn->values[fn->values.len - 1]);
+        v.args.push(&fn->values.back());
         v.kind = MirValueKind::CollectBytes;
         v.int_value = expr.int_value;
         return v;
@@ -595,7 +595,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!initializer) return core::make_unexpected(initializer.error());
         if (!fn->values.push(initializer.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* key = &fn->values[fn->values.len - 1];
+        MirValue* key = &fn->values.back();
         ForLoopCtx scoped = ctx ? *ctx : ForLoopCtx{};
         scoped.value_source = expr.lhs;
         scoped.value_target = key;
@@ -607,7 +607,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v = body.value();
         v.kind = MirValueKind::LetIn;
         v.lhs = key;
-        v.rhs = &fn->values[fn->values.len - 1];
+        v.rhs = &fn->values.back();
         v.args.len = 0;
         v.field_inits.len = 0;
         return v;
@@ -670,10 +670,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!rhs) return core::make_unexpected(rhs.error());
         if (!fn->values.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         if (!fn->values.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.rhs = &fn->values[fn->values.len - 1];
+        v.rhs = &fn->values.back();
         v.kind = kPredicate ? MirValueKind::StringPredicate
                  : kTrim    ? MirValueKind::StringTrim
                             : MirValueKind::StringConcat;
@@ -692,7 +692,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         v.kind = is_64 ? MirValueKind::Fnv64 : MirValueKind::Fnv32;
         v.type = is_64 ? MirTypeKind::I64 : MirTypeKind::I32;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::IpParse) {
@@ -706,7 +706,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.kind = MirValueKind::IpParse;
         v.type = MirTypeKind::IP;
         v.may_nil = true;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::RandomBytes) {
@@ -720,7 +720,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.kind = MirValueKind::RandomBytes;
         v.type = MirTypeKind::Str;
         v.may_nil = true;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::RegexMatch || expr.kind == HirExprKind::RegexCapture) {
@@ -734,7 +734,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.may_nil = expr.kind == HirExprKind::RegexCapture;
         v.int_value = expr.int_value;
         v.str_value = expr.str_value;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::Tuple) {
@@ -753,7 +753,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             if (!elem) return core::make_unexpected(elem.error());
             if (!fn->values.push(elem.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            if (!v.args.push(&fn->values[fn->values.len - 1]))
+            if (!v.args.push(&fn->values.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
         return v;
@@ -766,7 +766,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             if (!object) return core::make_unexpected(object.error());
             if (!fn->values.push(object.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            v.lhs = &fn->values[fn->values.len - 1];
+            v.lhs = &fn->values.back();
         }
         v.type = MirTypeKind::Struct;
         v.struct_index = expr.struct_index;
@@ -779,7 +779,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             MirValue::FieldInit field_init{};
             field_init.name = expr.field_inits[i].name;
-            field_init.value = &fn->values[fn->values.len - 1];
+            field_init.value = &fn->values.back();
             if (!v.field_inits.push(field_init))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
@@ -795,7 +795,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.variant_index = expr.variant_index;
         v.struct_index = expr.struct_index;
         v.int_value = expr.int_value;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         apply_expr_shape_if_available(module, expr, &v);
         return v;
     }
@@ -813,7 +813,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             if (!payload) return core::make_unexpected(payload.error());
             if (!fn->values.push(payload.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            v.lhs = &fn->values[fn->values.len - 1];
+            v.lhs = &fn->values.back();
         }
         return v;
     }
@@ -825,7 +825,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.kind = MirValueKind::Field;
         v.type = mir_type_kind(expr.type);
         v.str_value = expr.str_value;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         v.variant_index = expr.variant_index;
         v.struct_index = expr.struct_index;
         v.tuple_len = expr.tuple_len;
@@ -855,7 +855,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
             auto item = mir_value(*expr.args[i], module, fn, ctx);
             if (!item) return core::make_unexpected(item.error());
-            if (!fn->values.push(item.value()) || !v.args.push(&fn->values[fn->values.len - 1]))
+            if (!fn->values.push(item.value()) || !v.args.push(&fn->values.back()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
         }
         return v;
@@ -872,10 +872,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!separator) return core::make_unexpected(separator.error());
         if (!fn->values.push(text.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         if (!fn->values.push(separator.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.rhs = &fn->values[fn->values.len - 1];
+        v.rhs = &fn->values.back();
         v.kind = MirValueKind::StringSplit;
         v.type = MirTypeKind::Collected;
         v.may_nil = true;
@@ -909,7 +909,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.type = MirTypeKind::Str;
         v.may_nil = true;
         v.str_value = expr.str_value;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::ReqHeader || expr.kind == HirExprKind::ReqUniqueHeader) {
@@ -932,7 +932,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                                                            : MirValueKind::ReqSetHeader;
         v.type = MirTypeKind::Str;
         v.str_value = expr.str_value;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::RespHeader) {
@@ -945,7 +945,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.type = MirTypeKind::Str;
         v.may_nil = true;
         v.str_value = expr.str_value;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::RespSetHeader || expr.kind == HirExprKind::RespAddHeader ||
@@ -962,7 +962,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             if (!value) return core::make_unexpected(value.error());
             if (!fn->values.push(value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            v.lhs = &fn->values[fn->values.len - 1];
+            v.lhs = &fn->values.back();
         }
         return v;
     }
@@ -1037,13 +1037,13 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!lhs) return core::make_unexpected(lhs.error());
         if (!fn->values.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         if (!kForward) {
             auto rhs = mir_value(*expr.rhs, module, fn, ctx);
             if (!rhs) return core::make_unexpected(rhs.error());
             if (!fn->values.push(rhs.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            v.rhs = &fn->values[fn->values.len - 1];
+            v.rhs = &fn->values.back();
         }
         v.kind = kForward ? MirValueKind::WsForward : MirValueKind::WsClose;
         v.type = MirTypeKind::I32;
@@ -1147,7 +1147,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             if (!child) return core::make_unexpected(child.error());
             if (!fn->values.push(child.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            if (!v.args.push(&fn->values[fn->values.len - 1]))
+            if (!v.args.push(&fn->values.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
         return v;
@@ -1167,7 +1167,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                                                           : MirValueKind::TimerScheduleError;
         v.type = expr.kind == HirExprKind::TimerScheduled ? MirTypeKind::Bool : MirTypeKind::Str;
         v.may_nil = false;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::TimerSchedule || expr.kind == HirExprKind::TimerHandleCancel ||
@@ -1184,14 +1184,14 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             if (!handle) return core::make_unexpected(handle.error());
             if (!fn->values.push(handle.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            v.lhs = &fn->values[fn->values.len - 1];
+            v.lhs = &fn->values.back();
         }
         if (expr.rhs) {
             auto delay = mir_value(*expr.rhs, module, fn, ctx);
             if (!delay) return core::make_unexpected(delay.error());
             if (!fn->values.push(delay.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            v.rhs = &fn->values[fn->values.len - 1];
+            v.rhs = &fn->values.back();
         }
         return v;
     }
@@ -1275,7 +1275,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             MirValue::FieldInit field_init{};
             field_init.name = expr.field_inits[i].name;
-            field_init.value = &fn->values[fn->values.len - 1];
+            field_init.value = &fn->values.back();
             if (!v.field_inits.push(field_init))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
@@ -1302,10 +1302,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!rhs) return core::make_unexpected(rhs.error());
         if (!fn->values.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* lhs_ptr = &fn->values[fn->values.len - 1];
+        MirValue* lhs_ptr = &fn->values.back();
         if (!fn->values.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* rhs_ptr = &fn->values[fn->values.len - 1];
+        MirValue* rhs_ptr = &fn->values.back();
         switch (expr.kind) {
             case HirExprKind::HttpOriginListAllows:
                 v.kind = MirValueKind::HttpOriginListAllows;
@@ -1410,7 +1410,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                 if (!signature) return core::make_unexpected(signature.error());
                 if (!fn->values.push(signature.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                if (!v.args.push(&fn->values[fn->values.len - 1]))
+                if (!v.args.push(&fn->values.back()))
                     return frontend_error(FrontendError::TooManyItems, expr.span);
             }
         }
@@ -1428,7 +1428,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
                  : expr.kind == HirExprKind::TryIntegerCast ? MirValueKind::TryIntegerCast
                                                             : MirValueKind::WidenI64;
         v.type = mir_type_kind(expr.type);
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         apply_expr_shape_if_available(module, expr, &v);
         return v;
     }
@@ -1441,7 +1441,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.type = MirTypeKind::I64;
         v.may_nil = true;
         v.cache_index = expr.cache_index;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::CacheNotify) {
@@ -1451,7 +1451,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!value) return core::make_unexpected(value.error());
         if (!fn->values.push(key.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* key_ptr = &fn->values[fn->values.len - 1];
+        MirValue* key_ptr = &fn->values.back();
         if (!fn->values.push(value.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         v.kind =
@@ -1459,13 +1459,13 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.type = MirTypeKind::I64;
         v.cache_index = expr.cache_index;
         v.lhs = key_ptr;
-        v.rhs = &fn->values[fn->values.len - 1];
+        v.rhs = &fn->values.back();
         if (expr.kind == HirExprKind::CacheNotify) {
             if (expr.args.len != 1 || !expr.args[0])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
             auto target = mir_value(*expr.args[0], module, fn, ctx);
             if (!target) return core::make_unexpected(target.error());
-            if (!fn->values.push(target.value()) || !v.args.push(&fn->values[fn->values.len - 1]))
+            if (!fn->values.push(target.value()) || !v.args.push(&fn->values.back()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
         }
         return v;
@@ -1480,7 +1480,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.kind = MirValueKind::RespondGuardThen;
         v.type = mir_type_kind(expr.type);
         v.lhs = &fn->values[fn->values.len - 2];
-        v.rhs = &fn->values[fn->values.len - 1];
+        v.rhs = &fn->values.back();
         v.respond_status_code = expr.respond_status_code;
         v.respond_response_body = expr.respond_response_body;
         MirRespondMetadata metadata{};
@@ -1493,7 +1493,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         }
         if (!fn->respond_metadata.push(metadata))
             return frontend_error(FrontendError::TooManyItems, expr.span);
-        v.respond_metadata = &fn->respond_metadata[fn->respond_metadata.len - 1];
+        v.respond_metadata = &fn->respond_metadata.back();
         apply_expr_shape_if_available(module, expr, &v);
         return v;
     }
@@ -1506,13 +1506,13 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!else_v) return core::make_unexpected(else_v.error());
         if (!fn->values.push(cond.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* cond_ptr = &fn->values[fn->values.len - 1];
+        MirValue* cond_ptr = &fn->values.back();
         if (!fn->values.push(then_v.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* then_ptr = &fn->values[fn->values.len - 1];
+        MirValue* then_ptr = &fn->values.back();
         if (!fn->values.push(else_v.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* else_ptr = &fn->values[fn->values.len - 1];
+        MirValue* else_ptr = &fn->values.back();
         v.kind = MirValueKind::IfElse;
         v.is_branch_conditional =
             !expr.is_eager_fallback &&
@@ -1541,10 +1541,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         if (!rhs) return core::make_unexpected(rhs.error());
         if (!fn->values.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* lhs_ptr = &fn->values[fn->values.len - 1];
+        MirValue* lhs_ptr = &fn->values.back();
         if (!fn->values.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        MirValue* rhs_ptr = &fn->values[fn->values.len - 1];
+        MirValue* rhs_ptr = &fn->values.back();
         v.kind = MirValueKind::Or;
         v.type = mir_type_kind(expr.type);
         v.lhs = lhs_ptr;
@@ -1563,7 +1563,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         v.kind = MirValueKind::NoError;
         v.type = MirTypeKind::Bool;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         v.error_variant_index = expr.error_variant_index;
         return v;
     }
@@ -1574,7 +1574,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         v.kind = MirValueKind::HasValue;
         v.type = MirTypeKind::Bool;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         v.variant_index = expr.variant_index;
         v.struct_index = expr.struct_index;
         v.error_struct_index = expr.error_struct_index;
@@ -1592,7 +1592,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.struct_index = expr.struct_index;
         v.error_struct_index = expr.error_struct_index;
         v.error_variant_index = expr.error_variant_index;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         apply_expr_shape_if_available(module, expr, &v);
         return v;
     }
@@ -1609,7 +1609,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.struct_index = expr.struct_index;
         v.error_struct_index = expr.error_struct_index;
         v.error_variant_index = expr.error_variant_index;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         apply_expr_shape_if_available(module, expr, &v);
         return v;
     }
@@ -1623,7 +1623,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.variant_index = expr.variant_index;
         v.struct_index = expr.struct_index;
         v.case_index = expr.case_index;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         v.error_variant_index = expr.error_variant_index;
         apply_expr_shape_if_available(module, expr, &v);
         return v;
@@ -1636,7 +1636,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.kind = MirValueKind::VariantTag;
         v.type = MirTypeKind::I32;
         v.variant_index = expr.variant_index;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         return v;
     }
     if (expr.kind == HirExprKind::LocalRef) {
@@ -1680,7 +1680,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.kind = MirValueKind::WaitField;
         v.type = mir_type_kind(expr.type);
         v.str_value = expr.str_value;
-        v.lhs = &fn->values[fn->values.len - 1];
+        v.lhs = &fn->values.back();
         v.wait_index = lhs->wait_index;
         return v;
     }
@@ -2118,7 +2118,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         invalid_forward_path = true;
                         forward_path_error = {FrontendError::OutOfMemory, term.span, {}};
                     } else {
-                        out->forward_path_value = &fn.values[fn.values.len - 1];
+                        out->forward_path_value = &fn.values.back();
                     }
                 }
             }
@@ -2137,7 +2137,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         invalid_forward_path = true;
                         forward_path_error = {FrontendError::OutOfMemory, term.span, {}};
                     } else {
-                        out->forward_body_value = &fn.values[fn.values.len - 1];
+                        out->forward_body_value = &fn.values.back();
                     }
                 }
             }
@@ -2158,7 +2158,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         else
                             forward_path_error = {FrontendError::OutOfMemory, term.span, {}};
                     } else
-                        out->forward_hash_value = &fn.values[fn.values.len - 1];
+                        out->forward_hash_value = &fn.values.back();
                 }
             }
 
@@ -2204,7 +2204,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (!effect) return core::make_unexpected(effect.error());
                 if (!fn.values.push(effect.value()))
                     return frontend_error(FrontendError::OutOfMemory, arm.span);
-                if (!out->effects.push({fn.values.len - 1, source.span}))
+                if (!out->effects.push({fn.values.last_index(), source.span}))
                     return frontend_error(FrontendError::TooManyItems, arm.span);
             }
             return {};
@@ -2591,7 +2591,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (!effect) return core::make_unexpected(effect.error());
                 if (!fn.values.push(effect.value()))
                     return frontend_error(FrontendError::OutOfMemory, local.span);
-                if (!block.effects.push({fn.values.len - 1, local.span}))
+                if (!block.effects.push({fn.values.last_index(), local.span}))
                     return frontend_error(FrontendError::TooManyItems, local.span);
             }
             return {};
@@ -2657,7 +2657,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::OutOfMemory, local.span);
                         ForLoopCtx::LocalBinding binding{};
                         binding.ref_index = local.ref_index;
-                        binding.value = &fn.values[fn.values.len - 1];
+                        binding.value = &fn.values.back();
                         if (!scoped_ctx.locals.push(binding))
                             return frontend_error(FrontendError::TooManyItems, local.span);
                     }
@@ -2703,7 +2703,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         }
                         if (!fn.values.push(value.value()))
                             return frontend_error(FrontendError::OutOfMemory, local.span);
-                        const u32 value_index = fn.values.len - 1;
+                        const auto value_index = fn.values.last_index();
                         MirBlock local_block{};
                         local_block.label = fail_label();
                         if (!local_block.effects.push({value_index, local.span, true}))
@@ -2728,7 +2728,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::OutOfMemory, local.span);
                         ForLoopCtx::LocalBinding binding{};
                         binding.ref_index = local.ref_index;
-                        binding.value = &fn.values[fn.values.len - 1];
+                        binding.value = &fn.values.back();
                         if (!scoped_ctx.locals.push(binding))
                             return frontend_error(FrontendError::TooManyItems, local.span);
                     }
@@ -2949,19 +2949,19 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 for (i64 ti = 1; ti < nonwild_count; ++ti) {
                     if (!fn.blocks.push(MirBlock{}))
                         return frontend_error(FrontendError::TooManyItems, decision.span);
-                    test_index[ti] = fn.blocks.len - 1;
+                    test_index[ti] = fn.blocks.last_index();
                 }
             }
             for (i64 ai = 0; ai < decision.arms.len; ++ai) {
                 if (!fn.blocks.push(MirBlock{}))
                     return frontend_error(FrontendError::TooManyItems, decision.span);
-                case_index[ai] = fn.blocks.len - 1;
+                case_index[ai] = fn.blocks.last_index();
             }
             i64 no_match_index = 0xffffffff;
             if (!decision_is_if && nonwild_count == decision.arms.len) {
                 if (!fn.blocks.push(MirBlock{}))
                     return frontend_error(FrontendError::TooManyItems, decision.span);
-                no_match_index = fn.blocks.len - 1;
+                no_match_index = fn.blocks.last_index();
                 fn.blocks[no_match_index].term.kind = MirTerminatorKind::ReturnStatus;
                 fn.blocks[no_match_index].term.status_code = 500;
                 fn.blocks[no_match_index].term.span = decision.span;
@@ -3058,11 +3058,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     for (i64 gi = first_guard; gi < arm.guards.len; ++gi) {
                         if (!fn.blocks.push(MirBlock{}))
                             return frontend_error(FrontendError::TooManyItems, arm.span);
-                        guard_index[ai][gi] = fn.blocks.len - 1;
+                        guard_index[ai][gi] = fn.blocks.last_index();
                     }
                     if (!fn.blocks.push(MirBlock{}))
                         return frontend_error(FrontendError::TooManyItems, arm.span);
-                    body_index[ai] = fn.blocks.len - 1;
+                    body_index[ai] = fn.blocks.last_index();
                 }
                 for (i64 gi = 0; gi < arm.guards.len; ++gi) {
                     guard_fail_index[ai][gi] = fn.blocks.len;
@@ -3097,7 +3097,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         ForLoopCtx::LocalBinding fail_binding{};
                         if (!range_int{ref_index}.to(&fail_binding.ref_index))
                             return frontend_error(FrontendError::UnsupportedSyntax, span);
-                        fail_binding.value = &fn.values[fn.values.len - 1];
+                        fail_binding.value = &fn.values.back();
                         if (!fail_ctx.locals.push(fail_binding))
                             return frontend_error(FrontendError::TooManyItems, span);
                         return {};
@@ -3172,10 +3172,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     case_block.term.then_block = fn.blocks.len;
                     if (!fn.blocks.push(MirBlock{}))
                         return frontend_error(FrontendError::TooManyItems, arm.span);
-                    const i64 then_block = fn.blocks.len - 1;
+                    const i64 then_block = fn.blocks.last_index();
                     if (!fn.blocks.push(MirBlock{}))
                         return frontend_error(FrontendError::TooManyItems, arm.span);
-                    const i64 else_block = fn.blocks.len - 1;
+                    const i64 else_block = fn.blocks.last_index();
                     case_block.term.then_block = then_block;
                     case_block.term.else_block = else_block;
                     set_term_from_hir(&fn.blocks[then_block].term, arm.then_term, &arm_ctx);
@@ -3777,7 +3777,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             if (has_body) {
                                 total += 1;
                                 total += child.has_arm_guard    ? child.guards.len
-                                         : child.guards.len > 0 ? child.guards.len - 1
+                                         : child.guards.len > 0 ? child.guards.last_index()
                                                                 : 0;
                             }
                             for (i64 gi = 0; gi < child.guards.len; ++gi)
@@ -3893,7 +3893,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 output_indices[value] = fn.values.len;
                                 if (!fn.values.push(materialized.value()))
                                     return frontend_error(FrontendError::TooManyItems, wait.span);
-                                outputs[value] = &fn.values[fn.values.len - 1];
+                                outputs[value] = &fn.values.back();
                             }
                             HttpsEndpoint policy_endpoint;
                             if (outputs[0]->type != MirTypeKind::Str ||
@@ -3980,7 +3980,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             if (!fn.values.push(subject.value()))
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       source_route.control.match_expr.span);
-                            if (!case_block.effects.push({fn.values.len - 1,
+                            if (!case_block.effects.push({fn.values.last_index(),
                                                           source_route.control.match_expr.span,
                                                           false}))
                                 return frontend_error(FrontendError::TooManyItems,
@@ -4110,7 +4110,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             if (!fn.values.push(subject.value()))
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       source_route.control.match_expr.span);
-                            if (!case_block.effects.push({fn.values.len - 1,
+                            if (!case_block.effects.push({fn.values.last_index(),
                                                           source_route.control.match_expr.span,
                                                           false}))
                                 return frontend_error(FrontendError::TooManyItems,
@@ -4320,7 +4320,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             if (!mir->functions.push(fn))
                 return frontend_error(FrontendError::TooManyItems, fn.span);
-            if (!mir->functions[mir->functions.len - 1].values.ok())
+            if (!mir->functions.back().values.ok())
                 return frontend_error(FrontendError::OutOfMemory);
             continue;
         }
@@ -4403,7 +4403,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (!v) return core::make_unexpected(v.error());
                 if (!fn.values.push(v.value()))
                     return frontend_error(FrontendError::OutOfMemory, a.span);
-                const i64 val_idx = fn.values.len - 1;
+                const i64 val_idx = fn.values.last_index();
                 if (!fn.blocks[blk_idx].assigns.push({a.local_ref_index, val_idx, a.span}))
                     return frontend_error(FrontendError::TooManyItems, a.span);
                 i64 slot = -1;
@@ -4497,7 +4497,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             if (!lv) return core::make_unexpected(lv.error());
                             if (!fn.values.push(lv.value()))
                                 return frontend_error(FrontendError::OutOfMemory, bstep.span);
-                            const i64 val_idx = fn.values.len - 1;
+                            const i64 val_idx = fn.values.last_index();
                             if (!fn.blocks[body_cur].assigns.push(
                                     {bl.ref_index, val_idx, bstep.span}))
                                 return frontend_error(FrontendError::TooManyItems, bstep.span);
@@ -4692,7 +4692,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             if (!mir->functions.push(fn))
                 return frontend_error(FrontendError::TooManyItems, fn.span);
-            if (!mir->functions[mir->functions.len - 1].values.ok())
+            if (!mir->functions.back().values.ok())
                 return frontend_error(FrontendError::OutOfMemory);
             continue;
         }
@@ -4804,7 +4804,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (!fn.values.push(value)) return frontend_error(FrontendError::OutOfMemory, span);
                 ForLoopCtx::LocalBinding binding{};
                 binding.ref_index = ref_index;
-                binding.value = &fn.values[fn.values.len - 1];
+                binding.value = &fn.values.back();
                 if (!ctx->locals.push(binding))
                     return frontend_error(FrontendError::TooManyItems, span);
                 return {};
@@ -4856,7 +4856,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::OutOfMemory, fl.span);
                         RouteStep effect{};
                         effect.kind = RouteStep::Kind::Effect;
-                        effect.effect_value_index = fn.values.len - 1;
+                        effect.effect_value_index = fn.values.last_index();
                         effect.span = iter_array->args[ai]->span;
                         effect.order_start = order_start;
                         effect.order_seq = route_step_seq++;
@@ -4869,7 +4869,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         iterable_values[ai].shape_index = elem->shape_index;
                         iterable_values[ai].has_int_range = elem->has_int_range;
                         iterable_values[ai].int_range = elem->int_range;
-                        iterable_values[ai].lhs = &fn.values[fn.values.len - 1];
+                        iterable_values[ai].lhs = &fn.values.back();
                     }
                 }
                 const u32 iter_count =
@@ -4968,7 +4968,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                     return frontend_error(FrontendError::OutOfMemory, local.span);
                                 RouteStep step{};
                                 step.kind = RouteStep::Kind::Effect;
-                                step.effect_value_index = fn.values.len - 1;
+                                step.effect_value_index = fn.values.last_index();
                                 step.span = body_step.span;
                                 step.order_start = order_start;
                                 step.order_seq = route_step_seq++;
@@ -4997,7 +4997,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 binding_value.skip_upper_bound_check =
                                     local_value->skip_upper_bound_check;
                                 binding_value.compute_in_i64 = local_value->compute_in_i64;
-                                binding_value.lhs = &fn.values[fn.values.len - 1];
+                                binding_value.lhs = &fn.values.back();
                             }
                             auto local_binding =
                                 push_ctx_binding(&ctx, local.ref_index, binding_value, local.span);
@@ -5126,7 +5126,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::OutOfMemory, local.span);
                         RouteStep effect{};
                         effect.kind = RouteStep::Kind::Effect;
-                        effect.effect_value_index = fn.values.len - 1;
+                        effect.effect_value_index = fn.values.last_index();
                         effect.span = local.init.args[ai]->span;
                         effect.order_start = local.span.start;
                         effect.order_seq = route_step_seq++;
@@ -5138,7 +5138,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         array_local_values[li][ai].shape_index = elem->shape_index;
                         array_local_values[li][ai].has_int_range = elem->has_int_range;
                         array_local_values[li][ai].int_range = elem->int_range;
-                        array_local_values[li][ai].lhs = &fn.values[fn.values.len - 1];
+                        array_local_values[li][ai].lhs = &fn.values.back();
                     }
                 }
             }
@@ -5335,7 +5335,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 for (u32 ai = 0; ai < body_match.arms.len; ai++) {
                     const auto& arm = body_match.arms[ai];
                     if (arm.timer_body_index != 0xffffffffu &&
-                        (arm.guards.len == 0 || arm.timer_body_index != arm.guards.len - 1))
+                        (arm.guards.len == 0 || arm.timer_body_index != arm.guards.last_index()))
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                     const u32 case_blocks =
                         arm.timer_body_index == 0xffffffffu
@@ -5548,7 +5548,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!value) return core::make_unexpected(value.error());
                         if (!fn.values.push(value.value()))
                             return frontend_error(FrontendError::OutOfMemory, local.span);
-                        const auto value_index = fn.values.len - 1;
+                        const auto value_index = fn.values.last_index();
                         if (!body_match_arm_local_needs_block[ai][li]) {
                             ForLoopCtx::LocalBinding binding{};
                             binding.ref_index = local.ref_index;
@@ -5598,7 +5598,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::OutOfMemory, local.span);
                         ForLoopCtx::LocalBinding binding{};
                         binding.ref_index = local.ref_index;
-                        binding.value = &fn.values[fn.values.len - 1];
+                        binding.value = &fn.values.back();
                         if (!scoped_ctx.locals.push(binding))
                             return frontend_error(FrontendError::TooManyItems, local.span);
                     }
@@ -5724,8 +5724,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             const u32 ordinal = body_match_test_ordinal[next];
                             return ordinal == 0 ? si : body_match_extra_test_index[ordinal];
                         }
-                        return body_match_arm_entry_index(body_match.arms[body_match.arms.len - 1],
-                                                          body_match.arms.len - 1);
+                        return body_match_arm_entry_index(body_match.arms.back(),
+                                                          body_match.arms.last_index());
                     };
                     if (body_match_non_wildcard_count == 0) {
                         if (hir_requires_ordered_evaluation(body_match.match_expr)) {
@@ -5733,7 +5733,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       body_match.match_expr.span);
                             if (!block.effects.push(
-                                    {fn.values.len - 1, body_match.match_expr.span, false}))
+                                    {fn.values.last_index(), body_match.match_expr.span, false}))
                                 return frontend_error(FrontendError::TooManyItems,
                                                       body_match.match_expr.span);
                         }
@@ -5806,8 +5806,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return body_match_arm_entry_index(body_match.arms[next], next);
                         return body_match_extra_test_index[body_match_test_ordinal[next]];
                     }
-                    return body_match_arm_entry_index(body_match.arms[body_match.arms.len - 1],
-                                                      body_match.arms.len - 1);
+                    return body_match_arm_entry_index(body_match.arms.back(),
+                                                      body_match.arms.last_index());
                 };
                 for (u32 ai = 1; ai < body_match_non_wildcard_count; ai++) {
                     MirBlock test_block{};
@@ -5958,7 +5958,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             if (!fn.values.push(subject.value()))
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       source_route.control.match_expr.span);
-                            if (!body_block.effects.push({fn.values.len - 1,
+                            if (!body_block.effects.push({fn.values.last_index(),
                                                           source_route.control.match_expr.span,
                                                           false}))
                                 return frontend_error(FrontendError::TooManyItems,
@@ -6194,7 +6194,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             if (!mir->functions.push(fn))
                 return frontend_error(FrontendError::TooManyItems, fn.span);
-            if (!mir->functions[mir->functions.len - 1].values.ok())
+            if (!mir->functions.back().values.ok())
                 return frontend_error(FrontendError::OutOfMemory);
             continue;
         }
@@ -6261,7 +6261,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             if (!mir->functions.push(fn))
                 return frontend_error(FrontendError::TooManyItems, fn.span);
-            if (!mir->functions[mir->functions.len - 1].values.ok())
+            if (!mir->functions.back().values.ok())
                 return frontend_error(FrontendError::OutOfMemory);
             continue;
         }
@@ -6484,8 +6484,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!fn.values.push(subject.value()))
                             return frontend_error(FrontendError::OutOfMemory,
                                                   source_route.control.match_expr.span);
-                        if (!case_block.effects.push(
-                                {fn.values.len - 1, source_route.control.match_expr.span, false}))
+                        if (!case_block.effects.push({fn.values.last_index(),
+                                                      source_route.control.match_expr.span,
+                                                      false}))
                             return frontend_error(FrontendError::TooManyItems,
                                                   source_route.control.match_expr.span);
                     }
@@ -6642,7 +6643,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         return frontend_error(FrontendError::OutOfMemory,
                                               source_route.control.match_expr.span);
                     if (!case_block.effects.push(
-                            {fn.values.len - 1, source_route.control.match_expr.span, false}))
+                            {fn.values.last_index(), source_route.control.match_expr.span, false}))
                         return frontend_error(FrontendError::TooManyItems,
                                               source_route.control.match_expr.span);
                 }
@@ -6830,8 +6831,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
         }
         if (!mir->functions.push(fn)) return frontend_error(FrontendError::TooManyItems, fn.span);
-        if (!mir->functions[mir->functions.len - 1].values.ok())
-            return frontend_error(FrontendError::OutOfMemory);
+        if (!mir->functions.back().values.ok()) return frontend_error(FrontendError::OutOfMemory);
     }
 
     if (invalid_redirect_policy) return frontend_error(FrontendError::UnsupportedSyntax);

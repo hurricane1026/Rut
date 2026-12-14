@@ -526,7 +526,7 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
         if (same_type_shape_node(mod->type_shapes[i], shape)) return i;
     }
     if (!mod->type_shapes.push(shape)) return frontend_error(FrontendError::TooManyItems, span);
-    return mod->type_shapes.len - 1;
+    return mod->type_shapes.last_index();
 }
 
 struct ImportedModuleInfo {
@@ -1096,7 +1096,7 @@ static FrontendResult<u32> instantiate_variant(HirModule* mod,
             return frontend_error(FrontendError::TooManyItems, span);
     }
     if (!mod->variants.push(concrete)) return frontend_error(FrontendError::TooManyItems, span);
-    return mod->variants.len - 1;
+    return mod->variants.last_index();
 }
 
 static FrontendResult<HirTypeKind> instantiate_deferred_named_type(
@@ -1298,7 +1298,7 @@ static FrontendResult<u32> instantiate_struct(HirModule* mod,
         if (!concrete.fields.push(field)) return frontend_error(FrontendError::TooManyItems, span);
     }
     if (!mod->structs.push(concrete)) return frontend_error(FrontendError::TooManyItems, span);
-    return mod->structs.len - 1;
+    return mod->structs.last_index();
 }
 
 static FrontendResult<void> refresh_concrete_struct_instances(HirModule* mod) {
@@ -1694,7 +1694,7 @@ static const HirTypeAlias* find_type_alias(const HirModule& mod, Str name) {
 static Str resolve_alias_target_leaf(const HirModule& mod, Str name) {
     const auto* alias = find_alias(mod, name);
     if (alias == nullptr || alias->target_parts.len == 0) return name;
-    return alias->target_parts[alias->target_parts.len - 1];
+    return alias->target_parts.back();
 }
 
 static Str import_namespace_name(Str path, bool has_alias, Str alias) {
@@ -2685,7 +2685,7 @@ static FrontendResult<HirTypeKind> resolve_func_type_ref(
                     [&](const AstTypeRef& value) -> FrontendResult<AstTypeRef*> {
                     if (!scratch_refs.push(value))
                         return frontend_error(FrontendError::TooManyItems, span, ref.name);
-                    return &scratch_refs[scratch_refs.len - 1];
+                    return &scratch_refs.back();
                 };
                 std::function<FrontendResult<AstTypeRef>(const AstTypeRef&)> substitute_ref =
                     [&](const AstTypeRef& input) -> FrontendResult<AstTypeRef> {
@@ -4293,10 +4293,10 @@ static FrontendResult<HirExpr> analyze_empty_array_lit_with_declared_type(const 
     return out;
 }
 
-static KnownValueState known_value_state(const HirExpr& expr,
-                                         const HirLocal* locals,
-                                         u32 local_count,
-                                         u32 depth);
+[[nodiscard]] static KnownValueState known_value_state(const HirExpr& expr,
+                                                       const HirLocal* locals,
+                                                       i64 local_count,
+                                                       i64 depth);
 
 // A HasValue test over a fallible source consumes that source's runtime
 // error (nil-presence semantics: error reads as "absent"). Folding away an
@@ -4318,20 +4318,20 @@ static bool hir_contains_fallible_has_value(const HirExpr* expr) {
         if (hir_contains_fallible_has_value(expr->field_inits[fi].value)) return true;
     return false;
 }
-static bool const_eval_expr(
-    const HirExpr& expr, const HirLocal* locals, u32 local_count, ConstValue* out, u32 depth);
-static KnownErrorCase known_error_case(const HirExpr& expr,
-                                       const HirLocal* locals,
-                                       u32 local_count,
-                                       u32 depth);
-static Str known_error_name(const HirExpr& expr,
-                            const HirLocal* locals,
-                            u32 local_count,
-                            u32 depth);
-static const HirExpr* known_error_expr(const HirExpr& expr,
-                                       const HirLocal* locals,
-                                       u32 local_count,
-                                       u32 depth);
+[[nodiscard]] static bool const_eval_expr(
+    const HirExpr& expr, const HirLocal* locals, i64 local_count, ConstValue* out, i64 depth);
+[[nodiscard]] static KnownErrorCase known_error_case(const HirExpr& expr,
+                                                     const HirLocal* locals,
+                                                     i64 local_count,
+                                                     i64 depth);
+[[nodiscard]] static Str known_error_name(const HirExpr& expr,
+                                          const HirLocal* locals,
+                                          i64 local_count,
+                                          i64 depth);
+[[nodiscard]] static const HirExpr* known_error_expr(const HirExpr& expr,
+                                                     const HirLocal* locals,
+                                                     i64 local_count,
+                                                     i64 depth);
 static FrontendResult<HirExpr> analyze_expr(const AstExpr& expr,
                                             HirRoute* route,
                                             const HirModule& mod,
@@ -4589,7 +4589,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
                                 hir_contains_respond_guard_then(*pipe_lhs))) {
         if (!route->exprs.push(*pipe_lhs))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        pipe_initializer = &route->exprs[route->exprs.len - 1];
+        pipe_initializer = &route->exprs.back();
         bound_pipe = *pipe_lhs;
         bound_pipe.kind = HirExprKind::BoundValue;
         bound_pipe.lhs = pipe_initializer;
@@ -4666,7 +4666,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         slot.int_value = static_cast<i32>(slot_index);
         if (!route->exprs.push(*pipe_lhs))
             return frontend_error(FrontendError::OutOfMemory, arg.span);
-        slot.lhs = &route->exprs[route->exprs.len - 1];
+        slot.lhs = &route->exprs.back();
         return slot;
     };
     const bool is_flip = expr.name.eq({"flip", 4});
@@ -4775,12 +4775,12 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
     out.span = expr.span;
     if (!route->exprs.push(lhs.value()))
         return frontend_error(FrontendError::OutOfMemory, expr.span);
-    out.lhs = &route->exprs[route->exprs.len - 1];
+    out.lhs = &route->exprs.back();
     if (!route->exprs.push(rhs_expr)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-    out.rhs = &route->exprs[route->exprs.len - 1];
+    out.rhs = &route->exprs.back();
     if (pipe_initializer != nullptr) {
         if (!route->exprs.push(out)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* body = &route->exprs[route->exprs.len - 1];
+        HirExpr* body = &route->exprs.back();
         out.kind = HirExprKind::LetIn;
         out.lhs = pipe_initializer;
         out.rhs = body;
@@ -4936,7 +4936,7 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type, bool has_int_range, I
         } else {
             if (!route.exprs.push(expr))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* carrier = &route.exprs[route.exprs.len - 1];
+            HirExpr* carrier = &route.exprs.back();
             HirExpr projection{};
             projection.kind = HirExprKind::TupleSlot;
             projection.type = carrier->tuple_types[0];
@@ -4994,7 +4994,7 @@ static void adopt_literal(HirExpr& expr, HirTypeKind type, bool has_int_range, I
     } else {
         if (!allow_range_cast && (target_has_int_range || expr.has_int_range)) return {};
         if (!route.exprs.push(expr)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        auto* operand = &route.exprs[route.exprs.len - 1];
+        auto* operand = &route.exprs.back();
         expr = {};
         expr.kind = HirExprKind::IntegerCast;
         expr.type = target;
@@ -5175,8 +5175,8 @@ static void checked_arith_value_range(const HirModule* mod,
         case HirExprKind::TupleSlot: {
             if (expr.int_value != 0 || expr.lhs == nullptr) return result;
             if (expr.lhs->kind == HirExprKind::LocalRef) {
-                for (i64 i = local_count; i != 0; --i) {
-                    const HirLocal& local = locals[i - 1];
+                for (auto i = range_int{local_count}.max(range_constant<0>()); i.try_decrement();) {
+                    const HirLocal& local = locals[i.index()];
                     if (local.ref_index == expr.lhs->local_index && !local.is_mutable) {
                         if (local.integer_range_known)
                             return {local.integer_range_lo, local.integer_range_hi, true};
@@ -5246,8 +5246,8 @@ static void checked_arith_value_range(const HirModule* mod,
             return result.known ? interval_intersect(merged, result) : merged;
         }
         case HirExprKind::LocalRef:
-            for (i64 i = local_count; i != 0; --i) {
-                const HirLocal& local = locals[i - 1];
+            for (auto i = range_int{local_count}.max(range_constant<0>()); i.try_decrement();) {
+                const HirLocal& local = locals[i.index()];
                 if (local.ref_index == expr.local_index && !local.is_mutable) {
                     if (local.integer_range_known)
                         return {local.integer_range_lo, local.integer_range_hi, true};
@@ -5282,8 +5282,8 @@ static void checked_arith_value_range(const HirModule* mod,
             for (i64 hops = depth; source && source->kind == HirExprKind::LocalRef && hops < 16;
                  ++hops) {
                 const HirExpr* initializer = nullptr;
-                for (i64 i = local_count; i != 0; --i) {
-                    const HirLocal& local = locals[i - 1];
+                for (auto i = range_int{local_count}.max(range_constant<0>()); i.try_decrement();) {
+                    const HirLocal& local = locals[i.index()];
                     if (local.ref_index == source->local_index && !local.is_mutable) {
                         initializer = &local.init;
                         break;
@@ -5337,8 +5337,8 @@ static void checked_arith_value_range(const HirModule* mod,
             if (!binding || !binding->subject) return {};
             const HirExpr* subject = binding->subject;
             if (subject->kind == HirExprKind::LocalRef) {
-                for (i64 i = local_count; i != 0; --i) {
-                    const HirLocal& local = locals[i - 1];
+                for (auto i = range_int{local_count}.max(range_constant<0>()); i.try_decrement();) {
+                    const HirLocal& local = locals[i.index()];
                     if (local.ref_index == subject->local_index && !local.is_mutable) {
                         subject = &local.init;
                         break;
@@ -5549,7 +5549,7 @@ static void install_arithmetic_facts(
         ordered.kind = HirExprKind::RespondGuardThen;
         ordered.span = guard.span;
         ordered.lhs = &route.exprs[route.exprs.len - 2];
-        ordered.rhs = &route.exprs[route.exprs.len - 1];
+        ordered.rhs = &route.exprs.back();
         ordered.args.len = 0;
         ordered.field_inits.len = 0;
         range_int<100, 600> status_code;
@@ -5658,10 +5658,10 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         out.span = expr.span;
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         if (!route->exprs.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         return out;
     }
     const bool wrapping = expr.kind == AstExprKind::WrappingAdd ||
@@ -5745,7 +5745,7 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
             if (!route->exprs.push(lhs.value()) || !route->exprs.push(rhs.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             out.lhs = &route->exprs[route->exprs.len - 2];
-            out.rhs = &route->exprs[route->exprs.len - 1];
+            out.rhs = &route->exprs.back();
             return out;
         }
         const bool elem_has_int_range[2]{lhs_has_int_range, false};
@@ -5791,8 +5791,8 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                             : arith_kind == HirExprKind::Div ? 3
                                                              : 4;
             out.span = expr.span;
-            if (!route->exprs.push(value) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
-                !route->exprs.push(failed) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+            if (!route->exprs.push(value) || !out.args.push(&route->exprs.back()) ||
+                !route->exprs.push(failed) || !out.args.push(&route->exprs.back()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
                                                HirTypeKind::Tuple,
@@ -5846,9 +5846,8 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                 }
             }
         }
-        if (!route->exprs.push(lhs.value()) ||
-            !out.args.push(&route->exprs[route->exprs.len - 1]) ||
-            !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+        if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs.back()) ||
+            !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs.back()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
                                            HirTypeKind::Tuple,
@@ -5959,8 +5958,8 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                         : arith_kind == HirExprKind::Div ? 3
                                                          : 4;
         out.span = expr.span;
-        if (!route->exprs.push(value) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
-            !route->exprs.push(failed) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+        if (!route->exprs.push(value) || !out.args.push(&route->exprs.back()) ||
+            !route->exprs.push(failed) || !out.args.push(&route->exprs.back()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
                                            HirTypeKind::Tuple,
@@ -6041,8 +6040,8 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                     : arith_kind == HirExprKind::Div ? 3
                                                      : 4;
     out.span = expr.span;
-    if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]) ||
-        !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs[route->exprs.len - 1]))
+    if (!route->exprs.push(lhs.value()) || !out.args.push(&route->exprs.back()) ||
+        !route->exprs.push(rhs.value()) || !out.args.push(&route->exprs.back()))
         return frontend_error(FrontendError::OutOfMemory, expr.span);
     auto shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
                                        HirTypeKind::Tuple,
@@ -6081,7 +6080,7 @@ static FrontendResult<HirExpr> make_json_op(json::Op op,
     for (const HirExpr* value : values) {
         if (value == nullptr) continue;
         if (!route->exprs.push(*value)) return frontend_error(FrontendError::OutOfMemory, span);
-        if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+        if (!out.args.push(&route->exprs.back()))
             return frontend_error(FrontendError::TooManyItems, span);
     }
     return out;
@@ -6140,7 +6139,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
         literal.span = expression.span;
         if (!route->exprs.push(literal))
             return frontend_error(FrontendError::OutOfMemory, expression.span);
-        expression.args[kConfigIndex] = &route->exprs[route->exprs.len - 1];
+        expression.args[kConfigIndex] = &route->exprs.back();
         return {};
     }
     const HirExpr* method = expression.args[2];
@@ -6186,11 +6185,11 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
     literal.span = expression.span;
     if (!route->exprs.push(literal))
         return frontend_error(FrontendError::OutOfMemory, expression.span);
-    expression.args[1] = &route->exprs[route->exprs.len - 1];
+    expression.args[1] = &route->exprs.back();
     literal.str_value = method->str_value;
     if (!route->exprs.push(literal))
         return frontend_error(FrontendError::OutOfMemory, expression.span);
-    expression.args[2] = &route->exprs[route->exprs.len - 1];
+    expression.args[2] = &route->exprs.back();
     return {};
 }
 
@@ -6238,7 +6237,7 @@ static FrontendResult<void> normalize_rs256_policy(HirExpr& expression,
     literal.span = expression.span;
     if (!route->exprs.push(literal))
         return frontend_error(FrontendError::OutOfMemory, expression.span);
-    expression.args[1] = &route->exprs[route->exprs.len - 1];
+    expression.args[1] = &route->exprs.back();
     return {};
 }
 
@@ -6286,7 +6285,7 @@ static FrontendResult<void> normalize_es256_policy(HirExpr& expression,
     literal.span = expression.span;
     if (!route->exprs.push(literal))
         return frontend_error(FrontendError::OutOfMemory, expression.span);
-    expression.args[1] = &route->exprs[route->exprs.len - 1];
+    expression.args[1] = &route->exprs.back();
     return {};
 }
 
@@ -6348,7 +6347,7 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
                 uses_lexical_values(route)) {
                 if (!route->exprs.push(value))
                     return frontend_error(FrontendError::OutOfMemory, value.span);
-                bound_initializer = &route->exprs[route->exprs.len - 1];
+                bound_initializer = &route->exprs.back();
                 base.kind = HirExprKind::BoundValue;
                 base.lhs = bound_initializer;
                 base.rhs = nullptr;
@@ -6425,7 +6424,7 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
             }
             if (!route->exprs.push(base))
                 return frontend_error(FrontendError::OutOfMemory, value.span);
-            projected.lhs = &route->exprs[route->exprs.len - 1];
+            projected.lhs = &route->exprs.back();
             auto child = analyze_json_hir_value(
                 projected, route, mod, depth + 1, keep_lexical || bound_initializer != nullptr);
             if (!child) return child;
@@ -6449,7 +6448,7 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
             HirExpr wrapped = result.value();
             wrapped.kind = HirExprKind::LetIn;
             wrapped.lhs = bound_initializer;
-            wrapped.rhs = &route->exprs[route->exprs.len - 1];
+            wrapped.rhs = &route->exprs.back();
             wrapped.args.len = 0;
             wrapped.field_inits.len = 0;
             return wrapped;
@@ -6635,7 +6634,7 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
                                route);
     if (!object) return object;
     if (!route->exprs.push(object.value())) return frontend_error(FrontendError::OutOfMemory, span);
-    result.lhs = &route->exprs[route->exprs.len - 1];
+    result.lhs = &route->exprs.back();
     for (u32 i = 0; i < decl.fields.len; ++i) {
         const auto& field = decl.fields[i];
         // JSON Pointer field names are compiler-owned and escaped, not pasted
@@ -6697,7 +6696,7 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
         if (!decoded) return decoded;
         if (!route->exprs.push(decoded.value()))
             return frontend_error(FrontendError::OutOfMemory, span);
-        if (!result.field_inits.push({field.name, &route->exprs[route->exprs.len - 1]}))
+        if (!result.field_inits.push({field.name, &route->exprs.back()}))
             return frontend_error(FrontendError::TooManyItems, span);
     }
     return result;
@@ -6850,7 +6849,7 @@ static FrontendResult<HirExpr> make_string_transform(const HirExpr& text,
     result.str_value = pattern;
     for (const auto* value : {&text, &needle, &replacement}) {
         if (!route->exprs.push(*value)) return frontend_error(FrontendError::OutOfMemory, span);
-        if (!result.args.push(&route->exprs[route->exprs.len - 1]))
+        if (!result.args.push(&route->exprs.back()))
             return frontend_error(FrontendError::OutOfMemory, span);
     }
     route->uses_http_values = true;
@@ -6893,9 +6892,9 @@ static FrontendResult<HirExpr> make_string_split(const HirExpr& text,
     result.may_nil = true;
     result.span = span;
     if (!route->exprs.push(text)) return frontend_error(FrontendError::OutOfMemory, span);
-    result.lhs = &route->exprs[route->exprs.len - 1];
+    result.lhs = &route->exprs.back();
     if (!route->exprs.push(separator)) return frontend_error(FrontendError::OutOfMemory, span);
-    result.rhs = &route->exprs[route->exprs.len - 1];
+    result.rhs = &route->exprs.back();
     route->uses_http_values = true;
     return result;
 }
@@ -6921,9 +6920,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 timer_name |= mod.routes[i].is_timer && mod.routes[i].path.eq(expr.lhs->name);
         }
         const HirLocal* handle_local = nullptr;
-        for (u32 i = local_count; i > 0; --i) {
-            if (!locals[i - 1].name.eq(expr.lhs->name)) continue;
-            if (locals[i - 1].type == HirTypeKind::TimerHandle) handle_local = &locals[i - 1];
+        for (auto i = range_int{local_count}; i.try_decrement();) {
+            if (!locals[i.index()].name.eq(expr.lhs->name)) continue;
+            if (locals[i.index()].type == HirTypeKind::TimerHandle)
+                handle_local = &locals[i.index()];
             break;
         }
         if (timer_name || handle_local) {
@@ -6962,7 +6962,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                         lit_str("unwrap the optional timer handle before using it"));
                 if (!route->exprs.push(handle.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                out.lhs = &route->exprs[route->exprs.len - 1];
+                out.lhs = &route->exprs.back();
             }
             if (!cancel) {
                 auto delay = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
@@ -6980,7 +6980,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                         lit_str("timer delay must be an unwrapped integer in milliseconds"));
                 if (!route->exprs.push(delay.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                out.rhs = &route->exprs[route->exprs.len - 1];
+                out.rhs = &route->exprs.back();
             }
             return out;
         }
@@ -7049,10 +7049,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             value.may_nil = true;
             if (!route->exprs.push(receiver.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            value.lhs = &route->exprs[route->exprs.len - 1];
+            value.lhs = &route->exprs.back();
             if (!route->exprs.push(index.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            value.rhs = &route->exprs[route->exprs.len - 1];
+            value.rhs = &route->exprs.back();
             return value;
         }
     }
@@ -7123,7 +7123,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         out.span = expr.span;
         if (!route->exprs.push(text.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return out;
     }
 
@@ -7179,7 +7179,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 out.cache_index = cache_index;
                 if (!route->exprs.push(key.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                out.lhs = &route->exprs[route->exprs.len - 1];
+                out.lhs = &route->exprs.back();
                 return out;
             }
             if (expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr)
@@ -7202,10 +7202,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.cache_index = cache_index;
             if (!route->exprs.push(key.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             if (!route->exprs.push(value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.rhs = &route->exprs[route->exprs.len - 1];
+            out.rhs = &route->exprs.back();
             return out;
         }
     }
@@ -7279,7 +7279,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         out.type = HirTypeKind::Str;
         out.span = expr.span;
         out.str_value = header_name;
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return out;
     }
 
@@ -7289,9 +7289,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
         !magic_req_receiver(*expr.lhs, mod, locals, local_count, binding)) {
         const HirLocal* response = nullptr;
-        for (u32 li = local_count; li > 0; li--) {
-            if (!locals[li - 1].name.eq(expr.lhs->name)) continue;
-            if (locals[li - 1].init.kind == HirExprKind::ResponseInit) response = &locals[li - 1];
+        for (auto li = range_int{local_count}; li.try_decrement();) {
+            if (!locals[li.index()].name.eq(expr.lhs->name)) continue;
+            if (locals[li.index()].init.kind == HirExprKind::ResponseInit)
+                response = &locals[li.index()];
             break;
         }
         if (response != nullptr) {
@@ -7339,7 +7340,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.may_nil = true;
             out.span = expr.span;
             out.str_value = name;
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             return out;
         }
     }
@@ -7607,7 +7608,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         out.may_nil = true;
         out.span = expr.span;
         out.str_value = name;
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return out;
     }
     if (receiver_override == nullptr &&
@@ -7796,10 +7797,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         out.span = expr.span;
         if (!route->exprs.push(lhs_expr))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         if (!route->exprs.push(rhs_expr))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         return out;
     };
 
@@ -7867,7 +7868,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                                                               : HirTypeKind::Str;
             if (!route->exprs.push(recv))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             out.str_value = expr.name;
             return out;
         }
@@ -7917,7 +7918,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                       lit_str("placeholder slot exceeds tuple arity"));
             if (!route->exprs.push(*pipe_placeholder_source))
                 return frontend_error(FrontendError::OutOfMemory, arg.span);
-            HirExpr* source = &route->exprs[route->exprs.len - 1];
+            HirExpr* source = &route->exprs.back();
             range_int<1, kMaxTupleSlots + 1> bounded_slot;
             if (!bounded_slot.try_set(kSlot))
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -8039,10 +8040,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         out.span = expr.span;
         out.int_value = kWhitespace ? 2 : expr.name.eq(lit_str("trimSuffix")) ? 1 : 0;
         if (!route->exprs.push(recv)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         if (!route->exprs.push(needle.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         return out;
     }
 
@@ -8066,10 +8067,10 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                         : expr.name.eq(lit_str("hasSuffix")) ? 1
                                                              : 2;
         if (!route->exprs.push(recv)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         if (!route->exprs.push(needle.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         return out;
     }
 
@@ -8089,7 +8090,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         out.span = expr.span;
         out.str_value = expr.args[0]->str_value;
         if (!route->exprs.push(recv)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return out;
     }
 
@@ -8243,7 +8244,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.str_value = expr.name;
             if (!route->exprs.push(recv))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             auto bind_req_self_associated = [&](HirExpr* expected) {
                 if (expected->type == HirTypeKind::Associated &&
                     expected->generic_index == 0xffffffffu) {
@@ -8285,7 +8286,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
                 if (!route->exprs.push(arg.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+                if (!out.args.push(&route->exprs.back()))
                     return frontend_error(FrontendError::TooManyItems, expr.span);
             }
             if (expr.args.len != matched_req->params.len)
@@ -8460,7 +8461,7 @@ static FrontendResult<HirExpr> make_guard_bound_init(HirRoute* route,
     init.error_struct_index = bound.error_struct_index;
     init.error_variant_index = 0xffffffffu;
     init.span = span;
-    init.lhs = &route->exprs[route->exprs.len - 1];
+    init.lhs = &route->exprs.back();
     return init;
 }
 
@@ -8588,7 +8589,7 @@ static const HirExpr* find_error_field_init(const HirExpr& expr, Str field_name)
     auto retain_constructor = [&](HirExpr body) -> FrontendResult<HirExpr> {
         if (route == nullptr || !route->exprs.push(base))
             return frontend_error(FrontendError::OutOfMemory, span);
-        HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+        HirExpr* initializer = &route->exprs.back();
         HirExpr bound = base;
         bound.kind = HirExprKind::BoundValue;
         bound.lhs = initializer;
@@ -8596,10 +8597,10 @@ static const HirExpr* find_error_field_init(const HirExpr& expr, Str field_name)
         bound.args.len = 0;
         bound.field_inits.len = 0;
         if (!route->exprs.push(bound)) return frontend_error(FrontendError::OutOfMemory, span);
-        HirExpr* carrier = &route->exprs[route->exprs.len - 1];
+        HirExpr* carrier = &route->exprs.back();
         if (body.kind == HirExprKind::Field) body.lhs = carrier;
         if (!route->exprs.push(body)) return frontend_error(FrontendError::OutOfMemory, span);
-        HirExpr* result_body = &route->exprs[route->exprs.len - 1];
+        HirExpr* result_body = &route->exprs.back();
         HirExpr result = body;
         result.kind = HirExprKind::LetIn;
         result.span = span;
@@ -8800,7 +8801,7 @@ static FrontendResult<HirExpr> analyze_match_pattern(const AstExpr& pattern_expr
     HirRoute& route, const HirExpr& subject, __int128 lo, __int128 hi, Span span) {
     auto push_expr = [&](const HirExpr& e) -> FrontendResult<HirExpr*> {
         if (!route.exprs.push(e)) return frontend_error(FrontendError::OutOfMemory, span);
-        return &route.exprs[route.exprs.len - 1];
+        return &route.exprs.back();
     };
     auto make_bound_lit = [&](__int128 v) {
         HirExpr lit{};
@@ -8964,7 +8965,7 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
                                                      Span span) {
     const auto kKeep = [&](const HirExpr& value) -> HirExpr* {
         if (!owner.exprs.push(value)) return nullptr;
-        return &owner.exprs[owner.exprs.len - 1];
+        return &owner.exprs.back();
     };
     HirExpr* initializer = kKeep(head);
     if (!initializer) return frontend_error(FrontendError::OutOfMemory, span);
@@ -9243,7 +9244,7 @@ struct LexicalCallArguments {
         if (is_ws_borrowed_type(value.type) || !kEvaluated) return {};
         if (!route->exprs.push(value))
             return frontend_error(FrontendError::OutOfMemory, value.span);
-        HirExpr* key = &route->exprs[route->exprs.len - 1];
+        HirExpr* key = &route->exprs.back();
         if (!initializers.push(key)) return frontend_error(FrontendError::TooManyItems, value.span);
         value.kind = HirExprKind::BoundValue;
         value.lhs = key;
@@ -9254,12 +9255,12 @@ struct LexicalCallArguments {
     }
 
     FrontendResult<HirExpr> finish(HirExpr body) {
-        for (u32 i = initializers.len; i > 0; --i) {
+        for (auto i = range_int{initializers.len}; i.try_decrement();) {
             if (!route->exprs.push(body))
                 return frontend_error(FrontendError::OutOfMemory, body.span);
             body.kind = HirExprKind::LetIn;
-            body.lhs = initializers[i - 1];
-            body.rhs = &route->exprs[route->exprs.len - 1];
+            body.lhs = initializers[i.index()];
+            body.rhs = &route->exprs.back();
             body.args.len = 0;
             body.field_inits.len = 0;
         }
@@ -9308,7 +9309,7 @@ struct LexicalCallArguments {
     auto captured = capture.bind(expr, true);
     if (!captured) return core::make_unexpected(captured.error());
     if (!route.exprs.push(expr)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-    auto* carrier = &route.exprs[route.exprs.len - 1];
+    auto* carrier = &route.exprs.back();
 
     HirExpr present{};
     present.kind = HirExprKind::HasValue;
@@ -9316,7 +9317,7 @@ struct LexicalCallArguments {
     present.span = expr.span;
     present.lhs = carrier;
     if (!route.exprs.push(present)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-    auto* condition = &route.exprs[route.exprs.len - 1];
+    auto* condition = &route.exprs.back();
 
     HirExpr payload{};
     payload.kind = HirExprKind::ValueOf;
@@ -9328,7 +9329,7 @@ struct LexicalCallArguments {
     auto converted = convert_integer(payload, target, route);
     if (!converted) return core::make_unexpected(converted.error());
     if (!route.exprs.push(payload)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-    auto* success = &route.exprs[route.exprs.len - 1];
+    auto* success = &route.exprs.back();
 
     HirExpr missing{};
     missing.kind = HirExprKind::MissingOf;
@@ -9346,7 +9347,7 @@ struct LexicalCallArguments {
     result.lhs = condition;
     result.rhs = success;
     result.is_pipe_conditional = true;
-    if (!result.args.push(&route.exprs[route.exprs.len - 1]))
+    if (!result.args.push(&route.exprs.back()))
         return frontend_error(FrontendError::OutOfMemory, expr.span);
     auto converted_result = capture.finish(result);
     if (!converted_result) return core::make_unexpected(converted_result.error());
@@ -9474,10 +9475,10 @@ struct LexicalCallArguments {
         if (!state) return core::make_unexpected(state.error());
         if (!route->exprs.push(input.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         if (!route->exprs.push(state.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         const ExprValueBinding input_binding{expr.lhs, out.lhs, bindings};
         const ExprValueBinding state_binding{expr.rhs, out.rhs, &input_binding};
         auto step = instantiate_function_expr(*expr.args[0],
@@ -9491,7 +9492,7 @@ struct LexicalCallArguments {
         if (!step) return core::make_unexpected(step.error());
         if (!route->exprs.push(step.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+        if (!out.args.push(&route->exprs.back()))
             return frontend_error(FrontendError::TooManyItems, expr.span);
         return out;
     }
@@ -9509,7 +9510,7 @@ struct LexicalCallArguments {
         if (!initializer) return core::make_unexpected(initializer.error());
         if (!route->exprs.push(initializer.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* key = &route->exprs[route->exprs.len - 1];
+        HirExpr* key = &route->exprs.back();
         const ExprValueBinding kScoped{expr.lhs, key, bindings};
         auto body = instantiate_function_expr(*expr.rhs,
                                               route,
@@ -9523,7 +9524,7 @@ struct LexicalCallArguments {
         if (!route->exprs.push(body.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         out.lhs = key;
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         return out;
     }
     if (expr.kind == HirExprKind::LocalRef) {
@@ -9740,7 +9741,7 @@ struct LexicalCallArguments {
         }
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out_slot.lhs = &route->exprs[route->exprs.len - 1];
+        out_slot.lhs = &route->exprs.back();
         out_slot.span = expr.span;
         return out_slot;
     }
@@ -9774,10 +9775,10 @@ struct LexicalCallArguments {
         HirExpr out_or = expr;
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out_or.lhs = &route->exprs[route->exprs.len - 1];
+        out_or.lhs = &route->exprs.back();
         if (!route->exprs.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out_or.rhs = &route->exprs[route->exprs.len - 1];
+        out_or.rhs = &route->exprs.back();
         out_or.may_nil = false;
         out_or.may_error = false;
         out_or.error_struct_index = 0xffffffffu;
@@ -9798,7 +9799,7 @@ struct LexicalCallArguments {
         if (!lhs) return core::make_unexpected(lhs.error());
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
     }
     if (expr.rhs != nullptr) {
         auto rhs = instantiate_function_expr(*expr.rhs,
@@ -9812,7 +9813,7 @@ struct LexicalCallArguments {
         if (!rhs) return core::make_unexpected(rhs.error());
         if (!route->exprs.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
     }
     for (u32 i = 0; i < expr.field_inits.len; i++) {
         auto val = instantiate_function_expr(*expr.field_inits[i].value,
@@ -9828,7 +9829,7 @@ struct LexicalCallArguments {
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         HirExpr::FieldInit init{};
         init.name = expr.field_inits[i].name;
-        init.value = &route->exprs[route->exprs.len - 1];
+        init.value = &route->exprs.back();
         if (!out.field_inits.push(init))
             return frontend_error(FrontendError::TooManyItems, expr.span);
     }
@@ -9844,7 +9845,7 @@ struct LexicalCallArguments {
         if (!arg) return core::make_unexpected(arg.error());
         if (!route->exprs.push(arg.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+        if (!out.args.push(&route->exprs.back()))
             return frontend_error(FrontendError::TooManyItems, expr.span);
     }
     out.span = expr.span;
@@ -10078,10 +10079,10 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
         if (!state) return core::make_unexpected(state.error());
         if (!exprs.push(input.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &exprs[exprs.len - 1];
+        out.lhs = &exprs.back();
         if (!exprs.push(state.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &exprs[exprs.len - 1];
+        out.rhs = &exprs.back();
         const ExprValueBinding input_binding{expr.lhs, out.lhs, bindings};
         const ExprValueBinding state_binding{expr.rhs, out.rhs, &input_binding};
         reset_normalize_local_cache(local_cache);
@@ -10090,7 +10091,7 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
         reset_normalize_local_cache(local_cache);
         if (!step) return core::make_unexpected(step.error());
         if (!exprs.push(step.value())) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        if (!out.args.push(&exprs[exprs.len - 1]))
+        if (!out.args.push(&exprs.back()))
             return frontend_error(FrontendError::TooManyItems, expr.span);
         return out;
     }
@@ -10102,7 +10103,7 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
         if (!initializer) return core::make_unexpected(initializer.error());
         if (!exprs.push(initializer.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* key = &exprs[exprs.len - 1];
+        HirExpr* key = &exprs.back();
         const ExprValueBinding kScoped{expr.lhs, key, bindings};
         reset_normalize_local_cache(local_cache);
         auto body = normalize_expr(
@@ -10111,7 +10112,7 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
         if (!body) return core::make_unexpected(body.error());
         if (!exprs.push(body.value())) return frontend_error(FrontendError::OutOfMemory, expr.span);
         out.lhs = key;
-        out.rhs = &exprs[exprs.len - 1];
+        out.rhs = &exprs.back();
         return out;
     }
     if (expr.kind == HirExprKind::LocalRef) {
@@ -10161,7 +10162,7 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
             return out_elem;
         }
         if (!exprs.push(lhs.value())) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &exprs[exprs.len - 1];
+        out.lhs = &exprs.back();
         out.span = expr.span;
         return out;
     }
@@ -10171,14 +10172,14 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
             *expr.lhs, exprs, locals, local_count, param_count, bindings, local_cache);
         if (!lhs) return core::make_unexpected(lhs.error());
         if (!exprs.push(lhs.value())) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &exprs[exprs.len - 1];
+        out.lhs = &exprs.back();
     }
     if (expr.rhs != nullptr) {
         auto rhs = normalize_expr(
             *expr.rhs, exprs, locals, local_count, param_count, bindings, local_cache);
         if (!rhs) return core::make_unexpected(rhs.error());
         if (!exprs.push(rhs.value())) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &exprs[exprs.len - 1];
+        out.rhs = &exprs.back();
     }
     for (u32 i = 0; i < expr.field_inits.len; i++) {
         auto val = normalize_expr(*expr.field_inits[i].value,
@@ -10192,7 +10193,7 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
         if (!exprs.push(val.value())) return frontend_error(FrontendError::OutOfMemory, expr.span);
         HirExpr::FieldInit init{};
         init.name = expr.field_inits[i].name;
-        init.value = &exprs[exprs.len - 1];
+        init.value = &exprs.back();
         if (!out.field_inits.push(init))
             return frontend_error(FrontendError::TooManyItems, expr.span);
     }
@@ -10201,7 +10202,7 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
             *expr.args[i], exprs, locals, local_count, param_count, bindings, local_cache);
         if (!arg) return core::make_unexpected(arg.error());
         if (!exprs.push(arg.value())) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        if (!out.args.push(&exprs[exprs.len - 1]))
+        if (!out.args.push(&exprs.back()))
             return frontend_error(FrontendError::TooManyItems, expr.span);
     }
     out.span = expr.span;
@@ -10396,8 +10397,8 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         HirExpr result{};
         bool have_result = false;
 
-        for (i32 ai = static_cast<i32>(ast_arms.len) - 1; ai >= 0; ai--) {
-            const auto& arm = ast_arms[static_cast<u32>(ai)];
+        for (auto ai = range_int{ast_arms.len}; ai.try_decrement();) {
+            const auto& arm = ast_arms[ai.index()];
             if (arm.is_wildcard) {
                 if (seen_wildcard)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
@@ -10446,7 +10447,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             code_field.str_value = Str{"code", 4};
             if (!scratch->exprs.push(subject))
                 return frontend_error(FrontendError::OutOfMemory, arm.span);
-            code_field.lhs = &scratch->exprs[scratch->exprs.len - 1];
+            code_field.lhs = &scratch->exprs.back();
 
             HirExpr pattern_code{};
             pattern_code.kind = HirExprKind::IntLit;
@@ -10460,10 +10461,10 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             cond.span = arm.span;
             if (!scratch->exprs.push(code_field))
                 return frontend_error(FrontendError::OutOfMemory, arm.span);
-            cond.lhs = &scratch->exprs[scratch->exprs.len - 1];
+            cond.lhs = &scratch->exprs.back();
             if (!scratch->exprs.push(pattern_code))
                 return frontend_error(FrontendError::OutOfMemory, arm.span);
-            cond.rhs = &scratch->exprs[scratch->exprs.len - 1];
+            cond.rhs = &scratch->exprs.back();
 
             HirExpr out{};
             out.kind = HirExprKind::IfElse;
@@ -10495,13 +10496,13 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             out.span = stmt.span;
             if (!scratch->exprs.push(cond))
                 return frontend_error(FrontendError::OutOfMemory, arm.span);
-            out.lhs = &scratch->exprs[scratch->exprs.len - 1];
+            out.lhs = &scratch->exprs.back();
             if (!scratch->exprs.push(body.value()))
                 return frontend_error(FrontendError::OutOfMemory, arm.span);
-            out.rhs = &scratch->exprs[scratch->exprs.len - 1];
+            out.rhs = &scratch->exprs.back();
             if (!scratch->exprs.push(result))
                 return frontend_error(FrontendError::OutOfMemory, arm.span);
-            if (!out.args.push(&scratch->exprs[scratch->exprs.len - 1]))
+            if (!out.args.push(&scratch->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, arm.span);
             result = out;
         }
@@ -10555,7 +10556,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             (state != KnownValueState::Unknown && !cache_known_available))
             return static_cast<HirExpr*>(nullptr);
         if (!scratch->exprs.push(value)) return frontend_error(FrontendError::OutOfMemory, span);
-        HirExpr* initializer = &scratch->exprs[scratch->exprs.len - 1];
+        HirExpr* initializer = &scratch->exprs.back();
         value.kind = HirExprKind::BoundValue;
         value.lhs = initializer;
         value.rhs = nullptr;
@@ -10571,7 +10572,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         out.kind = HirExprKind::LetIn;
         out.span = span;
         out.lhs = initializer;
-        out.rhs = &scratch->exprs[scratch->exprs.len - 1];
+        out.rhs = &scratch->exprs.back();
         out.args.len = 0;
         out.field_inits.len = 0;
         return out;
@@ -10698,11 +10699,11 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             }
             if (!scratch->exprs.push(operands[0]))
                 return frontend_error(FrontendError::OutOfMemory, call.span);
-            verdict.lhs = &scratch->exprs[scratch->exprs.len - 1];
+            verdict.lhs = &scratch->exprs.back();
             if (kClose) {
                 if (!scratch->exprs.push(operands[1]))
                     return frontend_error(FrontendError::OutOfMemory, call.span);
-                verdict.rhs = &scratch->exprs[scratch->exprs.len - 1];
+                verdict.rhs = &scratch->exprs.back();
             }
             verdict.kind = kForward ? HirExprKind::WsForward : HirExprKind::WsClose;
             verdict.int_value = operands[0].type == HirTypeKind::Bytes ? 2 : 1;
@@ -10865,13 +10866,13 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         out.span = stmt.span;
         if (!scratch->exprs.push(cond_expr))
             return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        out.lhs = &scratch->exprs[scratch->exprs.len - 1];
+        out.lhs = &scratch->exprs.back();
         if (!scratch->exprs.push(then_expr.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        out.rhs = &scratch->exprs[scratch->exprs.len - 1];
+        out.rhs = &scratch->exprs.back();
         if (!scratch->exprs.push(else_expr.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        if (!out.args.push(&scratch->exprs[scratch->exprs.len - 1]))
+        if (!out.args.push(&scratch->exprs.back()))
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         return finish_message_initializer(initializer_key, out, stmt.span);
     }
@@ -10888,7 +10889,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
 
         if (!scratch->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        const HirExpr* subject_ptr = &scratch->exprs[scratch->exprs.len - 1];
+        const HirExpr* subject_ptr = &scratch->exprs.back();
 
         const AstStatement::MatchArm* wildcard_arm = nullptr;
         const AstStatement::MatchArm* selected_arm = nullptr;
@@ -10978,7 +10979,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         if (!bound_subject) return core::make_unexpected(bound_subject.error());
         if (!scratch->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        const HirExpr* subject_ptr = &scratch->exprs[scratch->exprs.len - 1];
+        const HirExpr* subject_ptr = &scratch->exprs.back();
 
         bool seen_wildcard = false;
         bool seen_guarded_arm = false;
@@ -11024,13 +11025,13 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             out.shape_index = merged_shape.shape_index;
             out.span = span;
             if (!scratch->exprs.push(cond)) return frontend_error(FrontendError::OutOfMemory, span);
-            out.lhs = &scratch->exprs[scratch->exprs.len - 1];
+            out.lhs = &scratch->exprs.back();
             if (!scratch->exprs.push(then_expr))
                 return frontend_error(FrontendError::OutOfMemory, span);
-            out.rhs = &scratch->exprs[scratch->exprs.len - 1];
+            out.rhs = &scratch->exprs.back();
             if (!scratch->exprs.push(else_expr))
                 return frontend_error(FrontendError::OutOfMemory, span);
-            if (!out.args.push(&scratch->exprs[scratch->exprs.len - 1]))
+            if (!out.args.push(&scratch->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, span);
             return out;
         };
@@ -11049,7 +11050,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 tag.variant_index = pattern_expr.variant_index;
                 if (!scratch->exprs.push(subject_expr))
                     return frontend_error(FrontendError::OutOfMemory, span);
-                tag.lhs = &scratch->exprs[scratch->exprs.len - 1];
+                tag.lhs = &scratch->exprs.back();
 
                 HirExpr case_index{};
                 case_index.kind = HirExprKind::IntLit;
@@ -11058,23 +11059,23 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 case_index.int_value = pattern_expr.int_value;
                 if (!scratch->exprs.push(tag))
                     return frontend_error(FrontendError::OutOfMemory, span);
-                cond.lhs = &scratch->exprs[scratch->exprs.len - 1];
+                cond.lhs = &scratch->exprs.back();
                 if (!scratch->exprs.push(case_index))
                     return frontend_error(FrontendError::OutOfMemory, span);
-                cond.rhs = &scratch->exprs[scratch->exprs.len - 1];
+                cond.rhs = &scratch->exprs.back();
                 return cond;
             }
             if (!scratch->exprs.push(subject_expr))
                 return frontend_error(FrontendError::OutOfMemory, span);
-            cond.lhs = &scratch->exprs[scratch->exprs.len - 1];
+            cond.lhs = &scratch->exprs.back();
             if (!scratch->exprs.push(pattern_expr))
                 return frontend_error(FrontendError::OutOfMemory, span);
-            cond.rhs = &scratch->exprs[scratch->exprs.len - 1];
+            cond.rhs = &scratch->exprs.back();
             return cond;
         };
 
-        for (i32 ai = static_cast<i32>(stmt.match_arms.len) - 1; ai >= 0; ai--) {
-            const auto& arm = stmt.match_arms[static_cast<u32>(ai)];
+        for (auto ai = range_int{stmt.match_arms.len}; ai.try_decrement();) {
+            const auto& arm = stmt.match_arms[ai.index()];
             if (arm.is_wildcard) {
                 if (arm.has_guard)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
@@ -11319,7 +11320,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     (scratch->is_ws_callback || call_argument_needs_evaluation(init.value()))) {
                     if (!scratch->exprs.push(init.value()))
                         return frontend_error(FrontendError::OutOfMemory, inner.span);
-                    initializer_key = &scratch->exprs[scratch->exprs.len - 1];
+                    initializer_key = &scratch->exprs.back();
                     local.init.kind = HirExprKind::BoundValue;
                     local.init.lhs = initializer_key;
                     local.init.rhs = nullptr;
@@ -11339,7 +11340,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 evaluated.kind = HirExprKind::LetIn;
                 evaluated.span = inner.span;
                 evaluated.lhs = initializer_key;
-                evaluated.rhs = &scratch->exprs[scratch->exprs.len - 1];
+                evaluated.rhs = &scratch->exprs.back();
                 evaluated.args.len = 0;
                 evaluated.field_inits.len = 0;
                 return evaluated;
@@ -11367,7 +11368,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
                     if (!scratch->exprs.push(effect.value()))
                         return frontend_error(FrontendError::OutOfMemory, inner.span);
-                    HirExpr* initializer = &scratch->exprs[scratch->exprs.len - 1];
+                    HirExpr* initializer = &scratch->exprs.back();
                     auto tail =
                         self(self, si + 1, cur_locals, cur_local_count, cur_allow_respond_guards);
                     if (!tail) return core::make_unexpected(tail.error());
@@ -11383,11 +11384,11 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 if (is_set || is_add || is_remove) {
                     u32 response_index = cur_local_count;
                     bool receiver_is_local = false;
-                    for (u32 li = cur_local_count; li > 0; li--) {
-                        if (!cur_locals[li - 1].name.eq(inner.expr.lhs->name)) continue;
+                    for (auto li = range_int{cur_local_count}; li.try_decrement();) {
+                        if (!cur_locals[li.index()].name.eq(inner.expr.lhs->name)) continue;
                         receiver_is_local = true;
-                        if (cur_locals[li - 1].type == HirTypeKind::Response)
-                            response_index = li - 1;
+                        if (cur_locals[li.index()].type == HirTypeKind::Response)
+                            response_index = li.to<decltype(response_index)>();
                         break;
                     }
                     if (response_index == cur_local_count) {
@@ -11445,15 +11446,17 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     // response(...) builder. Follow LocalRef identity until reaching
                     // either the self-referential parameter slot or a builder.
                     auto originates_from_response_parameter =
-                        [&](auto&& self, u32 local_index, u32 depth) -> bool {
-                        if (depth > cur_local_count) return false;
+                        [&](auto&& self, i64 local_index, i64 level) -> bool {
+                        range_int<0, __int128_t{UINT32_MAX} + 1> depth;
+                        if (!depth.try_set(level) || depth > cur_local_count) return false;
                         const auto& local = cur_locals[local_index];
                         if (local.init.kind == HirExprKind::ResponseInit) return false;
                         if (local.init.kind != HirExprKind::LocalRef) return false;
                         if (local.init.local_index == local.ref_index) return true;
-                        for (u32 li = cur_local_count; li > 0; li--) {
-                            if (cur_locals[li - 1].ref_index == local.init.local_index)
-                                return self(self, li - 1, depth + 1);
+                        for (auto li = range_int{cur_local_count}; li.try_decrement();) {
+                            if (cur_locals[li.index()].ref_index == local.init.local_index)
+                                return self(
+                                    self, li.index(), (depth + range_constant<1>()).value());
                         }
                         return false;
                     };
@@ -11475,7 +11478,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         if (!is_remove) {
                             if (!scratch->exprs.push(value))
                                 return frontend_error(FrontendError::OutOfMemory, inner.span);
-                            effect.lhs = &scratch->exprs[scratch->exprs.len - 1];
+                            effect.lhs = &scratch->exprs.back();
                         }
                         HirLocal carrier{};
                         carrier.span = inner.span;
@@ -11521,14 +11524,14 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         literal.str_value = value.str_value;
                         if (!scratch->exprs.push(literal))
                             return frontend_error(FrontendError::OutOfMemory, inner.span);
-                        if (!fields.push({name, &scratch->exprs[scratch->exprs.len - 1]}))
+                        if (!fields.push({name, &scratch->exprs.back()}))
                             return frontend_error(FrontendError::TooManyItems, inner.span);
                     }
 
                     const u32 response_ref = next_locals[response_index].ref_index;
-                    for (u32 li = scratch->locals.len; li > 0; li--) {
-                        if (scratch->locals[li - 1].ref_index != response_ref) continue;
-                        scratch->locals[li - 1].init = next_locals[response_index].init;
+                    for (auto li = range_int{scratch->locals.len}; li.try_decrement();) {
+                        if (scratch->locals[li.index()].ref_index != response_ref) continue;
+                        scratch->locals[li.index()].init = next_locals[response_index].init;
                         break;
                     }
                     return self(
@@ -11667,7 +11670,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                             !scratch->exprs.push(tail.value()))
                             return frontend_error(FrontendError::OutOfMemory, inner.span);
                         ordered.lhs = &scratch->exprs[scratch->exprs.len - 2];
-                        ordered.rhs = &scratch->exprs[scratch->exprs.len - 1];
+                        ordered.rhs = &scratch->exprs.back();
                         range_int<100, 600> status_code;
                         if (!status_code.try_set(guard.fail_term.status_code))
                             return frontend_error(FrontendError::InvalidStatusCode, inner.span);
@@ -11752,13 +11755,13 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 out.span = inner.span;
                 if (!scratch->exprs.push(cond.value()))
                     return frontend_error(FrontendError::OutOfMemory, inner.span);
-                out.lhs = &scratch->exprs[scratch->exprs.len - 1];
+                out.lhs = &scratch->exprs.back();
                 if (!scratch->exprs.push(then_expr.value()))
                     return frontend_error(FrontendError::OutOfMemory, inner.span);
-                out.rhs = &scratch->exprs[scratch->exprs.len - 1];
+                out.rhs = &scratch->exprs.back();
                 if (!scratch->exprs.push(else_expr.value()))
                     return frontend_error(FrontendError::OutOfMemory, inner.span);
-                if (!out.args.push(&scratch->exprs[scratch->exprs.len - 1]))
+                if (!out.args.push(&scratch->exprs.back()))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 return finish_message_initializer(initializer_key, out, inner.span);
             }
@@ -11970,7 +11973,7 @@ static FrontendResult<void> build_lexical_function_body(const AstStatement& sour
     if (!normalized) return core::make_unexpected(normalized.error());
     if (!fn.exprs.push(normalized.value()))
         return frontend_error(FrontendError::OutOfMemory, source.span);
-    fn.lexical_body_index = fn.exprs.len - 1;
+    fn.lexical_body_index = fn.exprs.last_index();
     return {};
 }
 
@@ -12156,7 +12159,7 @@ static FrontendResult<HirWsClosePolicy> analyze_message_close_policy(const AstEx
             return frontend_error(FrontendError::UnsupportedSyntax, call.args[1]->span);
         if (!route.exprs.push(reason.value()))
             return frontend_error(FrontendError::OutOfMemory, call.span);
-        policy.reason_expr = route.exprs.len - 1;
+        policy.reason_expr = route.exprs.last_index();
     }
     return policy;
 }
@@ -12426,7 +12429,7 @@ static FrontendResult<HirWsTextRewrite> analyze_message_forward_payload(
         literal.str_value = owned.value();
         if (!route.exprs.push(literal))
             return frontend_error(FrontendError::OutOfMemory, call.span);
-        return route.exprs.len - 1;
+        return route.exprs.last_index();
     };
     auto first = retain(std::move(prefix));
     if (!first) return core::make_unexpected(first.error());
@@ -13068,7 +13071,7 @@ static FrontendResult<u32> lower_ws_typed_condition(const HirExpr& expr,
     const auto kAppend = [&](const WsLenGuard& value) -> FrontendResult<u32> {
         if (!handler.len_guards.push(value))
             return frontend_error(FrontendError::TooManyItems, expr.span);
-        return handler.len_guards.len - 1;
+        return handler.len_guards.last_index();
     };
     const auto kChild = [&](const HirExpr& value, bool invert = false) {
         return lower_ws_typed_condition(value, verdict, handler, true, invert, next_depth);
@@ -13350,7 +13353,7 @@ static FrontendResult<u32> analyze_message_condition(const AstExpr& cond,
     node.is_operand = is_operand;
     if (!handler.len_guards.push(node))
         return frontend_error(FrontendError::TooManyItems, cond.span);
-    return handler.len_guards.len - 1;
+    return handler.len_guards.last_index();
 }
 static FrontendResult<void> analyze_ws_binding(const AstStatement& stmt,
                                                WsCallbackScope& scope,
@@ -13443,7 +13446,7 @@ static FrontendResult<WsVerdict> analyze_ws_verdict_branch(const AstStatement& b
                 auto binding = analyze_ws_binding(*statement, scope, mod, documents);
                 if (!binding) return core::make_unexpected(binding.error());
             }
-            last = body.block_stmts[body.block_stmts.len - 1];
+            last = body.block_stmts.back();
         }
         if (!last || last->kind != AstStmtKind::Expr)
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -13529,7 +13532,7 @@ static FrontendResult<HirExpr> ws_json_proof_value(const WsJsonBinding& binding,
     text.kind = HirExprKind::WsMessageField;
     text.type = HirTypeKind::Str;
     text.str_value = lit_str("text");
-    text.lhs = &scope.route->exprs[scope.route->exprs.len - 1];
+    text.lhs = &scope.route->exprs.back();
     text.span = span;
     auto value = make_json_op(json::Op::Parse,
                               HirTypeKind::Json,
@@ -13650,10 +13653,10 @@ struct WsJsonHelperProofs {
 
 static const WsJsonBinding* ws_json_helper_proof(const HirExpr& source,
                                                  const WsJsonHelperProofs& proofs) {
-    for (u32 i = proofs.entries.len; i != 0; --i)
-        if (proofs.entries[i - 1].source &&
-            ws_same_json_helper_expr(source, *proofs.entries[i - 1].source))
-            return &proofs.entries[i - 1].binding;
+    for (auto i = range_int{proofs.entries.len}; i.try_decrement();)
+        if (proofs.entries[i.index()].source &&
+            ws_same_json_helper_expr(source, *proofs.entries[i.index()].source))
+            return &proofs.entries[i.index()].binding;
     return nullptr;
 }
 
@@ -13679,7 +13682,7 @@ static const WsJsonBinding* ws_json_helper_proof(const HirExpr& source,
         if (!resolved) return core::make_unexpected(resolved.error());
         if (!proofs.retained.push(resolved.value()))
             return frontend_error(FrontendError::OutOfMemory, child->span);
-        return &proofs.retained[proofs.retained.len - 1];
+        return &proofs.retained.back();
     };
     auto lhs = kChild(value.lhs);
     if (!lhs) return core::make_unexpected(lhs.error());
@@ -13795,7 +13798,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
         node.rhs = present.value();
         if (!route.ws_handler.len_guards.push(node))
             return frontend_error(FrontendError::TooManyItems, value.span);
-        return route.ws_handler.len_guards.len - 1;
+        return route.ws_handler.len_guards.last_index();
     }
     if (value.kind == HirExprKind::ValueOf && value.lhs && !value.may_nil) {
         const auto* proof = ws_json_helper_proof(*value.lhs, proofs);
@@ -13814,7 +13817,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
         node.is_operand = is_operand;
         if (!route.ws_handler.len_guards.push(node))
             return frontend_error(FrontendError::TooManyItems, value.span);
-        return route.ws_handler.len_guards.len - 1;
+        return route.ws_handler.len_guards.last_index();
     }
     auto resolved = ws_resolve_value_proofs(value, proofs);
     if (!resolved) return core::make_unexpected(resolved.error());
@@ -13822,7 +13825,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
         if (!proofs.retained.push(resolved.value()))
             return frontend_error(FrontendError::OutOfMemory, value.span);
         binding.kind = WsJsonBinding::Kind::Value;
-        binding.value = &proofs.retained[proofs.retained.len - 1];
+        binding.value = &proofs.retained.back();
         WsLenGuard node{};
         node.accessor = WsLenGuard::Accessor::Constant;
         node.bound = 1;
@@ -13830,7 +13833,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
         node.is_operand = is_operand;
         if (!route.ws_handler.len_guards.push(node))
             return frontend_error(FrontendError::TooManyItems, value.span);
-        return route.ws_handler.len_guards.len - 1;
+        return route.ws_handler.len_guards.last_index();
     }
     if (value.kind != HirExprKind::JsonOp || value.args.len == 0 || !value.args[0])
         return frontend_error(
@@ -13869,7 +13872,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
         }
         if (!route.ws_handler.len_guards.push(node))
             return frontend_error(FrontendError::TooManyItems, value.span);
-        return route.ws_handler.len_guards.len - 1;
+        return route.ws_handler.len_guards.last_index();
     }
     return frontend_error(FrontendError::UnsupportedSyntax,
                           value.span,
@@ -14231,7 +14234,7 @@ static FrontendResult<WsTreeControl> analyze_ws_choice_if(const AstStatement& st
         join.pass_target = kWsControlDefault;
         if (!route.ws_handler.len_guards.push(join))
             return frontend_error(FrontendError::TooManyItems, stmt.span);
-        continuation = route.ws_handler.len_guards.len - 1;
+        continuation = route.ws_handler.len_guards.last_index();
         no = continuation;
         route.ws_handler.len_guards[continuation].fail_target =
             ws_control_after(route.ws_handler.len_guards.len);
@@ -14424,7 +14427,7 @@ static FrontendResult<u32> analyze_ws_tree_branch(const AstStatement& body,
                 pending = control.continuation;
                 pending_fail = statement->kind == AstStmtKind::If;
             }
-            last = body.block_stmts[body.block_stmts.len - 1];
+            last = body.block_stmts.back();
         }
         if (!last) return frontend_error(FrontendError::UnsupportedSyntax, body.span);
         const auto kTail = [&]() -> FrontendResult<u32> {
@@ -15061,7 +15064,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             HirExpr::FieldInit field_init{};
             field_init.name = expr.field_inits[fi].name;
-            field_init.value = &route->exprs[route->exprs.len - 1];
+            field_init.value = &route->exprs.back();
             if (!out.field_inits.push(field_init))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
@@ -15318,7 +15321,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.int_value = static_cast<i32>(slot_index);
         if (!route->exprs.push(tuple.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return out;
     }
     if (expr.kind == AstExprKind::Field) {
@@ -15341,8 +15344,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                         }
                     }
                     if (!proven && expr.lhs != nullptr && expr.lhs->kind == AstExprKind::Ident) {
-                        for (i64 li = local_count; li > 0; --li) {
-                            const auto& local = locals[li - 1];
+                        for (auto li = range_int{local_count}.max(range_constant<0>());
+                             li.try_decrement();) {
+                            const auto& local = locals[li.index()];
                             if (!local.name.eq(expr.lhs->name)) continue;
                             proven = local.init.checked_arithmetic &&
                                      (local.checked_arithmetic_success ||
@@ -15380,7 +15384,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 out.int_value = slot;
                 if (!route->exprs.push(checked.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                out.lhs = &route->exprs[route->exprs.len - 1];
+                out.lhs = &route->exprs.back();
                 auto shape = intern_hir_type_shape(&const_cast<HirModule&>(mod),
                                                    out.type,
                                                    0xffffffffu,
@@ -15399,9 +15403,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (expr.lhs->kind == AstExprKind::Ident &&
             (expr.name.eq(lit_str("scheduled")) || expr.name.eq(lit_str("error")))) {
             const HirLocal* local = nullptr;
-            for (u32 i = local_count; i > 0; --i) {
-                if (!locals[i - 1].name.eq(expr.lhs->name)) continue;
-                local = &locals[i - 1];
+            for (auto i = range_int{local_count}; i.try_decrement();) {
+                if (!locals[i.index()].name.eq(expr.lhs->name)) continue;
+                local = &locals[i.index()];
                 break;
             }
             if (local && local->type == HirTypeKind::TimerHandle) {
@@ -15418,7 +15422,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     expr.name.eq(lit_str("scheduled")) ? HirTypeKind::Bool : HirTypeKind::Str;
                 out.may_nil = false;
                 out.span = expr.span;
-                out.lhs = &route->exprs[route->exprs.len - 1];
+                out.lhs = &route->exprs.back();
                 return out;
             }
         }
@@ -15509,7 +15513,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.str_value = expr.name;
             if (!route->exprs.push(base.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             return out;
         }
         if (base->type == HirTypeKind::WebSocketConnection) {
@@ -15529,7 +15533,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.str_value = expr.name;
             if (!route->exprs.push(base.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             return out;
         }
         if (base->type == HirTypeKind::WebSocketMessage) {
@@ -15556,7 +15560,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.str_value = expr.name;
             if (!route->exprs.push(base.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             return out;
         }
 #endif
@@ -15569,14 +15573,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.span = expr.span;
             if (!route->exprs.push(base.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             HirExpr empty{};
             empty.kind = HirExprKind::StrLit;
             empty.type = HirTypeKind::Str;
             empty.str_value = lit_str("");
             if (!route->exprs.push(empty))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.rhs = &route->exprs[route->exprs.len - 1];
+            out.rhs = &route->exprs.back();
             return out;
         }
         if (base->type == HirTypeKind::Collected) {
@@ -15588,7 +15592,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             count.kind = HirExprKind::CollectedCount;
             count.type = HirTypeKind::I32;
             count.span = expr.span;
-            count.lhs = &route->exprs[route->exprs.len - 1];
+            count.lhs = &route->exprs.back();
             return count;
         }
         if (base->type == HirTypeKind::Bytes ||
@@ -15603,19 +15607,19 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             count.kind = HirExprKind::BytesCount;
             count.type = HirTypeKind::I32;
             count.span = expr.span;
-            count.lhs = &route->exprs[route->exprs.len - 1];
+            count.lhs = &route->exprs.back();
             if (base->type == HirTypeKind::Str || expr.name.eq(lit_str("count"))) return count;
             if (!route->exprs.push(count))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             out.kind = HirExprKind::Eq;
             out.type = HirTypeKind::Bool;
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             HirExpr zero{};
             zero.kind = HirExprKind::IntLit;
             zero.type = HirTypeKind::I32;
             if (!route->exprs.push(zero))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.rhs = &route->exprs[route->exprs.len - 1];
+            out.rhs = &route->exprs.back();
             return out;
         }
         if (base->is_wait_result) {
@@ -15637,7 +15641,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             }
             if (!route->exprs.push(base.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             return out;
         }
         const auto known_state = known_value_state(base.value(), locals, local_count, 0);
@@ -15695,7 +15699,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             }
             if (!route->exprs.push(base.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             out.str_value = expr.name;
             return out;
         }
@@ -15710,7 +15714,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                                               : HirTypeKind::Str;
             if (!route->exprs.push(base.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             out.str_value = expr.name;
             return out;
         }
@@ -15722,7 +15726,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                                               : HirTypeKind::Str;
             if (!route->exprs.push(base.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             out.str_value = expr.name;
             return out;
         }
@@ -15756,7 +15760,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         }
         if (!route->exprs.push(base.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         out.str_value = expr.name;
         out.error_struct_index = base->error_struct_index;
         return out;
@@ -15914,7 +15918,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
             if (!route->exprs.push(payload.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
         } else if (expr.lhs != nullptr) {
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         }
@@ -15975,7 +15979,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     lit_str("checked arithmetic results cannot escape through an array element"));
             if (!route->exprs.push(elem.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+            if (!out.args.push(&route->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
         HirExpr first_elem_snapshot = *out.args[0];
@@ -16091,7 +16095,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             elem_shape_indices[i] = elem->shape_index;
             if (!route->exprs.push(elem.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+            if (!out.args.push(&route->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
         auto tuple_shape = intern_hir_type_shape(const_cast<HirModule*>(&mod),
@@ -16241,7 +16245,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
                 HirExpr::FieldInit field_init{};
                 field_init.name = expr.field_inits[fi].name;
-                field_init.value = &route->exprs[route->exprs.len - 1];
+                field_init.value = &route->exprs.back();
                 if (!out.field_inits.push(field_init))
                     return frontend_error(FrontendError::TooManyItems, expr.span);
             }
@@ -16346,7 +16350,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             }
             if (!route->exprs.push(lhs.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* lhs_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* lhs_ptr = &route->exprs.back();
 
             HirExpr true_expr{};
             true_expr.kind = HirExprKind::BoolLit;
@@ -16368,11 +16372,11 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             true_expr.span = expr.span;
             if (!route->exprs.push(true_expr))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* true_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* true_ptr = &route->exprs.back();
 
             if (!route->exprs.push(rhs.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* rhs_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* rhs_ptr = &route->exprs.back();
 
             HirExpr out{};
             out.kind = HirExprKind::IfElse;
@@ -16437,10 +16441,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         }
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* lhs_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* lhs_ptr = &route->exprs.back();
         if (!route->exprs.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* rhs_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* rhs_ptr = &route->exprs.back();
         HirExpr false_expr{};
         false_expr.kind = HirExprKind::BoolLit;
         false_expr.type = HirTypeKind::Bool;
@@ -16461,7 +16465,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         false_expr.span = expr.span;
         if (!route->exprs.push(false_expr))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* false_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* false_ptr = &route->exprs.back();
 
         HirExpr out{};
         out.kind = HirExprKind::IfElse;
@@ -16669,7 +16673,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             if (lhs_state == KnownValueState::Unknown && (lhs->may_nil || lhs->may_error)) {
                 if (!route->exprs.push(lhs.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* lhs_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* lhs_ptr = &route->exprs.back();
 
                 HirExpr unwrapped{};
                 unwrapped.kind = HirExprKind::ValueOf;
@@ -16692,7 +16696,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                   "propagated error variants"));
                 if (!route->exprs.push(then_expr.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* then_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* then_ptr = &route->exprs.back();
 
                 HirExpr cond{};
                 cond.kind = HirExprKind::HasValue;
@@ -16701,7 +16705,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 cond.lhs = lhs_ptr;
                 if (!route->exprs.push(cond))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* cond_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* cond_ptr = &route->exprs.back();
 
                 HirExpr missing{};
                 missing.kind = HirExprKind::MissingOf;
@@ -16716,7 +16720,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 missing.lhs = lhs_ptr;
                 if (!route->exprs.push(missing))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* else_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* else_ptr = &route->exprs.back();
 
                 HirExpr out{};
                 out.kind = HirExprKind::IfElse;
@@ -16770,7 +16774,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 if (pipe_binding.initializers.len != 0) {
                     if (!route->exprs.push(bound_lhs))
                         return frontend_error(FrontendError::OutOfMemory, expr.span);
-                    stage_lhs = &route->exprs[route->exprs.len - 1];
+                    stage_lhs = &route->exprs.back();
                 }
             }
             auto stage =
@@ -16828,10 +16832,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 hir_contains_respond_guard_then(carrier.value())) {
                 if (!route->exprs.push(carrier.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+                HirExpr* initializer = &route->exprs.back();
                 if (!route->exprs.push(out))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* body = &route->exprs[route->exprs.len - 1];
+                HirExpr* body = &route->exprs.back();
                 out.kind = HirExprKind::LetIn;
                 out.lhs = initializer;
                 out.rhs = body;
@@ -16846,7 +16850,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         has.kind = HirExprKind::HasValue;
         has.type = HirTypeKind::Bool;
         has.span = expr.span;
-        has.lhs = &route->exprs[route->exprs.len - 1];
+        has.lhs = &route->exprs.back();
         if (!route->exprs.push(has)) return frontend_error(FrontendError::OutOfMemory, expr.span);
         HirExpr false_lit{};
         false_lit.kind = HirExprKind::BoolLit;
@@ -16856,7 +16860,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         out.kind = HirExprKind::Eq;
         out.lhs = &route->exprs[route->exprs.len - 2];
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         return out;
     }
     if (expr.kind == AstExprKind::Eq || expr.kind == AstExprKind::Lt ||
@@ -16992,7 +16996,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                     bool maybe_missing) -> FrontendResult<CmpOperand> {
                 if (!route->exprs.push(analyzed))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* base_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* base_ptr = &route->exprs.back();
                 if (!maybe_missing) return CmpOperand{base_ptr, base_ptr, nullptr};
 
                 HirExpr cond{};
@@ -17002,7 +17006,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 cond.lhs = base_ptr;
                 if (!route->exprs.push(cond))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* cond_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* cond_ptr = &route->exprs.back();
 
                 HirExpr value{};
                 value = analyzed;
@@ -17013,7 +17017,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 value.span = expr.span;
                 if (!route->exprs.push(value))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* value_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* value_ptr = &route->exprs.back();
                 return CmpOperand{base_ptr, value_ptr, cond_ptr};
             };
 
@@ -17034,7 +17038,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     false_expr.span = expr.span;
                     if (!route->exprs.push(false_expr))
                         return frontend_error(FrontendError::OutOfMemory, expr.span);
-                    HirExpr* false_ptr = &route->exprs[route->exprs.len - 1];
+                    HirExpr* false_ptr = &route->exprs.back();
 
                     HirExpr both{};
                     both.kind = HirExprKind::IfElse;
@@ -17046,7 +17050,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                         return frontend_error(FrontendError::TooManyItems, expr.span);
                     if (!route->exprs.push(both))
                         return frontend_error(FrontendError::OutOfMemory, expr.span);
-                    availability = &route->exprs[route->exprs.len - 1];
+                    availability = &route->exprs.back();
                 }
             }
 
@@ -17058,7 +17062,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             cmp.span = expr.span;
             if (!route->exprs.push(cmp))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* cmp_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* cmp_ptr = &route->exprs.back();
 
             HirExpr false_expr{};
             false_expr.kind = HirExprKind::BoolLit;
@@ -17067,7 +17071,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             false_expr.span = expr.span;
             if (!route->exprs.push(false_expr))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* false_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* false_ptr = &route->exprs.back();
 
             out.kind = HirExprKind::IfElse;
             out.type = HirTypeKind::Bool;
@@ -17081,7 +17085,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             out.is_eager_fallback = true;
             if (!route->exprs.push(out))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* result_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* result_ptr = &route->exprs.back();
 
             auto wrap_error_propagation = [&](HirExpr* current,
                                               HirExpr* source) -> FrontendResult<HirExpr*> {
@@ -17092,7 +17096,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 no_error.lhs = source;
                 if (!route->exprs.push(no_error))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* no_error_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* no_error_ptr = &route->exprs.back();
 
                 HirExpr missing{};
                 missing.kind = HirExprKind::MissingOf;
@@ -17113,7 +17117,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 missing.lhs = source;
                 if (!route->exprs.push(missing))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                HirExpr* missing_ptr = &route->exprs[route->exprs.len - 1];
+                HirExpr* missing_ptr = &route->exprs.back();
 
                 HirExpr wrapped{};
                 wrapped.kind = HirExprKind::IfElse;
@@ -17130,7 +17134,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 wrapped.error_variant_index = source->error_variant_index;
                 if (!route->exprs.push(wrapped))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                return &route->exprs[route->exprs.len - 1];
+                return &route->exprs.back();
             };
 
             if (lhs->may_error && rhs->may_error &&
@@ -17156,10 +17160,10 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         }
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* lhs_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* lhs_ptr = &route->exprs.back();
         if (!route->exprs.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* rhs_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* rhs_ptr = &route->exprs.back();
         out.kind = expr.kind == AstExprKind::Eq
                        ? HirExprKind::Eq
                        : (expr.kind == AstExprKind::Lt ? HirExprKind::Lt : HirExprKind::Gt);
@@ -17175,8 +17179,8 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         return analyze_arith_expr(expr, route, mod, locals, local_count, binding);
     // Scan newest-first so a same-name rebinding (e.g. the `guard let x`
     // shorthand's narrowed local) shadows the earlier binding.
-    for (u32 ri = local_count; ri > 0; ri--) {
-        const u32 i = ri - 1;
+    for (auto ri = range_int{local_count}; ri.try_decrement();) {
+        const auto i = ri.to<decltype(local_count)>();
         if (locals[i].name.eq(expr.name)) {
             if (locals[i].type == HirTypeKind::Tuple && !locals[i].is_runtime_synthetic &&
                 (!locals[i].init.checked_arithmetic || locals[i].init.checked_arithmetic_folded) &&
@@ -17260,7 +17264,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         } else {
             if (!route->exprs.push(*binding->subject))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
         }
         return out;
     }
@@ -17382,7 +17386,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         out.int_value = group;
         if (!route->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return out;
     }
     if ((expr.name.eq(lit_str("tcp")) || expr.name.eq(lit_str("udp"))) &&
@@ -17577,7 +17581,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         out.span = expr.span;
         if (!route->exprs.push(count.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return out;
     }
     if (expr.name.eq(lit_str("json")) &&
@@ -17773,7 +17777,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         for (const auto& value : values) {
             if (!route->exprs.push(value))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+            if (!out.args.push(&route->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
         return out;
@@ -17822,7 +17826,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         for (const auto& value : values) {
             if (!route->exprs.push(value))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+            if (!out.args.push(&route->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
         return out;
@@ -17872,7 +17876,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         for (const auto& value : values) {
             if (!route->exprs.push(value))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+            if (!out.args.push(&route->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
         return out;
@@ -17918,7 +17922,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         } else {
             if (!route->exprs.push(*pipe_lhs))
                 return frontend_error(FrontendError::OutOfMemory, arg.span);
-            source = &route->exprs[route->exprs.len - 1];
+            source = &route->exprs.back();
         }
         if ((source->may_nil || source->may_error) && arg.int_value != 1)
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -18082,12 +18086,12 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         }
 
         if (!route->exprs.push(*lhs)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* lhs_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* lhs_ptr = &route->exprs.back();
 
         if (!rhs->may_error) {
             if (!route->exprs.push(*rhs))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* rhs_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* rhs_ptr = &route->exprs.back();
 
             HirExpr out{};
             out.kind = HirExprKind::Or;
@@ -18113,11 +18117,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             true_expr.span = expr.span;
             if (!route->exprs.push(true_expr))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* true_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* true_ptr = &route->exprs.back();
 
             if (!route->exprs.push(*rhs))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* rhs_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* rhs_ptr = &route->exprs.back();
 
             HirExpr out{};
             out.kind = HirExprKind::IfElse;
@@ -18145,10 +18149,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         cond.span = expr.span;
         cond.lhs = lhs_ptr;
         if (!route->exprs.push(cond)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* cond_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* cond_ptr = &route->exprs.back();
 
         if (!route->exprs.push(*rhs)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* rhs_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* rhs_ptr = &route->exprs.back();
 
         HirExpr then_expr{};
         then_expr.kind = HirExprKind::ValueOf;
@@ -18161,7 +18165,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         then_expr.span = expr.span;
         if (!route->exprs.push(then_expr))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* then_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* then_ptr = &route->exprs.back();
 
         HirExpr out{};
         out.kind = HirExprKind::IfElse;
@@ -18244,10 +18248,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             }
             if (!route->exprs.push(*rhs))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+            HirExpr* initializer = &route->exprs.back();
             if (!route->exprs.push(folded))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* body = &route->exprs[route->exprs.len - 1];
+            HirExpr* body = &route->exprs.back();
             HirExpr result = folded;
             result.kind = HirExprKind::LetIn;
             result.span = expr.span;
@@ -18276,7 +18280,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             }
         }
         if (!route->exprs.push(*lhs)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* lhs_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* lhs_ptr = &route->exprs.back();
 
         if (!lhs->may_nil && !lhs->may_error) {
             HirExpr true_expr{};
@@ -18286,11 +18290,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             true_expr.span = expr.span;
             if (!route->exprs.push(true_expr))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* true_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* true_ptr = &route->exprs.back();
 
             if (!route->exprs.push(*rhs))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* rhs_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* rhs_ptr = &route->exprs.back();
 
             HirExpr out{};
             out.kind = HirExprKind::IfElse;
@@ -18321,10 +18325,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         cond.span = expr.span;
         cond.lhs = lhs_ptr;
         if (!route->exprs.push(cond)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* cond_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* cond_ptr = &route->exprs.back();
 
         if (!route->exprs.push(*rhs)) return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* rhs_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* rhs_ptr = &route->exprs.back();
 
         HirExpr fallback{};
         fallback.kind = HirExprKind::MissingOf;
@@ -18339,7 +18343,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         fallback.lhs = lhs_ptr;
         if (!route->exprs.push(fallback))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        HirExpr* fallback_ptr = &route->exprs[route->exprs.len - 1];
+        HirExpr* fallback_ptr = &route->exprs.back();
 
         HirExpr out{};
         out.kind = HirExprKind::IfElse;
@@ -18414,7 +18418,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                         FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
                 if (!route->exprs.push(arg.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                if (!out.args.push(&route->exprs[route->exprs.len - 1]))
+                if (!out.args.push(&route->exprs.back()))
                     return frontend_error(FrontendError::TooManyItems, expr.span);
             }
             return out;
@@ -18440,7 +18444,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                     FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
             if (!route->exprs.push(value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            values[i] = &route->exprs[route->exprs.len - 1];
+            values[i] = &route->exprs.back();
         }
         HirExpr out{};
         out.kind = expr.name.eq(lit_str("httpOriginListAllows")) ? HirExprKind::HttpOriginListAllows
@@ -18472,7 +18476,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                     FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
             if (!route->exprs.push(value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            values[i] = &route->exprs[route->exprs.len - 1];
+            values[i] = &route->exprs.back();
         }
         if (expr.args.len == 3) {
             HirExpr prefix{};
@@ -18482,7 +18486,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             prefix.span = expr.span;
             if (!route->exprs.push(prefix))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            values[3] = &route->exprs[route->exprs.len - 1];
+            values[3] = &route->exprs.back();
         }
         HirExpr out{};
         out.kind = HirExprKind::HmacSha256Matches;
@@ -18513,7 +18517,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                     FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
             if (!route->exprs.push(value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            values[i] = &route->exprs[route->exprs.len - 1];
+            values[i] = &route->exprs.back();
         }
         HirExpr out{};
         out.kind = HirExprKind::StandardWebhookValid;
@@ -18545,7 +18549,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                     FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
             if (!route->exprs.push(value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            values[i] = &route->exprs[route->exprs.len - 1];
+            values[i] = &route->exprs.back();
         }
         HirExpr out{};
         out.kind = HirExprKind::SignedRequestValid;
@@ -18817,7 +18821,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                     FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
             if (!route->exprs.push(value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            values[i] = &route->exprs[route->exprs.len - 1];
+            values[i] = &route->exprs.back();
         }
         HirExpr out{};
         out.kind = HirExprKind::JwtClaimsValidWithLifetime;
@@ -18865,7 +18869,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         out.span = expr.span;
         if (!route->exprs.push(arg.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return out;
     }
 
@@ -18887,10 +18891,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         out.span = expr.span;
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         if (!route->exprs.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         return out;
     }
 
@@ -18917,10 +18921,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         out.span = expr.span;
         if (!route->exprs.push(lhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         if (!route->exprs.push(rhs.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        out.rhs = &route->exprs[route->exprs.len - 1];
+        out.rhs = &route->exprs.back();
         return pipe_input.finish(out);
     }
 
@@ -18958,7 +18962,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 pipe_lhs = &pipe_value;
                 if (!route->exprs.push(pipe_value))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                cached_pipe_source = &route->exprs[route->exprs.len - 1];
+                cached_pipe_source = &route->exprs.back();
                 pipe_prebound = true;
             }
             const auto guard_begin = checked_guard_count(route->guards.len);
@@ -19018,10 +19022,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             out.span = expr.span;
             if (!route->exprs.push(lhs.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             if (!route->exprs.push(rhs.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            out.rhs = &route->exprs[route->exprs.len - 1];
+            out.rhs = &route->exprs.back();
             return pipe_input.finish(out);
         }
     }
@@ -19296,10 +19300,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         result.span = expr.span;
         if (!route->exprs.push(input.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        result.lhs = &route->exprs[route->exprs.len - 1];
+        result.lhs = &route->exprs.back();
         if (!route->exprs.push(initial.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        result.rhs = &route->exprs[route->exprs.len - 1];
+        result.rhs = &route->exprs.back();
         HirExpr arguments[2] = {input.value(), initial.value()};
         arguments[0].kind = HirExprKind::BoundValue;
         arguments[0].lhs = result.lhs;
@@ -19309,7 +19313,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!expanded) return core::make_unexpected(expanded.error());
         if (!route->exprs.push(expanded.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        result.args.push(&route->exprs[route->exprs.len - 1]);
+        result.args.push(&route->exprs.back());
         auto element = intern_hir_type_shape(const_cast<HirModule*>(&mod),
                                              step.body.tuple_types[1],
                                              0xffffffffu,
@@ -19473,7 +19477,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             out.may_nil = false;
             out.proven_safe_arithmetic = true;
             out.span = expr.span;
-            out.lhs = &route->exprs[route->exprs.len - 1];
+            out.lhs = &route->exprs.back();
             return pipe_input.finish(out);
         }
         if (range_is_disjoint(src_range, dst_range)) {
@@ -19494,7 +19498,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         out.skip_lower_bound_check = effective_iv.lo >= dst_range.min.value();
         out.skip_upper_bound_check = effective_iv.hi <= dst_range.max.value();
         out.span = expr.span;
-        out.lhs = &route->exprs[route->exprs.len - 1];
+        out.lhs = &route->exprs.back();
         return pipe_input.finish(out);
     };
 
@@ -19880,7 +19884,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         pipe_lhs = &pipe_value;
         if (!route->exprs.push(pipe_value))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
-        cached_pipe_source = &route->exprs[route->exprs.len - 1];
+        cached_pipe_source = &route->exprs.back();
     }
     if (pipe_lhs != nullptr) {
         const auto lhs_state = known_value_state(*pipe_lhs, locals, local_count, 0);
@@ -19954,7 +19958,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             }
             if (!route->exprs.push(*pipe_lhs))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* lhs_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* lhs_ptr = &route->exprs.back();
 
             HirExpr unwrapped{};
             unwrapped.kind = HirExprKind::ValueOf;
@@ -20037,7 +20041,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 return fail_call(expr.span, "pipe error variant mismatch", nullptr);
             if (!route->exprs.push(then_expr.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* then_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* then_ptr = &route->exprs.back();
 
             HirExpr cond{};
             cond.kind = HirExprKind::HasValue;
@@ -20046,7 +20050,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             cond.lhs = lhs_ptr;
             if (!route->exprs.push(cond))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* cond_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* cond_ptr = &route->exprs.back();
 
             HirExpr missing{};
             missing.kind = HirExprKind::MissingOf;
@@ -20078,7 +20082,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             missing.lhs = lhs_ptr;
             if (!route->exprs.push(missing))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
-            HirExpr* else_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* else_ptr = &route->exprs.back();
 
             HirExpr out{};
             out.kind = HirExprKind::IfElse;
@@ -20143,7 +20147,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (placeholder_source == pipe_lhs) {
                 if (!route->exprs.push(*pipe_lhs))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
-                placeholder_source = &route->exprs[route->exprs.len - 1];
+                placeholder_source = &route->exprs.back();
             }
             auto slot_expr = placeholder_slot_expr(
                 *placeholder_source, static_cast<i32>(arg_expr.int_value), arg_expr.span);
@@ -20431,9 +20435,9 @@ static FrontendResult<HirTerminator> analyze_response_local_term(const AstStatem
                                                                  const HirLocal* locals,
                                                                  u32 local_count) {
     const HirLocal* response = nullptr;
-    for (u32 li = local_count; li > 0; li--) {
-        if (locals[li - 1].name.eq(stmt.name)) {
-            response = &locals[li - 1];
+    for (auto li = range_int{local_count}; li.try_decrement();) {
+        if (locals[li.index()].name.eq(stmt.name)) {
+            response = &locals[li.index()];
             break;
         }
     }
@@ -20945,8 +20949,8 @@ static bool expr_reads_any_local(const HirExpr& expr, const HirLocal* locals, u3
                                                        i64 depth = 0) {
     if (depth > 128) return true;
     if (expr.kind == HirExprKind::LocalRef) {
-        for (i64 ri = local_count; ri > 0; ri--) {
-            const HirLocal& local = locals[ri - 1];
+        for (auto ri = range_int{local_count}.max(range_constant<0>()); ri.try_decrement();) {
+            const HirLocal& local = locals[ri.index()];
             if (local.ref_index == expr.local_index) return local.is_mutable;
         }
     }
@@ -21087,26 +21091,33 @@ static FrontendResult<void> analyze_guard_match_arms(
     return {};
 }
 
-static KnownValueState known_value_state(const HirExpr& expr,
-                                         const HirLocal* locals,
-                                         u32 local_count,
-                                         u32 depth) {
-    if (depth > local_count) return KnownValueState::Unknown;
+[[nodiscard]] static KnownValueState known_value_state(const HirExpr& expr,
+                                                       const HirLocal* locals,
+                                                       i64 local_count,
+                                                       i64 depth) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> count, current;
+    if (!count.try_set(local_count) || !current.try_set(depth) || current > count.value())
+        return KnownValueState::Unknown;
     if (expr.kind == HirExprKind::Nil) return KnownValueState::Nil;
     if (expr.kind == HirExprKind::Error) return KnownValueState::Error;
     if (!expr.may_nil && !expr.may_error) return KnownValueState::Available;
-    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count &&
+    if (expr.kind == HirExprKind::LocalRef && expr.local_index < count &&
         !locals[expr.local_index].is_mutable) {
-        return known_value_state(locals[expr.local_index].init, locals, local_count, depth + 1);
+        return known_value_state(locals[expr.local_index].init,
+                                 locals,
+                                 local_count,
+                                 (current + range_constant<1>()).value());
     }
     return KnownValueState::Unknown;
 }
 
-static KnownErrorCase known_error_case(const HirExpr& expr,
-                                       const HirLocal* locals,
-                                       u32 local_count,
-                                       u32 depth) {
-    if (depth > local_count) return {};
+[[nodiscard]] static KnownErrorCase known_error_case(const HirExpr& expr,
+                                                     const HirLocal* locals,
+                                                     i64 local_count,
+                                                     i64 depth) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> count, current;
+    if (!count.try_set(local_count) || !current.try_set(depth) || current > count.value())
+        return {};
     if (expr.kind == HirExprKind::Error && expr.error_variant_index != 0xffffffffu &&
         expr.error_case_index != 0xffffffffu) {
         KnownErrorCase out{};
@@ -21115,57 +21126,75 @@ static KnownErrorCase known_error_case(const HirExpr& expr,
         out.case_index = expr.error_case_index;
         return out;
     }
-    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count) {
-        return known_error_case(locals[expr.local_index].init, locals, local_count, depth + 1);
+    if (expr.kind == HirExprKind::LocalRef && expr.local_index < count) {
+        return known_error_case(locals[expr.local_index].init,
+                                locals,
+                                local_count,
+                                (current + range_constant<1>()).value());
     }
     return {};
 }
 
-static Str known_error_name(const HirExpr& expr,
-                            const HirLocal* locals,
-                            u32 local_count,
-                            u32 depth) {
-    if (depth > local_count) return {};
+[[nodiscard]] static Str known_error_name(const HirExpr& expr,
+                                          const HirLocal* locals,
+                                          i64 local_count,
+                                          i64 depth) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> count, current;
+    if (!count.try_set(local_count) || !current.try_set(depth) || current > count.value())
+        return {};
     if (expr.kind == HirExprKind::Error && expr.str_value.len.value() != 0) return expr.str_value;
-    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count) {
-        return known_error_name(locals[expr.local_index].init, locals, local_count, depth + 1);
+    if (expr.kind == HirExprKind::LocalRef && expr.local_index < count) {
+        return known_error_name(locals[expr.local_index].init,
+                                locals,
+                                local_count,
+                                (current + range_constant<1>()).value());
     }
     return {};
 }
 
-static const HirExpr* known_error_expr(const HirExpr& expr,
-                                       const HirLocal* locals,
-                                       u32 local_count,
-                                       u32 depth) {
-    if (depth > local_count) return nullptr;
+[[nodiscard]] static const HirExpr* known_error_expr(const HirExpr& expr,
+                                                     const HirLocal* locals,
+                                                     i64 local_count,
+                                                     i64 depth) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> count, current;
+    if (!count.try_set(local_count) || !current.try_set(depth) || current > count.value())
+        return nullptr;
     if (expr.kind == HirExprKind::Error) return &expr;
-    if (expr.kind == HirExprKind::LocalRef && expr.local_index < local_count) {
-        return known_error_expr(locals[expr.local_index].init, locals, local_count, depth + 1);
+    if (expr.kind == HirExprKind::LocalRef && expr.local_index < count) {
+        return known_error_expr(locals[expr.local_index].init,
+                                locals,
+                                local_count,
+                                (current + range_constant<1>()).value());
     }
     return nullptr;
 }
 
-static bool const_eval_expr(
-    const HirExpr& expr, const HirLocal* locals, u32 local_count, ConstValue* out, u32 depth) {
+[[nodiscard]] static bool const_eval_expr(
+    const HirExpr& expr, const HirLocal* locals, i64 local_count, ConstValue* out, i64 depth) {
     // `depth` guards against LocalRef cycles. For any realistic
     // program, local_count caps how many unique LocalRefs can be
     // chained. A zero-local route with a nested expression (e.g.
     // `if const POST == GET`) still needs a few levels of natural
     // tree recursion, so we add a fixed headroom on top of
     // local_count for the Eq/Lt/Gt descent.
-    if (depth > local_count + HirRoute::kMaxLocals) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> count;
+    if (!count.try_set(local_count)) return false;
+    const auto limit = count + range_constant<HirRoute::kMaxLocals>();
+    range_int<0, __int128_t{UINT32_MAX} + HirRoute::kMaxLocals + 1> current;
+    if (!current.try_set(depth) || current > limit.value()) return false;
+    const auto next_depth = (current + range_constant<1>()).value();
     if (expr.kind == HirExprKind::BoundValue && expr.lhs != nullptr)
-        return const_eval_expr(*expr.lhs, locals, local_count, out, depth + 1);
+        return const_eval_expr(*expr.lhs, locals, local_count, out, next_depth);
     if (expr.kind == HirExprKind::TupleSlot && expr.lhs != nullptr) {
         const HirExpr* carrier = expr.lhs;
-        i64 carrier_depth = depth;
-        while (carrier_depth++ <= local_count + HirRoute::kMaxLocals) {
+        auto remaining = (limit - current + range_constant<1>()).max(range_constant<0>());
+        while (remaining.try_decrement()) {
             if (carrier->kind == HirExprKind::BoundValue && carrier->lhs != nullptr) {
                 carrier = carrier->lhs;
                 continue;
             }
             if (carrier->kind != HirExprKind::LocalRef || locals == nullptr ||
-                carrier->local_index >= local_count || locals[carrier->local_index].is_mutable)
+                carrier->local_index >= count || locals[carrier->local_index].is_mutable)
                 break;
             carrier = &locals[carrier->local_index].init;
         }
@@ -21180,8 +21209,8 @@ static bool const_eval_expr(
             if (carrier->args[0] == nullptr || carrier->args[1] == nullptr) return false;
             ConstValue lhs{};
             ConstValue rhs{};
-            if (!const_eval_expr(*carrier->args[0], locals, local_count, &lhs, depth + 1) ||
-                !const_eval_expr(*carrier->args[1], locals, local_count, &rhs, depth + 1) ||
+            if (!const_eval_expr(*carrier->args[0], locals, local_count, &lhs, next_depth) ||
+                !const_eval_expr(*carrier->args[1], locals, local_count, &rhs, next_depth) ||
                 lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
                 (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
                 return false;
@@ -21219,7 +21248,7 @@ static bool const_eval_expr(
         }
         if (expr.int_value != 0 || carrier->args[0] == nullptr || carrier->args[1]->bool_value)
             return false;
-        return const_eval_expr(*carrier->args[0], locals, local_count, out, depth + 1);
+        return const_eval_expr(*carrier->args[0], locals, local_count, out, next_depth);
     }
     if (expr.kind == HirExprKind::Tuple && expr.checked_arithmetic &&
         expr.checked_arithmetic_folded) {
@@ -21227,14 +21256,14 @@ static bool const_eval_expr(
             expr.args[1] == nullptr || expr.args[1]->kind != HirExprKind::BoolLit ||
             expr.args[1]->bool_value)
             return false;
-        return const_eval_expr(*expr.args[0], locals, local_count, out, depth + 1);
+        return const_eval_expr(*expr.args[0], locals, local_count, out, next_depth);
     }
     if (expr.kind == HirExprKind::Tuple && expr.checked_arithmetic && expr.args.len >= 2 &&
         expr.args[0] != nullptr && expr.args[1] != nullptr) {
         ConstValue lhs{};
         ConstValue rhs{};
-        if (!const_eval_expr(*expr.args[0], locals, local_count, &lhs, depth + 1) ||
-            !const_eval_expr(*expr.args[1], locals, local_count, &rhs, depth + 1) ||
+        if (!const_eval_expr(*expr.args[0], locals, local_count, &lhs, next_depth) ||
+            !const_eval_expr(*expr.args[1], locals, local_count, &rhs, next_depth) ||
             lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
             (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
             return false;
@@ -21259,8 +21288,8 @@ static bool const_eval_expr(
     }
     if (expr.kind == HirExprKind::LetIn && expr.lhs != nullptr && expr.rhs != nullptr) {
         ConstValue initializer{};
-        return const_eval_expr(*expr.lhs, locals, local_count, &initializer, depth + 1) &&
-               const_eval_expr(*expr.rhs, locals, local_count, out, depth + 1);
+        return const_eval_expr(*expr.lhs, locals, local_count, &initializer, next_depth) &&
+               const_eval_expr(*expr.rhs, locals, local_count, out, next_depth);
     }
     if (expr.kind == HirExprKind::BoolLit) {
         out->type = HirTypeKind::Bool;
@@ -21292,7 +21321,7 @@ static bool const_eval_expr(
     }
     if (expr.kind == HirExprKind::BytesCount && expr.lhs) {
         ConstValue bytes{};
-        if (!const_eval_expr(*expr.lhs, locals, local_count, &bytes, depth + 1) ||
+        if (!const_eval_expr(*expr.lhs, locals, local_count, &bytes, next_depth) ||
             bytes.type != HirTypeKind::Bytes)
             return false;
         out->type = HirTypeKind::I32;
@@ -21318,14 +21347,13 @@ static bool const_eval_expr(
         return true;
     }
     if (expr.kind == HirExprKind::LocalRef) {
-        if (locals == nullptr || expr.local_index >= local_count ||
-            locals[expr.local_index].is_mutable)
+        if (locals == nullptr || expr.local_index >= count || locals[expr.local_index].is_mutable)
             return false;
-        return const_eval_expr(locals[expr.local_index].init, locals, local_count, out, depth + 1);
+        return const_eval_expr(locals[expr.local_index].init, locals, local_count, out, next_depth);
     }
     if (expr.kind == HirExprKind::IntegerCast && expr.lhs) {
         ConstValue operand{};
-        if (!const_eval_expr(*expr.lhs, locals, local_count, &operand, depth + 1)) return false;
+        if (!const_eval_expr(*expr.lhs, locals, local_count, &operand, next_depth)) return false;
         const auto value = integer_value(operand);
         if (expr.has_int_range ? !range_contains(expr.int_range, value)
                                : !integer_fits(expr.type, value))
@@ -21336,7 +21364,7 @@ static bool const_eval_expr(
         return true;
     }
     if (expr.kind == HirExprKind::WidenI64 && expr.lhs != nullptr) {
-        if (!const_eval_expr(*expr.lhs, locals, local_count, out, depth + 1)) return false;
+        if (!const_eval_expr(*expr.lhs, locals, local_count, out, next_depth)) return false;
         if (out->type != HirTypeKind::I32) return false;
         out->type = HirTypeKind::I64;  // same int_value, wider type
         return true;
@@ -21347,8 +21375,8 @@ static bool const_eval_expr(
         expr.lhs != nullptr && expr.rhs != nullptr) {
         ConstValue lhs{};
         ConstValue rhs{};
-        if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
-        if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
+        if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, next_depth)) return false;
+        if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, next_depth)) return false;
         if (lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
             (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
             return false;
@@ -21378,8 +21406,8 @@ static bool const_eval_expr(
         // fold; i32 operands compare identically at the stored i64 width.
         ConstValue lhs{};
         ConstValue rhs{};
-        if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
-        if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
+        if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, next_depth)) return false;
+        if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, next_depth)) return false;
         if (lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
             (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
             return false;
@@ -21396,8 +21424,8 @@ static bool const_eval_expr(
         expr.lhs != nullptr && expr.rhs != nullptr) {
         ConstValue lhs{};
         ConstValue rhs{};
-        if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, depth + 1)) return false;
-        if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, depth + 1)) return false;
+        if (!const_eval_expr(*expr.lhs, locals, local_count, &lhs, next_depth)) return false;
+        if (!const_eval_expr(*expr.rhs, locals, local_count, &rhs, next_depth)) return false;
         if (lhs.type != rhs.type || lhs.has_int_range != rhs.has_int_range ||
             (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
             return false;
@@ -21514,9 +21542,9 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
                 return cond;
             if (!route->exprs.push(analyzed))
                 return frontend_error(FrontendError::OutOfMemory, span);
-            HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+            HirExpr* initializer = &route->exprs.back();
             if (!route->exprs.push(cond)) return frontend_error(FrontendError::OutOfMemory, span);
-            HirExpr* body = &route->exprs[route->exprs.len - 1];
+            HirExpr* body = &route->exprs.back();
             HirExpr ordered = cond;
             ordered.kind = HirExprKind::LetIn;
             ordered.lhs = initializer;
@@ -21538,7 +21566,7 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
         // with opt_is_nil. Known-nil inits folded above.
         if (!route->exprs.push(analyzed)) return frontend_error(FrontendError::OutOfMemory, span);
         cond.kind = HirExprKind::HasValue;
-        cond.lhs = &route->exprs[route->exprs.len - 1];
+        cond.lhs = &route->exprs.back();
         cond.variant_index = analyzed.variant_index;
         cond.struct_index = analyzed.struct_index;
         cond.error_struct_index = analyzed.error_struct_index;
@@ -21552,7 +21580,7 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
         if (analyzed.type != HirTypeKind::Bool || analyzed.may_nil || analyzed.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, span, bool_detail);
         if (!route->exprs.push(analyzed)) return frontend_error(FrontendError::OutOfMemory, span);
-        return route->exprs[route->exprs.len - 1];
+        return route->exprs.back();
     }
 
     // `guard match` — dispatches on the error channel; nil stays on the value
@@ -21573,7 +21601,7 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
 
     if (!route->exprs.push(analyzed)) return frontend_error(FrontendError::OutOfMemory, span);
     cond.kind = HirExprKind::NoError;
-    cond.lhs = &route->exprs[route->exprs.len - 1];
+    cond.lhs = &route->exprs.back();
     return cond;
 }
 
@@ -21650,7 +21678,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
         if (!route->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        const HirExpr* subject_ptr = &route->exprs[route->exprs.len - 1];
+        const HirExpr* subject_ptr = &route->exprs.back();
 
         const AstStatement::MatchArm* wildcard_arm = nullptr;
         const AstStatement::MatchArm* selected_arm = nullptr;
@@ -21720,7 +21748,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
         if (!subject) return core::make_unexpected(subject.error());
         if (!route->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
-        const i64 subject_index = route->exprs.len - 1;
+        const i64 subject_index = route->exprs.last_index();
         const auto subject_ref = next_local_ref_index(route, locals, legacy_local_count);
         if (subject_ref >= HirRoute::kMaxLocals)
             return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -21779,7 +21807,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
         subject_carrier.field_inits.len = 0;
         if (!route->exprs.push(subject_carrier))
             return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
-        const i64 subject_local_index = route->exprs.len - 1;
+        const i64 subject_local_index = route->exprs.last_index();
         decision->subject_local_expr_index = subject_local_index;
         decision->owner_wait_index = arm->race_wait_index;
         decision->owner_arm = arm->race_logical_arm;
@@ -21991,7 +22019,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (arm->race_wait_index != 0xffffffffu) {
                     if (!route->exprs.push(local.init))
                         return frontend_error(FrontendError::OutOfMemory, inner.span);
-                    const i64 expr_index = route->exprs.len - 1;
+                    const i64 expr_index = route->exprs.last_index();
                     if (!arm->scoped_binds.push(
                             {expr_index, local.ref_index, arm->guards.len, inner.span}))
                         return frontend_error(FrontendError::TooManyItems, inner.span);
@@ -22018,7 +22046,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                         return frontend_error(FrontendError::TooManyItems, inner.span);
                     if (!route->exprs.push(bound.value()))
                         return frontend_error(FrontendError::OutOfMemory, inner.span);
-                    const i64 hidden_expr = route->exprs.len - 1;
+                    const i64 hidden_expr = route->exprs.last_index();
                     HirLocal hidden{};
                     hidden.span = inner.span;
                     hidden.ref_index = hidden_ref;
@@ -22169,9 +22197,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     if (arm->race_wait_index != 0xffffffffu) {
                         if (!route->exprs.push(local.init))
                             return frontend_error(FrontendError::OutOfMemory, inner.span);
-                        arm->guards[arm->guards.len - 1].success_bind_expr_index =
-                            route->exprs.len - 1;
-                        arm->guards[arm->guards.len - 1].success_bind_ref_index = local.ref_index;
+                        arm->guards.back().success_bind_expr_index = route->exprs.last_index();
+                        arm->guards.back().success_bind_ref_index = local.ref_index;
                     } else if (!route->locals.push(local))
                         return frontend_error(FrontendError::TooManyItems, inner.span);
                     auto inserted = insert_scoped_local(scoped_locals.data,
@@ -22294,7 +22321,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
             }
             if (!route->exprs.push((stmt.bind_value && !folds_false) ? bound_expr : cond_expr))
                 return frontend_error(FrontendError::OutOfMemory, stmt.expr.span);
-            const i64 subject_index = route->exprs.len - 1;
+            const i64 subject_index = route->exprs.last_index();
             const auto subject_ref = next_local_ref_index(route, locals, legacy_local_count);
             if (subject_ref >= HirRoute::kMaxLocals)
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -22381,7 +22408,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (!folds_false) {
                     if (!route->exprs.push(narrowed->init))
                         return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                    if_let_expr_index = route->exprs.len - 1;
+                    if_let_expr_index = route->exprs.last_index();
                     narrowed->init = route->exprs[if_let_expr_index];
                 }
                 auto inserted_narrowed = insert_scoped_local(then_locals.data,
@@ -22701,7 +22728,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (hir_requires_ordered_evaluation(bound_value)) {
                     if (!route->exprs.push(bound_value))
                         return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                    HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+                    HirExpr* initializer = &route->exprs.back();
                     HirExpr reference = bound_value;
                     reference.kind = HirExprKind::BoundValue;
                     reference.lhs = initializer;
@@ -22710,12 +22737,12 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     reference.field_inits.len = 0;
                     if (!route->exprs.push(reference))
                         return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                    HirExpr* reference_ptr = &route->exprs[route->exprs.len - 1];
+                    HirExpr* reference_ptr = &route->exprs.back();
                     HirExpr body_expr = cond_expr;
                     if (cond_expr.kind == HirExprKind::HasValue) body_expr.lhs = reference_ptr;
                     if (!route->exprs.push(body_expr))
                         return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                    HirExpr* body_ptr = &route->exprs[route->exprs.len - 1];
+                    HirExpr* body_ptr = &route->exprs.back();
                     cond_expr.kind = HirExprKind::LetIn;
                     cond_expr.lhs = initializer;
                     cond_expr.rhs = body_ptr;
@@ -22798,7 +22825,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
         if (!route->exprs.push(subject.value()))
             return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        const HirExpr* subject_ptr = &route->exprs[route->exprs.len - 1];
+        const HirExpr* subject_ptr = &route->exprs.back();
 
         const AstStatement::MatchArm* wildcard_arm = nullptr;
         const AstStatement::MatchArm* selected_arm = nullptr;
@@ -22897,10 +22924,10 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                     hir_requires_ordered_evaluation(bound.value())) {
                     if (!route->exprs.push(bound.value()))
                         return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                    HirExpr* initializer = &route->exprs[route->exprs.len - 1];
+                    HirExpr* initializer = &route->exprs.back();
                     if (!route->exprs.push(cond_expr))
                         return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                    HirExpr* body = &route->exprs[route->exprs.len - 1];
+                    HirExpr* body = &route->exprs.back();
                     cond_expr.kind = HirExprKind::LetIn;
                     cond_expr.lhs = initializer;
                     cond_expr.rhs = body;
@@ -23224,7 +23251,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                             return frontend_error(FrontendError::OutOfMemory, arm.span);
                         conjoined.lhs = &route->exprs[route->exprs.len - 3];
                         conjoined.rhs = &route->exprs[route->exprs.len - 2];
-                        if (!conjoined.args.push(&route->exprs[route->exprs.len - 1]))
+                        if (!conjoined.args.push(&route->exprs.back()))
                             return frontend_error(FrontendError::TooManyItems, arm.span);
                         hir_arm.arm_guard = conjoined;
                     }
@@ -23380,7 +23407,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                     if (only->kind == AstStmtKind::Match && !only->is_const)
                         nested_match_stmt = only;
                 } else {
-                    const auto* last = arm.stmt->block_stmts[arm.stmt->block_stmts.len - 1];
+                    const auto* last = arm.stmt->block_stmts.back();
                     if (last->kind == AstStmtKind::Match && !last->is_const)
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                 }
@@ -23515,7 +23542,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                             tag.variant_index = inner_pattern->variant_index;
                             if (!route->exprs.push(inner_subject.value()))
                                 return frontend_error(FrontendError::OutOfMemory, inner_arm.span);
-                            tag.lhs = &route->exprs[route->exprs.len - 1];
+                            tag.lhs = &route->exprs.back();
 
                             HirExpr case_index{};
                             case_index.kind = HirExprKind::IntLit;
@@ -23524,17 +23551,17 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                             case_index.int_value = inner_pattern->int_value;
                             if (!route->exprs.push(tag))
                                 return frontend_error(FrontendError::OutOfMemory, inner_arm.span);
-                            cond.lhs = &route->exprs[route->exprs.len - 1];
+                            cond.lhs = &route->exprs.back();
                             if (!route->exprs.push(case_index))
                                 return frontend_error(FrontendError::OutOfMemory, inner_arm.span);
-                            cond.rhs = &route->exprs[route->exprs.len - 1];
+                            cond.rhs = &route->exprs.back();
                         } else {
                             if (!route->exprs.push(inner_subject.value()))
                                 return frontend_error(FrontendError::OutOfMemory, inner_arm.span);
-                            cond.lhs = &route->exprs[route->exprs.len - 1];
+                            cond.lhs = &route->exprs.back();
                             if (!route->exprs.push(inner_pattern.value()))
                                 return frontend_error(FrontendError::OutOfMemory, inner_arm.span);
-                            cond.rhs = &route->exprs[route->exprs.len - 1];
+                            cond.rhs = &route->exprs.back();
                         }
                         hir_arm.has_arm_guard = true;
                         hir_arm.arm_guard = cond;
@@ -23571,8 +23598,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                     if (route->control.match_arms.len <= expanded_arm_start)
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               nested_match_stmt->span);
-                    auto& fallback_arm =
-                        route->control.match_arms[route->control.match_arms.len - 1];
+                    auto& fallback_arm = route->control.match_arms.back();
                     fallback_arm.has_arm_guard = false;
                     fallback_arm.arm_guard = HirExpr{};
                 }
@@ -24060,9 +24086,9 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
     if (!term) return core::make_unexpected(term.error());
     if (stmt.response_body_local.len.value() != 0) {
         const HirLocal* body = nullptr;
-        for (u32 i = route->locals.len; i > 0; --i) {
-            if (route->locals[i - 1].name.eq(stmt.response_body_local)) {
-                body = &route->locals[i - 1];
+        for (auto i = range_int{route->locals.len}; i.try_decrement();) {
+            if (route->locals[i.index()].name.eq(stmt.response_body_local)) {
+                body = &route->locals[i.index()];
                 break;
             }
         }
@@ -24491,7 +24517,7 @@ static FrontendResult<void> merge_imported_functions(
                                           lit_str("duplicate imported generated function"));
                 if (!mod->functions.push(fn))
                     return frontend_error(FrontendError::TooManyItems, imported.span);
-                if (!mod->functions[mod->functions.len - 1].exprs.ok())
+                if (!mod->functions.back().exprs.ok())
                     return frontend_error(FrontendError::OutOfMemory);
                 continue;
             }
@@ -24508,7 +24534,7 @@ static FrontendResult<void> merge_imported_functions(
                 if (!refreshed) return core::make_unexpected(refreshed.error());
                 if (!mod->functions.push(imported_fn))
                     return frontend_error(FrontendError::TooManyItems, imported.span);
-                if (!mod->functions[mod->functions.len - 1].exprs.ok())
+                if (!mod->functions.back().exprs.ok())
                     return frontend_error(FrontendError::OutOfMemory);
                 continue;
             }
@@ -24528,7 +24554,7 @@ static FrontendResult<void> merge_imported_functions(
                         FrontendError::UnsupportedSyntax, imported.span, imported_fn.name);
                 if (!mod->functions.push(imported_fn))
                     return frontend_error(FrontendError::TooManyItems, imported.span);
-                if (!mod->functions[mod->functions.len - 1].exprs.ok())
+                if (!mod->functions.back().exprs.ok())
                     return frontend_error(FrontendError::OutOfMemory);
                 continue;
             }
@@ -24549,7 +24575,7 @@ static FrontendResult<void> merge_imported_functions(
                         FrontendError::UnsupportedSyntax, imported.span, imported_fn.name);
                 if (!mod->functions.push(imported_fn))
                     return frontend_error(FrontendError::TooManyItems, imported.span);
-                if (!mod->functions[mod->functions.len - 1].exprs.ok())
+                if (!mod->functions.back().exprs.ok())
                     return frontend_error(FrontendError::OutOfMemory);
             }
         }
@@ -25751,7 +25777,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             for (i64 vi = 0; vi < 3; ++vi) {
                 if (!route.exprs.push(analyzed_args[ai][vi]))
                     return frontend_error(FrontendError::OutOfMemory, ast_arm.span);
-                const i64 index = route.exprs.len - 1;
+                const i64 index = route.exprs.last_index();
                 if (vi == 0) wait.arms[ai].policy_expr_index = index;
                 if (vi == 1) wait.arms[ai].request_expr_index = index;
                 if (vi == 2) wait.arms[ai].timeout_expr_index = index;
@@ -25769,7 +25795,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         base.is_wait_result = true;
         if (!route.exprs.push(base)) return frontend_error(FrontendError::OutOfMemory, stmt.span);
-        const i64 base_index = route.exprs.len - 1;
+        const i64 base_index = route.exprs.last_index();
         HirExpr winner{};
         winner.kind = HirExprKind::WaitField;
         winner.type = HirTypeKind::I32;
@@ -25833,7 +25859,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
                 reply.lhs = &route.exprs[base_index];
                 if (!route.exprs.push(reply))
                     return frontend_error(FrontendError::OutOfMemory, ast_arm.span);
-                const i64 reply_index = route.exprs.len - 1;
+                const i64 reply_index = route.exprs.last_index();
                 arm.bind_expr_index = reply_index;
                 arm.bind_ref_index = local.ref_index;
                 if (!arm.scoped_binds.push({reply_index, local.ref_index, 0, ast_arm.span}))
@@ -25924,7 +25950,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         cond.type = HirTypeKind::Bool;
         cond.span = stmt.span;
         cond.str_value = {"timer", 5};
-        cond.lhs = &route.exprs[route.exprs.len - 1];
+        cond.lhs = &route.exprs.back();
 
         route.control.kind = HirControlKind::If;
         route.control.cond = cond;
@@ -25975,7 +26001,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     cond.type = HirTypeKind::I32;
     cond.span = stmt.span;
     cond.str_value = {"kind", 4};
-    cond.lhs = &route.exprs[route.exprs.len - 1];
+    cond.lhs = &route.exprs.back();
 
     route.control.kind = HirControlKind::Match;
     route.control.match_expr = cond;
@@ -26307,8 +26333,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
     } else {
         const HirExpr* array = &fl.iter_expr;
         if (array->kind == HirExprKind::LocalRef) {
-            for (i64 li = route->locals.len; li != 0; --li) {
-                const HirLocal& local = route->locals[li - 1];
+            for (auto li = range_int{route->locals.len}; li.try_decrement();) {
+                const HirLocal& local = route->locals[li.index()];
                 if (local.ref_index == array->local_index &&
                     local.init.kind == HirExprKind::ArrayLit) {
                     array = &local.init;
@@ -26385,8 +26411,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     bstmt.span,
                     lit_str("static for-loop body cannot continue after a route terminator"));
             const HirLocal* target = nullptr;
-            for (i64 li = route->locals.len; li > 0; li--) {
-                const auto& local = route->locals[li - 1];
+            for (auto li = range_int{route->locals.len}; li.try_decrement();) {
+                const auto& local = route->locals[li.index()];
                 if (local.name.len != 0 && local.name.eq(bstmt.name)) {
                     target = &local;
                     break;
@@ -26535,7 +26561,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 carrier_ref.span = bstmt.span;
                 if (!route->exprs.push(carrier_ref))
                     return frontend_error(FrontendError::OutOfMemory, bstmt.span);
-                const HirExpr* tuple_value = &route->exprs[route->exprs.len - 1];
+                const HirExpr* tuple_value = &route->exprs.back();
                 const HirTypeShape* tuple_shape = init->shape_index < mod.type_shapes.len
                                                       ? &mod.type_shapes[init->shape_index]
                                                       : nullptr;
@@ -26979,7 +27005,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     return true;
                 }
                 if (branch.kind == AstStmtKind::Block && branch.block_stmts.len != 0) {
-                    const auto& last = *branch.block_stmts[branch.block_stmts.len - 1];
+                    const auto& last = *branch.block_stmts.back();
                     if (last.kind == AstStmtKind::Break || last.kind == AstStmtKind::Continue) {
                         *kind = last.kind == AstStmtKind::Break
                                     ? HirForLoopIf::BranchKind::Break
@@ -27090,8 +27116,8 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             auto analyze_branch_assign = [&](const AstStatement& branch,
                                              i64* out_index) -> FrontendResult<void> {
                 const HirLocal* target = nullptr;
-                for (i64 li = route->locals.len; li > 0; li--) {
-                    const auto& local = route->locals[li - 1];
+                for (auto li = range_int{route->locals.len}; li.try_decrement();) {
+                    const auto& local = route->locals[li.index()];
                     if (local.name.len != 0 && local.name.eq(branch.name)) {
                         target = &local;
                         break;
@@ -27206,7 +27232,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             body_match.match_expr = subject.value();
             if (!route->exprs.push(subject.value()))
                 return frontend_error(FrontendError::OutOfMemory, bstmt.expr.span);
-            HirExpr* subject_ptr = &route->exprs[route->exprs.len - 1];
+            HirExpr* subject_ptr = &route->exprs.back();
             bool seen_wildcard = false;
             bool has_wildcard = false;
             bool seen_bool_true = false;
@@ -27223,7 +27249,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     if (exit->kind == AstStmtKind::Block && exit->block_stmts.len != 0) {
                         for (i64 si = 0; si + 1 < exit->block_stmts.len; ++si)
                             nested_control |= ast_contains_loop_control(*exit->block_stmts[si]);
-                        exit = exit->block_stmts[exit->block_stmts.len - 1];
+                        exit = exit->block_stmts.back();
                     }
                     if (nested_control ||
                         (exit->kind != AstStmtKind::Break && exit->kind != AstStmtKind::Continue))
@@ -27245,8 +27271,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                         if (only->kind == AstStmtKind::Match && !only->is_const)
                             nested_match_stmt = only;
                     } else {
-                        const auto* last =
-                            ast_arm.stmt->block_stmts[ast_arm.stmt->block_stmts.len - 1];
+                        const auto* last = ast_arm.stmt->block_stmts.back();
                         if (last->kind == AstStmtKind::Match && !last->is_const &&
                             ast_arm.stmt->block_stmts[0]->kind != AstStmtKind::Let &&
                             ast_arm.stmt->block_stmts[0]->kind != AstStmtKind::Guard)
@@ -27333,7 +27358,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     if (!route->exprs.push(inner_subject.value()))
                         return frontend_error(FrontendError::OutOfMemory,
                                               nested_match_stmt->expr.span);
-                    HirExpr* inner_subject_ptr = &route->exprs[route->exprs.len - 1];
+                    HirExpr* inner_subject_ptr = &route->exprs.back();
                     bool inner_seen_wildcard = false;
                     bool inner_seen_bool_true = false;
                     bool inner_seen_bool_false = false;
@@ -27414,17 +27439,17 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                 if (!route->exprs.push(tag))
                                     return frontend_error(FrontendError::OutOfMemory,
                                                           inner_arm.span);
-                                cond.lhs = &route->exprs[route->exprs.len - 1];
+                                cond.lhs = &route->exprs.back();
                                 if (!route->exprs.push(case_index))
                                     return frontend_error(FrontendError::OutOfMemory,
                                                           inner_arm.span);
-                                cond.rhs = &route->exprs[route->exprs.len - 1];
+                                cond.rhs = &route->exprs.back();
                             } else {
                                 cond.lhs = inner_subject_ptr;
                                 if (!route->exprs.push(inner_pattern.value()))
                                     return frontend_error(FrontendError::OutOfMemory,
                                                           inner_arm.span);
-                                cond.rhs = &route->exprs[route->exprs.len - 1];
+                                cond.rhs = &route->exprs.back();
                             }
                             arm.has_arm_guard = true;
                             arm.arm_guard = cond;
@@ -27899,7 +27924,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             FrontendError::UnsupportedSyntax, arm_stmt->expr.span, kMatchI64Detail);
                     if (!route->exprs.push(inner_subject.value()))
                         return frontend_error(FrontendError::OutOfMemory, arm_stmt->expr.span);
-                    HirExpr* inner_subject_ptr = &route->exprs[route->exprs.len - 1];
+                    HirExpr* inner_subject_ptr = &route->exprs.back();
                     bool inner_seen_wildcard = false;
                     bool inner_seen_bool_true = false;
                     bool inner_seen_bool_false = false;
@@ -27943,15 +27968,15 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                             if (!route->exprs.push(arm.arm_guard))
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       inner_ast_arm.span);
-                            combined.lhs = &route->exprs[route->exprs.len - 1];
+                            combined.lhs = &route->exprs.back();
                             if (!route->exprs.push(inner_cond))
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       inner_ast_arm.span);
-                            combined.rhs = &route->exprs[route->exprs.len - 1];
+                            combined.rhs = &route->exprs.back();
                             if (!route->exprs.push(fallback))
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       inner_ast_arm.span);
-                            if (!combined.args.push(&route->exprs[route->exprs.len - 1]))
+                            if (!combined.args.push(&route->exprs.back()))
                                 return frontend_error(FrontendError::TooManyItems,
                                                       inner_ast_arm.span);
 
@@ -28020,17 +28045,17 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                 if (!route->exprs.push(tag))
                                     return frontend_error(FrontendError::OutOfMemory,
                                                           inner_ast_arm.span);
-                                cond.lhs = &route->exprs[route->exprs.len - 1];
+                                cond.lhs = &route->exprs.back();
                                 if (!route->exprs.push(case_index))
                                     return frontend_error(FrontendError::OutOfMemory,
                                                           inner_ast_arm.span);
-                                cond.rhs = &route->exprs[route->exprs.len - 1];
+                                cond.rhs = &route->exprs.back();
                             } else {
                                 cond.lhs = inner_subject_ptr;
                                 if (!route->exprs.push(inner_pattern.value()))
                                     return frontend_error(FrontendError::OutOfMemory,
                                                           inner_ast_arm.span);
-                                cond.rhs = &route->exprs[route->exprs.len - 1];
+                                cond.rhs = &route->exprs.back();
                             }
                             auto assigned_guard = assign_flattened_arm_guard(&expanded, cond);
                             if (!assigned_guard)
@@ -28169,7 +28194,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 control.cond.type = HirTypeKind::Bool;
                 control.cond.span = bstmt.expr.span;
                 control.cond.lhs = subject_ptr;
-                control.cond.rhs = &route->exprs[route->exprs.len - 1];
+                control.cond.rhs = &route->exprs.back();
                 for (i64 ai = 0; ai < 2; ++ai) {
                     const auto& arm = body_match.arms[ai];
                     if (arm.has_arm_guard || arm.bind_payload || arm.locals.len != 0 ||
@@ -30525,7 +30550,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (!mod.variants.push(error_variant))
                 return frontend_error(FrontendError::TooManyItems, span);
-            scratch->error_variant_index = mod.variants.len - 1;
+            scratch->error_variant_index = mod.variants.last_index();
         }
         HirLocal param_locals[AstFunctionDecl::kMaxParams]{};
         for (u32 pi = 0; pi < fn.params.len; pi++) {
@@ -30612,7 +30637,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (!mod.variants.push(error_variant))
                 return frontend_error(FrontendError::TooManyItems, span);
-            scratch->error_variant_index = mod.variants.len - 1;
+            scratch->error_variant_index = mod.variants.last_index();
         }
         if (named_error_cases.len != 0 && scratch->error_variant_index != 0xffffffffu) {
             const u32 error_variant_index = scratch->error_variant_index;
@@ -30940,7 +30965,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             impl.is_generic_template = target_is_generic_template;
             if (!mod.impls.push(impl))
                 return frontend_error(FrontendError::TooManyItems, item.impl_decl.span);
-            if (!impl_headers.push(&mod.impls[mod.impls.len - 1]))
+            if (!impl_headers.push(&mod.impls.back()))
                 return frontend_error(FrontendError::TooManyItems, item.impl_decl.span);
             if (!protocol_indices.push(protocol_index))
                 return frontend_error(FrontendError::TooManyItems, item.impl_decl.span);
@@ -31478,8 +31503,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         }
         if (!mod.functions.push(fn))
             return frontend_error(FrontendError::TooManyItems, item.func.span);
-        if (!mod.functions[mod.functions.len - 1].exprs.ok())
-            return frontend_error(FrontendError::OutOfMemory);
+        if (!mod.functions.back().exprs.ok()) return frontend_error(FrontendError::OutOfMemory);
     }
 
     for (u32 i = 0; i < file.items.len; i++) {
@@ -31547,9 +31571,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
             if (!fn) return core::make_unexpected(fn.error());
             if (!mod.functions.push(fn.value()))
                 return frontend_error(FrontendError::TooManyItems, item.protocol.span);
-            if (!mod.functions[mod.functions.len - 1].exprs.ok())
-                return frontend_error(FrontendError::OutOfMemory);
-            method->function_index = mod.functions.len - 1;
+            if (!mod.functions.back().exprs.ok()) return frontend_error(FrontendError::OutOfMemory);
+            method->function_index = mod.functions.last_index();
         }
     }
 
@@ -32135,11 +32158,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (!mod.functions.push(fn.value()))
                 return frontend_error(FrontendError::TooManyItems, method_ast.span);
-            if (!mod.functions[mod.functions.len - 1].exprs.ok())
-                return frontend_error(FrontendError::OutOfMemory);
+            if (!mod.functions.back().exprs.ok()) return frontend_error(FrontendError::OutOfMemory);
             HirImplMethod impl_method{};
             impl_method.name = method_ast.name;
-            impl_method.function_index = mod.functions.len - 1;
+            impl_method.function_index = mod.functions.last_index();
             if (!impl.methods.push(impl_method))
                 return frontend_error(FrontendError::TooManyItems, method_ast.span);
         }
@@ -32195,7 +32217,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (!mod.variants.push(error_variant))
                 return frontend_error(FrontendError::TooManyItems, item.func.span);
-            scratch.error_variant_index = mod.variants.len - 1;
+            scratch.error_variant_index = mod.variants.last_index();
         }
         HirLocal param_locals[AstFunctionDecl::kMaxParams]{};
         for (u32 pi = 0; pi < fn.params.len; pi++) {
@@ -32285,7 +32307,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (!mod.variants.push(error_variant))
                 return frontend_error(FrontendError::TooManyItems, item.func.span);
-            scratch.error_variant_index = mod.variants.len - 1;
+            scratch.error_variant_index = mod.variants.last_index();
         }
         if (named_error_cases.len != 0 && scratch.error_variant_index != 0xffffffffu) {
             const u32 error_variant_index = scratch.error_variant_index;
@@ -32886,9 +32908,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 (stmt.expr.name.eq(lit_str("cancel")) ||
                  stmt.expr.name.eq(lit_str("reschedule")))) {
                 bool handle_receiver = false;
-                for (u32 i = route.locals.len; i > 0; --i) {
-                    if (!route.locals[i - 1].name.eq(stmt.expr.lhs->name)) continue;
-                    handle_receiver = route.locals[i - 1].type == HirTypeKind::TimerHandle;
+                for (auto i = range_int{route.locals.len}; i.try_decrement();) {
+                    if (!route.locals[i.index()].name.eq(stmt.expr.lhs->name)) continue;
+                    handle_receiver = route.locals[i.index()].type == HirTypeKind::TimerHandle;
                     break;
                 }
                 if (handle_receiver) {
@@ -32970,7 +32992,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         FrontendError::UnsupportedSyntax, stmt.notify_target->span, kNotifyTarget);
                 if (!route.exprs.push(target.value()))
                     return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                HirExpr* target_expr = &route.exprs[route.exprs.len - 1];
+                HirExpr* target_expr = &route.exprs.back();
                 route.cache_set_stmt_ok = true;
                 auto effect = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
@@ -33013,10 +33035,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 if (stmt.expr.kind == AstExprKind::MethodCall && stmt.expr.lhs != nullptr &&
                     stmt.expr.lhs->kind == AstExprKind::Ident) {
                     u32 response_local = route.locals.len;
-                    for (u32 li = route.locals.len; li > 0; li--) {
-                        if (!route.locals[li - 1].name.eq(stmt.expr.lhs->name)) continue;
-                        if (route.locals[li - 1].init.kind == HirExprKind::ResponseInit)
-                            response_local = li - 1;
+                    for (auto li = range_int{route.locals.len}; li.try_decrement();) {
+                        if (!route.locals[li.index()].name.eq(stmt.expr.lhs->name)) continue;
+                        if (route.locals[li.index()].init.kind == HirExprKind::ResponseInit)
+                            response_local = li.to<decltype(response_local)>();
                         break;
                     }
                     if (response_local != route.locals.len) {
@@ -33108,7 +33130,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             if (!is_remove) {
                                 if (!route.exprs.push(value))
                                     return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                                effect.lhs = &route.exprs[route.exprs.len - 1];
+                                effect.lhs = &route.exprs.back();
                             }
                             HirLocal carrier{};
                             carrier.span = stmt.span;
@@ -33146,7 +33168,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             literal.str_value = value.str_value;
                             if (!route.exprs.push(literal))
                                 return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                            if (!fields.push({name, &route.exprs[route.exprs.len - 1]}))
+                            if (!fields.push({name, &route.exprs.back()}))
                                 return frontend_error(FrontendError::TooManyItems, stmt.span);
                         }
                         continue;
@@ -33367,7 +33389,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     carrier_ref.span = stmt.span;
                     if (!route.exprs.push(carrier_ref))
                         return frontend_error(FrontendError::OutOfMemory, stmt.span);
-                    const HirExpr* carrier_value = &route.exprs[route.exprs.len - 1];
+                    const HirExpr* carrier_value = &route.exprs.back();
                     const HirTypeShape* tuple_shape = init->shape_index < mod.type_shapes.len
                                                           ? &mod.type_shapes[init->shape_index]
                                                           : nullptr;
@@ -33611,8 +33633,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (stmt.kind == AstStmtKind::Assign) {
                 const HirLocal* target = nullptr;
-                for (i64 li = route.locals.len; li > 0; li--) {
-                    const auto& local = route.locals[li - 1];
+                for (auto li = range_int{route.locals.len}; li.try_decrement();) {
+                    const auto& local = route.locals[li.index()];
                     if (local.name.len != 0 && local.name.eq(stmt.name)) {
                         target = &local;
                         break;
@@ -34469,7 +34491,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             if (!mod.variants.push(error_variant))
                 return frontend_error(FrontendError::TooManyItems, route_decl.span);
-            route.error_variant_index = mod.variants.len - 1;
+            route.error_variant_index = mod.variants.last_index();
             const auto patch_expr = [&](HirExpr* expr) {
                 patch_named_error_variant(expr, route.error_variant_index, named_error_cases);
                 patch_error_variant_refs(expr, route.error_variant_index);
@@ -34670,10 +34692,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
             // copy/move (which rebases pointers via rebase_expr).
             if (!route.exprs.push(lhs_local))
                 return frontend_error(FrontendError::OutOfMemory, ast_deco.span);
-            deco_guard.cond.lhs = &route.exprs[route.exprs.len - 1];
+            deco_guard.cond.lhs = &route.exprs.back();
             if (!route.exprs.push(rhs_zero))
                 return frontend_error(FrontendError::OutOfMemory, ast_deco.span);
-            deco_guard.cond.rhs = &route.exprs[route.exprs.len - 1];
+            deco_guard.cond.rhs = &route.exprs.back();
             // fail_term: ReturnStatus reading from the synthetic local at runtime.
             deco_guard.fail_kind = HirGuard::FailKind::Term;
             deco_guard.fail_term.kind = HirTerminatorKind::ReturnStatus;

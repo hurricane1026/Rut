@@ -304,6 +304,14 @@ public:
         return range_int<Begin - (OtherEnd - 1), End - OtherBegin>(detail::kRangeProof, kResult);
     }
 
+    // A reverse scan starts at the count. A successful step selects the
+    // preceding element, and failure leaves the lower bound unchanged.
+    [[nodiscard]] constexpr bool try_decrement()
+        requires(Begin > INT64_MIN)
+    {
+        return try_set((*this - range_int<1, 2>{}).value());
+    }
+
     template <i64 OtherBegin, __int128_t OtherEnd>
         requires(detail::ProductRange<Begin, End, OtherBegin, OtherEnd>::kMin >= INT64_MIN &&
                  detail::ProductRange<Begin, End, OtherBegin, OtherEnd>::kMax <= INT64_MAX)

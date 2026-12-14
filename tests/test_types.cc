@@ -13,6 +13,16 @@
 
 using namespace rut;
 
+static_assert([] {
+    range_int<-1, 2> cursor;
+    if (!cursor.try_set(1) || !cursor.try_decrement() || cursor != 0) return false;
+    if (!cursor.try_decrement() || cursor != -1 || cursor.try_decrement() || cursor != -1)
+        return false;
+    range_int<0> length;
+    return !length.try_decrement() && length == 0 && length.try_set(INT64_MAX) &&
+           length.try_decrement() && length == INT64_MAX - 1;
+}());
+
 constexpr bool unsigned_abi_conversion_checks() {
     unsigned int narrow = 17;
     range_int<-1, 2> signed_value;
@@ -250,7 +260,7 @@ TEST(str, literal_and_layout_are_wide) {
     CHECK(literal.eq({"wide", 4}));
 }
 
-TEST(str, invalid_trusted_construction_traps) {
+static void check_trap(test::TestCase* _tc, const char* diagnostic, auto action) {
     int diagnostics[2];
     REQUIRE_EQ(pipe(diagnostics), 0);
     const pid_t child = fork();
@@ -265,9 +275,8 @@ TEST(str, invalid_trusted_construction_traps) {
         if (dup2(diagnostics[1], STDERR_FILENO) < 0 || setrlimit(RLIMIT_CORE, &no_core) != 0)
             _exit(2);
         close(diagnostics[1]);
-        volatile i64 invalid = -1;
-        Str value{"x", invalid};
-        _exit(value.ptr == nullptr ? 3 : 0);
+        action();
+        _exit(0);
     }
     close(diagnostics[1]);
     int status = 0;
@@ -276,9 +285,33 @@ TEST(str, invalid_trusted_construction_traps) {
     const ssize_t count = read(diagnostics[0], message, sizeof(message) - 1);
     close(diagnostics[0]);
     CHECK(count > 0);
-    CHECK(strstr(message, "Str construction with invalid length") != nullptr);
+    CHECK(strstr(message, diagnostic) != nullptr);
     CHECK(WIFSIGNALED(status));
     CHECK(!WIFSIGNALED(status) || WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+}
+
+TEST(str, invalid_trusted_construction_traps) {
+    check_trap(_tc, "Str construction with invalid length", [] {
+        volatile i64 invalid = -1;
+        Str value{"x", invalid};
+        _exit(value.ptr == nullptr ? 3 : 0);
+    });
+}
+
+TEST(fixed_vec, checked_tail_access) {
+    FixedVec<i64, 2> values{};
+    check_trap(_tc, "Invalid FixedVec length", [&] { _exit(values.last_index() == 0 ? 3 : 4); });
+    REQUIRE(values.push(10));
+    CHECK_EQ(values.last_index(), 0u);
+    values.back() = 11;
+    CHECK_EQ(values[0], 11);
+    REQUIRE(values.push(12));
+    CHECK(!values.push(13));
+    const auto& full = values;
+    CHECK_EQ(full.last_index(), 1u);
+    CHECK_EQ(full.back(), 12);
+    values.len = 3;
+    check_trap(_tc, "Invalid FixedVec length", [&] { _exit(values.last_index() == 0 ? 3 : 4); });
 }
 
 TEST(str, eq_prefix_mismatch) {

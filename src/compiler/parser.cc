@@ -288,6 +288,36 @@ struct Parser {
         return bounded;
     }
 
+    using BoundedDecimal = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+    [[nodiscard]] static range_int<0, 3'600'001> duration_factor(Str unit) {
+        if (unit.eq(lit_str("ms"))) return range_constant<1>();
+        if (unit.eq(lit_str("s"))) return range_constant<1000>();
+        if (unit.eq(lit_str("m"))) return range_constant<60'000>();
+        if (unit.eq(lit_str("h"))) return range_constant<3'600'000>();
+        return {};
+    }
+
+    [[nodiscard]] static FrontendResult<BoundedDecimal> parse_wait_duration(const Token& arg) {
+        Token integer = arg;
+        if (arg.type != TokenType::DurLit) return parse_integer_literal<UINT32_MAX>(integer);
+        auto end = arg.text.len;
+        if (!end.try_decrement())
+            return frontend_error(FrontendError::InvalidInteger, span_from(arg), arg.text);
+        auto previous = end;
+        if (arg.text.ptr[end.index()] == 's' && previous.try_decrement() &&
+            arg.text.ptr[previous.index()] == 'm')
+            end = previous;
+        const auto factor = duration_factor(arg.text.slice(end.value(), arg.text.len.value()));
+        integer.text = arg.text.slice(0, end.value());
+        auto amount = parse_integer_literal<UINT32_MAX>(integer);
+        if (!amount) return core::make_unexpected(amount.error());
+        BoundedDecimal milliseconds;
+        if (factor == 0 || !milliseconds.try_set((amount.value() * factor).value()))
+            return frontend_error(FrontendError::InvalidInteger, span_from(arg), arg.text);
+        return milliseconds;
+    }
+
     static FrontendResult<i32> parse_status_i32(const Token& token) {
         auto parsed = parse_integer_literal<INT32_MAX>(token);
         if (!parsed) return core::make_unexpected(parsed.error());
@@ -299,17 +329,14 @@ struct Parser {
                                                      bool reject_leading_zero) {
         if (reject_leading_zero && token.text.len.value() > 1u && token.text.ptr[0] == '0')
             return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
-        u32 value = 0;
+        BoundedDecimal value;
         for (i64 i = 0; i < token.text.len.value(); i++) {
-            range_int<0, 10> digit_range;
-            if (!digit_range.try_set(token.text.ptr[i] - '0'))
+            range_int<0, 10> digit;
+            if (!digit.try_set(token.text.ptr[i] - '0') ||
+                !value.try_set((value.scaled_by<10>() + digit).value()) || value > maximum)
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
-            const u32 digit = digit_range.to<u32>();
-            if (digit > maximum || value > (maximum - digit) / 10u)
-                return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
-            value = value * 10u + digit;
         }
-        return value;
+        return value.to<decltype(maximum)>();
     }
 
     FrontendResult<const Token*> expect_field_name() {
@@ -623,19 +650,19 @@ struct Parser {
     FrontendResult<AstExpr*> alloc_expr(const AstExpr& expr) {
         if (file->expr_pool.len >= file->limits.max_expr_pool || !file->expr_pool.push(expr))
             return frontend_error(FrontendError::TooManyItems, expr.span);
-        return &file->expr_pool[file->expr_pool.len - 1];
+        return &file->expr_pool.back();
     }
 
     FrontendResult<AstStatement*> alloc_stmt(const AstStatement& stmt) {
         if (file->stmt_pool.len >= file->limits.max_stmt_pool || !file->stmt_pool.push(stmt))
             return frontend_error(FrontendError::TooManyItems, stmt.span);
-        return &file->stmt_pool[file->stmt_pool.len - 1];
+        return &file->stmt_pool.back();
     }
 
     FrontendResult<AstTypeRef*> alloc_type(const AstTypeRef& type) {
         if (file->type_pool.len >= file->limits.max_type_pool || !file->type_pool.push(type))
             return frontend_error(FrontendError::TooManyItems, Span{});
-        return &file->type_pool[file->type_pool.len - 1];
+        return &file->type_pool.back();
     }
 
     FrontendResult<AstStatement> parse_braced_stmt_body(const Token& lbrace_tok,
@@ -785,8 +812,7 @@ struct Parser {
         if (stmt.kind == AstStmtKind::Expr)
             return stmt.expr.kind == AstExprKind::MethodCall && stmt.expr.name.eq(lit_str("close"));
         if (stmt.kind == AstStmtKind::Block)
-            return stmt.block_stmts.len &&
-                   ws_lifecycle_exits(*stmt.block_stmts[stmt.block_stmts.len - 1], depth + 1);
+            return stmt.block_stmts.len && ws_lifecycle_exits(*stmt.block_stmts.back(), depth + 1);
         if (stmt.kind == AstStmtKind::If)
             return stmt.then_stmt && stmt.else_stmt &&
                    ws_lifecycle_exits(*stmt.then_stmt, depth + 1) &&
@@ -1100,38 +1126,12 @@ struct Parser {
                 expr.span = Span{start.start, rparen.value()->end, start.line, start.col};
                 return expr;
             }
-            i64 digit_len = arg->text.len.value();
-            u64 multiplier_ms = 1;
-            if (arg->type == TokenType::DurLit) {
-                if (digit_len >= 2 && arg->text.ptr[digit_len - 2] == 'm' &&
-                    arg->text.ptr[digit_len - 1] == 's') {
-                    digit_len -= 2;
-                } else if (digit_len >= 1) {
-                    const char unit = arg->text.ptr[digit_len - 1];
-                    digit_len -= 1;
-                    if (unit == 's')
-                        multiplier_ms = 1000;
-                    else if (unit == 'm')
-                        multiplier_ms = 60ull * 1000;
-                    else if (unit == 'h')
-                        multiplier_ms = 3600ull * 1000;
-                    else
-                        return frontend_error(
-                            FrontendError::InvalidInteger, span_from(*arg), arg->text);
-                }
-            }
-            Token integer_token = *arg;
-            integer_token.text = arg->text.slice(0, digit_len);
-            auto parsed_value = parse_integer_literal<UINT32_MAX>(integer_token);
-            if (!parsed_value) return core::make_unexpected(parsed_value.error());
-            const u64 kValue = parsed_value.value().to_u64();
-            range_int<0, __int128_t{UINT32_MAX} + 1> ms;
-            if (!ms.try_set(kValue * multiplier_ms))
-                return frontend_error(FrontendError::InvalidInteger, span_from(*arg), arg->text);
+            auto ms = parse_wait_duration(*arg);
+            if (!ms) return core::make_unexpected(ms.error());
             auto rparen = expect(TokenType::RParen);
             if (!rparen) return core::make_unexpected(rparen.error());
             expr.wait_event_kind = WaitEventKind::Timer;
-            expr.wait_ms = ms.to<u32>();
+            expr.wait_ms = ms.value().to<decltype(expr.wait_ms)>();
             expr.span = Span{start.start, rparen.value()->end, start.line, start.col};
             return expr;
         }
@@ -3762,42 +3762,13 @@ struct Parser {
                 stmt.span = Span{start.start, rparen.value()->end, start.line, start.col};
                 return stmt;
             }
-            // Peel the unit suffix (if any) off the end of the text:
-            // DurLit ends in ms/s/m/h; IntLit has no suffix.
-            i64 digit_len = arg->text.len.value();
-            u64 multiplier_ms = 1;  // default: bare IntLit = ms
-            if (arg->type == TokenType::DurLit) {
-                if (digit_len >= 2 && arg->text.ptr[digit_len - 2] == 'm' &&
-                    arg->text.ptr[digit_len - 1] == 's') {
-                    digit_len -= 2;
-                    multiplier_ms = 1;
-                } else if (digit_len >= 1) {
-                    char unit = arg->text.ptr[digit_len - 1];
-                    digit_len -= 1;
-                    if (unit == 's')
-                        multiplier_ms = 1000;
-                    else if (unit == 'm')
-                        multiplier_ms = 60ull * 1000;
-                    else if (unit == 'h')
-                        multiplier_ms = 3600ull * 1000;
-                    else
-                        return frontend_error(
-                            FrontendError::InvalidInteger, span_from(*arg), arg->text);
-                }
-            }
-            Token integer_token = *arg;
-            integer_token.text = arg->text.slice(0, digit_len);
-            auto parsed_value = parse_integer_literal<UINT32_MAX>(integer_token);
-            if (!parsed_value) return core::make_unexpected(parsed_value.error());
-            const u64 kValue = parsed_value.value().to_u64();
-            // Apply unit; re-check against u32 range after multiplication.
-            range_int<0, __int128_t{UINT32_MAX} + 1> ms;
-            if (!ms.try_set(kValue * multiplier_ms))
-                return frontend_error(FrontendError::InvalidInteger, span_from(*arg), arg->text);
+            auto ms = parse_wait_duration(*arg);
+            if (!ms) return core::make_unexpected(ms.error());
             auto rparen = expect(TokenType::RParen);
             if (!rparen) return core::make_unexpected(rparen.error());
             stmt.wait_event_kind = WaitEventKind::Timer;
-            stmt.status_code = ms.to<u32>();  // reused field: ms to sleep
+            stmt.status_code =
+                ms.value().to<decltype(stmt.status_code)>();  // reused field: ms to sleep
             stmt.span = Span{start.start, rparen.value()->end, start.line, start.col};
             return stmt;
         }
@@ -7033,28 +7004,19 @@ struct Parser {
     // Convert a DurLit token ("5s", "100ms", "1m", "1h") to milliseconds. 0 = bad
     // unit / numeric magnitude beyond u32. Conversion preserves sub-second values.
     static u32 dur_lit_to_ms(Str t) {
-        u64 digits = 0;
+        BoundedDecimal digits;
         i64 i = 0;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> digit;
             if (!digit.try_set(t.ptr[i] - '0')) break;
-            digits = digits * 10 + digit.to_u64();
-            if (digits > 0xffffffffull) return 0;
+            if (!digits.try_set((digits.scaled_by<10>() + digit).value())) return 0;
         }
-        const Str kUnit{t.ptr + i, t.len.value() - i};
-        u64 ms = 0;
-        if (kUnit.eq({"ms", 2}))
-            ms = digits;
-        else if (kUnit.eq({"s", 1}))
-            ms = digits * 1000ull;
-        else if (kUnit.eq({"m", 1}))
-            ms = digits * 60ull * 1000ull;
-        else if (kUnit.eq({"h", 1}))
-            ms = digits * 3600ull * 1000ull;
-        else
-            return 0;
-        range_int<0, __int128_t{UINT32_MAX} + 1> milliseconds;
-        return milliseconds.try_set(ms) ? milliseconds.to<u32>() : UINT32_MAX;
+        // Timer configuration saturates after scaling, while wait rejects overflow.
+        const auto factor = duration_factor(t.slice(i, t.len.value()));
+        BoundedDecimal milliseconds;
+        return milliseconds.try_set((digits * factor).value())
+                   ? milliseconds.to<decltype(UINT32_MAX)>()
+                   : UINT32_MAX;
     }
 
     // `timer <name>[, every:/after: <duration>][, shard: N] { <body> }`.

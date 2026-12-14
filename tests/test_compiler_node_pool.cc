@@ -185,12 +185,17 @@ TEST(node_pool, emplace_resets_truncated_slots_and_alias_push_survives_directory
     CHECK(&pool[0] == first);
     CHECK_EQ(pool[8].tag, 333);
     CHECK_EQ(pool[8].payload, 91);
+    const auto& grown = pool;
+    CHECK_EQ(grown.last_index(), 8u);
+    CHECK(&grown.back() == &pool[8]);
     pool.len = 1;
+    CHECK(&pool.back() == first);
     auto* reset = pool.emplace();
     REQUIRE(reset != nullptr);
     CHECK_EQ(reset->tag, 17);
     CHECK_EQ(reset->payload, 91);
     CHECK_EQ(pool.index_of(reset), 1u);
+    CHECK(&pool.back() == reset);
     CHECK_EQ(pool.index_of(&pool[8]), UINT32_MAX);
 }
 
@@ -200,6 +205,7 @@ TEST(node_pool, terminal_lengths_and_emplace_failures_do_not_publish_a_slot) {
     CHECK(terminal.emplace() == nullptr);
     CHECK(!terminal.ok());
     CHECK_EQ(terminal.len, UINT32_MAX);
+    CHECK_EQ(terminal.last_index(), UINT32_MAX - 1);
     terminal = NodePool<i64, 1>{};
     CHECK(terminal.ok());
     terminal.len = UINT32_MAX;

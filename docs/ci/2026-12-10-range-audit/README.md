@@ -1,9 +1,9 @@
 # CI and integer-range audit evidence
 
 The whole-project audit remains active. The latest completed batch is
-[Proxy callbacks and drain handling](drain-response-ranges.txt) with 94 positions
-closed, leaving 2,777 arithmetic inventory entries (7 proof annotations and
-2,770 unannotated candidates). Counts are unique diagnostic source positions,
+[Compiler indices and durations](compiler-indices.txt) with 508 positions
+closed, leaving 2,269 arithmetic inventory entries (7 proof annotations and
+2,262 unannotated candidates). Counts are unique diagnostic source positions,
 not vulnerabilities or template instantiations.
 
 Historical member-step tracking now has 250 remaining positions (195 `++`,
@@ -30,6 +30,7 @@ sizes and SHA-256 hashes. Earlier reports retain their historical counts.
 
 | Report | Evidence archive | Hash manifest |
 | --- | --- | --- |
+| [compiler-indices](compiler-indices.txt) | [tar.gz](compiler-indices.tar.gz) | [JSON](compiler-indices-manifest.json) |
 | [drain-response-ranges](drain-response-ranges.txt) | [tar.gz](drain-response-ranges.tar.gz) | [JSON](drain-response-ranges-manifest.json) |
 | [request-policy-ranges](request-policy-ranges.txt) | [tar.gz](request-policy-ranges.tar.gz) | [JSON](request-policy-ranges-manifest.json) |
 | [request-rewrite-ranges](request-rewrite-ranges.txt) | [tar.gz](request-rewrite-ranges.tar.gz) | [JSON](request-rewrite-ranges-manifest.json) |

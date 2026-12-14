@@ -13759,17 +13759,33 @@ TEST(frontend, analyze_wait_accepts_h_suffix) {
     CHECK_EQ(hir->routes[0].waits[0].ms, 3600u * 1000u);
 }
 
-TEST(frontend, parse_wait_rejects_duration_overflowing_u32) {
-    // UINT32_MAX ms ≈ 49.7 days ≈ 1193h. Anything above ~1193h
-    // overflows the 32-bit ms payload. The parser computes
-    // `value * multiplier_ms` in u64 and then range-checks the
-    // result against UINT32_MAX, so 50000h (~5.7 years) is rejected
-    // at that post-multiplication check.
-    const char* src = "route GET \"/x\" { wait(50000h) return 204 }\n";
-    auto lexed = lex(lit(src));
+TEST(frontend, wait_and_timer_scaled_duration_boundaries) {
+    for (const char* src : {R"(route GET "/" { wait(1193h) return 204 })",
+                            R"(route GET "/" { let ev = wait(1193h) return 204 })"}) {
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir->routes[0].waits.len, 1u);
+        CHECK_EQ(hir->routes[0].waits[0].ms, 4'294'800'000u);
+    }
+    for (const char* src : {R"(route GET "/" { wait(1194h) return 204 })",
+                            R"(route GET "/" { let ev = wait(1194h) return 204 })",
+                            R"(route GET "/" { wait(4294967295h) return 204 })"}) {
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(!ast);
+        CHECK_EQ(ast.error().code, FrontendError::InvalidInteger);
+    }
+    auto lexed = lex(lit("timer tick, every: 1194h { return 204 }"));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
-    CHECK(!ast);
+    REQUIRE(ast);
+    REQUIRE_EQ(ast->items.len, 1u);
+    CHECK_EQ(ast->items[0].timer.interval_ms, UINT32_MAX);
 }
 
 TEST(frontend, parse_wait_rejects_unknown_suffix) {

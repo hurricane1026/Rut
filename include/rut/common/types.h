@@ -131,6 +131,15 @@ struct FixedVec {
             return true;
         }
     }
+    // Call only after a successful append or a nonempty check.
+    [[nodiscard]] decltype(len) last_index() const {
+        range_int<1, __int128_t{Cap} + 1> count;
+        if (!count.try_set(len)) RUT_TRAP("Invalid FixedVec length for last element");
+        return (count - range_constant<1>()).template to<decltype(len)>();
+    }
+    [[nodiscard]] T& back() { return (*this)[last_index()]; }
+    [[nodiscard]] const T& back() const { return (*this)[last_index()]; }
+
     [[nodiscard]] T& operator[](i64 i) { return data[i]; }
     [[nodiscard]] const T& operator[](i64 i) const { return data[i]; }
     T* begin() { return data; }
