@@ -868,6 +868,32 @@ TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
     CHECK_EQ(select_consistent_hash(spec, addresses, weights, 2, 3), 2u);
 }
 
+TEST(hash, consistent_hash_bounded_cost_and_max_u16_weight) {
+    constexpr Str seed = lit_str("0123456789abcdef0123456789abcdef");
+    ForwardLoadBalance spec{};
+    spec.hash_status = 1;
+    REQUIRE(consistent_hash_digest(lit_str("bounded-cost"), 1, seed, spec.hash_digest));
+
+    sockaddr_in addresses[2]{};
+    for (u32 i = 0; i < 2; ++i) {
+        addresses[i].sin_family = AF_INET;
+        addresses[i].sin_addr.s_addr = htonl(0x7f000001);
+        addresses[i].sin_port = htons(static_cast<u16>(9100 + i));
+    }
+    ConsistentHashCost cost;
+    REQUIRE(consistent_hash_score(spec.hash_digest, addresses[0], cost));
+    CHECK(cost < i64{65} * (i64{1} << 32));
+    const auto max_product = cost * range_int<0, 65536>{u16{UINT16_MAX}};
+    CHECK(max_product.value() >= cost.value());
+
+    const u16 equal_weights[] = {1, 1};
+    const u16 max_weights[] = {UINT16_MAX, UINT16_MAX};
+    CHECK_EQ(select_consistent_hash(spec, addresses, equal_weights, 2, 3),
+             select_consistent_hash(spec, addresses, max_weights, 2, 3));
+    const u16 skewed_weights[] = {UINT16_MAX, 1};
+    CHECK(select_consistent_hash(spec, addresses, skewed_weights, 2, 3) < 2);
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

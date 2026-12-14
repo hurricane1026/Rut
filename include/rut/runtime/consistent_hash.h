@@ -52,11 +52,14 @@ inline bool consistent_hash_digest(Str key, u8 type, Str seed_text, u8 (&digest)
     return ok;
 }
 
-inline u64 consistent_hash_cost(u64 hash) {
+using ConsistentHashCost = range_int<1, i64{65} * (i64{1} << 32)>;
+
+inline ConsistentHashCost consistent_hash_cost(u64 hash) {
     if (hash == 0) hash = 1;
     constexpr int kFractionBits = 32;
     using LeadingZeros = range_int<0, 65>;
-    const auto leading_zeros = LeadingZeros::count_leading_zeros(hash);
+    range_int<0, 64> leading_zeros;
+    if (!leading_zeros.try_set(LeadingZeros::count_leading_zeros(hash).value())) return {};
     using Wide = unsigned __int128;
     Wide x = Wide{hash} << leading_zeros.to_u64();
     u32 fraction = 0;
@@ -73,10 +76,12 @@ inline u64 consistent_hash_cost(u64 hash) {
     const auto whole = leading_zeros + range_int<1, 2>::constant<1>();
     constexpr i64 kFractionScale = u64{1} << kFractionBits;
     const auto cost = whole.scaled_by<kFractionScale>() - range_int(fraction);
-    return cost.to_u64();
+    return cost;
 }
 
-inline bool consistent_hash_score(const u8 (&digest)[32], const sockaddr_in& address, u64& cost) {
+inline bool consistent_hash_score(const u8 (&digest)[32],
+                                  const sockaddr_in& address,
+                                  ConsistentHashCost& cost) {
     u8 endpoint[7] = {4};
     __builtin_memcpy(endpoint + 1, &address.sin_addr.s_addr, 4);
     __builtin_memcpy(endpoint + 5, &address.sin_port, 2);
@@ -89,7 +94,10 @@ inline bool consistent_hash_score(const u8 (&digest)[32], const sockaddr_in& add
         length != 32)
         return false;
     u64 hash = 0;
-    for (i64 i = 0; i < 8; ++i) hash = (hash << 8) | output[i];
+    range_int<0, 8> i;
+    do {
+        hash = (hash << 8) | output[i.index()];
+    } while (i.try_set((i + range_constant<1>()).value()));
     cost = consistent_hash_cost(hash);
     return true;
 }
@@ -97,9 +105,10 @@ inline bool consistent_hash_score(const u8 (&digest)[32], const sockaddr_in& add
 inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_in& b) {
     const auto* ap = reinterpret_cast<const u8*>(&a.sin_addr.s_addr);
     const auto* bp = reinterpret_cast<const u8*>(&b.sin_addr.s_addr);
-    for (i64 i = 0; i < 4; ++i) {
-        if (ap[i] != bp[i]) return ap[i] < bp[i];
-    }
+    range_int<0, 4> i;
+    do {
+        if (ap[i.index()] != bp[i.index()]) return ap[i.index()] < bp[i.index()];
+    } while (i.try_set((i + range_constant<1>()).value()));
     return ntohs(a.sin_port) < ntohs(b.sin_port);
 }
 
@@ -112,25 +121,38 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
     range_int<0, 9> bounded_count;
     if (spec.hash_status != 1 || !addresses || !weights || !bounded_count.try_set(count))
         return count;
-    i64 best = bounded_count.value();
-    u64 best_cost = 0;
-    for (i64 i = 0; i < bounded_count.value(); ++i) {
-        if (addresses[i].sin_family != AF_INET || addresses[i].sin_port == 0) return count;
-        for (i64 j = 0; j < i; ++j) {
-            if (addresses[i].sin_addr.s_addr == addresses[j].sin_addr.s_addr &&
-                addresses[i].sin_port == addresses[j].sin_port)
+    auto best = bounded_count;
+    ConsistentHashCost best_cost;
+    range_int<0, 9> i;
+    while (i.value() < bounded_count.value()) {
+        if (addresses[i.index()].sin_family != AF_INET || addresses[i.index()].sin_port == 0)
+            return count;
+        range_int<0, 9> j;
+        while (j.value() < i.value()) {
+            if (addresses[i.index()].sin_addr.s_addr == addresses[j.index()].sin_addr.s_addr &&
+                addresses[i.index()].sin_port == addresses[j.index()].sin_port)
                 return count;
+            if (!j.try_set((j + range_constant<1>()).value())) return count;
         }
-        if (!weights[i] || !(eligible & (1u << i))) continue;
-        u64 cost = 0;
-        if (!consistent_hash_score(spec.hash_digest, addresses[i], cost)) return count;
-        if (best == bounded_count.value() || cost * weights[best] < best_cost * weights[i] ||
-            (cost * weights[best] == best_cost * weights[i] &&
-             consistent_hash_endpoint_less(addresses[i], addresses[best]))) {
-            best = i;
-            best_cost = cost;
+        if (weights[i.index()] && (eligible & (1u << i.index()))) {
+            ConsistentHashCost cost;
+            if (!consistent_hash_score(spec.hash_digest, addresses[i.index()], cost)) return count;
+            if (best == bounded_count.value()) {
+                best = i;
+                best_cost = cost;
+            } else {
+                const auto candidate = cost * range_int<0, 65536>{weights[best.index()]};
+                const auto incumbent = best_cost * range_int<0, 65536>{weights[i.index()]};
+                if (candidate.value() < incumbent.value() ||
+                    (candidate.value() == incumbent.value() &&
+                     consistent_hash_endpoint_less(addresses[i.index()], addresses[best.index()]))) {
+                    best = i;
+                    best_cost = cost;
+                }
+            }
         }
+        if (!i.try_set((i + range_constant<1>()).value())) return count;
     }
-    return best;
+    return best.value();
 }
 }  // namespace rut
