@@ -277,7 +277,7 @@ void set_shard_consumers(const ConsumerFile* file) {
     shard_consumers = file;
 }
 
-Str resolve_consumer_config(Str value) {
+[[nodiscard]] Str resolve_consumer_config(Str value) {
     if (!consumer_live_reference(value)) return value;
     return shard_consumers ? shard_consumers->view() : Str{};
 }

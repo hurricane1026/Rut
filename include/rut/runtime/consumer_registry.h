@@ -3,11 +3,11 @@
 #include "rut/runtime/json.h"
 
 namespace rut {
-inline bool consumer_live_reference(Str value) {
+[[nodiscard]] inline bool consumer_live_reference(Str value) {
     return value.eq(lit_str("@live"));
 }
 // Borrowed only for the synchronous verifier. No registry views escape to handlers.
-Str resolve_consumer_config(Str value);
+[[nodiscard]] Str resolve_consumer_config(Str value);
 
 // Configuration-owned, bounded registry snapshot. Parsing retains no input views
 // outside this call. Output contains only identity and groups, never secrets.

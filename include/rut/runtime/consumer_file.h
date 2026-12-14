@@ -18,7 +18,7 @@ struct ConsumerFile {
     ~ConsumerFile() { rut_crypto_clear_v1(data, sizeof(data)); }
 };
 
-inline bool read_private(const char* path, ConsumerFile& result) {
+[[nodiscard]] inline bool read_private(const char* path, ConsumerFile& result) {
     const int kFd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (kFd < 0) return false;
     struct stat st{};
