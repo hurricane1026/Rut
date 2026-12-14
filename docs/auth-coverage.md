@@ -1837,7 +1837,9 @@ two replicated profiles. Each runs on epoll and io_uring.
 
 The [Keycloak broker fixture](keycloak-roles.md#delegated-saml-login) exercises
 real SAML POST, a mismatched signing certificate, a repeated response, and
-OIDC enrollment and renewal through the existing gateway. Keycloak processes
+OIDC enrollment and renewal through the existing gateway. A second gateway
+requiring a different signed broker alias denies the same SSO subject.
+Keycloak processes
 all SAML messages. Native SAML service provider support, XML validation tests
 and single logout remain open under #1069.
 

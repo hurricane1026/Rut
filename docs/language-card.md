@@ -4968,7 +4968,9 @@ without rebuilding the request. See
 [the source/redaction contract](consumer-registry.md#explicit-query-and-form-credentials).
 
 The [delegated SAML test](keycloak-roles.md#delegated-saml-login) uses
-the existing provider-specific OIDC callback. SAML handling remains at the
+the existing provider-specific OIDC callback. Its optional `requiredBroker`
+setting binds enrollment to a matching string `rut_idp` in the verified
+Keycloak ID token. SAML handling remains at the
 external broker. No XML parsing API or SAML assertion endpoint is exposed.
 
 ### Keycloak access-token role helpers

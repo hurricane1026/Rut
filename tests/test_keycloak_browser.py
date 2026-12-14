@@ -111,7 +111,7 @@ def provider(root, testdata, *, broker=None):
 
 
 @contextmanager
-def gateway(args, store, idp, cert):
+def gateway(args, store, idp, cert, *, required_broker=None):
     issuer, metadata, keys, _, port = idp
     signing = [key for key in keys if key.get('alg') == 'RS256' and key.get('use') == 'sig']
     assert signing
@@ -130,6 +130,8 @@ def gateway(args, store, idp, cert):
                PASSWORD_SUBJECT='alice', JWT_SECRET=KEY, REFRESH_SECRET=ISSUE_KEY,
                JWT_SESSION_NAMESPACE=NAMESPACE, REDIS_USERNAME='gateway', REDIS_PASSWORD='service-password',
                REDIS_DATABASE='1', REDIS_ENDPOINT=json.dumps(dict(base, port=store.port, tls=True)))
+    if required_broker is not None:
+        env['OIDC_ISSUER'] = json.dumps(dict(json.loads(env['OIDC_ISSUER']), requiredBroker=required_broker))
     with tempfile.TemporaryDirectory(prefix='rut-keycloak-gateway-') as temp:
         root = Path(temp)
         source = root / args.source.name
@@ -157,10 +159,10 @@ def password_login(opener, location, issuer):
         return reply.headers['Location']
 
 
-def exercise(args, store, idp, cert, port, *, login=None):
+def exercise(args, store, idp, cert, port, *, login=None, required_broker=None):
     issuer, metadata, _, tls, _ = idp
 
-    def start():
+    def start(port=port):
         status, response, _ = exchange(port, tls, 'POST', '/oidc/login', GUARDS)
         assert status == 303, status
         location = response['Location']
@@ -180,6 +182,15 @@ def exercise(args, store, idp, cert, port, *, login=None):
                                          urllib.request.HTTPSHandler(context=tls),
                                          urllib.request.HTTPCookieProcessor(jar), NoRedirect())
     callback = (login or password_login)(opener, location, issuer)
+
+    def sso_callback(url):
+        try:
+            with opener.open(url, timeout=10) as reply:
+                reply.read()
+            raise AssertionError('Keycloak presented a page instead of reusing SSO')
+        except urllib.error.HTTPError as reply:
+            assert reply.code in (302, 303), reply.code
+            return reply.headers['Location']
 
     def redeem(callback, query, flow_jar):
         assert callback.startswith(REDIRECT + '?'), (urllib.parse.urlsplit(callback)._replace(query='', fragment='').geturl(), sorted(urllib.parse.parse_qs(urllib.parse.urlsplit(callback).query)))
@@ -224,13 +235,7 @@ def exercise(args, store, idp, cert, port, *, login=None):
         # must redirect straight back without presenting a second login form.
         next_location, next_query, next_flow = start()
         assert next_query['state'] != query['state'] and next_flow != flow_jar
-        try:
-            with opener.open(next_location, timeout=10) as reply:
-                reply.read()
-            raise AssertionError('Keycloak presented a page instead of reusing SSO')
-        except urllib.error.HTTPError as reply:
-            assert reply.code in (302, 303), reply.code
-            next_callback = reply.headers['Location']
+        next_callback = sso_callback(next_location)
         next_code, next_ticket = redeem(next_callback, next_query, next_flow)
         assert next_code != code and next_ticket != ticket
         new_pair = session('/session', {ENROLL: next_ticket})
@@ -241,8 +246,21 @@ def exercise(args, store, idp, cert, port, *, login=None):
         session('/refresh', refreshed, expected=401)
         session('/private', new_pair, expected=200)
 
+    if required_broker:
+        # Same issuer, client, subject and live broker SSO, different source policy.
+        with gateway(args, store, idp, cert, required_broker='other') as other:
+            location, query, flow = start(other)
+            callback = sso_callback(location)
+            assert callback.startswith(REDIRECT + '?')
+            url = urllib.parse.urlsplit(callback)
+            returned = urllib.parse.parse_qs(url.query, strict_parsing=True)
+            assert returned['code'] and returned['state'] == query['state'] and returned['iss'] == [issuer]
+            headers = cookie(flow) + [('X-Identity-Provider', 'other')]
+            status, response, _ = exchange(other, tls, 'GET', url.path + '?' + url.query, headers)
+            assert status == 401 and not response.get('Set-Cookie') and not response.get('Location')
 
-def main(*, broker=None, login=None):
+
+def main(*, broker=None, login=None, required_broker=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--server', required=True)
     parser.add_argument('--source', type=Path, required=True)
@@ -260,8 +278,10 @@ def main(*, broker=None, login=None):
             try:
                 provision(store)
                 configure(store)
-                with gateway(args, store, idp, args.testdata / 'localhost_cert.pem') as port:
-                    exercise(args, store, idp, args.testdata / 'localhost_cert.pem', port, login=login)
+                with gateway(args, store, idp, args.testdata / 'localhost_cert.pem',
+                             required_broker=required_broker) as port:
+                    exercise(args, store, idp, args.testdata / 'localhost_cert.pem', port,
+                             login=login, required_broker=required_broker)
             finally:
                 store.close()
     print(f'PASS: Keycloak browser login and local session ({args.backend})')

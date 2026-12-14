@@ -41,6 +41,10 @@ def realms(directory, shop, base, testdata):
     realm_file = directory / 'employee-realm.json'
     realm_file.write_text(json.dumps(realm))
     realm_file.chmod(0o644)
+    shop['clients'][0]['protocolMappers'] = [
+        dict(name='upstream', protocol='openid-connect', protocolMapper='oidc-usersessionmodel-note-mapper',
+             config={'user.session.note': 'identity_provider', 'claim.name': 'rut_idp',
+                     'id.token.claim': 'true', 'access.token.claim': 'false', 'jsonType.label': 'String'})]
     shop['users'][0].pop('credentials')
     shop['users'][0]['federatedIdentities'] = [
         dict(identityProvider='staff', userId=EMAIL, userName=EMAIL)]
@@ -157,4 +161,4 @@ def saml_login(opener, location, issuer):
 
 
 if __name__ == '__main__':
-    raise SystemExit(main(broker=realms, login=saml_login))
+    raise SystemExit(main(broker=realms, login=saml_login, required_broker='staff'))

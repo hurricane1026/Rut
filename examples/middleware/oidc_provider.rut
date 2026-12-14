@@ -51,12 +51,17 @@ func validCallbackConfig() -> bool {
 
 func validIdTypeConfig() -> bool {
     guard let doc = json.parse(env("OIDC_ISSUER")) else { true }
-    json.get(doc, "/idTokenClaimType") == nil || providerField(doc, "/idTokenClaimType") == "ID"
+    let typed = providerField(doc, "/idTokenClaimType") == "ID"
+    guard json.get(doc, "/idTokenClaimType") == nil || typed else { false }
+    json.get(doc, "/requiredBroker") == nil ||
+        (keycloakCallback() && typed && providerField(doc, "/requiredBroker").matches(re"^[A-Za-z0-9_-]{1,64}$"))
 }
 
 func validIdType(_ claims: Json) -> bool {
     guard let doc = json.parse(env("OIDC_ISSUER")) else { true }
-    json.get(doc, "/idTokenClaimType") == nil || providerField(claims, "/typ") == "ID"
+    (json.get(doc, "/idTokenClaimType") == nil || providerField(claims, "/typ") == "ID") &&
+        (json.get(doc, "/requiredBroker") == nil ||
+            providerField(claims, "/rut_idp") == providerField(doc, "/requiredBroker"))
 }
 
 func configured() -> bool {

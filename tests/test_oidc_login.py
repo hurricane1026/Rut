@@ -101,6 +101,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
                         nonce=auth['nonce'][0], exp=now + 300, iat=now)
         if self.server.realm:
             identity['typ'] = 'ID'
+            if self.server.mode != 'missing-broker':
+                identity['rut_idp'] = ['staff'] if self.server.mode == 'broker-type' else 'staff'
         mode = self.server.mode
         if mode in identity:
             identity[mode] = {'exp': now - 1, 'iat': now + 100}.get(mode, 'wrong')
@@ -163,7 +165,8 @@ def login_gateway(args, store, idp, cert):
     base = dict(address='127.0.0.1', port=idp.server_port, serverName='localhost', caFile=str(cert))
     env = dict(os.environ, OIDC_CLIENT=CLIENT, OIDC_SECRET='secret', OIDC_SUBJECT=SUBJECT,
                OIDC_ISSUER=(json.dumps(dict(issuer=idp.issuer, authorization=idp.authorization,
-                                             token=idp.token, jwks=idp.jwks, idTokenClaimType='ID', callbackProfile='keycloak')) if idp.realm else idp.issuer),
+                                             token=idp.token, jwks=idp.jwks, idTokenClaimType='ID',
+                                             callbackProfile='keycloak', requiredBroker='staff')) if idp.realm else idp.issuer),
                OIDC_ID_POLICY=json.dumps(policy),
                OIDC_DISCOVERY=json.dumps(dict(base, path=idp.discovery_path)),
                OIDC_TOKEN=json.dumps(dict(base, path=urlsplit(idp.token).path)), OIDC_FLOW_SECRET=secrets.token_hex(32),
@@ -274,9 +277,10 @@ def exercise(args, store, idp, cert, port):
         idp.kid = 'current'
         request(*start(), [401])
         idp.kid = 'rotated'
-        for mode in ('payload-type', 'nonce', 'signature', 'timeout'):
+        for mode in ('payload-type', 'nonce', 'signature', 'rut_idp', 'missing-broker', 'broker-type', 'timeout'):
             idp.mode = mode
             bad_path, bad_headers = start()
+            bad_headers.append(('X-Identity-Provider', 'staff'))
             request(bad_path, bad_headers, [503] if mode == 'timeout' else [401])
             request(bad_path, bad_headers, [401])
         return

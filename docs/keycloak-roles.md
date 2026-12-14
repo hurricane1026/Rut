@@ -185,6 +185,15 @@ broker account has a preconfigured link to the provider and NameID. Its fixed
 UUID is the OIDC subject. In production, use a stable, non-reassignable
 identifier and prevent automatic account linking based on matching email.
 
+Set `requiredBroker` to `staff` in `OIDC_ISSUER` alongside
+`callbackProfile=keycloak` and `idTokenClaimType=ID`. On this client, configure
+a User Session Note mapper from Keycloak's `identity_provider` to a string
+claim named `rut_idp` in the ID token. Reserve that claim for the broker.
+Prevent user attributes, client input or other mappers from supplying it.
+Rut requires an exact match in the verified ID token, including during SSO.
+This records the source of the broker session. It cannot prove fresh upstream
+authentication on each login.
+
 The HTTP driver follows the selected provider link, posts the AuthnRequest,
 submits the upstream login form and posts the signed SAML response and relay
 state only to the configured broker endpoint. A separate `rotated` realm uses
@@ -193,7 +202,9 @@ This login must fail before any OIDC code reaches the application. Reposting a
 consumed response must produce an error or restart authentication at the broker
 without issuing a second code. The ordinary [OIDC login](oidc-login.md) tests
 then check the successful callback, one-time local enrollment, session rotation,
-logout and a new login using the broker's remaining SSO session.
+logout and a new login using the broker's remaining SSO session. A second
+gateway requires a different alias and must refuse enrollment for the same
+subject and SSO session, even when a request header supplies that alias.
 
 Run `ctest --test-dir build -R test_saml_broker --output-on-failure` with Docker.
 The test reuses the repository's public TLS fixture as the test IdP signing

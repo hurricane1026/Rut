@@ -12213,9 +12213,10 @@ The [Keycloak broker fixture](docs/keycloak-roles.md#delegated-saml-login)
 keeps SAML XML, metadata, signing trust and assertion consumption at a
 dedicated service provider. Rut trusts a fixed OIDC issuer and a pre-enrolled
 subject. The broker owns the binding from an upstream issuer and NameID to
-that subject. A broker with alternate login methods can authenticate the
-same subject through those methods, so the broker must enforce any SAML-only
-requirement before issuance.
+that subject. The optional Keycloak `requiredBroker` policy also checks the
+signed `rut_idp` session source before enrollment. The issuer must reserve this
+claim for its trusted mapper, restrict alternate linking and enforce any
+fresh-authentication requirement.
 
 ### Keycloak access-token role authorization
 
