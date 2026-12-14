@@ -771,6 +771,8 @@ canonical spelling for common gateway tasks.
 - [ ] 用 Rut 实现 JSON Schema/OpenAPI 校验、CSRF、结构威胁限制和基础注入规则；
   明确规则覆盖，不宣称通用正则等价于完整 WAF。
 - [ ] 外部 WAF/WAAP、内容检测服务通过 Rut 客户端集成；记录外部服务不可用时策略。
+- [x] [CAS 1.0 service ticket validation](docs/cas-validation.md) with a pinned
+  service, verified TLS, single-use authority fixture and failure matrix (#1069).
 - [ ] SAML/XML 等解析器使用有界数据模型，禁用危险外部实体，覆盖重放、签名包装、
   解析差异与畸形输入；安全协议采用标准测试向量和负面测试。
 

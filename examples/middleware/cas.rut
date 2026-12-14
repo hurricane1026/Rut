@@ -1,0 +1,26 @@
+// A CAS 1.0 /validate endpoint that accepts form POSTs. The service is a
+// deployment-owned HTTPS origin and a single fixed path, with no query.
+func validTicket(_ ticket: str) -> bool {
+    ticket.matches(re"^ST-[A-Za-z0-9_-]{1,253}$")
+}
+
+func validationRequest(_ ticket: str, _ serviceHost: str) -> Json {
+    guard validTicket(ticket) else { nil }
+    guard serviceHost.matches(re"^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$") else { nil }
+    let body = "service=https%3A%2F%2F" + serviceHost + "%2Fcas%2Fcallback&ticket=" + ticket
+    guard let headers = json.parse("{\"Content-Type\":\"application/x-www-form-urlencoded\"}") else { nil }
+    json.value({method: "POST", headers: headers, body: body})
+}
+
+func responseBody(_ reply: Json) -> str {
+    guard json.bool(json.get(reply, "/ok").or(reply)).or(false) &&
+        json.int(json.get(reply, "/status").or(reply)).or(0) == 200 else { nil }
+    json.string(json.get(reply, "/body").or(reply))
+}
+
+func subject(_ body: str) -> str {
+    guard body.matches(re"^yes\n[A-Za-z0-9._-]{1,64}\n$") else { nil }
+    let end = Bytes(body).count - 1
+    guard !end.overflow else { nil }
+    body.slice(4, end.value)
+}

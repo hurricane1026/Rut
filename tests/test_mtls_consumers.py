@@ -17,7 +17,7 @@ import time
 
 
 @contextmanager
-def registry_gateway(args, source, environment, mode, *, startup_timeout=20):
+def registry_gateway(args, source, environment, mode, *, startup_timeout=20, forbidden_log_values=()):
     certificates = Path(args.testdata)
     command = [args.server, "0", str(source), "--backend", args.backend,
                "--shards", "2", "--no-pin", "--drain", "0"]
@@ -58,6 +58,7 @@ def registry_gateway(args, source, environment, mode, *, startup_timeout=20):
             raise AssertionError(f"registry gateway did not stop: {startup + remaining!r}")
         if args.backend == "io_uring" and b"io_uring is unavailable" in startup + remaining:
             raise SystemExit(77)
+        assert all(value not in startup + remaining for value in forbidden_log_values)
         assert process.returncode == 0, (process.returncode, startup + remaining)
 
 

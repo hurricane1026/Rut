@@ -4664,6 +4664,15 @@ credential payload. Its GET/SET session helpers always close after use and never
 pool authenticated state. Existing framing/I/O bounds and no-replay behavior
 remain unchanged. See [authenticated clients](client-authentication.md).
 
+## CAS service ticket validation
+
+[cas-validate.rut](../examples/cas-validate.rut) accepts a single service ticket
+in the POST body from a pinned mTLS service. It uses `httpCall` with a fixed
+HTTPS policy for CAS 1.0 validation. The authority must accept form POSTs,
+bind the configured service, expire tickets and consume each ticket once.
+See [the exact response and failure contract](cas-validation.md). This example
+returns an identity for one call and issues no session.
+
 ## Fixed-account browser session example
 
 The [browser login program](../examples/browser-session-login.rut) puts
