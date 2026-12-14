@@ -127,6 +127,52 @@ TEST(routing_properties, host_authority_is_unambiguous_and_connection_owned) {
     CHECK_FALSE(route_host_pattern_valid({"a.*.example", 11}));
 }
 
+TEST(routing_properties, host_length_and_authority_boundaries_remain_checked) {
+    char label63[64];
+    __builtin_memset(label63, 'a', 63);
+    label63[63] = '\0';
+    CHECK(route_host_pattern_valid({label63, 63}));
+    char label64[65];
+    __builtin_memset(label64, 'a', 64);
+    label64[64] = '\0';
+    CHECK_FALSE(route_host_pattern_valid({label64, 64}));
+
+    char total253[254];
+    u32 total_length = 0;
+    const u32 total253_labels[] = {63, 63, 63, 61};
+    for (u32 label = 0; label < 4; ++label) {
+        if (label != 0) total253[total_length++] = '.';
+        for (u32 byte = 0; byte < total253_labels[label]; ++byte)
+            total253[total_length++] = char('a' + label);
+    }
+    CHECK_EQ(total_length, 253u);
+    CHECK(route_host_pattern_valid({total253, total_length}));
+    char total254[255];
+    total_length = 0;
+    const u32 total254_labels[] = {63, 63, 63, 62};
+    for (u32 label = 0; label < 4; ++label) {
+        if (label != 0) total254[total_length++] = '.';
+        for (u32 byte = 0; byte < total254_labels[label]; ++byte)
+            total254[total_length++] = char('a' + label);
+    }
+    CHECK_EQ(total_length, 254u);
+    CHECK_FALSE(route_host_pattern_valid({total254, total_length}));
+
+    char authority[261];
+    __builtin_memcpy(authority, total253, 253);
+    __builtin_memcpy(authority + 253, ":065535", 7);
+    char output[254];
+    u16 length = 0;
+    REQUIRE(route_host_from_authority({authority, 260}, output, &length));
+    CHECK_EQ(length, 253u);
+    CHECK_FALSE(route_host_from_authority({"[::1", 4}, output, &length));
+    REQUIRE(route_host_from_authority(
+        {"[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]", 41}, output, &length));
+    CHECK(route_host_from_authority({"service%2fa", 11}, output, &length));
+    CHECK(route_host_from_authority({"a_b", 3}, output, &length));
+    CHECK_FALSE(route_host_from_authority({"service%2", 9}, output, &length));
+}
+
 TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) {
     void* program = rut_helper_regex_capture_compile("^(a+)(b)?()$", 12);
     REQUIRE(program != nullptr);
