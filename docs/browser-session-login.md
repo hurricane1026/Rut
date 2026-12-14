@@ -127,7 +127,12 @@ replacement digests atomically. Reuse of a valid noncurrent refresh token
 writes `revoked` and returns 401. Concurrent refreshes can therefore produce
 one success followed by revocation of its newly issued pair. Serialize
 refresh in the browser. A concurrent logout also revokes any winning pair.
-A request already admitted before revocation may finish.
+A request already admitted before revocation may finish, including on an
+existing TLS connection. A subsequent request on that connection performs a
+new check and is denied. If a refresh mutation commits but its caller
+disconnects before confirmation, the replacement cookies may be lost. The
+old pair no longer grants access; retrying the old refresh revokes the family.
+Start a new login after an uncertain refresh.
 
 ## Sign out all devices
 
@@ -233,3 +238,9 @@ and both digests, promotion and isolation of stale state. Both Linux
 backends run with two shards after removal of the Rut files. HTTP/1.1
 tests inspect the actual cookies. HTTP/2 checks include protected reads,
 duplicate cookie rejection and logout.
+An independent stateful TLS RESP fixture holds an already decided access
+while another connection confirms account logout, then checks a new request
+on the original connection. It also pauses the AOF reply after a rotation has
+committed and disconnects the caller. These ordering tests cover HTTP/1.1 and
+HTTP/2 on both backends; the fixture models the relevant store decisions and
+does not execute Redis Lua or prove actual disk durability.

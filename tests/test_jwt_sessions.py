@@ -38,12 +38,13 @@ def permit_key(token, namespace=NAMESPACE):
 
 
 class Peer:
-    def __init__(self, certificates, tls, *, eval_reply=None, replicated=False, permit_command=b"GET"):
+    def __init__(self, certificates, tls, *, eval_reply=None, replicated=False, permit_command=b"GET", aof_gate=None):
         self.permit_command = permit_command
         self.replicated = replicated
         self.permit_read = threading.Event()
         self.release_permit = threading.Event()
         self.eval_reply = eval_reply
+        self.aof_gate = aof_gate
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.mode = "normal"
@@ -204,6 +205,8 @@ class Peer:
                         assert arguments == [b"WAITAOF", b"1", *expected]
                         success = b"*2\r\n:1\r\n:1\r\n" if self.replicated else b"*2\r\n:1\r\n:0\r\n"
                         assert_ack_boundary(connection, stream, "cleanup preceded AOF confirmation")
+                        if self.aof_gate:
+                            self.aof_gate(mode)
                         reply = {
                             "aof-nil-primary-only": b"*2\r\n:1\r\n:0\r\n",
                             "aof-primary-only": b"*2\r\n:1\r\n:0\r\n",

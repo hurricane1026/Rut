@@ -126,6 +126,7 @@ def browser(args, store, *, namespace=NAMESPACE, access_key=KEY, refresh_key=ISS
                                        '/refresh': {ACCESS, REFRESH}}.get(path, set()), (path, set(issued))
                 return issued
 
+            request.port = port
             yield request
 
 
