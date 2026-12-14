@@ -4,13 +4,17 @@
 
 namespace rut {
 bool JwtSignGateway::start(const char* key_file, Str signer_id) {
+    RsaSigningKey key;
+    return key.load(key_file) && start(key, signer_id);
+}
+bool JwtSignGateway::start(const RsaSigningKey& key, Str signer_id) {
     if (id_len || !signer_id.ptr || signer_id.len.value() <= 0 || signer_id.len.value() > 128)
         return false;
     for (i64 i = 0; i < signer_id.len.value(); ++i) {
         const char c = signer_id.ptr[i];
         if (c < 0x21 || c > 0x7e) return false;
     }
-    if (!worker.start(key_file)) return false;
+    if (!worker.start(key)) return false;
     __builtin_memcpy(id, signer_id.ptr, static_cast<size_t>(signer_id.len.value()));
     id_len = signer_id.len.value();
     return true;

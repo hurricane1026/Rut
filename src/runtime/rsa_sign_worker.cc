@@ -82,13 +82,32 @@ bool sign(EVP_PKEY* key, Str message, u8* output, u32& length) {
 }
 }  // namespace
 
+RsaSigningKey::~RsaSigningKey() {
+    reset();
+}
+bool RsaSigningKey::load(const char* path) {
+    if (key) return false;
+    key = load_key(path);
+    return key != nullptr;
+}
+void RsaSigningKey::reset() {
+    EVP_PKEY_free(key);
+    key = nullptr;
+}
+
 RsaSignWorker::~RsaSignWorker() {
     stop();
 }
 core::Expected<void, Error> RsaSignWorker::start(const char* path) {
+    RsaSigningKey owner;
+    if (!owner.load(path)) return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
+    return start(owner);
+}
+core::Expected<void, Error> RsaSignWorker::start(const RsaSigningKey& owner) {
     if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
-    key = load_key(path);
-    if (!key) return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
+    if (!owner.key || EVP_PKEY_up_ref(owner.key) != 1)
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
+    key = owner.key;
     __atomic_store_n(&stopping, 0u, __ATOMIC_RELEASE);
     const int rc = pthread_create(&thread, nullptr, entry, this);
     if (rc != 0) {

@@ -10,6 +10,20 @@ struct evp_pkey_st;
 
 namespace rut {
 class RsaSignWorker;
+class RsaSigningKey {
+    friend class RsaSignWorker;
+
+public:
+    RsaSigningKey() = default;
+    ~RsaSigningKey();
+    RsaSigningKey(const RsaSigningKey&) = delete;
+    RsaSigningKey& operator=(const RsaSigningKey&) = delete;
+    [[nodiscard]] bool load(const char* path);
+    void reset();
+
+private:
+    evp_pkey_st* key = nullptr;
+};
 struct RsaSignTask {
     const RsaSignWorker* owner = nullptr;
     u64 generation = 0;
@@ -35,6 +49,9 @@ public:
     // effective uid, containing an unencrypted RSA 2048..4096 bit PEM key with
     // exponent 65537. Symlinks and files over 16 KiB are rejected.
     core::Expected<void, Error> start(const char* path);
+    // Retains a reference to an already-loaded immutable startup key. The owner
+    // can be released after start; never replace a worker's active key.
+    core::Expected<void, Error> start(const RsaSigningKey& key);
     void stop();
     RsaSignTask submit(Str message);
     // Pending retains the task. Terminal results consume it; output_len is zero

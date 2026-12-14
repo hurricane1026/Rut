@@ -13,6 +13,7 @@ public:
     JwtSignGateway(const JwtSignGateway&) = delete;
     JwtSignGateway& operator=(const JwtSignGateway&) = delete;
     [[nodiscard]] bool start(const char* key_file, Str signer_id);
+    [[nodiscard]] bool start(const RsaSigningKey& key, Str signer_id);
     void stop();
     void cancel(u32 connection, u64 generation);
     void cancel(u32 connection);

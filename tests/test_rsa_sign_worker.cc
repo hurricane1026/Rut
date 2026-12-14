@@ -466,3 +466,22 @@ TEST(jwt_sign_gateway, owns_independent_streams_and_cancels) {
                         sizeof(output),
                         length) == JwtRs256IssueStatus::Invalid);
 }
+
+TEST(rsa_sign_worker, shared_startup_key_survives_owner_release) {
+    Fixture fixture;
+    REQUIRE(fixture.ready);
+    RsaSigningKey key;
+    REQUIRE(key.load(fixture.path));
+    RsaSignWorker first, second;
+    REQUIRE(first.start(key));
+    REQUIRE(second.start(key));
+    key.reset();
+    auto one = first.submit(lit_str("first"));
+    auto two = second.submit(lit_str("second"));
+    u8 signature[RsaSignWorker::kMaxSignatureBytes];
+    u32 length = 0;
+    REQUIRE(await(first, one, signature, length) == RsaSignStatus::Signed);
+    CHECK(verify(lit_str("first"), signature, length));
+    REQUIRE(await(second, two, signature, length) == RsaSignStatus::Signed);
+    CHECK(verify(lit_str("second"), signature, length));
+}
