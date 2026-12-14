@@ -12570,3 +12570,12 @@ the JWE tag authenticates before plaintext parsing, an independent fixed RS256
 policy verifies the inner JWT, and only its subject is published. The CEK is
 loaded from a private local file at generation load and never serialized into
 the native artifact. Other JWE algorithms and key management are absent.
+
+### Fixed-account IdP lifecycle composition
+
+The [dedicated pinned-mTLS event receiver](docs/idp-account-lifecycle.md)
+composes the existing fixed-account browser cutoff with a persistent ordered
+IdP watermark in one Redis MSET, followed by local AOF confirmation. Disabled
+state fails the existing browser checks closed; enable advances the cutoff.
+The external IdP owns registration, credentials, disable policy and event
+delivery. Clock alignment and persistence/fencing remain deployment obligations.
