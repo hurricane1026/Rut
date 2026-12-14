@@ -101,3 +101,22 @@ The integration fixture uses two certificates with distinct fingerprints but
 a shared test-only private key; that verifies fingerprint selection, not key
 isolation. In production issue separate client keys and protect each key
 independently.
+
+## Local Keycloak integration evidence
+
+The Docker integration fixture runs the pinned Keycloak 26.2.5 image over
+localhost TLS and a temporary TLS Redis writer. Its test administrator creates
+one synthetic user, checks duplicate registration, replaces the password,
+and disables and re-enables the account. It checks the known old and new
+passwords only for that account. A test-only adapter sends the corresponding
+ordered mTLS events after successful administration operations, including a
+failed delivery and retry; the receiver invalidates existing local enrollment
+tickets and session families and permits new sessions after recovery.
+
+This fixture does not install a Keycloak event listener or implement a
+production event bridge. Its local password login creates session test material
+and is not an IdP login integration. The administrator's password replacement
+is not a self-service reset: one-time reset links, notification delivery and
+notification failure are not tested. Production requires an independently
+authenticated IdP login and a durable ordered event delivery integration,
+including handling the interval before an event commits.
