@@ -228,7 +228,9 @@ route POST "/logout-all" use chain browserMutation {
 
 // Check both the absolute Redis lifetime and the exact current access token.
 func accessRequest(_ family: str, _ token: str) {
-    let script = Bytes(activeCheck() + "if v:sub(1,64)==ARGV[1] then return redis.status_reply('OK') end return false")
+    // Keep GETEX exclusive to the read path. A write-class command before SET
+    // in a mutation script changes how Redis enforces the noeviction limit.
+    let script = Bytes(activeCheck() + "if v:sub(1,64)==ARGV[1] and redis.call('GETEX',a)==c then return redis.status_reply('OK') end return false")
     guard let key = jwt_session.key(family, env("JWT_SESSION_NAMESPACE")) else { nil }
     guard let digest = sha256(token) else { nil }
     accountCommand(script, key, Bytes(digest), b"")
