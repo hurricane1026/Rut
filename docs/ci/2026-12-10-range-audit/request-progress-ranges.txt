@@ -1,0 +1,43 @@
+HTTP/1 request and send progress
+
+Base 944c4cd305737a1372d3ab74516825d3e690889a
+Scope include/rut/runtime/callbacks_impl.h and tests/test_network.cc
+
+Buffered JIT and request-policy callbacks share a checked request boundary.
+Streaming and buffered reads use the same update for both 64-bit counters.
+The input extent is a range_int. The counters keep their full signed 64-bit
+capacity using try_add_to on temporary values. Neither counter changes if
+either sum or the buffered boundary fails. Fixed uploads derive progress from
+the cumulative receive delta and reject excess. Ordinary reads can leave
+pipelined bytes for the next request.
+
+The fixed-upload inspector now bounds parsed Content-Length before adding
+the header length. A 64-bit parse result can exceed a physical slice. The
+combined length must fit both the storage type and the actual slice before
+the inspector publishes any output fields.
+
+Chunk framing and payload share a bounded scan for local response reuse and
+streaming. Only the latter accepts a partial span. A checked send cursor
+covers ordinary responses and suspended JIT sends. WebSocket header removal
+and cache replay use typed length differences.
+
+The inventory dropped from 3,025 to 3,004 positions. The removed operators
+were 14 subtractions, two additions and five compound additions. All 21 were
+in callbacks_impl.h, which retains 228. No new inventory positions. Seven
+proof annotations and 2,997 unannotated candidates remain. The historical
+member-step inventory is unchanged at 251.
+
+The unchanged gate checked 103,308 guard fixtures, 144 production commands
+and 321 total commands with three kqueue platform exclusions. Linux Clang 22
+Debug native tests disabled JIT compilation and eBPF. HTTP and chunked
+parsers, cache, WebSocket upgrade admission and selected network and
+integration tests passed 537 cases and 32,846 checks. The runtime dependency
+test, lexical type checks and changed-region formatting passed.
+
+The sanitizer harness extracts the four new tests from test_network.cc.
+It instruments the focused test translation unit including callback helpers
+and both HTTP/1 and chunked parsers with ASan, UBSan and bounds. Each char
+mode passed 140 checks. A separate 128-bit arithmetic model checked 180,000
+buffered receive cases and 1,200 send cases per char mode, including unchanged
+fields after refusal. Other libraries use the native build. No full-server
+sanitizer, LLVM JIT execution or cross-platform run.

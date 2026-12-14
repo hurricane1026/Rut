@@ -30607,6 +30607,99 @@ TEST(streaming, negative_content_length_counters_close_before_io) {
     CHECK_EQ(loop.conns[cid].fd, -1);
 }
 
+TEST(request_progress, buffered_counters_and_boundary_commit_together) {
+    Connection conn{};
+    u8 data[16]{};
+    conn.recv_buf.bind(data, sizeof(data));
+    conn.recv_buf.set_len(16);
+    conn.req_header_end = 8;
+    conn.req_initial_send_len = 10;
+    conn.req_content_length = 6;
+    conn.req_body_remaining = 4;
+    conn.downstream_req_size = INT64_MAX - 4;
+    conn.req_size = INT64_MAX - 3;
+    CHECK_FALSE(advance_buffered_request_body(conn, range_constant<6>()));
+    CHECK_EQ(conn.req_initial_send_len, 10);
+    CHECK_EQ(conn.req_body_remaining, 4);
+    CHECK_EQ(conn.downstream_req_size, INT64_MAX - 4);
+    CHECK_EQ(conn.req_size, INT64_MAX - 3);
+
+    conn.req_size = INT64_MAX - 4;
+    conn.recv_buf.set_len(13);
+    CHECK_FALSE(advance_buffered_request_body(conn, range_constant<6>()));
+    CHECK_EQ(conn.req_body_remaining, 4);
+    CHECK_EQ(conn.downstream_req_size, INT64_MAX - 4);
+    CHECK_EQ(conn.req_size, INT64_MAX - 4);
+    conn.recv_buf.set_len(16);
+    REQUIRE(advance_buffered_request_body(conn, range_constant<0>()));
+    CHECK_EQ(conn.req_initial_send_len, 10);
+    REQUIRE(advance_buffered_request_body(conn, range_constant<6>()));
+    CHECK_EQ(conn.req_initial_send_len, 14);
+    CHECK_EQ(conn.req_body_remaining, 0);
+    CHECK_EQ(conn.downstream_req_size, INT64_MAX);
+    CHECK_EQ(conn.req_size, INT64_MAX);
+    CHECK_EQ(conn.recv_buf.len(), 16u);
+}
+
+TEST(request_progress, chunk_scan_preserves_successor_across_splits) {
+    constexpr char wire[] = "1\r\na\r\n2\r\nbc\r\n0\r\n\r\nGET /";
+    constexpr auto length = range_constant<sizeof(wire) - 1>();
+    constexpr auto end = length - range_constant<5>();
+    const auto* data = reinterpret_cast<const u8*>(wire);
+    for (i64 split = 0; split < end.value(); ++split) {
+        ChunkedParser parser;
+        parser.reset();
+        Http1BufferExtent first, used;
+        REQUIRE(first.try_set(split));
+        const auto status = scan_request_chunks(parser, data, first, &used);
+        CHECK(status == ChunkStatus::Data || status == ChunkStatus::NeedMore);
+        CHECK_EQ(used.value(), split);
+        Http1BufferExtent rest;
+        REQUIRE(rest.try_set((length - first).value()));
+        REQUIRE(scan_request_chunks(parser, data + first.index(), rest, &used) ==
+                ChunkStatus::Done);
+        CHECK_EQ((first + used).value(), end.value());
+    }
+}
+
+TEST(request_progress, fixed_upload_checks_total_before_narrowing) {
+    Connection conn{};
+    u8 data[128]{};
+    conn.recv_buf.bind(data, sizeof(data));
+    conn.req_method = map_log_method(HttpMethod::POST);
+    ResponseReadDeadlineFixedUploadRequest out{};
+    auto admit = [&](Str request) {
+        conn.recv_buf.reset();
+        if (range_int{conn.recv_buf.write(request.ptr, request.len.value())} != request.len.value())
+            return false;
+        return inspect_response_read_deadline_fixed_upload_request(
+            conn, ForwardResponseBufferingMode::None, &out);
+    };
+    REQUIRE(admit(lit_str("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\na")));
+    const auto total = out.total_length;
+    CHECK_EQ(total, conn.recv_buf.len());
+    CHECK_FALSE(admit(lit_str("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4294967295\r\n\r\n")));
+    CHECK_FALSE(admit(
+        lit_str("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9223372036854775807\r\n\r\n")));
+    CHECK_EQ(out.total_length, total);
+    CHECK_EQ(out.content_length, 1u);
+}
+
+TEST(request_progress, partial_sends_validate_before_advancing) {
+    Connection conn{};
+    constexpr auto length = range_constant<UINT32_MAX>();
+    conn.send_progress = UINT32_MAX - 1;
+    CHECK_FALSE(advance_client_send(conn, length, -1));
+    CHECK_FALSE(advance_client_send(conn, length, 0));
+    CHECK_FALSE(advance_client_send(conn, length, 2));
+    CHECK_EQ(conn.send_progress, UINT32_MAX - 1);
+    CHECK(advance_client_send(conn, length, 1));
+    CHECK_EQ(conn.send_progress, UINT32_MAX);
+    CHECK(advance_client_send(conn, length, 0));
+    CHECK_FALSE(advance_client_send(conn, range_constant<1>(), 0));
+    CHECK_EQ(conn.send_progress, UINT32_MAX);
+}
+
 TEST(streaming, buffered_request_end_is_signed_and_failure_atomic) {
     Connection conn;
     conn.reset();

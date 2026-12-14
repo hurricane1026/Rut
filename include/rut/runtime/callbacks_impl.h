@@ -1040,6 +1040,32 @@ PipelineTransitionResult pipeline_transition_status(const Connection& conn);
 PipelineTransitionResult pipeline_advance(Connection& conn);
 PipelineTransitionResult pipeline_shift(Connection& conn);
 
+using Http1BufferExtent = range_int<0, UINT32_MAX + 1LL>;
+
+// Count raw chunk framing as well as data, stopping before any successor.
+// Local reuse needs Done at the exact end. A streaming upload can also
+// forward a partial span and resume the same parser on the next receive.
+[[nodiscard]] inline ChunkStatus scan_request_chunks(ChunkedParser& parser,
+                                                     const u8* data,
+                                                     Http1BufferExtent length,
+                                                     Http1BufferExtent* consumed) {
+    Http1BufferExtent offset;
+    ChunkStatus status = ChunkStatus::NeedMore;
+    while (offset < length.value()) {
+        i64 bytes = 0, out_start = 0, out_len = 0;
+        status = parser.feed(
+            data + offset.index(), (length - offset).value(), &bytes, &out_start, &out_len);
+        Http1BufferExtent step;
+        if (status == ChunkStatus::Error || !step.try_set(bytes) ||
+            !offset.try_set_at_most(offset + step, length))
+            return ChunkStatus::Error;
+        if (status != ChunkStatus::Data) break;
+        if (step == 0) return ChunkStatus::Error;
+    }
+    *consumed = offset;
+    return status;
+}
+
 // Prove that recv_buf contains one complete, strictly parsed HTTP/1 request at
 // [0, req_initial_send_len), optionally followed by successor bytes.  This is
 // intentionally conservative: ambiguous Transfer-Encoding shapes are terminal
@@ -1063,6 +1089,9 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         return false;
     if (conn.req_client_has_content_length && has_te) return false;
 
+    Http1BufferExtent initial_send;
+    if (!initial_send.try_set(conn.req_initial_send_len)) return false;
+    const auto body_len = initial_send - range_int{conn.req_header_end};
     if (te == RequestTransferEncoding::FinalChunked) {
         if (is_h10 || !has_te || conn.req_client_has_content_length ||
             conn.req_body_mode != BodyMode::Chunked || conn.req_content_length != 0 ||
@@ -1074,27 +1103,13 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         // metadata.  Re-parse exactly its alleged body span so neither a
         // truncated terminal chunk nor successor bytes hidden beyond the real
         // terminal chunk can make a local response reusable.
-        const u8* body = conn.recv_buf.data() + range_int{conn.req_header_end}.template to<i64>();
-        const i64 body_len = conn.req_initial_send_len - range_int{conn.req_header_end}.value();
-        if (body_len == 0) return false;
+        const u8* body = conn.recv_buf.data() + range_int{conn.req_header_end}.index();
+        Http1BufferExtent length, offset;
+        if (!length.try_set(body_len.value())) return false;
         ChunkedParser probe;
         probe.reset();
-        i64 offset = 0;
-        while (offset < body_len) {
-            i64 consumed = 0;
-            i64 out_start = 0;
-            i64 out_len = 0;
-            range_int<0, __int128_t{UINT32_MAX} + 1> remaining;
-            if (!remaining.try_set(body_len - offset)) return false;
-            const ChunkStatus status =
-                probe.feed(body + offset, remaining.value(), &consumed, &out_start, &out_len);
-            if (consumed < 0 || consumed > remaining.value()) return false;
-            offset += consumed;
-            if (status == ChunkStatus::Done)
-                return probe.state == ChunkedParser::State::Complete && offset == body_len;
-            if (status == ChunkStatus::Error || consumed == 0) return false;
-        }
-        return false;
+        return scan_request_chunks(probe, body, length, &offset) == ChunkStatus::Done &&
+               probe.state == ChunkedParser::State::Complete && offset == length.value();
     }
 
     if (te != RequestTransferEncoding::None || has_te) return false;
@@ -1106,11 +1121,8 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         return conn.req_body_mode == BodyMode::None && conn.req_body_remaining == 0 &&
                conn.req_initial_send_len == conn.req_header_end;
     }
-    range_int<0, __int128_t{UINT32_MAX} + 1> initial_send;
-    if (!initial_send.try_set(conn.req_initial_send_len)) return false;
-    const i64 body_len = (initial_send - range_int{conn.req_header_end}).value();
     return conn.req_body_mode == BodyMode::ContentLength && conn.req_body_remaining == 0 &&
-           conn.req_content_length == body_len;
+           conn.req_content_length == body_len.value();
 }
 
 // During the initial upstream connect, recv_buf can gain the remainder of the
@@ -1791,14 +1803,14 @@ inline bool inspect_response_read_deadline_fixed_upload_request(
             return false;
         }
     }
-    const i64 total = range_int{parser.header_end}.template to<i64>() + (request.content_length);
-    if (host_count != 1 || content_length_count != 1 ||
-        total > static_cast<i64>(conn.recv_buf.capacity()) ||
-        range_int{conn.recv_buf.len()}.template to<i64>() > total)
+    Http1BufferExtent content, total;
+    if (host_count != 1 || content_length_count != 1 || !content.try_set(request.content_length) ||
+        !total.try_set((range_int{parser.header_end} + content).value()) ||
+        total > conn.recv_buf.capacity() || total < conn.recv_buf.len())
         return false;
     out->header_end = parser.header_end;
-    out->content_length = request.content_length;
-    out->total_length = static_cast<u32>(total);
+    out->content_length = content.to<decltype(out->content_length)>();
+    out->total_length = total.to<decltype(out->total_length)>();
     return true;
 }
 
@@ -2266,12 +2278,12 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
                 return false;
             }
             const decltype(conn.req_header_end) kNewHeader = new_header;
-            const i64 kRemoved = range_int{kOldHeader}.value() - range_int{kNewHeader}.value();
+            const auto removed =
+                (range_int{kOldHeader} - range_int{kNewHeader}).max(range_constant<0>());
             conn.req_header_end = kNewHeader;
-            conn.recv_buf.set_len(range_int{conn.recv_buf.len()}.value() - kRemoved);
-            if (conn.req_initial_send_len != 0)
-                conn.req_initial_send_len =
-                    conn.req_initial_send_len > kRemoved ? conn.req_initial_send_len - kRemoved : 0;
+            conn.recv_buf.set_len((range_int{conn.recv_buf.len()} - removed).value());
+            const auto initial = range_int{conn.req_initial_send_len}.max(range_constant<0>());
+            conn.req_initial_send_len = (initial - removed).max(range_constant<0>()).value();
         }
         range_int<0, range_constant<SlicePool::kSliceSize>().value() + 1> bounded_offers;
         if (!bounded_offers.try_set(offers_len)) {
@@ -2829,14 +2841,20 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
                 loop->close_conn(conn);
                 return true;
             }
-            const i64 body_len = length - range_int{parser.header_end}.value();
+            const auto header = range_int{parser.header_end};
+            Http1BufferExtent cached;
+            if (!cached.try_set(length) || cached < header.value()) {
+                loop->close_conn(conn);
+                return true;
+            }
+            const auto body_len = (cached - header).max(range_constant<0>());
             conn.send_buf.reset();
             if (conn.send_buf.write(conn.response_header_buf.data(),
                                     conn.response_header_buf.len()) !=
                     conn.response_header_buf.len() ||
-                conn.send_buf.write(
-                    conn.upstream_recv_buf.data() + range_int{parser.header_end}.template to<i64>(),
-                    body_len) != body_len) {
+                conn.send_buf.write(conn.upstream_recv_buf.data() + header.index(),
+                                    body_len.value()) !=
+                    body_len.to<decltype(conn.send_buf.len())>()) {
                 loop->close_conn(conn);
                 return true;
             }
@@ -4205,46 +4223,44 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     return true;
 }
 
+// The logical counters may span many slices. Stage both full-width sums
+// before publishing either, even when only the second addition fails.
+[[nodiscard]] inline bool account_request_bytes(Connection& conn, Http1BufferExtent bytes) {
+    i64 downstream = conn.downstream_req_size;
+    i64 request = conn.req_size;
+    if (downstream < 0 || request < 0 || !try_add_to(&downstream, bytes.value()) ||
+        !try_add_to(&request, bytes.value()))
+        return false;
+    conn.downstream_req_size = downstream;
+    conn.req_size = request;
+    return true;
+}
+
+[[nodiscard]] inline bool advance_buffered_request_body(Connection& conn,
+                                                        Http1BufferExtent received) {
+    range_int<1> pending;
+    if (!pending.try_set(conn.req_body_remaining)) return false;
+    // Ordinary receives may include the beginning of the next request.
+    const auto consume = received.min(pending);
+    const auto remaining = pending - consume;
+    i64 end = 0;
+    if (!checked_buffered_request_end(conn, remaining.value(), &end) ||
+        !account_request_bytes(conn, consume))
+        return false;
+    conn.req_body_remaining = remaining.value();
+    conn.req_initial_send_len = end;
+    return true;
+}
+
 template <typename Loop>
 void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-
-    if (ev.result <= 0) {
+    Http1BufferExtent received;
+    if (ev.result <= 0 || conn.req_body_mode != BodyMode::ContentLength ||
+        !received.try_set(ev.result) || !advance_buffered_request_body(conn, received)) {
         loop->close_conn(conn);
         return;
     }
-
-    if (conn.req_body_mode != BodyMode::ContentLength || conn.req_body_remaining == 0) {
-        loop->close_conn(conn);
-        return;
-    }
-
-    if (conn.req_body_remaining < 0) {
-        loop->close_conn(conn);
-        return;
-    }
-    u32 consume = static_cast<u32>(ev.result);
-    if (range_int{consume}.template to<i64>() > conn.req_body_remaining)
-        consume = range_int(conn.req_body_remaining)
-                      .max(range_int(u32{0}))
-                      .min(range_int(UINT32_MAX))
-                      .to<u32>();
-    if (conn.downstream_req_size < 0 || conn.req_size < 0 ||
-        range_int{consume}.template to<i64>() > INT64_MAX - conn.downstream_req_size ||
-        range_int{consume}.template to<i64>() > INT64_MAX - conn.req_size) {
-        loop->close_conn(conn);
-        return;
-    }
-    const i64 remaining = conn.req_body_remaining - range_int{consume}.template to<i64>();
-    i64 initial_send_len = 0;
-    if (!checked_buffered_request_end(conn, remaining, &initial_send_len)) {
-        loop->close_conn(conn);
-        return;
-    }
-    conn.req_body_remaining = remaining;
-    conn.downstream_req_size += range_int{consume}.template to<i64>();
-    conn.req_size += range_int{consume}.template to<i64>();
-    conn.req_initial_send_len = initial_send_len;
 
     if (conn.req_body_remaining > 0) {
         conn.transition_to_reading_body(&on_jit_request_body_recvd<Loop>);
@@ -4302,18 +4318,13 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    if (conn.req_body_remaining < 0) {
-        loop->close_conn(conn);
-        return;
-    }
-    u32 consume = static_cast<u32>(ev.result);
+    Http1BufferExtent received;
     if (fixed_upload) {
         const auto& proof = conn.response_read_deadline_upload;
         const RouteConfig* config = conn.request_config.config_ptr();
         if (config == nullptr || proof.route_index >= config->route_count ||
             proof.handler_generation != conn.handler_gen ||
             config->routes[proof.route_index].fn != proof.route_fn ||
-            conn.recv_buf.len() < conn.req_initial_send_len ||
             conn.recv_buf.len() > proof.raw_total_length) {
             loop->close_conn(conn);
             return;
@@ -4323,38 +4334,21 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         // buffer delta exactly once; later records either find the body slot
         // cleared at completion or observe a zero delta while the same live recv
         // remains armed. Never clamp bytes past the promised request boundary.
-        if (conn.req_initial_send_len < 0 ||
-            !range_int{range_int{conn.recv_buf.len()}.value() - conn.req_initial_send_len}.to(
-                &consume)) {
+        Http1BufferExtent previous;
+        if (!previous.try_set(conn.req_initial_send_len) ||
+            !received.try_set((range_int{conn.recv_buf.len()} - previous).value()) ||
+            received > conn.req_body_remaining) {
             loop->close_conn(conn);
             return;
         }
-        if (consume > conn.req_body_remaining) {
-            loop->close_conn(conn);
-            return;
-        }
-    } else if (consume > conn.req_body_remaining) {
-        consume = range_int(conn.req_body_remaining)
-                      .max(range_int(u32{0}))
-                      .min(range_int(UINT32_MAX))
-                      .to<u32>();
-    }
-    if (conn.downstream_req_size < 0 || conn.req_size < 0 ||
-        range_int{consume}.template to<i64>() > INT64_MAX - conn.downstream_req_size ||
-        range_int{consume}.template to<i64>() > INT64_MAX - conn.req_size) {
+    } else if (!received.try_set(ev.result)) {
         loop->close_conn(conn);
         return;
     }
-    const i64 remaining = conn.req_body_remaining - range_int{consume}.template to<i64>();
-    i64 initial_send_len = 0;
-    if (!checked_buffered_request_end(conn, remaining, &initial_send_len)) {
+    if (!advance_buffered_request_body(conn, received)) {
         loop->close_conn(conn);
         return;
     }
-    conn.req_body_remaining = remaining;
-    conn.downstream_req_size += range_int{consume}.template to<i64>();
-    conn.req_size += range_int{consume}.template to<i64>();
-    conn.req_initial_send_len = initial_send_len;
     if (conn.req_body_remaining > 0) {
         if (fixed_upload && !response_read_deadline_fixed_upload_route_stable(conn, false)) {
             loop->close_conn(conn);
@@ -4391,47 +4385,34 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     handle_jit_outcome<Loop>(loop, conn, outcome, nullptr, conn.keep_alive);
 }
 
+// A zero-byte completion is final only when no bytes remain.
+[[nodiscard]] inline bool advance_client_send(Connection& conn,
+                                              Http1BufferExtent length,
+                                              i64 result) {
+    Http1BufferExtent sent, next;
+    if (!sent.try_set(result) ||
+        !next.try_set_at_most(range_int{conn.send_progress} + sent, length) ||
+        (sent == 0 && next < length.value()))
+        return false;
+    conn.send_progress = next.to<decltype(conn.send_progress)>();
+    return true;
+}
+
 template <typename Loop>
 void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    const u32 kSendLen =
-        conn.local_body_send_len != 0 ? conn.local_body_send_len : conn.send_buf.len();
-    const u32 kResult = static_cast<u32>(ev.result);
-
-    if (ev.result < 0) {
+    const auto length =
+        range_int{conn.local_body_send_len != 0 ? conn.local_body_send_len : conn.send_buf.len()};
+    if (!advance_client_send(conn, length, ev.result)) {
         loop->close_conn(conn);
         return;
     }
-
-    if (conn.send_progress > kSendLen) {
-        loop->close_conn(conn);
-        return;
-    }
-    if (range_int{kResult}.template to<i64>() >
-        (range_int{kSendLen}.template to<i64>() -
-         range_int{conn.send_progress}.template to<i64>())) {
-        loop->close_conn(conn);
-        return;
-    }
-    conn.send_progress = wrapping_add(range_int{conn.send_progress}.template to<u32>(),
-                                      range_int{kResult}.template to<u32>());
-
-    if (conn.send_progress < kSendLen) {
-        if (kResult == 0u) {
-            // No progress cannot guarantee eventual completion.
-            loop->close_conn(conn);
-            return;
-        }
-
-        const auto kRemaining =
-            (range_int{kSendLen} - range_int{conn.send_progress}).max(range_constant<0>());
+    const auto progress = range_int{conn.send_progress};
+    if (progress < length.value()) {
         conn.transition_to_sending(&on_response_sent<Loop>);
         const u8* src =
             conn.local_body_send_len != 0 ? conn.local_body_cursor.data() : conn.send_buf.data();
-        if (!client_send(loop,
-                         conn,
-                         src + range_int{conn.send_progress}.template to<i64>(),
-                         kRemaining.to<decltype(conn.send_progress)>()) &&
+        if (!client_send(loop, conn, src + progress.index(), (length - progress).value()) &&
             conn.fd >= 0)
             loop->close_conn(conn);
         return;
@@ -4556,30 +4537,21 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
 template <typename Loop>
 void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
-    const i64 kSendLen = range_int{conn.send_buf.len()}.value();
-    const i64 kResult = ev.result;
-    const i64 kProgress = range_int{conn.send_progress}.value();
-    if (kResult < 0 || kProgress > kSendLen || kResult > kSendLen - kProgress) {
+    const auto length = range_int{conn.send_buf.len()};
+    if (!advance_client_send(conn, length, ev.result)) {
         loop->close_conn(conn);
         return;
     }
-    const i64 kNext = kProgress + kResult;
-    if (!range_int{kNext}.to(&conn.send_progress)) {
-        loop->close_conn(conn);
-        return;
-    }
-    if (kNext < kSendLen) {
-        if (kResult == 0) {
-            loop->close_conn(conn);
-            return;
-        }
+    const auto progress = range_int{conn.send_progress};
+    if (progress < length.value()) {
         conn.transition_to_sending(&on_jit_wait_send_sent<Loop>);
-        if (!client_send(loop, conn, conn.send_buf.data() + kNext, kSendLen - kNext) &&
+        if (!client_send(
+                loop, conn, conn.send_buf.data() + progress.index(), (length - progress).value()) &&
             conn.fd >= 0)
             loop->close_conn(conn);
         return;
     }
-    if (!range_int{kSendLen}.to(&conn.resume_event_result)) {
+    if (!length.to(&conn.resume_event_result)) {
         loop->close_conn(conn);
         return;
     }
@@ -12753,67 +12725,35 @@ void on_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    const u32 kDataLen = conn.recv_buf.len();
-    i64 send_len = range_int{kDataLen}.value();
+    const auto available = range_int{conn.recv_buf.len()};
+    Http1BufferExtent send = available;
     if (conn.req_body_mode == BodyMode::ContentLength) {
-        if (conn.req_body_remaining < 0) {
+        StrLength pending;
+        if (!pending.try_set(conn.req_body_remaining)) {
             loop->close_conn(conn);
             return;
         }
-        const u32 consume = conn.req_body_remaining < range_int{kDataLen}.template to<i64>()
-                                ? range_int(conn.req_body_remaining)
-                                      .max(range_int(u32{0}))
-                                      .min(range_int(UINT32_MAX))
-                                      .to<u32>()
-                                : kDataLen;
-        send_len = consume;
+        send = available.min(pending);
     } else if (conn.req_body_mode == BodyMode::Chunked) {
-        const u8* body_data = conn.recv_buf.data();
-        range_int<0, __int128_t{UINT32_MAX} + 1> pos;
-        while (pos.value() < kDataLen) {
-            i64 consumed = 0, out_start = 0, out_len = 0;
-            const ChunkStatus kChunkStatus =
-                conn.req_chunk_parser.feed(body_data + pos.value(),
-                                           (range_int{kDataLen} - pos).value(),
-                                           &consumed,
-                                           &out_start,
-                                           &out_len);
-            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
-            if (!consumed_bytes.try_set(consumed) || !pos.try_set((pos + consumed_bytes).value())) {
-                loop->close_conn(conn);
-                return;
-            }
-
-            if (kChunkStatus == ChunkStatus::Done) break;
-            if (kChunkStatus == ChunkStatus::Error) {
-                loop->close_conn(conn);
-                return;
-            }
-            if (kChunkStatus == ChunkStatus::NeedMore) break;
+        if (scan_request_chunks(conn.req_chunk_parser, conn.recv_buf.data(), available, &send) ==
+            ChunkStatus::Error) {
+            loop->close_conn(conn);
+            return;
         }
-        send_len = pos.value();
     }
-
-    range_int<0, __int128_t{UINT32_MAX} + 1> bounded_send;
-    i64 next_downstream = conn.downstream_req_size;
-    i64 next_request = conn.req_size;
-    if (!bounded_send.try_set(send_len) || conn.downstream_req_size < 0 || conn.req_size < 0 ||
-        !try_add_to(&next_downstream, bounded_send.value()) ||
-        !try_add_to(&next_request, bounded_send.value())) {
+    if (!account_request_bytes(conn, send)) {
         loop->close_conn(conn);
         return;
     }
     if (conn.req_body_mode == BodyMode::ContentLength)
         conn.req_body_remaining =
-            (range_int{conn.req_body_remaining}.max(range_constant<0>()) - bounded_send).value();
-    conn.downstream_req_size = next_downstream;
-    conn.req_size = next_request;
-    conn.req_initial_send_len = send_len;
+            (range_int{conn.req_body_remaining}.max(range_constant<0>()) - send).value();
+    conn.req_initial_send_len = send.value();
     conn.set_slots(nullptr,
                    nullptr,
                    &on_early_upstream_recvd_send_inflight<Loop>,
                    &on_request_body_sent<Loop>);
-    if (!loop->submit_send_upstream(conn, conn.recv_buf.data(), send_len)) {
+    if (!loop->submit_send_upstream(conn, conn.recv_buf.data(), send.value())) {
         conn.upstream_request_incomplete = true;
         conn.request_upload_complete = false;
         loop->close_conn(conn);

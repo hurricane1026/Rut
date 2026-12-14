@@ -781,6 +781,19 @@ after saturation. Both directions reject signs before calling the shared
 integer parser. Strict request transfer-coding classification remains
 separate from the legacy chunked token flag.
 
+HTTP/1 upload accounting separates physical buffer extents from cumulative
+request sizes. A fixed upload must fit both the 32-bit extent and the actual
+receive slice, including its headers. Buffered JIT and request-policy reads
+validate the new request boundary and both signed 64-bit counters before
+publishing them together. Fixed uploads use the cumulative receive delta so
+multiple completions for the same bytes cannot increment the counters twice.
+
+Chunked uploads and local response reuse share a cursor over raw framing and
+data. Streaming can forward a partial chunk. Reuse requires the terminal
+chunk to end exactly at the claimed boundary. Ordinary and suspended JIT
+sends both check the next cursor against the submitted length before advancing.
+A zero-byte completion is accepted only at the end of the span.
+
 HTTP/2 connection processing keeps the 24-bit frame payload separate from
 the nine-byte frame header. The input cursor advances only after a complete
 frame has been handled. Control writers reserve from the unused output
