@@ -28,7 +28,7 @@ def credential(name,owner,method,secret,enabled=True,groups=None):
 
 
 @contextmanager
-def gateway(args,config,root,invalid=False,sensitive=(), *, live_file=None):
+def gateway(args,config,root,invalid=False,sensitive=(), *, live_file=None, control=None):
     root.mkdir()
     with socket.socket() as probe:
         probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
@@ -36,10 +36,13 @@ def gateway(args,config,root,invalid=False,sensitive=(), *, live_file=None):
     source.write_text(Path(args.source).read_text().replace('listen :8080',f'listen :{port}'))
     log=root/'gateway.log'
     flags = ['--consumer-registry-file', str(live_file)] if live_file else []
+    if control is not None:
+        flags += ['--consumer-admin-fd', str(control.fileno())]
     registry = '@live' if config is None else json.dumps(config)
     with log.open('w') as output:
         process=subprocess.Popen([args.server,str(source),'--backend',args.backend,'--opt',args.opt,'--no-pin',
                                   '--shards','2','--drain','0','--max-connections-per-shard','128',*flags],
+                                 pass_fds=(control.fileno(),) if control is not None else (),
                                  env=dict(os.environ,AUTH_REGISTRY=registry),
                                  stdout=output,stderr=subprocess.STDOUT)
     try:
@@ -295,6 +298,103 @@ def live_registry(args, root, initial):
         assert h2_request(port, '/private', [('authorization', 'Bearer alice-old')]) == (200, b'alice')
 
 
+def admin_channel(args, root, initial):
+    snapshot = root / 'active.json'
+    token = 'Authorization: Bearer alice-current\r\n'
+
+    def stage(config):
+        candidate = root / 'candidate.json'
+        candidate.write_text(json.dumps(config))
+        candidate.chmod(0o600)
+        candidate.replace(snapshot)
+
+    stage(initial)
+    def reject_endpoint(sock, flags):
+        result = subprocess.run([args.server, args.source, '--consumer-admin-fd',
+                                 str(sock.fileno()), *flags], pass_fds=(sock.fileno(),),
+                                capture_output=True, timeout=5)
+        assert result.returncode != 0 and b'--consumer-admin-fd' in result.stdout + result.stderr
+
+    private = ['--consumer-registry-file', str(snapshot)]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as unconnected:
+        reject_endpoint(unconnected, private)
+    left, right = socket.socketpair()
+    with left, right:
+        reject_endpoint(right, private)
+    left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with left, right:
+        reject_endpoint(right, [])
+    client, gateway_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    gateway_end.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024)
+    with client, gateway_end, gateway(args, None, root / 'managed', live_file=snapshot,
+                                      control=gateway_end) as (port, process, log):
+        gateway_end.close()
+        client.settimeout(5)
+
+        def receive(result, generation, counts=None):
+            raw = client.recv(1024)
+            expected = dict(result=result, generation=generation)
+            if counts is not None:
+                expected.update(consumers=counts[0], credentials=counts[1])
+            assert json.loads(raw) == expected, raw
+
+        def exchange(command, *expected):
+            client.sendall(command)
+            receive(*expected)
+
+        def wait_for_adoption(count):
+            deadline = time.monotonic() + 5
+            while log.read_text().count('Consumer registry active on all shards') < count:
+                assert process.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(.025)
+
+        wait_for_adoption(1)
+        exchange(b'STATUS', 'active', 1, (1, 6))
+        for invalid in (b'STATUS\x00', b'RELOAD', b'RELOAD 01', b'RELOAD 1\n',
+                        b'RELOAD 1' + b'0' * 50, b'GET alice-current'):
+            exchange(invalid, 'invalid', 1)
+        assert request(port, '/staff', token)[0] == 204
+        changed = dict(initial, consumers=[consumer('alice', groups=['readers', 'writers'])])
+        stage(changed)
+        # Force the small response queue to fill while the supervisor is not reading.
+        for _ in range(12):
+            client.sendall(b'STATUS')
+        time.sleep(1.4)
+        assert request(port, '/staff', token)[0] == 204
+        for _ in range(12):
+            receive('active', 1, (1, 6))
+        exchange(b'RELOAD 2', 'stale', 1)
+        assert request(port, '/staff', token)[0] == 204
+        # Two writers propose the same predecessor. The second must see the new generation.
+        client.sendall(b'RELOAD 1')
+        client.sendall(b'RELOAD 1')
+        receive('active', 2, (1, 6))
+        receive('stale', 2)
+        assert request(port, '/staff', token)[0] == 403
+        assert request(port, '/read', token) == (200, b'alice')
+        stage(dict(initial, credentials=initial['credentials'] * 2))
+        exchange(b'RELOAD 2', 'rejected', 2)
+        exchange(b'STATUS', 'active', 2, (1, 6))
+        assert request(port, '/staff', token)[0] == 403
+        stage(initial)
+        snapshot.chmod(0o644)
+        exchange(b'RELOAD 2', 'rejected', 2)
+        stage(dict(initial, credentials=[]))
+        process.send_signal(signal.SIGHUP)
+        wait_for_adoption(3)
+        exchange(b'STATUS', 'active', 3, (1, 0))
+        assert request(port, '/private', token)[0] == 401
+        stage(initial)
+        client.sendall(b'RELOAD 3')
+        client.close()
+        wait_for_adoption(4)
+        assert request(port, '/staff', token)[0] == 204
+        stage(changed)
+        process.send_signal(signal.SIGHUP)
+        wait_for_adoption(5)
+        assert request(port, '/staff', token)[0] == 403
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--server',required=True)
@@ -302,6 +402,7 @@ def main():
     parser.add_argument('--backend',required=True)
     parser.add_argument('--opt',choices=('0','2'),default='2')
     parser.add_argument('--admin')
+    parser.add_argument('--control', action='store_true')
     parser.add_argument('--live', action='store_true')
     args=parser.parse_args()
     initial=dict(version=1,consumers=[consumer('alice',groups=['staff','readers','writers'])],credentials=[
@@ -313,6 +414,9 @@ def main():
         credential('key','alice','header','custom-key')])
     with tempfile.TemporaryDirectory(prefix='rut-consumers-') as tmp:
         root=Path(tmp)
+        if args.control:
+            admin_channel(args, root, initial)
+            return 0
         if args.live:
             live_registry(args, root, initial)
             return 0

@@ -45,6 +45,11 @@ struct ConsumerSignedPost {
 
 // Configuration-owned, bounded registry snapshot. Parsing retains no input views
 // outside this call. Output contains only identity and groups, never secrets.
+struct ConsumerCounts {
+    i64 consumers = 0;
+    i64 credentials = 0;
+};
+bool consumer_registry_counts(Str configuration, ConsumerCounts& counts);
 bool consumer_registry_valid(json::Document& document, Str configuration);
 bool consumer_registry_authenticate(
     json::Document& document, Str configuration, Str method, Str presented, json::Writer& output);

@@ -320,6 +320,43 @@ identity headers from the authenticated result. Ordinary query/body/access-log
 redaction is not implied by a header-only policy. See
 [consumer-registry-auth.rut](../examples/consumer-registry-auth.rut).
 
+### Supervisor administration on Linux
+
+With `--consumer-registry-file PATH`, a supervisor can also pass
+`--consumer-admin-fd FD`. Pass one end of a connected `AF_UNIX`,
+`SOCK_SEQPACKET` socket pair as an inherited descriptor of at least 3. Keep
+the other end private. Possession grants the ability to query counts and
+trigger publication of the configured file. Rut sets close-on-exec and opens
+no management listener. The supervisor owns authentication of its callers and
+must serialize file writers. Use the existing private file operations to
+stage a complete replacement, then atomically rename it into place.
+
+Send one ASCII command per packet, at most 32 bytes, without a newline or
+terminator. Wait for one JSON packet before sending the next command.
+
+| Command | Result |
+| --- | --- |
+| `STATUS` | Returns the last fully adopted generation and total record counts, including disabled entries. |
+| `RELOAD 1` | Reads the configured path only if generation 1 is still current. Substitute the positive decimal generation from STATUS, without leading zeros. A successful response waits for all shard acknowledgements. |
+
+For example, a successful response can be
+`{"result":"active","generation":2,"consumers":1,"credentials":6}`.
+No IDs, secret values, paths or digests are returned. Other results contain
+only `result` and `generation`. A malformed command yields `invalid`, a
+generation mismatch yields `stale`, and a queued signal or publication in
+progress yields `busy`. Query again after a busy response. A failed file read
+or validation yields `rejected` and preserves the current generation.
+The first adoption is generation 1. Every successful publication, including
+SIGHUP or an unchanged file, advances it. The counter belongs to one process.
+It resets at startup and does not identify the bytes staged on disk.
+
+The control thread handles at most one request per poll. Socket I/O is
+nonblocking. One fixed response slot holds a pending reply during backpressure.
+Regular file reads still run synchronously on the control thread. A disconnect,
+empty packet or permanent socket error closes the channel until restart.
+A lost acknowledgement leaves the outcome uncertain. An accepted update can
+finish after disconnect. Serving and SIGHUP remain available.
+
 ## Offline administration
 
 `build/src/rut-consumers` manages version-1 snapshots using the same runtime

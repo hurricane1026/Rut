@@ -974,8 +974,9 @@ M5 的消息日志适配等待 M7 对应协议；M9 的资源模型设计可提�
   requests and admitted HTTP/2 gRPC targets.
 - [x] [Live Consumer registry publication](docs/consumer-registry.md#live-file-publication)
   via private file and SIGHUP with per-shard adoption and invalid-update rejection.
-- [ ] Remaining #1072 interfaces include administrative APIs and coordinated
-  scheduling across gateways.
+- [x] [Local Consumer administration](docs/consumer-registry.md#supervisor-administration-on-linux)
+  via an inherited Linux socket with redacted counts and acknowledged reload (#1072).
+- [ ] Remote management and coordinated scheduling across gateways.
 - [ ] Replay-store failover and fencing beyond verified persistence profiles.
 - [x] [Online signed POST and webhook key refresh](docs/consumer-registry.md#signed-post-credentials)
   via Consumer publication, with replicated replay across rotations (#1076).

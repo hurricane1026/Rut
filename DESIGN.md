@@ -11971,6 +11971,13 @@ the control thread clears the retired buffer before reuse. Failed candidates
 leave the previous generation active. The [publication contract](docs/consumer-registry.md#live-file-publication)
 describes mixed generations during adoption and signal coalescing.
 
+On Linux, an optional [supervisor channel](docs/consumer-registry.md#supervisor-administration-on-linux)
+uses one inherited connected Unix seqpacket descriptor. STATUS returns aggregate
+counts. RELOAD checks the expected process-local generation before reading the
+configured file. The control thread serializes both entry points and acknowledges
+publication after all shards switch. A single pending response bounds the cost
+of a slow supervisor. No command carries credentials or selects a path.
+
 Offline `rut-consumers check-policy` evaluates a bounded private policy object
 against a validated private registry snapshot. An explicit Unix-second argument
 makes preflight decisions reproducible. Checks consume metadata and emit only
