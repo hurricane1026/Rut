@@ -314,6 +314,14 @@ bool Rs256Policies::activate(u32 shard) {
     return true;
 }
 
+bool Rs256Policies::allows_reissue(Str configuration) const {
+    if (!policies_) return false;
+    for (u32 i = 0; i < count_; ++i)
+        if (configurations_[i].eq(configuration))
+            return policies_[i].required_type().len.value() > 0;
+    return false;
+}
+
 [[nodiscard]] bool Rs256Policies::verify(u32 shard,
                                          Str configuration,
                                          json::Document& document,

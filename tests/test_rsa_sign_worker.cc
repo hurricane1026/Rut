@@ -3,6 +3,7 @@
 #include "rut/runtime/jwt_rs256.h"
 #include "rut/runtime/jwt_rs256_issue.h"
 #include "rut/runtime/public_key.h"
+#include "rut/runtime/rs256_policy.h"
 #include "rut/runtime/rsa_sign_worker.h"
 #include "test.h"
 
@@ -167,11 +168,31 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                             "\"%s\",\"e\":\"AQAB\"}]}",
                             encoded_modulus);
     REQUIRE(jwks_len > 0 && jwks_len < static_cast<int>(sizeof(jwks)));
-    Rs256KeySet keys;
-    const Str approved = lit_str("key-1");
-    REQUIRE(keys.load({jwks, jwks_len}, &approved, 1));
-    Rs256VerifierSet source_keys;
-    REQUIRE(source_keys.init(keys));
+    char policy_text[1600], no_type_text[1600], revoked_text[1600];
+    int policy_len = snprintf(policy_text,
+                              sizeof(policy_text),
+                              "{\"issuer\":\"issuer\",\"audience\":\"gateway\",\"requiredType\":"
+                              "\"JWT\",\"kids\":[\"key-1\"],\"jwks\":%s}",
+                              jwks);
+    int no_type_len = snprintf(
+        no_type_text,
+        sizeof(no_type_text),
+        "{\"issuer\":\"issuer\",\"audience\":\"gateway\",\"kids\":[\"key-1\"],\"jwks\":%s}",
+        jwks);
+    int revoked_len =
+        snprintf(revoked_text,
+                 sizeof(revoked_text),
+                 "{\"issuer\":\"issuer\",\"audience\":\"gateway\",\"requiredType\":\"JWT\","
+                 "\"issuedAfter\":1700000000,\"kids\":[\"key-1\"],\"jwks\":%s}",
+                 jwks);
+    REQUIRE(policy_len > 0 && policy_len < static_cast<int>(sizeof(policy_text)));
+    REQUIRE(no_type_len > 0 && no_type_len < static_cast<int>(sizeof(no_type_text)));
+    REQUIRE(revoked_len > 0 && revoked_len < static_cast<int>(sizeof(revoked_text)));
+    Str configurations[] = {
+        {policy_text, policy_len}, {no_type_text, no_type_len}, {revoked_text, revoked_len}};
+    Rs256Policies source_policies;
+    REQUIRE(source_policies.load(configurations, 3));
+    REQUIRE(source_policies.activate(0));
     u8 der[8192];
     u8* cursor = der;
     int der_len = i2d_PUBKEY(key, &cursor);
@@ -208,31 +229,19 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
         lit_str("target"), lit_str("service"), lit_str("key-1"), lit_str("read"), 300};
     JwtRs256IssueRequest resign;
     CHECK(!resign.begin_resign(worker,
-                               source_keys,
+                               source_policies,
+                               0,
                                {token, length},
-                               policy.issuer,
-                               policy.audience,
-                               lit_str("wrong"),
+                               configurations[1],
                                target,
                                1700000010,
                                200,
                                1000));
     CHECK(!resign.begin_resign(worker,
-                               source_keys,
+                               source_policies,
+                               0,
                                {token, length},
-                               lit_str("wrong"),
-                               policy.audience,
-                               lit_str("JWT"),
-                               target,
-                               1700000010,
-                               200,
-                               1000));
-    CHECK(!resign.begin_resign(worker,
-                               source_keys,
-                               {token, length},
-                               policy.issuer,
-                               lit_str("wrong"),
-                               lit_str("JWT"),
+                               configurations[2],
                                target,
                                1700000010,
                                200,
@@ -240,11 +249,10 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     const char original = token[length - 1];
     token[length - 1] = original == 'A' ? 'B' : 'A';
     CHECK(!resign.begin_resign(worker,
-                               source_keys,
+                               source_policies,
+                               0,
                                {token, length},
-                               policy.issuer,
-                               policy.audience,
-                               lit_str("JWT"),
+                               configurations[0],
                                target,
                                1700000010,
                                200,
@@ -252,22 +260,31 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     token[length - 1] = original;
     target.scope = lit_str("admin");
     CHECK(!resign.begin_resign(worker,
-                               source_keys,
+                               source_policies,
+                               0,
                                {token, length},
-                               policy.issuer,
-                               policy.audience,
-                               lit_str("JWT"),
+                               configurations[0],
                                target,
                                1700000010,
                                200,
                                1000));
     target.scope = lit_str("read");
+    target.ttl_seconds = 90000;
+    CHECK(!resign.begin_resign(worker,
+                               source_policies,
+                               0,
+                               {token, length},
+                               configurations[0],
+                               target,
+                               1700000010,
+                               200,
+                               1000));
+    target.ttl_seconds = 300;
     REQUIRE(resign.begin_resign(worker,
-                                source_keys,
+                                source_policies,
+                                0,
                                 {token, length},
-                                policy.issuer,
-                                policy.audience,
-                                lit_str("JWT"),
+                                configurations[0],
                                 target,
                                 1700000010,
                                 200,
@@ -304,11 +321,10 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                               sizeof(payload),
                               &payload_len));
     CHECK(!resign.begin_resign(worker,
-                               source_keys,
+                               source_policies,
+                               0,
                                {token, length},
-                               policy.issuer,
-                               policy.audience,
-                               lit_str("JWT"),
+                               configurations[0],
                                target,
                                1700000060,
                                200,

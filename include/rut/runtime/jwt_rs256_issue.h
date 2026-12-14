@@ -3,7 +3,7 @@
 #include "rut/runtime/rsa_sign_worker.h"
 
 namespace rut {
-class Rs256VerifierSet;
+class Rs256Policies;
 // Trusted issuer configuration; caller controls policy and source authentication.
 // This low-level adapter does not verify, transform or re-sign source tokens.
 struct JwtRs256IssuePolicy {
@@ -36,11 +36,10 @@ public:
     // target scopes must already be present, cnf is rejected, and target expiry
     // is capped by the source expiry. Source and policy are trusted inputs.
     [[nodiscard]] bool begin_resign(RsaSignWorker& worker,
-                                    Rs256VerifierSet& source_keys,
+                                    Rs256Policies& source_policies,
+                                    u32 shard,
                                     Str token,
-                                    Str source_issuer,
-                                    Str source_audience,
-                                    Str source_type,
+                                    Str source_configuration,
                                     const JwtRs256IssuePolicy& target,
                                     i64 now_seconds,
                                     u64 now_ms,

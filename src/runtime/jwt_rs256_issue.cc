@@ -6,7 +6,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_rs256.h"
-#include "rut/runtime/public_key.h"
+#include "rut/runtime/rs256_policy.h"
 #include "rut/runtime/uuid.h"
 
 #include <openssl/crypto.h>
@@ -113,42 +113,33 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
     return true;
 }
 bool JwtRs256IssueRequest::begin_resign(RsaSignWorker& signer,
-                                        Rs256VerifierSet& source_keys,
+                                        Rs256Policies& source_policies,
+                                        u32 shard,
                                         Str token,
-                                        Str source_issuer,
-                                        Str source_audience,
-                                        Str source_type,
+                                        Str source_configuration,
                                         const JwtRs256IssuePolicy& target,
                                         i64 now_seconds,
                                         u64 now_ms,
                                         u32 timeout_ms) {
-    if (worker || !claim(source_type, kMaxJwtTypeBytes) || !jwt_scope_list_valid(target.scope))
+    if (worker || !source_policies.allows_reissue(source_configuration) ||
+        !jwt_scope_list_valid(target.scope) || target.ttl_seconds <= 0 ||
+        target.ttl_seconds > 86400)
         return false;
     json::Document document;
     char payload[8192];
     i64 payload_len = 0;
-    Str kid;
-    if (!jwt_rs256_validate_set(source_keys,
+    if (!source_policies.verify(shard,
+                                source_configuration,
                                 document,
                                 token,
-                                source_issuer,
-                                source_audience,
                                 now_seconds,
                                 payload,
                                 sizeof(payload),
                                 &payload_len,
-                                kid,
-                                source_type) ||
-        !jwt_claims_valid_with_lifetime(document,
-                                        {payload, payload_len},
-                                        source_issuer,
-                                        source_audience,
-                                        now_seconds,
-                                        86400,
-                                        86400) ||
+                                now_ms) ||
         !jwt_has_all_scopes(document, {payload, payload_len}, target.scope))
         return false;
-    i64 sub = json::kNone, exp = json::kNone;
+    i64 sub = json::kNone, exp = json::kNone, iat = json::kNone;
     for (i64 node = document.nodes[0].child; node != json::kNone;
          node = document.nodes[node].next) {
         json::Writer key{document.scratch};
@@ -157,11 +148,15 @@ bool JwtRs256IssueRequest::begin_resign(RsaSignWorker& signer,
         if (name.eq(lit_str("cnf"))) return false;
         if (name.eq(lit_str("sub"))) sub = node;
         if (name.eq(lit_str("exp"))) exp = node;
+        if (name.eq(lit_str("iat"))) iat = node;
     }
-    i64 expires = 0;
-    if (sub == json::kNone || exp == json::kNone ||
+    i64 expires = 0, issued = 0;
+    if (sub == json::kNone || exp == json::kNone || iat == json::kNone ||
         document.nodes[exp].kind != json::Kind::Number ||
-        !json::integer(document.raw(exp), expires) || expires <= now_seconds)
+        document.nodes[iat].kind != json::Kind::Number ||
+        !json::integer(document.raw(exp), expires) || !json::integer(document.raw(iat), issued) ||
+        issued <= 0 || issued > now_seconds || expires <= now_seconds ||
+        now_seconds - issued > 86400 || expires - issued > 86400)
         return false;
     char subject[8192];
     json::Writer decoded{subject, sizeof(subject)};

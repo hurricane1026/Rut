@@ -73,6 +73,8 @@ public:
                               i64 capacity,
                               i64* length,
                               u64 monotonic_ms = ~u64{0});
+    // Reissue requires an explicit protected typ in the same configured policy.
+    bool allows_reissue(Str configuration) const;
     // Shard maintenance only: never called from the verifier. No blocking DNS,
     // readiness waits, lazy initialization or token-triggered refresh.
     void maintain(u32 shard, u64 monotonic_ms = ~u64{0});
