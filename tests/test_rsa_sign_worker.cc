@@ -1,3 +1,4 @@
+#include "rs256_reissue_fixtures.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_rs256.h"
@@ -168,7 +169,7 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                             "\"%s\",\"e\":\"AQAB\"}]}",
                             encoded_modulus);
     REQUIRE(jwks_len > 0 && jwks_len < static_cast<int>(sizeof(jwks)));
-    char policy_text[1600], no_type_text[1600], revoked_text[1600];
+    char policy_text[1600], no_type_text[1600], revoked_text[1600], external_text[1600];
     int policy_len = snprintf(policy_text,
                               sizeof(policy_text),
                               "{\"issuer\":\"issuer\",\"audience\":\"gateway\",\"requiredType\":"
@@ -188,10 +189,20 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     REQUIRE(policy_len > 0 && policy_len < static_cast<int>(sizeof(policy_text)));
     REQUIRE(no_type_len > 0 && no_type_len < static_cast<int>(sizeof(no_type_text)));
     REQUIRE(revoked_len > 0 && revoked_len < static_cast<int>(sizeof(revoked_text)));
-    Str configurations[] = {
-        {policy_text, policy_len}, {no_type_text, no_type_len}, {revoked_text, revoked_len}};
+    int external_len =
+        snprintf(external_text,
+                 sizeof(external_text),
+                 "{\"issuer\":\"issuer\",\"audience\":\"gateway\",\"requiredType\":\"JWT\","
+                 "\"kids\":[\"current\"],\"jwks\":{\"keys\":[{\"kid\":\"current\",\"kty\":\"RSA\","
+                 "\"alg\":\"RS256\",\"n\":\"%s\",\"e\":\"AQAB\"}]}}",
+                 kReissueModulus);
+    REQUIRE(external_len > 0 && external_len < static_cast<int>(sizeof(external_text)));
+    Str configurations[] = {{policy_text, policy_len},
+                            {no_type_text, no_type_len},
+                            {revoked_text, revoked_len},
+                            {external_text, external_len}};
     Rs256Policies source_policies;
-    REQUIRE(source_policies.load(configurations, 3));
+    REQUIRE(source_policies.load(configurations, 4));
     REQUIRE(source_policies.activate(0));
     u8 der[8192];
     u8* cursor = der;
@@ -329,6 +340,64 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                                1700000060,
                                200,
                                1000));
+    CHECK(!resign.begin_resign(worker,
+                               source_policies,
+                               0,
+                               lit_str(kReissueBoundSource),
+                               configurations[3],
+                               target,
+                               1700000010,
+                               200,
+                               1000));
+    REQUIRE(resign.begin_resign(worker,
+                                source_policies,
+                                0,
+                                lit_str(kReissueSource),
+                                configurations[3],
+                                target,
+                                1700000010,
+                                200,
+                                1000));
+    status = JwtRs256IssueStatus::Pending;
+    for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+        status = resign.poll(1700000010, 200, target_token, sizeof(target_token), target_length);
+        if (status == JwtRs256IssueStatus::Pending) {
+            const timespec wait{0, 1000000};
+            nanosleep(&wait, nullptr);
+        }
+    }
+    REQUIRE(status == JwtRs256IssueStatus::Issued);
+    REQUIRE(jwt_rs256_validate(verifier,
+                               document,
+                               {target_token, target_length},
+                               target.issuer,
+                               target.audience,
+                               1700000010,
+                               payload,
+                               sizeof(payload),
+                               &payload_len));
+    bool found_id = false;
+    for (i64 node = document.nodes[0].child; node != json::kNone;
+         node = document.nodes[node].next) {
+        json::Writer key_name{document.scratch};
+        REQUIRE(document.string(document.nodes[node].key, key_name));
+        if (!Str{document.scratch, key_name.len}.eq(lit_str("jti"))) continue;
+        json::Writer id{document.other};
+        REQUIRE(document.string(node, id));
+        CHECK_EQ(id.len, 36);
+        CHECK((!Str{document.other, id.len}.eq(lit_str("source-id"))));
+        found_id = true;
+    }
+    CHECK(found_id);
+    CHECK(!jwt_rs256_validate(verifier,
+                              document,
+                              {target_token, target_length},
+                              target.issuer,
+                              target.audience,
+                              1700000060,
+                              payload,
+                              sizeof(payload),
+                              &payload_len));
     REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
     CHECK(request.poll(1700000060, 101, token, sizeof(token), length) ==
           JwtRs256IssueStatus::Failed);
