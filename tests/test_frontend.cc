@@ -56686,3 +56686,155 @@ route POST "/helper-match-guard" {
         rir.destroy();
     }
 }
+
+TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
+    const char* source =
+        "route GET \"/tuple-bounds\" { let tuple = (1, 2, 3, 4, 5, 6, 7, 8) return 200 }\n";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto& hir_local = hir->routes[0].locals[0];
+    REQUIRE(hir_local.name.eq(lit("tuple")));
+    hir_local.is_runtime_synthetic = true;
+    auto& tuple = hir_local.init;
+    REQUIRE_EQ(tuple.args.len, 8u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    MirLocal* mir_tuple = nullptr;
+    for (u32 fi = 0; fi < mir->functions.len; ++fi) {
+        for (u32 i = 0; i < mir->functions[fi].locals.len; ++i) {
+            if (mir->functions[fi].locals[i].name.eq(lit("tuple")) &&
+                mir->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
+                mir_tuple = &mir->functions[fi].locals[i];
+        }
+    }
+    REQUIRE(mir_tuple != nullptr);
+    REQUIRE_EQ(mir_tuple->init.args.len, 8u);
+    CHECK_EQ(mir_tuple->init.args[7]->int_value, 8);
+    CHECK_EQ(mir_tuple->init.args[7]->type, MirTypeKind::I32);
+
+    tuple.args.len = 9;
+    CHECK_FALSE(build_mir_heap(hir.value()).has_value());
+    tuple.args.len = 8;
+
+    const auto original_shape_index = tuple.shape_index;
+    tuple.shape_index = 0xffffffffu;
+    tuple.tuple_types[8] = HirTypeKind::I64;
+    tuple.tuple_types[9] = HirTypeKind::Bool;
+    tuple.tuple_len = 10;
+    auto metadata10 = build_mir_heap(hir.value());
+    REQUIRE(metadata10);
+    MirLocal* metadata_tuple = nullptr;
+    for (u32 fi = 0; fi < metadata10->functions.len; ++fi) {
+        for (u32 i = 0; i < metadata10->functions[fi].locals.len; ++i) {
+            if (metadata10->functions[fi].locals[i].name.eq(lit("tuple")) &&
+                metadata10->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
+                metadata_tuple = &metadata10->functions[fi].locals[i];
+        }
+    }
+    REQUIRE(metadata_tuple != nullptr);
+    CHECK_EQ(metadata_tuple->init.tuple_len, 10u);
+    CHECK_EQ(metadata_tuple->init.tuple_types[8], MirTypeKind::I64);
+    CHECK_EQ(metadata_tuple->init.tuple_types[9], MirTypeKind::Bool);
+    tuple.tuple_len = 11;
+    CHECK_FALSE(build_mir_heap(hir.value()).has_value());
+    tuple.tuple_len = 8;
+    tuple.shape_index = original_shape_index;
+}
+
+TEST(frontend, checked_index_range_forward_preflight_block_budget) {
+    auto hir = std::make_unique<HirModule>();
+    HirRoute route{};
+    route.method = 'G';
+    route.path = lit("/forward-blocks");
+    route.control.kind = HirControlKind::Direct;
+    route.control.direct_term.kind = HirTerminatorKind::ReturnStatus;
+    route.control.direct_term.status_code = 204;
+    REQUIRE(hir->routes.push(route));
+    auto mir = build_mir_heap(*hir);
+    REQUIRE(mir);
+    auto& function = mir->functions[0];
+    const auto terminal = function.blocks[0].term;
+    function.blocks.len = MirFunction::kMaxBlocks;
+    for (u32 i = 0; i < MirFunction::kMaxBlocks; ++i) {
+        function.blocks[i] = MirBlock{};
+        if (i + 1 == MirFunction::kMaxBlocks) {
+            function.blocks[i].term = terminal;
+        } else {
+            function.blocks[i].term.kind = MirTerminatorKind::Jump;
+            function.blocks[i].term.then_block = i + 1;
+        }
+    }
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+
+    for (u32 i = 0; i < MirFunction::kMaxBlocks; ++i)
+        function.blocks[i].term.forward_response_read_timeout_seconds = 1;
+    CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
+    for (u32 i = 0; i < MirFunction::kMaxBlocks; ++i)
+        function.blocks[i].term.forward_response_read_timeout_seconds = 0;
+    function.blocks[MirFunction::kMaxBlocks - 1].term.forward_response_read_timeout_seconds = 1;
+    CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
+    function.blocks[MirFunction::kMaxBlocks - 1].term.forward_response_read_timeout_seconds = 0;
+    FrontendRirModule clean_rir{};
+    REQUIRE(lower_to_rir(mir.value(), clean_rir));
+    REQUIRE(rir::verify_module(clean_rir.module).ok);
+    clean_rir.destroy();
+    function.blocks.len = MirFunction::kMaxBlocks + 1;
+    CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
+}
+
+TEST(frontend, checked_index_range_struct_equality_visits_all_fields) {
+    const char* source = R"rut(
+struct Eight {
+    f0: i32
+    f1: i32
+    f2: i32
+    f3: i32
+    f4: i32
+    f5: i32
+    f6: i32
+    f7: i32
+}
+func same(_ lhs: Eight, _ rhs: Eight) -> bool { lhs == rhs }
+route GET "/struct-eq" { if same(Eight(f0: 1, f1: 2, f2: 3, f3: 4, f4: 5, f5: 6, f6: 7, f7: 8), Eight(f0: 1, f1: 2, f2: 3, f3: 4, f4: 5, f5: 6, f6: 7, f7: 9)) { return 200 } else { return 204 } }
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    i64 struct_fields = 0;
+    i64 comparisons = 0;
+    i64 last_field_uses = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
+        const auto& function = rir.module.functions[fi];
+        for (i64 bi = 0; bi < function.block_count; ++bi) {
+            const auto& block = function.blocks[bi];
+            for (i64 ii = 0; ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii];
+                if (inst.op == rir::Opcode::StructField) {
+                    ++struct_fields;
+                    if (inst.imm.struct_ref.name.eq(lit("f7"))) ++last_field_uses;
+                } else if (inst.op == rir::Opcode::CmpEq) {
+                    ++comparisons;
+                }
+            }
+        }
+    }
+    CHECK_EQ(struct_fields, 16);
+    CHECK_EQ(comparisons, 8);
+    CHECK_EQ(last_field_uses, 2);
+    rir.destroy();
+}

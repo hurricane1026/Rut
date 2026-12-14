@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
@@ -739,18 +740,27 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         return v;
     }
     if (expr.kind == HirExprKind::Tuple) {
+        static_assert(kMaxTupleSlots <= kMaxMirTupleSlots);
+        static_assert(HirExpr::kMaxArgs <= MirValue::kMaxArgs);
+        checked_index_range<kMaxTupleSlots> tuple_slots;
+        checked_index_range<HirExpr::kMaxArgs> argument_slots;
+        if (!checked_index_range<kMaxTupleSlots>::try_make(expr.tuple_len, &tuple_slots) ||
+            !checked_index_range<HirExpr::kMaxArgs>::try_make(expr.args.len, &argument_slots))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
         v.kind = MirValueKind::Tuple;
         v.type = MirTypeKind::Tuple;
         v.int_value = expr.int_value;
         v.tuple_len = expr.tuple_len;
-        for (u32 i = 0; i < expr.tuple_len; i++) {
-            v.tuple_types[i] = mir_type_kind(expr.tuple_types[i]);
-            v.tuple_variant_indices[i].set(range_int{expr.tuple_variant_indices[i]});
-            v.tuple_struct_indices[i].set(range_int{expr.tuple_struct_indices[i]});
+        for (const auto slot : tuple_slots) {
+            v.tuple_types[slot.index()] = mir_type_kind(expr.tuple_types[slot.index()]);
+            v.tuple_variant_indices[slot.index()].set(
+                range_int{expr.tuple_variant_indices[slot.index()]});
+            v.tuple_struct_indices[slot.index()].set(
+                range_int{expr.tuple_struct_indices[slot.index()]});
         }
         expand_hir_flat_shape(module, expr.shape_index, &v);
-        for (u32 i = 0; i < expr.args.len; i++) {
-            auto elem = mir_value(*expr.args[i], module, fn, ctx);
+        for (const auto slot : argument_slots) {
+            auto elem = mir_value(*expr.args[slot.index()], module, fn, ctx);
             if (!elem) return core::make_unexpected(elem.error());
             if (!fn->values.push(elem.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);

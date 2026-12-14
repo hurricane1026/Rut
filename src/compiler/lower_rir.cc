@@ -1,5 +1,6 @@
 #include "rut/compiler/lower_rir.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/timer_status.h"
 #include "rut/common/types.h"
@@ -1089,8 +1090,11 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
         auto result = b.emit_const_bool(true, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         const auto& st = mir.structs[struct_slot.index()];
-        for (u32 i = 0; i < st.fields.len; i++) {
-            const auto& field = st.fields[i];
+        checked_index_range<MirStruct::kMaxFields> field_slots;
+        if (!checked_index_range<MirStruct::kMaxFields>::try_make(st.fields.len, &field_slots))
+            return frontend_error(FrontendError::TooManyItems, span);
+        for (const auto field_slot : field_slots) {
+            const auto& field = st.fields[field_slot.index()];
             const auto field_shape = resolved_shape(mir, field);
             if (field.is_error_type) {
                 const rir::Type* error_ty = error_scalar_infos.canonical[0].error_type;
@@ -5339,14 +5343,18 @@ void FrontendRirModule::destroy() {
 static bool mir_forward_preflight_lowering_shape_valid(const MirModule& module,
                                                        const MirFunction& function) {
     if (!forward_preflight_mode_valid(function.forward_preflight_mode)) return false;
+    checked_index_range<MirFunction::kMaxBlocks> block_slots;
+    if (!checked_index_range<MirFunction::kMaxBlocks>::try_make(function.blocks.len, &block_slots))
+        return false;
     const MirTerminator* timeout_term = nullptr;
-    u32 timeout_count = 0;
-    for (u32 bi = 0; bi < function.blocks.len; bi++) {
-        const auto& term = function.blocks[bi].term;
+    range_int<0, MirFunction::kMaxBlocks + 1> timeout_count;
+    for (const auto block_slot : block_slots) {
+        const auto& term = function.blocks[block_slot.index()].term;
         if (term.forward_response_read_timeout_seconds == 0 &&
             term.forward_response_buffering == ForwardResponseBufferingMode::None)
             continue;
-        timeout_count++;
+        const auto next_timeout_count = timeout_count + range_constant<1>();
+        if (!timeout_count.try_set(next_timeout_count.value())) return false;
         if (timeout_term == nullptr) timeout_term = &term;
     }
     if (timeout_term == nullptr)
