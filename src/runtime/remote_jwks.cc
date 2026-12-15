@@ -470,31 +470,37 @@ Str JwksValidator::matching(Str selected_address) const {
 }
 bool jwks_response_etag(const ParsedResponse& response, Str& entity_tag) {
     entity_tag = {};
-    u32 count = 0;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& kHeader = response.headers[i];
+    checked_index_range<kMaxHeaders> headers;
+    if (!decltype(headers)::try_make(response.header_count, &headers)) return false;
+    bool seen = false;
+    for (const auto i : headers) {
+        const auto& kHeader = i.at(response.headers);
         if (!http_header_name_eq_ci(kHeader.name.ptr, kHeader.name.len.value(), "ETag", 4))
             continue;
-        if (++count > 1 || !strong_etag_valid(kHeader.value)) return false;
+        if (seen || !strong_etag_valid(kHeader.value)) return false;
         entity_tag = kHeader.value;
+        seen = true;
     }
     return true;
 }
 u32 jwks_response_retry_after(const ParsedResponse& response, u32 cap_seconds) {
     if (!cap_seconds || (response.status_code != 429 && response.status_code != 503)) return 0;
+    checked_index_range<kMaxHeaders> headers;
+    if (!decltype(headers)::try_make(response.header_count, &headers)) return 0;
     bool seen = false;
     range_int<0, __int128_t{UINT32_MAX} + 1> delay;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& kHeader = response.headers[i];
+    for (const auto i : headers) {
+        const auto& kHeader = i.at(response.headers);
         if (!http_header_name_eq_ci(kHeader.name.ptr, kHeader.name.len.value(), "Retry-After", 11))
             continue;
         const Str kValue = kHeader.value;
-        if (seen || !kValue.ptr || !kValue.len.value() || kValue.len.value() > 10 ||
-            (kValue.len.value() > 1 && kValue.ptr[0] == '0'))
+        checked_index_range<10> digits;
+        if (seen || !kValue.ptr || !decltype(digits)::try_make(kValue.len.value(), &digits) ||
+            digits.size() == 0 || (digits.size() > 1 && kValue.ptr[0] == '0'))
             return 0;
         seen = true;
-        for (i64 j = 0; j < kValue.len.value(); ++j)
-            if (!append_decimal_digit(kValue.ptr[j], &delay)) return 0;
+        for (const auto j : digits)
+            if (!append_decimal_digit(kValue.ptr[j.index()], &delay)) return 0;
     }
     return delay.value() < cap_seconds ? delay.to<u32>() : cap_seconds;
 }
@@ -1155,14 +1161,19 @@ bool JwksFetch::advance_dns_https(u64 now) {
         return false;
 
     // RFC 8484: an HTTP cache's age consumes the DNS record lifetime.
+    checked_index_range<kMaxHeaders> headers;
+    if (!decltype(headers)::try_make(response.header_count, &headers)) return false;
     bool seen_age = false;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& header = response.headers[i];
+    for (const auto i : headers) {
+        const auto& header = i.at(response.headers);
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "Age", 3)) continue;
-        if (seen_age || !header.value.len.value() || header.value.len.value() > 10) return false;
+        checked_index_range<10> digits;
+        if (seen_age || !decltype(digits)::try_make(header.value.len.value(), &digits) ||
+            digits.size() == 0)
+            return false;
         range_int<0, __int128_t{UINT32_MAX} + 1> age;
-        for (i64 j = 0; j < header.value.len.value(); ++j) {
-            if (!append_decimal_digit(header.value.ptr[j], &age)) return false;
+        for (const auto j : digits) {
+            if (!append_decimal_digit(header.value.ptr[j.index()], &age)) return false;
         }
         if (age.value() != 0 && age.value() >= result.ttl_seconds) return false;
         if (!(range_int{result.ttl_seconds} - age).to(&result.ttl_seconds)) return false;

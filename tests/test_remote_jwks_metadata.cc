@@ -828,6 +828,10 @@ TEST(remote_jwks_metadata, retry_after_requires_one_bounded_decimal_on_throttle_
                    8),
              0u);
     CHECK_EQ(parse(lit_str("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n"
+                           "Retry-After: 10000000000\r\n\r\n"),
+                   8),
+             0u);
+    CHECK_EQ(parse(lit_str("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n"
                            "Retry-After: 4\r\nRetry-After: 5\r\n\r\n"),
                    8),
              0u);
@@ -1046,6 +1050,29 @@ TEST(remote_jwks_metadata, conditional_response_etag_is_unique_and_strong) {
     CHECK(response.headers(headers));
     CHECK(jwks_response_etag(headers, tag));
     CHECK(!tag.len.value());
+}
+
+TEST(remote_jwks_metadata, response_header_scans_enforce_stored_slot_count) {
+    ParsedResponse response{};
+    response.status_code = 503;
+    response.header_count = kMaxHeaders;
+    constexpr auto kLast = range_constant<kMaxHeaders - 1>();
+    constexpr auto kBeforeLast = kLast - range_constant<1>();
+    kLast.at(response.headers) = {lit_str("eTaG"), lit_str("\"last\""), {}};
+    kBeforeLast.at(response.headers) = {lit_str("Retry-After"), lit_str("4000000000"), {}};
+    Str tag{};
+    CHECK(jwks_response_etag(response, tag));
+    CHECK(tag.eq(lit_str("\"last\"")));
+    CHECK_EQ(jwks_response_retry_after(response, UINT32_MAX), 4000000000u);
+
+    response.headers[0] = {lit_str("ETag"), lit_str("\"first\""), {}};
+    CHECK_FALSE(jwks_response_etag(response, tag));
+    CHECK(tag.eq(lit_str("\"first\"")));
+
+    response.header_count = kMaxHeaders + 1;
+    CHECK_FALSE(jwks_response_etag(response, tag));
+    CHECK(tag.ptr == nullptr && tag.empty());
+    CHECK_EQ(jwks_response_retry_after(response, UINT32_MAX), 0u);
 }
 
 TEST(remote_jwks_metadata, ipv6_configuration_is_bounded_to_one_family) {

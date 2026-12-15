@@ -98,8 +98,13 @@ def main():
                 self.send_header("Content-Type", media_type)
                 if mode == "duplicate-type":
                     self.send_header("Content-Type", media_type)
-                age = {"stale": "30", "invalid-age": "x"}.get(mode, "29")
-                self.send_header("Age", age)
+                age = {"stale": "30", "invalid-age": "x", "zero-age": "0",
+                       "padded-age": "0000000001", "overlong-age": "00000000000",
+                       "duplicate-age": "0"}.get(mode, "29")
+                if mode != "absent-age":
+                    self.send_header("Age", age)
+                if mode == "duplicate-age":
+                    self.send_header("age", age)
                 self.send_header("Connection", "close")
                 if mode == "cname-chunked":
                     self.send_header("Transfer-Encoding", "chunked")
@@ -269,7 +274,8 @@ def main():
             return b"".join(bytes((len(label),)) + label.encode() for label in host.split(".")) + b"\0"
         def record(owner, kind, data, ttl=30):
             return owner + kind.to_bytes(2, "big") + b"\0\1" + ttl.to_bytes(4, "big") + len(data).to_bytes(2, "big") + data
-        records = [record(b"\xc0\x0c", kind, address)]
+        ttl = {"zero-age": 1, "padded-age": 2, "absent-age": 1}.get(mode, 30)
+        records = [record(b"\xc0\x0c", kind, address, ttl=ttl)]
         if mode.startswith("cname"):
             alias = name("keys.example")
             records = [record(b"\xc0\x0c", 5, alias)]
@@ -589,7 +595,8 @@ def main():
                 with lock:
                     previous_origin = state["requests"]
                 for mode in ("wrong-type", "duplicate-type", "short", "oversized", "wrong-id",
-                             "redirect", "stale", "invalid-age", "rebind"):
+                             "redirect", "stale", "invalid-age", "overlong-age", "duplicate-age",
+                             "rebind"):
                     with lock:
                         state["dns"] = mode
                         previous_dns = state["dnsRequests"]
@@ -597,6 +604,14 @@ def main():
                     with lock:
                         assert state["requests"] == previous_origin, mode
                 wait_status(fixture["a"], 401)
+                for mode in ("zero-age", "padded-age", "absent-age"):
+                    with lock:
+                        state["dns"] = mode
+                        previous_dns = state["dnsRequests"]
+                    wait_for_dns_request(previous_dns)
+                    with lock:
+                        previous_origin = state["requests"]
+                    wait_for_origin_request(previous_origin, limit=5)
                 with lock:
                     state["dns"] = "valid"
                 publish(json.dumps(fixture["second"]["jwks"]).encode())
