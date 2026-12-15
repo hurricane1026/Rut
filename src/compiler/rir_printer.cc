@@ -592,61 +592,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
 
 // ── Type printing ───────────────────────────────────────────────────
 
-[[nodiscard]] static char digit_char_from_remainder(__int128 r) {
-    switch (r) {
-        case 1:
-        case -1:
-            return '1';
-        case 2:
-        case -2:
-            return '2';
-        case 3:
-        case -3:
-            return '3';
-        case 4:
-        case -4:
-            return '4';
-        case 5:
-        case -5:
-            return '5';
-        case 6:
-        case -6:
-            return '6';
-        case 7:
-        case -7:
-            return '7';
-        case 8:
-        case -8:
-            return '8';
-        case 9:
-        case -9:
-            return '9';
-        default:
-            return '0';
-    }
-}
-
 static void print_int128(PrintBuf& buf, __int128 value) {
-    if (value < 0) buf.put('-');
-    char digits[40];
-    range_int<0, 41> count;
-    __int128 cur = value;
-    do {
-        range_int<0, 40> checked_count{};
-        if (!checked_count.try_set(count.value())) break;
-        digits[checked_count.index()] = digit_char_from_remainder(cur % 10);
-        if (!count.try_set((checked_count + range_constant<1>()).value())) break;
-        cur /= 10;
-    } while (cur != 0);
-    while (count > 0) {
-        range_int<1, 41> checked_count{};
-        if (!checked_count.try_set(count.value())) break;
-        const auto next = checked_count - range_constant<1>();
-        range_int<0, 41> next_count;
-        if (!next_count.try_set(next.value())) break;
-        buf.put(digits[next.index()]);
-        count = next_count;
-    }
+    char tmp[kWideFormatIntegerBufferSize];
+    buf.put_str(format_integer_wide(value, tmp));
 }
 
 void print_type(PrintBuf& buf, const Type* type) {
