@@ -11,7 +11,7 @@
 #include "rut/runtime/uuid.h"
 
 #include <openssl/crypto.h>
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include <sys/random.h>
 #else
 #include <unistd.h>
