@@ -772,7 +772,7 @@ template <typename EventLoopType>
             auto rc = slot.at(shards).init_access_log(access_log_path_only);
             if (!rc) {
                 write_str("Failed to init access log ring for shard ");
-                write_u32(slot.to<u32>());
+                write_u32(slot.to<decltype(shard_count)>());
                 write_error("", rc.error());
                 close(access_log_fd);
                 shutdown_all_initialized();
@@ -876,7 +876,7 @@ template <typename EventLoopType>
         source_live_started = true;
         for (const auto slot : shard_slots) {
             auto& shard = slot.at(shards);
-            const auto shard_id = slot.to<u32>();
+            const auto shard_id = slot.to<decltype(shard_count)>();
             auto attached = source_live_host_profile
                                 ? shard.attach_live_access_log_host(&source_live_session, shard_id)
                                 : shard.attach_live_access_log(&source_live_session, shard_id);
