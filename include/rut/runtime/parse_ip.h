@@ -10,36 +10,39 @@ namespace rut {
 inline bool parse_ipv4_address(Str text, u32& output) {
     range_int<7, 16> text_length;
     if (!text.ptr || !text_length.try_set(text.len.value())) return false;
+    using TextIndex = range_int<0, 15>;
+    constexpr auto kOne = range_constant<1>();
     u8 octets[4];
     range_int<0, 16> pos;
-    range_int<0, 5> part;
-    while (part.value() < 4) {
-        const auto kStart = pos;
+    range_int<0, 4> part;
+    do {
         range_int<0, 4> digit_count;
         range_int<0, 256> value;
-        while (pos.value() < text_length.value() && text.ptr[pos.index()] >= '0' &&
-               text.ptr[pos.index()] <= '9') {
-            if (digit_count == 3) return false;
+        while (pos < text_length.value()) {
+            TextIndex cursor;
+            if (!cursor.try_set(pos.value())) return false;
+            const u8 byte = byte_value(text.ptr[cursor.index()]);
+            if (byte < '0' || byte > '9') break;
+            if (digit_count == 3 || (digit_count == 1 && value == 0)) return false;
             range_int<0, 10> digit;
-            if (!digit.try_set(
-                    (range_int{byte_value(text.ptr[pos.index()])} - range_int<'0', '0' + 1>{})
-                        .value()) ||
-                !value.try_set((value.scaled_by<10>() + digit).value()))
+            if (!digit.try_set((range_int{byte} - range_int<'0', '0' + 1>{}).value()) ||
+                !value.try_set((value.scaled_by<10>() + digit).value()) ||
+                !digit_count.try_set((digit_count + kOne).value()))
                 return false;
-            if (!digit_count.try_set((digit_count + range_constant<1>()).value()) ||
-                !pos.try_set((pos + range_constant<1>()).value()))
-                return false;
+            pos = cursor + kOne;
         }
-        if (digit_count == 0 || (digit_count > 1 && text.ptr[kStart.index()] == '0')) return false;
-        octets[part.index()] = value.to<u8>();
-        if (part.value() != 3) {
-            if (pos.value() == text_length.value() || text.ptr[pos.index()] != '.') return false;
-            if (!pos.try_set((pos + range_constant<1>()).value())) return false;
-        } else if (pos.value() != text_length.value()) {
+        if (digit_count == 0) return false;
+        part.at(octets) = value.to<u8>();
+        if (part != 3) {
+            TextIndex delimiter;
+            if (pos == text_length.value() || !delimiter.try_set(pos.value()) ||
+                text.ptr[delimiter.index()] != '.')
+                return false;
+            pos = delimiter + kOne;
+        } else if (pos != text_length.value()) {
             return false;
         }
-        if (!part.try_set((part + range_constant<1>()).value())) return false;
-    }
+    } while (part.try_set((part + kOne).value()));
     u32 result;
     __builtin_memcpy(&result, octets, sizeof(result));
     output = result;
@@ -51,20 +54,23 @@ inline bool parse_ipv4_address(Str text, u32& output) {
 inline bool parse_ipv4_cidr(Str text, u32& out_ip_net, u8& out_prefix_len) {
     range_int<9, 19> length;
     if (!text.ptr || !length.try_set(text.len.value())) return false;
-    range_int<0, 19> slash;
+    using TextIndex = range_int<0, 18>;
+    constexpr auto kOne = range_constant<1>();
+    TextIndex slash;
     bool found_slash = false;
     range_int<0, 19> slash_search;
-    while (slash_search.value() < length.value()) {
-        if (text.ptr[slash_search.index()] == '/') {
+    while (slash_search < length.value()) {
+        TextIndex cursor;
+        if (!cursor.try_set(slash_search.value())) return false;
+        if (text.ptr[cursor.index()] == '/') {
             if (found_slash) return false;
-            slash = slash_search;
+            slash = cursor;
             found_slash = true;
         }
-        if (!slash_search.try_set((slash_search + range_constant<1>()).value())) return false;
+        slash_search = cursor + kOne;
     }
-    range_int<1, 19> prefix_start;
-    if (!found_slash || slash == 0 ||
-        !prefix_start.try_set((slash + range_constant<1>()).value()) ||
+    range_int<1, 18> prefix_start;
+    if (!found_slash || slash == 0 || !prefix_start.try_set((slash + kOne).value()) ||
         prefix_start >= length.value())
         return false;
     if (!parse_ipv4_address({text.ptr, slash.value()}, out_ip_net)) return false;
@@ -74,14 +80,16 @@ inline bool parse_ipv4_cidr(Str text, u32& out_ip_net, u8& out_prefix_len) {
     if (prefix_len == 2 && p[0] == '0') return false;
     range_int<0, 100> prefix;
     range_int<0, 3> i;
-    while (i.value() < prefix_len.value()) {
-        if (p[i.index()] < '0' || p[i.index()] > '9') return false;
+    while (i < prefix_len.value()) {
+        range_int<0, 2> cursor;
+        if (!cursor.try_set(i.value())) return false;
+        const u8 byte = byte_value(p[cursor.index()]);
+        if (byte < '0' || byte > '9') return false;
         range_int<0, 10> digit;
-        if (!digit.try_set(
-                (range_int{byte_value(p[i.index()])} - range_int<'0', '0' + 1>{}).value()) ||
+        if (!digit.try_set((range_int{byte} - range_int<'0', '0' + 1>{}).value()) ||
             !prefix.try_set((prefix.scaled_by<10>() + digit).value()))
             return false;
-        if (!i.try_set((i + range_constant<1>()).value())) return false;
+        i = cursor + kOne;
     }
     if (prefix.value() > 32) return false;
     out_prefix_len = prefix.to<u8>();
