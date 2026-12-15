@@ -13841,12 +13841,30 @@ TEST(frontend, wait_and_timer_scaled_duration_boundaries) {
         REQUIRE(!ast);
         CHECK_EQ(ast.error().code, FrontendError::InvalidInteger);
     }
-    auto lexed = lex(lit("timer tick, every: 1194h { return 204 }"));
-    REQUIRE(lexed);
-    auto ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    REQUIRE_EQ(ast->items.len, 1u);
-    CHECK_EQ(ast->items[0].timer.interval_ms, UINT32_MAX);
+    struct TimerDurationCase {
+        const char* source;
+        u32 expected_ms;
+    };
+    const TimerDurationCase timer_durations[] = {
+        {"timer tick, every: 1194h { return 204 }", UINT32_MAX},
+        {"timer tick, every: 4294967295ms { return 204 }", UINT32_MAX},
+        {"timer tick, every: 00000000000000000000000000000000"
+         "000000000000000000000000000000001ms { return 204 }",
+         1},
+    };
+    for (const auto& test : timer_durations) {
+        auto lexed = lex(lit(test.source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        REQUIRE_EQ(ast->items.len, 1u);
+        CHECK_EQ(ast->items[0].timer.interval_ms, test.expected_ms);
+    }
+    auto oversized = lex(lit("timer tick, every: 4294967296ms { return 204 }"));
+    REQUIRE(oversized);
+    auto ast = parse_file_heap(oversized.value());
+    REQUIRE(!ast);
+    CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
 }
 
 TEST(frontend, parse_wait_rejects_unknown_suffix) {

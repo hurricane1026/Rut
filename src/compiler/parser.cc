@@ -7005,14 +7005,18 @@ struct Parser {
     // unit / numeric magnitude beyond u32. Conversion preserves sub-second values.
     static u32 dur_lit_to_ms(Str t) {
         BoundedDecimal digits;
-        i64 i = 0;
-        for (; i < t.len.value(); i++) {
+        StrLength cursor;
+        while (cursor < t.len.value()) {
+            range_int<0, INT64_MAX> body;
+            if (!body.try_set(cursor.value())) return 0;
             range_int<0, 10> digit;
-            if (!digit.try_set(t.ptr[i] - '0')) break;
+            if (!digit.try_set((range_int{t.ptr[body.index()]} - range_constant<'0'>()).value()))
+                break;
             if (!digits.try_set((digits.scaled_by<10>() + digit).value())) return 0;
+            if (!cursor.try_set_at_most(body + range_constant<1>(), t.len)) return 0;
         }
         // Timer configuration saturates after scaling, while wait rejects overflow.
-        const auto factor = duration_factor(t.slice(i, t.len.value()));
+        const auto factor = duration_factor(t.slice(cursor.value(), t.len.value()));
         BoundedDecimal milliseconds;
         return milliseconds.try_set((digits * factor).value())
                    ? milliseconds.to<decltype(UINT32_MAX)>()
