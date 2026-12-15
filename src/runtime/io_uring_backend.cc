@@ -403,7 +403,7 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     sq_array = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.array}.template to<i64>());
 
     // Map SQEs
-    sqes_sz = static_cast<u64>(params.sq_entries) * sizeof(io_uring_sqe);
+    sqes_sz = range_int{params.sq_entries}.scaled_by<sizeof(io_uring_sqe)>().to_u64();
     if (sqes_sz > SIZE_MAX) {
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
