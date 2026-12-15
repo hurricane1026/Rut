@@ -1830,7 +1830,7 @@ two replicated profiles. Each runs on epoll and io_uring.
 
 | Scenario | Exact-token permit | Browser family |
 | --- | --- | --- |
-| Missing acknowledgement or failed cleanup | `test_jwt_session_replicated_*_wire_tls_opt*` checks 503 and held in-flight reads, then verifies fresh GETEX on the same TLS HTTP/1.1 connection or HTTP/2 stream | `test_browser_login_replicated_wire_*` checks 503 without issuing or clearing cookies, including a nil script result |
+| Missing acknowledgement or failed cleanup | `test_jwt_session_replicated_*_wire_tls_opt*` checks 503, held reads and an already forwarded request, then verifies fresh GETEX and no second upstream call for the revoked token on the same TLS connection (HTTP/1.1 or a new HTTP/2 stream) | `test_browser_login_replicated_wire_*` checks 503 without issuing or clearing cookies, including a nil script result |
 | Revocation, expiry, capacity and restart | `test_jwt_session_replicated_*_live_tls` verifies isolation of tokens sharing a subject and ID | `test_browser_login_replicated_live_*` verifies both digests, reuse and logout tombstones and the original family deadline |
 | Promotion and stale state | The live test rejects reads from a read-only replica and isolates a missed logout with a fresh permit namespace | The live test rotates the namespace and both signing keys after a missed logout and ticket consumption |
 

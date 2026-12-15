@@ -298,6 +298,9 @@ template <typename Loop>
 void h2_proxy_fail(Loop* loop, Connection& conn, u16 status);
 
 template <typename Loop>
+void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev);
+
+template <typename Loop>
 void h2_proxy_timeout(Loop* loop, Connection& conn);
 
 // Resume a throttled (@throttle) client send parked for the next byte-rate

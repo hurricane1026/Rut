@@ -4849,6 +4849,19 @@ public:
     // plaintext owner without a response policy. Pipeline progress is consumed
     // by pipeline_advance/recover; it does not change the recv primitive.
     [[nodiscard]] bool use_one_shot_upstream_recv(const Connection& c) const {
+        // The buffered H2 proxy consumes each complete upstream response before
+        // starting another stream. A multishot recv can remain armed after a
+        // complete Content-Length response on a keep-alive origin: closing the
+        // descriptor alone does not retire the kernel's outstanding recv. Use
+        // the existing bounded one-shot path so each callback owns a completed
+        // recv; incomplete responses rearm after parsing, while close/cancel and
+        // stale-episode checks retain their existing ownership rules.
+        if (c.h2 && c.h2->async_kind == H2AsyncKind::Proxy && c.state == ConnState::Proxying &&
+            c.fd >= 0 && c.upstream_fd >= 0 &&
+            c.on_upstream_recv == &h2_on_upstream_response<Self> &&
+            valid_upstream_episode(c.upstream_episode) && !c.upstream_episode_quarantined &&
+            !c.h2_proxy_recv_draining && !c.h2_proxy_synth_quarantined)
+            return true;
 #if RUT_ENABLE_WEBSOCKET
         // A server may coalesce its first full-sized frame with the 101. Bound
         // the initial response read too: no tunnel callback can drain data
@@ -8808,10 +8821,19 @@ public:
                             // bytes would corrupt the stream); anything else uses
                             // the HTTP/1 path.
                             if (c->protocol == ConnProtocol::Http2 && c->h2 != nullptr &&
-                                c->h2->async_stream != 0)
+                                c->h2->async_stream != 0) {
+                                // A pending recv keeps the old socket alive after close.
+                                // Wake it before dropping this dedicated proxy fd so a
+                                // silent origin cannot hold the next stream until FIN.
+                                // Only the terminal CQE releases the pending operation.
+                                if (c->h2->async_kind == H2AsyncKind::Proxy &&
+                                    c->upstream_recv_armed && c->upstream_fd >= 0 &&
+                                    c->on_upstream_recv == &h2_on_upstream_response<Self>)
+                                    ::shutdown(c->upstream_fd, SHUT_RDWR);
                                 h2_proxy_timeout<IoUringEventLoop>(this, *c);
-                            else
+                            } else {
                                 respond_upstream_timeout<IoUringEventLoop>(this, *c);
+                            }
                         } else if (c->throttle_paused) {
                             throttle_resume<IoUringEventLoop>(this, *c);
                         } else {

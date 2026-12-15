@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from functools import partial
 import json
 import http.client
+import http.server
 import os
 from pathlib import Path
 import shutil
@@ -14,6 +15,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 
 from auth_h2_fixture import frame, status, string
@@ -22,7 +24,7 @@ from test_jwt_sessions import ISSUE_KEY, KEY, NAMESPACE, Peer, exchange, permit_
 
 
 @contextmanager
-def gateway(args, store, directory, namespace=NAMESPACE, downstream_tls=False):
+def gateway(args, store, directory, namespace=NAMESPACE, downstream_tls=False, origin=None):
     source = Path(args.source).resolve()
     root = directory / str(time.monotonic_ns())
     root.mkdir()
@@ -33,7 +35,16 @@ def gateway(args, store, directory, namespace=NAMESPACE, downstream_tls=False):
         port = probe.getsockname()[1]
     path = root / 'auth.rut'
     listener = '' if downstream_tls else f'listen :{port}'
-    path.write_text(source.read_text().replace('listen :8080', listener))
+    program = source.read_text().replace('listen :8080', listener)
+    if origin:
+        # Keep the auth checks intact, then forward to a loopback business service.
+        response = '    return response(200, body: subject, headers: {"Cache-Control": "no-store"})'
+        assert program.count(response) == 1
+        program = program.replace('route GET "/private" {', f'''upstream work at "127.0.0.1:{origin.server_port}"
+route GET "/private" {{
+    req.remove("Authorization")''')
+        program = program.replace(response, '    return forward(work, load_balance: .roundRobin)')
+    path.write_text(program)
     endpoint = dict(address='127.0.0.1', port=store.port, poolIdleMs=5000)
     if args.tls:
         endpoint.update(tls=True, caFile=str(Path(args.testdata) / 'localhost_cert.pem'),
@@ -143,16 +154,48 @@ class H2Connection:
         self.socket.close()
 
 
-def same_connection_boundary(args, peer, root, writer, other):
+@contextmanager
+def held_origin():
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.server.calls.append((self.path, 'Authorization' in self.headers))
+            self.server.arrived.set()
+            if self.server.release.wait(8):
+                self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+
+        def log_message(self, *unused):
+            pass
+
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        server.arrived = threading.Event()
+        server.release = threading.Event()
+        server.calls = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.release.set()
+            server.shutdown()
+            thread.join()
+
+
+def same_connection_boundary(args, peer, root, writer, other, origin=None):
     cert = str(Path(args.testdata) / 'localhost_cert.pem')
-    with gateway(args, peer, root, downstream_tls=True) as reader:
+    arrived = origin.arrived if origin else peer.permit_read
+    release = origin.release if origin else peer.release_permit
+    with gateway(args, peer, root, downstream_tls=True, origin=origin) as reader:
         for protocol in ('http/1.1', 'h2'):
-            value = token(nonce='held-' + protocol)
+            value = token(nonce=('work-' if origin else 'held-') + protocol)
+            if origin:
+                origin.calls.clear()
             with peer.lock:
                 peer.store[permit_key(value)] = b'active'
-                peer.mode = 'hold-permit'
-            peer.permit_read.clear()
-            peer.release_permit.clear()
+                peer.mode = 'normal' if origin else 'hold-permit'
+            arrived.clear()
+            release.clear()
             context = ssl.create_default_context(cafile=cert)
             context.set_alpn_protocols([protocol])
             if protocol == 'h2':
@@ -165,25 +208,28 @@ def same_connection_boundary(args, peer, root, writer, other):
                 transport = connection.sock
                 assert transport is not None
             try:
-                assert peer.permit_read.wait(3), 'GETEX did not read active permit'
+                assert arrived.wait(3), 'request did not reach the expected barrier'
+                if origin:
+                    assert origin.calls == [('/private', False)]
                 with peer.lock:
                     peer.mode = 'normal'
                 revoke(writer, value, path='/logout-replicated')
                 with peer.lock:
                     assert peer.store[permit_key(value)] == b'revoked'
-                peer.release_permit.set()
+                release.set()
+                expected_body = b'ok' if origin else b'alice'
                 if protocol == 'h2':
-                    assert connection.finish(stream) == (200, b'alice')
+                    assert connection.finish(stream) == (200, expected_body)
                 else:
                     response = connection.getresponse()
-                    assert (response.status, response.read()) == (200, b'alice')
+                    assert (response.status, response.read()) == (200, expected_body)
                     assert connection.sock is transport
                 for credential, expected in ((value, 401), (other, 200)):
                     with peer.lock:
                         before = len(peer.commands)
                     if protocol == 'h2':
                         result = connection.finish(connection.start(credential))
-                        assert result[0] == expected
+                        assert result[0] == expected, (expected, result[0], origin.calls if origin else None)
                         assert connection.socket is transport
                     else:
                         connection.request('GET', '/private', headers={'Authorization': 'Bearer ' + credential})
@@ -191,13 +237,15 @@ def same_connection_boundary(args, peer, root, writer, other):
                         assert response.status == expected
                         response.read()
                         assert connection.sock is transport
+                    if origin:
+                        assert origin.calls == [('/private', False)] * (2 if expected == 200 else 1)
                     with peer.lock:
                         lookups = [command for command in peer.commands[before:] if command[0] == b'GETEX']
                         assert lookups == [(b'GETEX', permit_key(credential))], lookups
             finally:
                 with peer.lock:
                     peer.mode = 'normal'
-                peer.release_permit.set()
+                release.set()
                 connection.close()
 
 
@@ -259,6 +307,8 @@ def wire(args, root):
                     assert pending.result(timeout=3)[0] == 200
                 assert exchange(port, 'HTTP/1.1', inflight)[0] == 401
                 same_connection_boundary(args, peer, root, port, other)
+                with held_origin() as origin:
+                    same_connection_boundary(args, peer, root, port, other, origin)
             failures = ('auth-error', 'select-error', 'set-error', 'set-bulk', 'set-integer',
                         'set-trailing', 'set-eof', 'set-timeout', 'aof-error', 'aof-timeout',
                         'aof-type', 'aof-local', 'aof-negative', 'aof-overflow', 'aof-arity',
