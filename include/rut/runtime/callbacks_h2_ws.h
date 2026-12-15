@@ -4,6 +4,7 @@
 // exchange pump. HTTP/1 upstreams own a dedicated Connection and its ordinary
 // send slice, so cancellation never frees bytes referenced by kernel I/O.
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/chunked_parser.h"
 #include "rut/runtime/format_integer.h"
