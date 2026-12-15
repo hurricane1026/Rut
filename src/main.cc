@@ -547,6 +547,20 @@ template <typename EventLoopType>
                                                  const RouteConfig* route_config,
                                                  bool serve_metrics,
                                                  bool relay_stats_enabled) {
+    using ShardSlots = checked_index_range<kMaxShards>;
+    ShardSlots shard_slots;
+    if (!ShardSlots::try_make(shard_count, &shard_slots)) {
+        write_str("Invalid shard count for startup\n");
+        return {RunShardsOutcomeKind::Failure};
+    }
+    using UpstreamSlots = checked_index_range<RouteConfig::kMaxUpstreams>;
+    UpstreamSlots live_upstreams;
+    if (live_dns_config &&
+        (route_config != live_dns_config ||
+         !UpstreamSlots::try_make(live_dns_config->upstream_count, &live_upstreams))) {
+        write_str("Invalid configuration for live upstream DNS shard startup\n");
+        return {RunShardsOutcomeKind::Failure};
+    }
     u16 port = listener.port;
     ListenerContext bound_listener_context{};
     // The control thread owns both generations until all shard threads join.
@@ -591,105 +605,111 @@ template <typename EventLoopType>
     static UpstreamConcurrency upstream_cc;
     upstream_cc.reset();
 
+    const auto rollback_initialized_shards = [&shards](ShardSlots::index_type current) {
+        ShardSlots initialized;
+        if (!ShardSlots::try_make(current.value(), &initialized))
+            RUT_TRAP("Invalid initialized shard count");
+        for (const auto slot : initialized) {
+            auto& shard = slot.at(shards);
+            shard.stop();
+            shard.join();
+            shard.shutdown();
+        }
+    };
+
     // A single shard binds exclusively. Multiple shards use SO_REUSEPORT.
     // If port==0 (ephemeral), create shard 0 first to get the assigned port,
     // then create remaining sockets on that concrete port.
-    for (u32 i = 0; i < shard_count; i++) {
+    for (const auto slot : shard_slots) {
+        const auto shard_id = slot.to<u32>();
         ListenerContext derived_context{};
-        const ListenerContext* expected_context = i == 0 ? nullptr : &bound_listener_context;
+        const ListenerContext* expected_context = slot == 0 ? nullptr : &bound_listener_context;
         auto lfd_result = bind_listener_shard(
             listener, port, expected_context, &derived_context, shard_count > 1);
         if (!lfd_result) {
             write_str("Failed to create listen socket for shard ");
-            write_u32(i);
+            write_u32(shard_id);
             write_error("", lfd_result.error());
-            // Cleanup already-initialized shards
-            for (u32 j = 0; j < i; j++) {
-                shards[j].stop();
-                shards[j].join();
-                shards[j].shutdown();
-            }
+            rollback_initialized_shards(slot);
             return {RunShardsOutcomeKind::Failure};
         }
         i32 lfd = lfd_result.value();
-        if (i == 0) {
+        if (slot == 0) {
             bound_listener_context = derived_context;
             port = bound_listener_context.port;
         }
-        shards[i].owns_listen_fd = true;
+        auto& shard = slot.at(shards);
+        shard.owns_listen_fd = true;
 
         auto rc =
-            shards[i].init(i, lfd, pool_prealloc, connection_capacity, upstream_pool_capacity);
+            shard.init(shard_id, lfd, pool_prealloc, connection_capacity, upstream_pool_capacity);
         if (rc) {
             if (signing_startup_config)
-                shards[i].automatic_password_gateway.configure_signer(signing_startup_config->key,
+                shard.automatic_password_gateway.configure_signer(signing_startup_config->key,
                                                                       signing_startup_config->id);
-            shards[i].upstream->idle_timeout_configured = upstream_idle_timeout_set;
-            shards[i].upstream->idle_timeout_sec = upstream_idle_timeout;
-            shards[i].upstream->max_requests = upstream_max_requests;
+            shard.upstream->idle_timeout_configured = upstream_idle_timeout_set;
+            shard.upstream->idle_timeout_sec = upstream_idle_timeout;
+            shard.upstream->max_requests = upstream_max_requests;
         }
         if (!rc) {
             write_str("Failed to init shard ");
-            write_u32(i);
+            write_u32(shard_id);
             write_error("", rc.error());
 #ifdef __linux__
             if (rc.error().source == Error::Source::IoUring) {
                 write_str("io_uring startup initialization failed (detail=");
-                write_str(io_uring_init_failure_detail_name(shards[i].init_failure_detail()));
+                write_str(io_uring_init_failure_detail_name(shard.init_failure_detail()));
                 write_str(")\n");
             }
             if (rc.error().source == Error::Source::IoUring && rc.error().code == ENOMEM)
                 report_io_uring_enomem(
-                    i, shard_count, connection_capacity, allow_io_uring_fallback);
+                    shard_id, shard_count, connection_capacity, allow_io_uring_fallback);
 #endif
             close(lfd);
-            for (u32 j = 0; j < i; j++) {
-                shards[j].stop();
-                shards[j].join();
-                shards[j].shutdown();
-            }
+            rollback_initialized_shards(slot);
             const RunShardsOutcomeKind outcome = rc.error().source == Error::Source::IoUring
                                                      ? RunShardsOutcomeKind::IoUringStartupFailure
                                                      : RunShardsOutcomeKind::Failure;
             return {outcome};
         }
-        if constexpr (requires { shards[i].loop->tls_server; }) {
-            shards[i].loop->tls_server = tls_server;
+        if constexpr (requires { shard.loop->tls_server; }) {
+            shard.loop->tls_server = tls_server;
         }
         // Point every shard at the one shared limiter for @rateLimit(scope: global).
-        if constexpr (requires { shards[i].loop->global_rl; }) {
-            shards[i].loop->global_rl = &global_rl;
+        if constexpr (requires { shard.loop->global_rl; }) {
+            shard.loop->global_rl = &global_rl;
         }
         // …and at the one shared per-upstream concurrency gauge.
-        if constexpr (requires { shards[i].loop->upstream_cc; }) {
-            shards[i].loop->upstream_cc = &upstream_cc;
+        if constexpr (requires { shard.loop->upstream_cc; }) {
+            shard.loop->upstream_cc = &upstream_cc;
         }
-        shards[i].loop->listener_context = bound_listener_context;
+        shard.loop->listener_context = bound_listener_context;
 
         // Hand the compiled routes to the shard. Read-only and shared by
         // every shard (share-nothing applies to mutable per-request
         // state, not the immutable config). spawn() seeds active_config
         // from this pointer. A null config keeps the legacy route-less
         // behavior (every request falls through to the default action).
-        shards[i].route_config = PinnedConfigSlot::borrowed(route_config);
-        shards[i].loop->live_dns_dispatch = live_dns_config ? &live_dns_dispatch_storage : nullptr;
-        shards[i].loop->live_dns_config = PinnedConfigSlot::borrowed(live_dns_config);
-        if (live_dns_config)
-            for (u32 j = 0; j < route_config->upstream_count; ++j) {
-                shards[i].loop->live_dns_slots[j].enabled = live_dns_control.slots[j].enabled;
-                shards[i].loop->live_dns_slots[j].snapshot = live_dns_control.slots[j].snapshot;
-                shards[i].upstream->disabled_upstreams[j] = live_dns_control.slots[j].enabled;
-            }
+        shard.route_config = PinnedConfigSlot::borrowed(route_config);
+        shard.loop->live_dns_dispatch = live_dns_config ? &live_dns_dispatch_storage : nullptr;
+        shard.loop->live_dns_config = PinnedConfigSlot::borrowed(live_dns_config);
+        for (const auto upstream : live_upstreams) {
+            const auto& seed = upstream.at(live_dns_control.slots);
+            auto& destination = upstream.at(shard.loop->live_dns_slots);
+            destination.enabled = seed.enabled;
+            destination.snapshot = seed.snapshot;
+            upstream.at(shard.upstream->disabled_upstreams) = seed.enabled;
+        }
     }
 
-    for (u32 i = 0; i < shard_count; ++i) {
-        if (shards[i].loop->attach_shard_work(
+    for (const auto slot : shard_slots) {
+        if (slot.at(shards).loop->attach_shard_work(
                 timer_dispatch, notify, live_dns_config ? &live_dns_dispatch_storage : nullptr))
             continue;
         write_str("Failed to initialize cross-shard wakeup for shard ");
-        write_u32(i);
+        write_u32(slot.to<u32>());
         write_str("\n");
-        for (u32 j = 0; j < shard_count; ++j) shards[j].shutdown();
+        for (const auto initialized : shard_slots) initialized.at(shards).shutdown();
         return {RunShardsOutcomeKind::Failure};
     }
 
