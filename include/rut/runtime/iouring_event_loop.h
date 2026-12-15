@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
@@ -206,17 +207,18 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
             sub_overflow(now, snapshot.req_us, &total_us))
             return;
         const u64 phases[4] = {total_us, queue_phase_us, snapshot.upstream_us, final_phase_us};
-        ++study_small_phase_samples;
-        for (u32 k = 0; k < 4; ++k) {
-            u64 value = phases[k];
-            u32 bin = 0;
-            while (value > 1 && bin < 31) {
-                value /= 2;
-                ++bin;
-            }
-            ++study_small_phase_hist[k][bin];
-            study_small_phase_sum_us[k] = wrapping_add(study_small_phase_sum_us[k], u64{phases[k]});
-            if (phases[k] > study_small_phase_max_us[k]) study_small_phase_max_us[k] = phases[k];
+        study_small_phase_samples = wrapping_add(study_small_phase_samples, u64{1});
+        checked_index_range<4> phase_slots;
+        if (!checked_index_range<4>::try_make(4, &phase_slots))
+            RUT_TRAP("study phase range invariant violated");
+        for (const auto phase : phase_slots) {
+            const u64 elapsed = phase.at(phases);
+            auto& cell = study_histogram_bin(elapsed).at(phase.at(study_small_phase_hist));
+            cell = wrapping_add(cell, u64{1});
+            auto& sum = phase.at(study_small_phase_sum_us);
+            sum = wrapping_add(sum, elapsed);
+            auto& max = phase.at(study_small_phase_max_us);
+            if (elapsed > max) max = elapsed;
         }
     }
 
@@ -240,25 +242,29 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     u64 study_wait_sum_ns[3]{};
     u64 study_wait_max_ns[3]{};
     u64 study_syscall_hist[2][32]{};
+    static constexpr range_int<0, 32> study_histogram_bin(u64 value) {
+        const auto zeros = range_int<0, 65>::count_leading_zeros(value);
+        const auto bin =
+            (range_constant<63>() - zeros).max(range_constant<0>()).min(range_constant<31>());
+        return bin;
+    }
     void study_record_wait(u32 kind, u64 ns) {
-        u64 us = ns / 1000;
-        u32 bin = 0;
-        while (us > 1 && bin < 31) {
-            us /= 2;
-            ++bin;
-        }
-        ++study_wait_hist[kind][bin];
-        study_wait_sum_ns[kind] = wrapping_add(study_wait_sum_ns[kind], u64{ns});
-        if (ns > study_wait_max_ns[kind]) study_wait_max_ns[kind] = ns;
+        range_int<0, 3> phase;
+        if (!phase.try_set(kind)) return;
+        const auto micros = bounded_quotient<1000>(ns);
+        const auto bin = study_histogram_bin(micros.to_u64());
+        auto& cell = bin.at(study_wait_hist[phase.index()]);
+        cell = wrapping_add(cell, u64{1});
+        study_wait_sum_ns[phase.index()] = wrapping_add(study_wait_sum_ns[phase.index()], ns);
+        if (ns > study_wait_max_ns[phase.index()]) study_wait_max_ns[phase.index()] = ns;
     }
     void study_record_syscall(u32 kind, u64 ns) {
-        u64 us = ns / 1000;
-        u32 bin = 0;
-        while (us > 1 && bin < 31) {
-            us /= 2;
-            ++bin;
-        }
-        ++study_syscall_hist[kind][bin];
+        range_int<0, 2> phase;
+        if (!phase.try_set(kind)) return;
+        const auto micros = bounded_quotient<1000>(ns);
+        const auto bin = study_histogram_bin(micros.to_u64());
+        auto& cell = bin.at(study_syscall_hist[phase.index()]);
+        cell = wrapping_add(cell, u64{1});
     }
 
     bool study_yield_enabled = true;

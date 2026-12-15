@@ -43184,10 +43184,40 @@ TEST(iouring_relay, small_phase_sampler_covers_one_shot_and_excludes_header_byte
     CHECK_EQ(loop->study_small_phase_samples, 1u);
     CHECK_EQ(loop->study_small_phase_sum_us[1], 300u);
     CHECK_EQ(loop->study_small_phase_sum_us[2], 200u);
+    CHECK_EQ(loop->study_small_phase_hist[1][8], 1u);
+    CHECK_EQ(loop->study_small_phase_hist[2][7], 1u);
     CHECK_EQ(slot.req_us, 0u);
     close(upstream[1]);
     close(downstream[1]);
     if (c->fd >= 0 || c->upstream_fd >= 0) loop->close_conn(*c);
+}
+
+TEST(iouring_relay, study_wait_and_syscall_histogram_bins_cover_u64_boundaries) {
+    ScopedIoUringLoopForRetirement guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    constexpr u64 kMax = ~u64{0};
+    loop->study_wait_hist[2][31] = kMax;
+    loop->study_record_wait(2, 0);
+    loop->study_record_wait(2, 999);
+    loop->study_record_wait(2, 1000);
+    loop->study_record_wait(2, 2000);
+    loop->study_record_wait(2, 3000);
+    loop->study_record_wait(2, kMax);
+    CHECK_EQ(loop->study_wait_hist[2][0], 3u);
+    CHECK_EQ(loop->study_wait_hist[2][1], 2u);
+    CHECK_EQ(loop->study_wait_hist[2][31], 0u);
+    CHECK_EQ(loop->study_wait_sum_ns[2], wrapping_add(kMax, u64{6999}));
+    CHECK_EQ(loop->study_wait_max_ns[2], kMax);
+
+    loop->study_record_syscall(0, 0);
+    loop->study_record_syscall(0, 1000);
+    loop->study_record_syscall(1, 2000);
+    loop->study_record_syscall(1, 3000);
+    loop->study_record_syscall(1, kMax);
+    CHECK_EQ(loop->study_syscall_hist[0][0], 2u);
+    CHECK_EQ(loop->study_syscall_hist[1][1], 2u);
+    CHECK_EQ(loop->study_syscall_hist[1][31], 1u);
 }
 
 TEST(iouring_relay, close_without_relay_cqe_releases_pipe_and_owner) {
