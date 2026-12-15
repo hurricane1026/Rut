@@ -96,10 +96,10 @@ struct WsClosingFixture {
         conn->is_ws_terminate = true;
         conn->ws_handler = &ws_close_handler;
         conn->ws_max_message_size = 128;
-        conn->ws_c2u_msg = c2u_message;
-        conn->ws_c2u_out = c2u_output;
-        conn->ws_u2c_msg = u2c_message;
-        conn->ws_u2c_out = u2c_output;
+        conn->ws_c2u_msg = SliceSlot::from_raw(c2u_message, SlicePool::kSliceSize);
+        conn->ws_c2u_out = SliceSlot::from_raw(c2u_output, SlicePool::kSliceSize);
+        conn->ws_u2c_msg = SliceSlot::from_raw(u2c_message, SlicePool::kSliceSize);
+        conn->ws_u2c_out = SliceSlot::from_raw(u2c_output, SlicePool::kSliceSize);
         conn->ws_c2u.masked = true;
         conn->ws_c2u.from_client = true;
         conn->ws_u2c.masked = false;
@@ -156,8 +156,8 @@ struct LifecycleObservation {
 WsFrameAction observe_session_open(void* value, WsOpcode, const u8*, u64, bool) {
     auto& conn = *static_cast<Connection*>(value);
     ++lifecycle_observation.opened;
-    lifecycle_observation.before_message = conn.is_ws_terminate && conn.ws_c2u_msg &&
-                                           conn.ws_u2c_out && conn.is_ws_tunnel &&
+    lifecycle_observation.before_message = conn.is_ws_terminate && conn.ws_c2u_msg.data() &&
+                                           conn.ws_u2c_out.data() && conn.is_ws_tunnel &&
                                            lifecycle_observation.messages == 0;
     return WsFrameAction::Drop;
 }
@@ -169,7 +169,7 @@ WsFrameAction observe_session_close(void* value, WsOpcode, const u8*, u64, bool)
     auto& conn = *static_cast<Connection*>(value);
     ++lifecycle_observation.closed;
     lifecycle_observation.before_cleanup =
-        conn.fd == 42 && conn.ws_c2u_msg && conn.ws_session_close_notified;
+        conn.fd == 42 && conn.ws_c2u_msg.data() && conn.ws_session_close_notified;
     lifecycle_observation.code = conn.ws_session_close_context().client.code;
     return WsFrameAction::Drop;
 }
@@ -178,10 +178,10 @@ WsFrameAction observe_session_close(void* value, WsOpcode, const u8*, u64, bool)
 struct WsLifecycleLoop : SmallLoop {
     u8 c2u_msg[128]{}, u2c_msg[128]{}, c2u_out[256]{}, u2c_out[256]{};
     bool alloc_ws_terminate_bufs(Connection& conn) {
-        conn.ws_c2u_msg = c2u_msg;
-        conn.ws_u2c_msg = u2c_msg;
-        conn.ws_c2u_out = c2u_out;
-        conn.ws_u2c_out = u2c_out;
+        conn.ws_c2u_msg = SliceSlot::from_raw(c2u_msg, SlicePool::kSliceSize);
+        conn.ws_u2c_msg = SliceSlot::from_raw(u2c_msg, SlicePool::kSliceSize);
+        conn.ws_c2u_out = SliceSlot::from_raw(c2u_out, SlicePool::kSliceSize);
+        conn.ws_u2c_out = SliceSlot::from_raw(u2c_out, SlicePool::kSliceSize);
         return true;
     }
 };
@@ -196,8 +196,9 @@ TEST(websocket, lifecycle_open_precedes_coalesced_message_and_close_precedes_ret
     conn->upstream_fd = 43;
     conn->is_ws_terminate_route = true;
     conn->ws_max_message_size = 128;
-    conn->ws_handshake_slice = loop.alloc_ws_handshake_slice();
-    REQUIRE(conn->ws_handshake_slice);
+    conn->ws_handshake_slice =
+        SliceSlot::from_raw(loop.alloc_ws_handshake_slice(), SlicePool::kSliceSize);
+    REQUIRE(conn->ws_handshake_slice.data());
     conn->ws_handshake_phase = WsHandshakePhase::Validated;
     conn->req_wants_upgrade = true;
     conn->req_upgrade_is_websocket = true;
@@ -255,10 +256,10 @@ TEST(websocket, deferred_peer_close_reply_survives_inspector_reset) {
         conn->ws_max_message_size = 128;
         u8 c2u_message[128]{}, c2u_output[256]{};
         u8 u2c_message[128]{}, u2c_output[256]{};
-        conn->ws_c2u_msg = c2u_message;
-        conn->ws_c2u_out = c2u_output;
-        conn->ws_u2c_msg = u2c_message;
-        conn->ws_u2c_out = u2c_output;
+        conn->ws_c2u_msg = SliceSlot::from_raw(c2u_message, SlicePool::kSliceSize);
+        conn->ws_c2u_out = SliceSlot::from_raw(c2u_output, SlicePool::kSliceSize);
+        conn->ws_u2c_msg = SliceSlot::from_raw(u2c_message, SlicePool::kSliceSize);
+        conn->ws_u2c_out = SliceSlot::from_raw(u2c_output, SlicePool::kSliceSize);
         conn->ws_c2u.masked = true;
         conn->ws_c2u.from_client = true;
         conn->ws_u2c.masked = false;
@@ -543,10 +544,10 @@ TEST(websocket, handler_close_drain_deadline_expires_before_http_yield) {
     u8 c2u_output[256]{};
     u8 u2c_message[128]{};
     u8 u2c_output[256]{};
-    conn->ws_c2u_msg = c2u_message;
-    conn->ws_c2u_out = c2u_output;
-    conn->ws_u2c_msg = u2c_message;
-    conn->ws_u2c_out = u2c_output;
+    conn->ws_c2u_msg = SliceSlot::from_raw(c2u_message, SlicePool::kSliceSize);
+    conn->ws_c2u_out = SliceSlot::from_raw(c2u_output, SlicePool::kSliceSize);
+    conn->ws_u2c_msg = SliceSlot::from_raw(u2c_message, SlicePool::kSliceSize);
+    conn->ws_u2c_out = SliceSlot::from_raw(u2c_output, SlicePool::kSliceSize);
     conn->ws_c2u.masked = true;
     conn->ws_c2u.from_client = true;
 
@@ -655,7 +656,7 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 REQUIRE(loop->alloc_ws_terminate_bufs(*conn));
                 CHECK_EQ(conn->ws_downstream_codec != nullptr, with_codecs);
                 CHECK_EQ(conn->ws_upstream_codec != nullptr, with_codecs);
-                u8* const kOutput = conn->ws_c2u_out;
+                u8* const kOutput = conn->ws_c2u_out.data();
                 REQUIRE(kOutput != nullptr);
                 const u32 kLength = limit + kWsMaxHeaderSize;
                 kOutput[0] = 0x5a;
@@ -672,7 +673,7 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                     make_ev(0, IoEventType::Timeout, i32{kWsShutdownDrainTimeoutSeconds + 1}));
                 CHECK_EQ(conn->fd, -1);
                 CHECK_EQ(conn->pending_ops, 2u);
-                CHECK_EQ(conn->ws_c2u_out, kOutput);
+                CHECK_EQ(conn->ws_c2u_out.data(), kOutput);
                 CHECK_EQ(loop->active_count(), 1u);
                 CHECK_EQ(loop->backend.count_ops(MockOp::Cancel), 1u);
                 // The parser's CPU storage is free, while both outputs remain owned.
@@ -684,7 +685,7 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                                        IoEventType::Send,
                                        cancel_first ? -ECANCELED : static_cast<i32>(kLength)));
                 CHECK_EQ(conn->pending_ops, 1u);
-                CHECK_EQ(conn->ws_c2u_out, kOutput);
+                CHECK_EQ(conn->ws_c2u_out.data(), kOutput);
                 CHECK_EQ(loop->active_count(), 1u);
                 CHECK_EQ(kOutput[0], 0x5au);
                 CHECK_EQ(kOutput[kLength - 1], 0xa5u);
@@ -692,7 +693,7 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                                        IoEventType::Send,
                                        cancel_first ? static_cast<i32>(kLength) : -ECANCELED));
                 CHECK_EQ(loop->active_count(), 0u);
-                CHECK_EQ(conn->ws_c2u_out, nullptr);
+                CHECK_EQ(conn->ws_c2u_out.data(), nullptr);
                 CHECK_EQ(loop->pool.bulk_available(), kBulkBefore);
                 auto* reused = loop->alloc_conn();
                 REQUIRE(reused != nullptr);

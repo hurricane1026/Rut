@@ -44,7 +44,8 @@ void h1ws_h2_drive(Loop*, Connection&);
         if (!c.ws_handshake_slice ||
             !put(lit_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
                          "websocket\r\nSec-WebSocket-Accept: ")) ||
-            !put({reinterpret_cast<const char*>(c.ws_handshake_slice), kWsHandshakeAcceptLength}) ||
+            !put({reinterpret_cast<const char*>(c.ws_handshake_slice.data()),
+                  kWsHandshakeAcceptLength}) ||
             !put(lit_str("\r\n")))
             return 0;
     } else if (!status.len.value() || !put(lit_str("HTTP/1.1 ")) || !put(status) ||
@@ -339,7 +340,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                   }))
         return false;
     else {
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         if (!RUT_ENABLE_WEBSOCKET || !c.req_wants_upgrade || !cfg || uid >= cfg->upstream_count ||
             !cfg->upstreams[uid].http2)
             return false;
@@ -381,7 +382,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         i64 offers = 0;
         const auto kValidation = ws_prepare_handshake(c.recv_buf.data(),
                                                       parser.header_end,
-                                                      c.ws_handshake_slice,
+                                                      c.ws_handshake_slice.data(),
                                                       SlicePool::kSliceSize,
                                                       &offers,
                                                       c.ws_subprotocol);

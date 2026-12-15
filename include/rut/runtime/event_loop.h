@@ -120,7 +120,7 @@ public:
     }
     // This option owns only the serialized plaintext HTTP/1 response pump.
     bool response_body_idle_configured(const Connection& c) const {
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         if (!cfg || c.upstream_idx >= cfg->upstream_count) return false;
         const auto& up = cfg->upstreams[c.upstream_idx];
         return up.response_body_idle_timeout_seconds != 0 && !up.tls.enabled && !up.http2 &&
@@ -155,8 +155,10 @@ public:
         c.response_body_idle_episode = c.upstream_episode;
         c.response_body_idle_armed = true;
         c.response_body_idle_expiry_pending = false;
-        self().timer.refresh(
-            &c, c.request_config->upstreams[c.upstream_idx].response_body_idle_timeout_seconds);
+        self().timer.refresh(&c,
+                             c.request_config.config_ptr()
+                                 ->upstreams[c.upstream_idx]
+                                 .response_body_idle_timeout_seconds);
     }
 
     void disarm_response_body_idle(Connection& c) {
@@ -197,7 +199,7 @@ public:
         if (c.on_upstream_send == &on_upstream_request_sent<Derived> &&
             (c.req_header_end == 0 || len <= c.req_header_end))
             return false;
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         if (!cfg || c.upstream_idx >= cfg->upstream_count) return false;
         const auto& up = cfg->upstreams[c.upstream_idx];
         return up.write_timeout_seconds != 0 && !up.tls.enabled && !up.http2;
@@ -217,8 +219,8 @@ public:
             c.upstream_write_idle_expiry_pending = false;
             c.upstream_write_idle_episode = c.upstream_episode;
             c.upstream_write_idle_progress_us = monotonic_us_i64();
-            self().timer.refresh(&c,
-                                 c.request_config->upstreams[c.upstream_idx].write_timeout_seconds);
+            self().timer.refresh(
+                &c, c.request_config.config_ptr()->upstreams[c.upstream_idx].write_timeout_seconds);
         }
     }
 
@@ -252,14 +254,16 @@ public:
                     c.upstream_episode != c.upstream_write_idle_episode ||
                     send.fd != c.upstream_fd || send.src.data() != c.recv_buf.data() ||
                     send.upstream_episode != c.upstream_write_idle_episode || send.remaining == 0 ||
-                    !c.request_config || c.upstream_idx >= c.request_config->upstream_count) {
+                    !c.request_config.pinned() ||
+                    c.upstream_idx >= c.request_config.config_ptr()->upstream_count) {
                     disarm_upstream_write_idle(c);
                     continue;
                 }
-                const i64 limit =
-                    range_int{c.request_config->upstreams[c.upstream_idx].write_timeout_seconds}
-                        .template to<i64>() *
-                    1'000'000;
+                const i64 limit = range_int{c.request_config.config_ptr()
+                                                ->upstreams[c.upstream_idx]
+                                                .write_timeout_seconds}
+                                      .template to<i64>() *
+                                  1'000'000;
                 const i64 now = monotonic_us_i64();
                 const i64 progress = c.upstream_write_idle_progress_us;
                 if (now <= 0 || progress <= 0) {
@@ -447,7 +451,7 @@ public:
         return self().submit_send_impl(c, buf, len);
     }
     bool submit_connect(Connection& c, const void* addr, u32 addr_len) {
-        if (live_dns_target(c.request_config, c.upstream_idx)) {
+        if (live_dns_target(c.request_config.config_ptr(), c.upstream_idx)) {
             if (!c.live_dns_pinned() || c.is_health_probe || c.protocol != ConnProtocol::Http11 ||
                 c.upstream_backend_idx != 0)
                 return false;
@@ -466,9 +470,9 @@ public:
                 self().pool.alloc();
                 self().backend.add_send_tls(c, c.send_buf.data(), 1u);
             }) {
-            if ((!c.is_health_probe || !c.health_probe_tcp) && c.request_config &&
-                c.upstream_idx < c.request_config->upstream_count) {
-                const auto& target = c.request_config->upstreams[c.upstream_idx];
+            if ((!c.is_health_probe || !c.health_probe_tcp) && c.request_config.pinned() &&
+                c.upstream_idx < c.request_config.config_ptr()->upstream_count) {
+                const auto& target = c.request_config.config_ptr()->upstreams[c.upstream_idx];
                 const Http2Conn* h2 = resolve_h2(c);
                 if (target.tls.enabled && !target.http2 && !c.h1_tls_transport &&
                     !(h2 && h2->grpc.upstream))
@@ -1467,7 +1471,7 @@ public:
         }
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = capture_region_[i].data;
+                conns[i].capture_buf = &capture_region_[i];
         }
         return true;
     }
@@ -1659,31 +1663,15 @@ public:
         const i64 proven_slot = proof.consume();
         if (proven_slot != range_int{c.id}.value())
             RUT_TRAP("EventLoop::finalize_quiescent_slot proof/slot mismatch");
-        if (c.ws_c2u_out) {
-            pool.free(c.ws_c2u_out);
-            c.ws_c2u_out = nullptr;
-        }
-        if (c.ws_u2c_out) {
-            pool.free(c.ws_u2c_out);
-            c.ws_u2c_out = nullptr;
-        }
+        c.ws_c2u_out.release(pool);
+        c.ws_u2c_out.release(pool);
         if (c.recv_slice) {
-            pool.free(c.recv_slice);
-            c.recv_slice = nullptr;
+            c.recv_slice.release(pool);
             c.recv_slice_capacity = 0;
         }
-        if (c.send_slice) {
-            pool.free(c.send_slice);
-            c.send_slice = nullptr;
-        }
-        if (c.upstream_recv_slice) {
-            pool.free(c.upstream_recv_slice);
-            c.upstream_recv_slice = nullptr;
-        }
-        if (c.response_header_slice) {
-            pool.free(c.response_header_slice);
-            c.response_header_slice = nullptr;
-        }
+        c.send_slice.release(pool);
+        c.upstream_recv_slice.release(pool);
+        c.response_header_slice.release(pool);
         if (reset_slot) c.reset();
         if (!c.flight_accounting_quarantined && !gen_exhausted) free_stack[free_top++] = slot;
     }
@@ -1769,19 +1757,19 @@ public:
     // never pay the cost. Returns false if SlicePool is exhausted.
     bool alloc_upstream_buf(ConnectionBase& c) {
         if (c.upstream_recv_slice) return true;  // already allocated
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.upstream_recv_slice = s;
-        c.upstream_recv_buf.bind(s, SlicePool::kSliceSize);
+        c.upstream_recv_slice.store_into_empty(s.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
     bool alloc_response_header_buf(ConnectionBase& c) {
         if (c.response_header_slice) return true;
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.response_header_slice = s;
-        c.response_header_buf.bind(s, SlicePool::kSliceSize);
+        c.response_header_slice.store_into_empty(s.transfer());
+        c.response_header_buf.bind(c.response_header_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
@@ -1844,10 +1832,9 @@ public:
         conns[id].listener_context = this->listener_context;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
         conns[id].json_arena.backend.pool = &pool;
-        u8* const send_ptr = ss.release_ownership();
-        conns[id].send_slice = send_ptr;
-        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
+        conns[id].send_slice.store_into_empty(ss.transfer());
+        conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
+        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 
@@ -1857,21 +1844,15 @@ public:
         const bool gen_exhausted = conn_generations.release(cid);
         timer.remove(&c);
         // Handshake storage is CPU-only and never owned by a kernel operation.
-        free_ws_handshake_slice(c.ws_handshake_slice);
-        c.ws_handshake_slice = nullptr;
+        free_ws_handshake_slice(c.ws_handshake_slice.data());
+        c.ws_handshake_slice = {};
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         // WebSocket terminate reassembly slices are CPU-only scratch (never handed to a
         // kernel op), so reclaim them now regardless of the async deferred path below.
         c.free_ws_codecs(pool);
-        if (c.ws_c2u_msg) {
-            pool.free(c.ws_c2u_msg);
-            c.ws_c2u_msg = nullptr;
-        }
-        if (c.ws_u2c_msg) {
-            pool.free(c.ws_u2c_msg);
-            c.ws_u2c_msg = nullptr;
-        }
+        c.ws_c2u_msg.release(pool);
+        c.ws_u2c_msg.release(pool);
         if constexpr (Backend::kAsyncIo) {
             // Async backend (io_uring): reclaim immediately only when
             // FlightLedger proves every ordinary op and independent kernel
@@ -1887,19 +1868,19 @@ public:
                 return;
             }
             // Kernel ownership remains: defer until its CQEs drain.
-            u8* ws_c2u_out = c.ws_c2u_out;
-            u8* ws_u2c_out = c.ws_u2c_out;
-            u8* rs = c.recv_slice;
-            u8* ss = c.send_slice;
-            u8* us = c.upstream_recv_slice;
-            u8* hs = c.response_header_slice;
+            const SliceSlot ws_c2u_out = c.ws_c2u_out;
+            const SliceSlot ws_u2c_out = c.ws_u2c_out;
+            const SliceSlot rs = c.recv_slice;
+            const SliceSlot ss = c.send_slice;
+            const SliceSlot us = c.upstream_recv_slice;
+            const SliceSlot hs = c.response_header_slice;
             u32 ops = c.pending_ops;
             c.reset();
             conns[cid].id = cid;
             conns[cid].ws_c2u_out = ws_c2u_out;
             conns[cid].ws_u2c_out = ws_u2c_out;
             conns[cid].recv_slice = rs;
-            conns[cid].recv_slice_capacity = rs != nullptr ? SlicePool::kSliceSize : 0;
+            conns[cid].recv_slice_capacity = !rs.empty() ? SlicePool::kSliceSize : 0;
             conns[cid].send_slice = ss;
             conns[cid].upstream_recv_slice = us;
             conns[cid].response_header_slice = hs;
@@ -1908,12 +1889,12 @@ public:
         } else {
             // Sync backend (epoll): kernel is done with buffers when
             // read/write returns. Return slices to pool immediately.
-            if (c.ws_c2u_out) pool.free(c.ws_c2u_out);
-            if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
-            if (c.recv_slice) pool.free(c.recv_slice);
-            if (c.send_slice) pool.free(c.send_slice);
-            if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
-            if (c.response_header_slice) pool.free(c.response_header_slice);
+            c.ws_c2u_out.release(pool);
+            c.ws_u2c_out.release(pool);
+            c.recv_slice.release(pool);
+            c.send_slice.release(pool);
+            c.upstream_recv_slice.release(pool);
+            c.response_header_slice.release(pool);
             c.reset();
             if (!gen_exhausted)
                 free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);

@@ -21,6 +21,7 @@
 #include "rut/runtime/buffered_send_vector.h"
 #include "rut/runtime/chunked_parser.h"
 #include "rut/runtime/direct_body_recv_phase.h"
+#include "rut/runtime/epoch_pin.h"
 #include "rut/runtime/http_cache.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
@@ -32,6 +33,7 @@
 #include "rut/runtime/slice_lease.h"
 #include "rut/runtime/timer_wheel.h"
 #include "rut/runtime/tls_engine.h"
+#include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/ws_deflate.h"
 #include "rut/runtime/ws_extensions.h"
 #include "rut/runtime/ws_terminate.h"
@@ -261,8 +263,7 @@ static_assert(static_cast<u8>(ConnState::Count) == 6u,
 // teardown resets the logical response-deadline state.
 struct ChainDirectRecvOwner {
     ResponseBodyChain::Node* node = nullptr;
-    u8* ptr = nullptr;
-    u32 len = 0;
+    View::Borrowed dst{};
     u32 episode = 0;
     bool active = false;
 };
@@ -463,7 +464,7 @@ struct ConnectionBase {
     // with idle_return_fd at every site that resolves the parked fd. (The clear in
     // close_conn_impl's already-drained branch is defensive: the slot's reset() clears it
     // anyway when the slot is reused.)
-    const RouteConfig* idle_return_config;
+    PinnedConfigSlot idle_return_config;
     // io_uring-only deferred close: close_conn was called on a conn whose deferred
     // idle-pool return (idle_return_fd) had not yet drained its cancelled recv. Rather
     // than discard the still-reusable upstream fd (and free the slot), the conn is kept
@@ -561,7 +562,7 @@ struct ConnectionBase {
     // Lazy slice used to serialize mutated forwarded response headers separately
     // from upstream_recv_buf. Keeping the header block independent lets a full
     // upstream body buffer stream normally even when mutations grow the headers.
-    u8* response_header_slice;
+    SliceSlot response_header_slice;
     SliceBuffer response_header_buf;
 
     // Evaluate both fields unconditionally so a failed name still clears a dangling value.
@@ -731,7 +732,7 @@ struct ConnectionBase {
     bool is_ws_terminate;        // active: 101 seen + inspection buffers acquired
     // Opening handshake facts are connection-owned across upstream I/O. The slice
     // is CPU-only scratch and is never submitted to a kernel operation.
-    u8* ws_handshake_slice = nullptr;
+    SliceSlot ws_handshake_slice{};
     u32 ws_handshake_offers_len = 0;
     WsHandshakePhase ws_handshake_phase = WsHandshakePhase::None;
     Str ws_subprotocol{};             // immutable route-owned policy, pinned with request_config
@@ -776,10 +777,10 @@ struct ConnectionBase {
     WsInspector ws_u2c;  // upstream->client inspection state (unmasked)
     // Separate reassembly and output slices per direction. Output remains stable while
     // an asynchronous send is in flight; consumed input is compacted on completion.
-    u8* ws_c2u_msg = nullptr;  // client->upstream reassembly slice
-    u8* ws_u2c_msg = nullptr;  // upstream->client reassembly slice
-    u8* ws_c2u_out = nullptr;  // client->upstream output, retained until send completion
-    u8* ws_u2c_out = nullptr;  // upstream->client output, retained until send completion
+    SliceSlot ws_c2u_msg{};  // client->upstream reassembly slice
+    SliceSlot ws_u2c_msg{};  // upstream->client reassembly slice
+    SliceSlot ws_c2u_out{};  // client->upstream output, retained until send completion
+    SliceSlot ws_u2c_out{};  // upstream->client output, retained until send completion
     [[nodiscard]] i64 ws_buffer_capacity() const {
         return ws_max_message_size > kWsTerminateMessageCapacity ? SlicePool::kBulkSliceSize
                                                                  : SlicePool::kSliceSize;
@@ -809,10 +810,10 @@ struct ConnectionBase {
 #endif
         if (ws_c2u_msg || ws_u2c_msg || ws_c2u_out || ws_u2c_out)
             return kCodecsMatch && ws_c2u_msg && ws_u2c_msg && ws_c2u_out && ws_u2c_out &&
-                   pool.capacity_of(ws_c2u_msg) == kCapacity &&
-                   pool.capacity_of(ws_u2c_msg) == kCapacity &&
-                   pool.capacity_of(ws_c2u_out) == kCapacity &&
-                   pool.capacity_of(ws_u2c_out) == kCapacity;
+                   range_int{pool.capacity_of(ws_c2u_msg.data())}.value() == kCapacity &&
+                   range_int{pool.capacity_of(ws_u2c_msg.data())}.value() == kCapacity &&
+                   range_int{pool.capacity_of(ws_c2u_out.data())}.value() == kCapacity &&
+                   range_int{pool.capacity_of(ws_u2c_out.data())}.value() == kCapacity;
         if (ws_downstream_codec || ws_upstream_codec) return false;
         // Allocate all four WebSocket slices via linear leases so every
         // rollback path is statically checked by Clang -Werror=consumed.
@@ -859,10 +860,10 @@ struct ConnectionBase {
         ws_downstream_codec = kDownstreamCodec;
         ws_upstream_codec = kUpstreamCodec;
 #endif
-        ws_c2u_msg = c2u_msg.release_ownership();
-        ws_u2c_msg = u2c_msg.release_ownership();
-        ws_c2u_out = c2u_out.release_ownership();
-        ws_u2c_out = u2c_out.release_ownership();
+        ws_c2u_msg.store_into_empty(c2u_msg.transfer());
+        ws_u2c_msg.store_into_empty(u2c_msg.transfer());
+        ws_c2u_out.store_into_empty(c2u_out.transfer());
+        ws_u2c_out.store_into_empty(u2c_out.transfer());
         return true;
     }
     void free_ws_codecs(SlicePool& pool) {
@@ -940,7 +941,7 @@ struct ConnectionBase {
     jit::YieldKind pending_yield_kind;
     jit::YieldKind resume_event_kind;
     i32 resume_event_result;
-    void* handler_ctx;
+    jit::HandlerCtx* handler_ctx;
     jit::HandlerFn pending_handler_fn;
     // Intrusive shard-ready continuation. The loop unlinks it before close/free.
     ConnHandle jit_ready_prev = ConnHandle::invalid();
@@ -962,7 +963,7 @@ struct ConnectionBase {
 
     jit::HandlerCtx* jit_ctx() {
         if (handler_ctx == nullptr) return reset_jit_ctx();
-        return reinterpret_cast<jit::HandlerCtx*>(handler_ctx);
+        return handler_ctx;
     }
 
     // Per-request generation counter. Incremented on every new request
@@ -997,7 +998,7 @@ struct ConnectionBase {
     u64 connect_retry_req_start_us = 0;
     u64 connect_retry_config_identity = 0;
     u64 connect_retry_deadline_us = 0;
-    const RouteConfig* connect_retry_config = nullptr;
+    PinnedConfigSlot connect_retry_config{};
     u16 connect_retry_upstream_idx = 0;
     bool connect_retry_slot_held = false;
     u16 connect_retry_slot_uid = 0;
@@ -1080,7 +1081,7 @@ struct ConnectionBase {
     u32 response_read_deadline_send_tombstone_generation = 0;
     u32 response_read_deadline_send_deadline_generation;
     u32 response_read_deadline_send_upstream_episode;
-    const u8* response_read_deadline_send_src;
+    View::Borrowed response_read_deadline_send_src{};
     u32 response_read_deadline_send_len;
     i32 response_read_deadline_send_fd;
     ResponseReadDeadlineSendKind response_read_deadline_send_kind;
@@ -1210,7 +1211,7 @@ struct ConnectionBase {
         visit(c.tls_send_owner_generation, u32{0});
         visit(c.tls_send_owner_fd, i32{-1});
         visit(c.tls_send_owner_handler_generation, u32{0});
-        visit(c.tls_send_src, static_cast<const u8*>(nullptr));
+        visit(c.tls_send_src, View::Borrowed{});
         visit(c.tls_send_len, u32{0});
         visit(c.tls_send_off, u32{0});
         visit(c.tls_pending_on_send, static_cast<Callback>(nullptr));
@@ -1222,12 +1223,12 @@ struct ConnectionBase {
         visit(c.tls_out_inflight_len, u32{0});
         visit(c.tls_out_inflight_generation, u32{0});
         visit(c.tls_out_inflight_fd, i32{-1});
-        visit(c.tls_out_inflight_src, static_cast<const u8*>(nullptr));
+        visit(c.tls_out_inflight_src, View::Borrowed{});
     }
 
     [[nodiscard]] bool tls_single_shot_send_owner_is_neutral() const {
         return tls_send_owner_generation == 0 && tls_send_owner_fd == -1 &&
-               tls_send_owner_handler_generation == 0 && tls_send_src == nullptr &&
+               tls_send_owner_handler_generation == 0 && !tls_send_src.valid() &&
                tls_send_len == 0 && tls_send_off == 0 && tls_pending_on_send == nullptr;
     }
 
@@ -1250,7 +1251,7 @@ struct ConnectionBase {
                    !response_read_deadline_post_commit_terminal_pending &&
                    response_read_deadline_send_owner_active &&
                    response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Header &&
-                   response_read_deadline_send_src == response_header_buf.data() &&
+                   response_read_deadline_send_src.data() == response_header_buf.data() &&
                    response_read_deadline_send_len == len && response_header_buf.len() == len &&
                    response_read_deadline_send_fd == fd && fd >= 0 &&
                    response_read_deadline_post_commit_inflight_body == 0 &&
@@ -1295,7 +1296,7 @@ struct ConnectionBase {
 
     [[nodiscard]] bool tls_raw_send_owner_is_neutral() const {
         return !tls_out_inflight && tls_out_inflight_len == 0 && tls_out_inflight_generation == 0 &&
-               tls_out_inflight_fd == -1 && tls_out_inflight_src == nullptr;
+               tls_out_inflight_fd == -1 && !tls_out_inflight_src.valid();
     }
 
     void clear_response_read_deadline_send_owner() {
@@ -1360,7 +1361,7 @@ struct ConnectionBase {
         visit(c.response_read_deadline_send_owner_generation, u32{0});
         visit(c.response_read_deadline_send_deadline_generation, u32{0});
         visit(c.response_read_deadline_send_upstream_episode, u32{0});
-        visit(c.response_read_deadline_send_src, static_cast<const u8*>(nullptr));
+        visit(c.response_read_deadline_send_src, View::Borrowed{});
         visit(c.response_read_deadline_send_len, u32{0});
         visit(c.response_read_deadline_send_fd, i32{-1});
         visit(c.response_read_deadline_send_kind, ResponseReadDeadlineSendKind::None);
@@ -1443,7 +1444,7 @@ struct ConnectionBase {
         visit(c.http1_prebuilt_deadline_route_method, u8{0xffu});
         visit(c.http1_prebuilt_deadline_generation, u32{0});
         visit(c.http1_prebuilt_deadline_bundle_id, u16{0});
-        visit(c.http1_prebuilt_deadline_config, static_cast<const RouteConfig*>(nullptr));
+        visit(c.http1_prebuilt_deadline_config, PinnedConfigSlot{});
         visit(c.http1_prebuilt_header_end, u32{0});
         visit(c.http1_prebuilt_total_len, u32{0});
         visit(c.http1_prebuilt_body_len, u32{0});
@@ -1486,7 +1487,7 @@ struct ConnectionBase {
     // by handle_jit_outcome (e.g., Forward upstream resolution) so a
     // config hot-swap during wait(ms) can't resolve an upstream_id
     // against the post-swap config. Cleared by reset().
-    const RouteConfig* request_config;
+    PinnedConfigSlot request_config;
 
     // Immutable process/listener identity copied at accept-time. Unlike
     // request_config this survives keep-alive request boundaries and is
@@ -1547,9 +1548,9 @@ struct ConnectionBase {
     // the event-loop layer. These fields are unused by the epoll path (it uses
     // `tls` above); io_uring leaves `tls` null and uses `tls_engine`.
     TlsEngine tls_engine;
-    u8* tls_in_slice;  // ciphertext arriving from the network (recv lands here)
+    SliceSlot tls_in_slice;  // ciphertext arriving from the network (recv lands here)
     SliceBuffer tls_in_buf;
-    u8* tls_out_slice;  // ciphertext to send: handshake flights + encrypted app data
+    SliceSlot tls_out_slice;  // ciphertext to send: handshake flights + encrypted app data
     SliceBuffer tls_out_buf;
     // A tls_out_buf send is in flight; the buffer cannot be reused until its CQE.
     bool tls_out_inflight;
@@ -1562,7 +1563,7 @@ struct ConnectionBase {
     // Read-ahead can append output but cannot change the submitted prefix.
     u32 tls_out_inflight_generation = 0;
     i32 tls_out_inflight_fd = -1;
-    const u8* tls_out_inflight_src = nullptr;
+    View::Borrowed tls_out_inflight_src{};
     // Proxy-over-TLS streaming backpressure state (io_uring). Per-response, not
     // per-connection — cleared at the keep-alive request boundary, not only reset().
     bool tls_recv_paused_hw;   // upstream recv paused at the high watermark
@@ -1572,7 +1573,7 @@ struct ConnectionBase {
     // several rounds when the ciphertext doesn't fit tls_out_buf in one shot; the
     // send-completion handler resumes from tls_send_off and only fires the real
     // continuation (tls_pending_on_send) once all plaintext is encrypted+sent.
-    const u8* tls_send_src;
+    View::Borrowed tls_send_src{};
     u32 tls_send_len;
     u32 tls_send_off;
     Callback tls_pending_on_recv;
@@ -1751,7 +1752,7 @@ struct ConnectionBase {
 
         const u32 capacity = recv_buf.capacity_u32();
         const u32 count = recv_buf.len();
-        if (recv_slice == nullptr || recv_slice_capacity == 0 || capacity != recv_slice_capacity ||
+        if (recv_slice.empty() || recv_slice_capacity == 0 || capacity != recv_slice_capacity ||
             count > capacity || req_header_end > count || req_initial_send_len > count ||
             req_raw_target_offset >= req_header_end)
             return invalid;
@@ -1765,7 +1766,7 @@ struct ConnectionBase {
         const u8* base = recv_buf.data();
         const uintptr_t address = reinterpret_cast<uintptr_t>(base);
         uintptr_t address_end = 0;
-        if (base != recv_slice || address < 4096 ||
+        if (base != recv_slice.data() || address < 4096 ||
             !raw_byte_span_address_end(base, capacity, &address_end))
             return invalid;
 
@@ -2000,7 +2001,7 @@ struct ConnectionBase {
     u8 http1_prebuilt_deadline_route_method;
     u32 http1_prebuilt_deadline_generation;
     u16 http1_prebuilt_deadline_bundle_id;
-    const RouteConfig* http1_prebuilt_deadline_config;
+    PinnedConfigSlot http1_prebuilt_deadline_config;
     ResponseReadDeadlineUploadProof http1_prebuilt_deadline_upload;
     u32 http1_prebuilt_header_end;
     u32 http1_prebuilt_total_len;
@@ -2072,7 +2073,7 @@ struct ConnectionBase {
 
     // Traffic capture: raw headers staged at on_header_received,
     // written to CaptureRing at on_request_complete. Null when capture disabled.
-    u8* capture_buf;
+    CaptureSlice* capture_buf;
     u16 capture_header_len;
 
     // Request timing (for access log)
@@ -2108,10 +2109,10 @@ struct ConnectionBase {
     // Slices are allocated in EventLoop::alloc_conn_impl() and freed in free_conn_impl().
     // Free connections hold nullptr; a live idle connection keeps its slices bound
     // (the io_uring loop trims their dirty pages once idle for a few seconds).
-    u8* recv_slice;
+    SliceSlot recv_slice;
     // Last actual origin write, used only by the opt-in upload idle timeout.
     i64 upstream_write_idle_progress_us = 0;
-    u8* send_slice;
+    SliceSlot send_slice;
     SliceBuffer recv_buf;
     SliceBuffer send_buf;
     // JSON results own slices until the request completes. Never point a
@@ -2121,13 +2122,13 @@ struct ConnectionBase {
     bool jit_response_body_valid = false;
     bool jit_response_head = false;
     u32 send_progress;
-    const u8* local_body_cursor = nullptr;
+    View::Borrowed local_body_cursor{};
     u32 local_body_remaining = 0;
     u32 local_body_send_len = 0;
     // The local body's sealed memfd (fd, or -1) and its first byte, so a
     // chunk at local_body_cursor is file offset cursor - base.
     i32 local_body_file_fd = -1;
-    const u8* local_body_base = nullptr;
+    View::Borrowed local_body_base{};
     u32 local_response_size = 0;
     // Capacity declared when recv_slice was installed by the owning loop. Keep
     // this independent of Buffer's mutable binding for request metadata checks.
@@ -2138,7 +2139,7 @@ struct ConnectionBase {
     // 2. Stale UpstreamRecv CQEs corrupting client request parsing
     // 3. Client Recv during response streaming polluting upstream body data
     // Lazy-allocated: only proxy connections pay the cost.
-    u8* upstream_recv_slice;
+    SliceSlot upstream_recv_slice;
     SliceBuffer upstream_recv_buf;
     ResponseBodyChain response_body_tail{};
     ChainDirectRecvOwner chain_direct_recv_owner{};
@@ -2210,7 +2211,7 @@ struct ConnectionBase {
     // io_uring plaintext body relay: the second upstream receive slice. While
     // a client send reads one slice, the next upstream recv fills the other.
     // Owned like the other slices: freed only once no kernel op references it.
-    u8* upstream_relay_slice;
+    SliceSlot upstream_relay_slice;
     u32 upstream_relay_send_len;  // bytes of upstream_relay_slice in flight; 0 = none
     // Nonzero while TLS overflow classification is deferred; also records the
     // copied prefix length. The high bit marks deferred classification.
@@ -2242,7 +2243,7 @@ struct ConnectionBase {
 
     void bind_request_receive_buffer(u8* slice, u32 capacity) {
         clear_raw_request_target_witness();
-        recv_slice = slice;
+        recv_slice = SliceSlot::from_raw(slice, range_int{capacity}.value());
         recv_slice_capacity = capacity;
         recv_buf.bind(slice, capacity);
     }
@@ -2260,7 +2261,7 @@ struct ConnectionBase {
 
     void reset() {
         // Loop retirement must release this CPU-only slice before slot reuse.
-        if (ws_handshake_slice != nullptr || ws_handshake_phase != WsHandshakePhase::None)
+        if (!ws_handshake_slice.empty() || ws_handshake_phase != WsHandshakePhase::None)
             RUT_TRAP("Connection %u reset before releasing its WebSocket handshake slice", id);
         json_arena.destroy();
         jit_response_body = {};
@@ -2293,7 +2294,7 @@ struct ConnectionBase {
         connect_timeout_episode = 0;
         connect_retry_pending = false;
         connect_retry_tls_detached = false;
-        connect_retry_config = nullptr;
+        connect_retry_config = {};
         upstream_backend_idx = 0;
         upstream_attempted_backends = 0;
         response_header_timeout_armed = false;
@@ -2318,7 +2319,7 @@ struct ConnectionBase {
         idle_return_fd = -1;
         idle_return_uid = 0;
         idle_return_bidx = 0;
-        idle_return_config = nullptr;
+        idle_return_config = {};
         close_after_idle_return = false;
         is_health_probe = false;
         health_probe_guard_transferred = false;
@@ -2343,7 +2344,7 @@ struct ConnectionBase {
         resp_header_mutation_pending_overflow = false;
         resp_header_mutation_count = 0;
         resp_header_mutation_overflow = false;
-        response_header_slice = nullptr;
+        response_header_slice = {};
         response_header_buf.bind(nullptr, 0);
         upstream_slot_held = false;
         upstream_slot_uid = 0;
@@ -2372,7 +2373,7 @@ struct ConnectionBase {
         ws_shutdown_started_tick = {};
         is_ws_terminate_route = false;
         is_ws_terminate = false;
-        ws_handshake_slice = nullptr;
+        ws_handshake_slice = {};
         ws_handshake_offers_len = 0;
         ws_handshake_phase = WsHandshakePhase::None;
         ws_subprotocol = {};
@@ -2408,10 +2409,10 @@ struct ConnectionBase {
         ws_u2c.reset();
         ws_c2u.message_len = {};
         ws_u2c.message_len = {};
-        ws_c2u_msg = nullptr;
-        ws_u2c_msg = nullptr;
-        ws_c2u_out = nullptr;
-        ws_u2c_out = nullptr;
+        ws_c2u_msg = {};
+        ws_u2c_msg = {};
+        ws_c2u_out = {};
+        ws_u2c_out = {};
         ws_c2u_consumed = 0;
         ws_u2c_consumed = 0;
         ws_closing = false;
@@ -2450,7 +2451,7 @@ struct ConnectionBase {
         // neutral storage may be hygienically cleared without touching its
         // persistent generation counter.
         if (response_read_timer_owner_is_neutral()) clear_response_read_timer_owner();
-        request_config = nullptr;
+        request_config = {};
         listener_context = {};
         pending_handler_fn = nullptr;
         jit_ready_prev = ConnHandle::invalid();
@@ -2479,9 +2480,9 @@ struct ConnectionBase {
         tls_engine.in_off = {};
         tls_engine.out.bind(nullptr, 0);
         tls_engine.handshake_done = false;
-        tls_in_slice = nullptr;
+        tls_in_slice = {};
         tls_in_buf.bind(nullptr, 0);
-        tls_out_slice = nullptr;
+        tls_out_slice = {};
         tls_out_buf.bind(nullptr, 0);
         visit_tls_raw_send_owner_fields(
             *this, [](auto& value, const auto& reset_value) { value = reset_value; });
@@ -2601,22 +2602,22 @@ struct ConnectionBase {
         epoch_held = false;
         epoch_leave_deferred = false;
         pending_ops = 0;
-        recv_slice = nullptr;
+        recv_slice = {};
         recv_slice_capacity = 0;
-        send_slice = nullptr;
+        send_slice = {};
         recv_buf.bind(nullptr, 0);
         send_buf.bind(nullptr, 0);
         send_progress = 0;
-        local_body_cursor = nullptr;
+        local_body_cursor = {};
         local_body_remaining = 0;
         local_body_send_len = 0;
         local_body_file_fd = -1;
-        local_body_base = nullptr;
+        local_body_base = {};
         local_response_size = 0;
-        upstream_recv_slice = nullptr;
+        upstream_recv_slice = {};
         upstream_recv_buf.bind(nullptr, 0);
         direct_write_completion_pending = false;
-        upstream_relay_slice = nullptr;
+        upstream_relay_slice = {};
         upstream_relay_send_len = 0;
     }
 };

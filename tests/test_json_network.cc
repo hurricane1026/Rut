@@ -122,7 +122,7 @@ TEST(json_network, http1_json_body_head_and_keepalive) {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         auto outcome = invoke_jit_handler(
             program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
@@ -304,9 +304,9 @@ route POST "/echo" {
     auto* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
     conn->json_arena.backend.pool = &pool;
-    u8* original_recv_slice = conn->recv_slice;
+    u8* original_recv_slice = conn->recv_slice.data();
     const u32 original_recv_capacity = conn->recv_slice_capacity;
-    u8* original_send_slice = conn->send_slice;
+    u8* original_send_slice = conn->send_slice.data();
     const u32 original_send_capacity = SmallLoop::kBufSize;
     u8 request_buffer[SlicePool::kSliceSize];
     conn->bind_request_receive_buffer(request_buffer, sizeof(request_buffer));
@@ -315,7 +315,7 @@ route POST "/echo" {
     u8 send_buffer[SlicePool::kSliceSize];
     conn->send_buf.bind(send_buffer, sizeof(send_buffer));
     capture_request_metadata(*conn);
-    conn->request_config = program.config.get();
+    conn->request_config.set_borrowed(program.config.get());
     auto* ctx = conn->reset_jit_ctx();
     auto outcome = invoke_jit_handler(
         program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
@@ -566,7 +566,7 @@ route GET "/custom" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         auto handler = program.handler(i);
         auto outcome = invoke_jit_handler(
@@ -674,7 +674,7 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
         REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(request), sizeof(request) - 1),
                    sizeof(request) - 1);
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         auto outcome = invoke_jit_handler(
             program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
@@ -1198,7 +1198,7 @@ route POST "/validate" {
     REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(request), sizeof(request) - 1),
                sizeof(request) - 1);
     capture_request_metadata(*conn);
-    conn->request_config = program.config.get();
+    conn->request_config.set_borrowed(program.config.get());
     auto* ctx = conn->reset_jit_ctx();
     auto outcome = invoke_jit_handler(
         program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
@@ -1592,7 +1592,7 @@ route POST "/jwt" {
         CHECK_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
                  request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         auto outcome = invoke_jit_handler(
             program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
@@ -1747,7 +1747,7 @@ route GET "/identity" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         test_fault::ScopedSyscallFault clock(
             test_fault::fixed_clock_gettime(CLOCK_REALTIME, 1000, 0));
@@ -1808,7 +1808,7 @@ route GET "/identity" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = revocation.config.get();
+        conn->request_config.set_borrowed(revocation.config.get());
         auto* ctx = conn->reset_jit_ctx();
         test_fault::ScopedSyscallFault clock(
             test_fault::fixed_clock_gettime(CLOCK_REALTIME, 1000, 0));
@@ -1949,7 +1949,7 @@ route GET "/bad-config" {
         CHECK_EQ(written, request.size());
         if (written != request.size()) return std::string{};
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         test_fault::ScopedSyscallFault fault(clock);
         const auto outcome = invoke_jit_handler(
@@ -2013,7 +2013,7 @@ TEST(json_network, jwt_algorithm_middleware_rejects_empty_secret) {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request), __builtin_strlen(request)),
             __builtin_strlen(request));
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         auto outcome = invoke_jit_handler(
             program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
@@ -2067,7 +2067,7 @@ route GET "/rs256" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         const auto result = invoke_jit_handler(
             program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
@@ -2171,7 +2171,7 @@ route GET "/rs256-lifetime" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = lifetime_program.config.get();
+        conn->request_config.set_borrowed(lifetime_program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         test_fault::ScopedSyscallFault fixed_clock(
             test_fault::fixed_clock_gettime(CLOCK_REALTIME, 1000, 0));
@@ -2287,7 +2287,7 @@ route "/empty-config" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         const u32 route_index = target == "/empty-config" ? 1u : 0u;
         const auto handler = program.handler(route_index);
@@ -2607,7 +2607,7 @@ route "/partial" {
         REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(prefix.data()), prefix.size()),
                    prefix.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         const u32 conn_id = conn->id;
         {
             test_fault::ScopedSyscallFault clock(
@@ -2812,7 +2812,7 @@ route GET "/" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         test_fault::ScopedSyscallFault clock(
             test_fault::fixed_clock_gettime(CLOCK_REALTIME, 100, 0));
@@ -2897,7 +2897,7 @@ route GET "/" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         test_fault::ScopedSyscallFault clock(
             test_fault::fixed_clock_gettime(CLOCK_REALTIME, 100, 0));
@@ -2982,7 +2982,7 @@ route GET "/" {
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         test_fault::ScopedSyscallFault clock(
             test_fault::fixed_clock_gettime(CLOCK_REALTIME, 100, 0));
@@ -3082,7 +3082,7 @@ TEST(json_network, jwt_client_binding_requires_signed_client_claim_and_preserves
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         test_fault::ScopedSyscallFault clock(
             test_fault::fixed_clock_gettime(CLOCK_REALTIME, 100, 0));
@@ -3195,7 +3195,7 @@ TEST(json_network, mtls_consumer_mapping_rejects_ambiguous_ownership_and_compose
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         const auto outcome = invoke_jit_handler(program.config->routes[route].fn,
                                                 conn,
@@ -3302,7 +3302,7 @@ TEST(json_network, rotating_mtls_pins_validate_configuration_and_map_only_verifi
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
-        conn->request_config = program.config.get();
+        conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
         const auto outcome = invoke_jit_handler(program.handler(route),
                                                 conn,

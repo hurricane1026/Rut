@@ -264,8 +264,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     const ParsedResponse& parsed,
     i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
-    if (c.request_config == nullptr ||
-        !c.request_config->response_policy_id_is_valid(c.response_policy_id))
+    if (!c.request_config.pinned() ||
+        !c.request_config.config_ptr()->response_policy_id_is_valid(c.response_policy_id))
         return false;
     const CompleteContentLengthResponseClassification classification =
         classify_complete_content_length_response(parsed);
@@ -274,7 +274,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         parsed.headers_truncated || parsed.content_length != declared_body)
         return false;
     const auto& policy =
-        c.request_config
+        c.request_config.config_ptr()
             ->response_policies[response_read_deadline_prevalidated_index(c.response_policy_id)];
     // This profile assumes the fixed-order `Synthesized` layout (exactly one
     // Server/Connection field, in the positions checked below). The Envoy
@@ -388,7 +388,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         !complete_content_length_content_type_view(pinned, true, &pinned_content_type))
         return false;
     const auto& policy =
-        c.request_config
+        c.request_config.config_ptr()
             ->response_policies[response_read_deadline_prevalidated_index(c.response_policy_id)];
     static constexpr Str kContentTypeName{"Content-Type", 12};
     const bool content_type_matches =
@@ -506,7 +506,7 @@ inline bool header_only_head_explicit_close_arm_is_stable(
     u16 bundle_id,
     ResponseReadDeadlineOwnerPhase phase,
     Connection::Callback expected_upstream_recv) {
-    if (config == nullptr || config != c.request_config ||
+    if (config == nullptr || config != c.request_config.config_ptr() ||
         !config->policy_bundle_id_is_valid(bundle_id) ||
         (phase == ResponseReadDeadlineOwnerPhase::ValidatedBeforeArm &&
          c.response_read_deadline_state != ResponseReadDeadlineState::Validated) ||
@@ -621,11 +621,11 @@ enum class ResponseReadTimeoutHeaderOnlyHeadPhase : u8 { PreBegin, SendingRetire
 
 inline bool response_read_timeout_header_only_head_explicit_close_is_stable(
     const Connection& c, const RouteConfig* config, u16 bundle_id) {
-    if (config == nullptr || config != c.request_config ||
+    if (config == nullptr || config != c.request_config.config_ptr() ||
         !config->policy_bundle_id_is_valid(bundle_id) ||
         c.http1_prebuilt_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
         c.http1_prebuilt_response_purpose != Http1PrebuiltResponsePurpose::ResponseReadTimeout ||
-        c.http1_prebuilt_deadline_config != config ||
+        c.http1_prebuilt_deadline_config.config_ptr() != config ||
         c.http1_prebuilt_deadline_bundle_id != bundle_id ||
         c.http1_prebuilt_deadline_generation == 0 ||
         c.http1_prebuilt_deadline_generation != c.response_read_deadline_generation ||
@@ -663,11 +663,11 @@ inline bool response_read_timeout_header_only_head_is_stable(const Connection& c
                                                              u16 bundle_id) {
     if (response_read_timeout_header_only_head_explicit_close_is_stable(c, config, bundle_id))
         return true;
-    if (config == nullptr || config != c.request_config ||
+    if (config == nullptr || config != c.request_config.config_ptr() ||
         !config->policy_bundle_id_is_valid(bundle_id) ||
         c.http1_prebuilt_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
         c.http1_prebuilt_response_purpose != Http1PrebuiltResponsePurpose::ResponseReadTimeout ||
-        c.http1_prebuilt_deadline_config != config ||
+        c.http1_prebuilt_deadline_config.config_ptr() != config ||
         c.http1_prebuilt_deadline_bundle_id != bundle_id ||
         c.http1_prebuilt_deadline_generation == 0 ||
         c.http1_prebuilt_deadline_generation != c.response_read_deadline_generation ||
@@ -708,7 +708,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
     u16 bundle_id,
     u32 expected_generation,
     ResponseReadTimeoutHeaderOnlyHeadPhase phase) {
-    if (config == nullptr || config != c.request_config ||
+    if (config == nullptr || config != c.request_config.config_ptr() ||
         !config->policy_bundle_id_is_valid(bundle_id) ||
         c.http1_prebuilt_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
         c.http1_prebuilt_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
@@ -742,7 +742,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
                                                      c.http1_prebuilt_deadline_route_method) ||
         c.http1_prebuilt_deadline_bundle_id != bundle_id ||
         c.http1_prebuilt_deadline_generation != expected_generation ||
-        c.http1_prebuilt_deadline_config != config ||
+        c.http1_prebuilt_deadline_config.config_ptr() != config ||
         !response_read_deadline_upload_proof_equal(c.http1_prebuilt_deadline_upload,
                                                    copied_proof) ||
         c.http1_prebuilt_header_end == 0 ||
@@ -1054,7 +1054,7 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
     u8 route_method,
     ForwardResponseBufferingMode buffering,
     bool allow_retired_episode = false) {
-    const RouteConfig* cfg = c.request_config;
+    const RouteConfig* cfg = c.request_config.config_ptr();
     if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id) ||
         cfg->policy_bundles[wrapping_sub(range_int{bundle_id}.template to<u16>(), u16{1})]
                 .response_buffering != buffering ||
@@ -1138,7 +1138,7 @@ inline bool fixed_upload_head_success_proof_is_stable(
     u8 route_method,
     bool allow_retired_episode = false,
     bool allow_consumed_terminal_episode = false) {
-    if (config == nullptr || config != c.request_config ||
+    if (config == nullptr || config != c.request_config.config_ptr() ||
         !config->policy_bundle_id_is_valid(bundle_id) ||
         profile != ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead ||
         buffering != ForwardResponseBufferingMode::None ||
@@ -1313,7 +1313,7 @@ inline bool response_read_deadline_coalesced_get_phase1_proof_is_stable(
     u16 identity_bundle_id = 0,
     u8 identity_method = 0xffu,
     u8 identity_route_method = 0xffu) {
-    const RouteConfig* cfg = c.request_config;
+    const RouteConfig* cfg = c.request_config.config_ptr();
     if (identity_profile == ResponseReadDeadlineProfile::None)
         identity_profile = c.response_read_deadline_profile;
     if (identity_buffering == ForwardResponseBufferingMode::None)
@@ -1439,7 +1439,7 @@ inline bool http1_pipeline_successor_upstream_owners_are_neutral(const Connectio
            c.upstream_retirement_cancel_owned == 0 && c.upstream_retirement_cancel_retry == 0 &&
            c.upstream_close_episode == 0 && c.upstream_close_target_owned == 0 &&
            c.upstream_close_cancel_owned == 0 && !c.upstream_close_pause_cancel_owned &&
-           c.idle_return_fd < 0 && c.idle_return_config == nullptr && !c.close_after_idle_return &&
+           c.idle_return_fd < 0 && !c.idle_return_config.pinned() && !c.close_after_idle_return &&
            c.upstream_recv_buf.len() == 0 && !c.h2_proxy_recv_draining &&
            !c.h2_proxy_synth_quarantined;
 }
@@ -1469,7 +1469,7 @@ inline bool response_read_deadline_tls_get_layout_is_stable(const Connection& c,
 // request policies. Raw TLS send/receive ownership remains independent and is
 // checked by the phase-specific transport predicates.
 inline bool response_read_deadline_tls_complete_get_profile_is_stable(const Connection& c) {
-    const RouteConfig* config = c.request_config;
+    const RouteConfig* config = c.request_config.config_ptr();
     const u16 bundle_id = c.response_read_deadline_bundle_id;
     return response_read_deadline_tls_http11_engine_is_stable(c) && config != nullptr &&
            config->policy_bundle_id_is_valid(bundle_id) &&
@@ -1604,10 +1604,11 @@ inline bool http1_pipeline_successor_materialization_is_stable(const Connection&
         c.req_method != static_cast<u8>(LogHttpMethod::Get) ||
         c.response_read_deadline_owner_generation == 0 ||
         c.response_read_deadline_owner_generation != c.response_read_deadline_generation ||
-        c.response_read_deadline_bundle_id == 0 || c.request_config == nullptr ||
-        !c.request_config->policy_bundle_id_is_valid(c.response_read_deadline_bundle_id) ||
+        c.response_read_deadline_bundle_id == 0 || !c.request_config.pinned() ||
+        !c.request_config.config_ptr()->policy_bundle_id_is_valid(
+            c.response_read_deadline_bundle_id) ||
         !forward_response_buffering_uses_content_length_machinery(
-            c.request_config
+            c.request_config.config_ptr()
                 ->policy_bundles[response_read_deadline_prevalidated_index(
                     c.response_read_deadline_bundle_id)]
                 .response_buffering) ||
@@ -1634,7 +1635,7 @@ inline bool http1_pipeline_successor_selected_identity_is_stable(
     u8 method,
     u8 route_method,
     bool require_materialized_request) {
-    const RouteConfig* cfg = c.request_config;
+    const RouteConfig* cfg = c.request_config.config_ptr();
     if (!http1_pipeline_request_is_current_successor(c) || cfg == nullptr ||
         !(require_materialized_request ? http1_pipeline_successor_request_shape_is_stable(
                                              c, proof, profile, buffering, method, route_method)
@@ -1729,7 +1730,7 @@ inline bool http1_pipeline_request_generation_connected_is_stable(
             c.upstream_retirement_cancel_owned != 0 || c.upstream_retirement_cancel_retry != 0 ||
             c.upstream_close_episode != 0 || c.upstream_close_target_owned != 0 ||
             c.upstream_close_cancel_owned != 0 || c.upstream_close_pause_cancel_owned ||
-            c.idle_return_fd >= 0 || c.idle_return_config != nullptr || c.close_after_idle_return ||
+            c.idle_return_fd >= 0 || c.idle_return_config.pinned() || c.close_after_idle_return ||
             loop->backend.send_state[c.id].remaining != 0 ||
             loop->backend.upstream_send_state[c.id].remaining != 0 ||
             ev.type != IoEventType::UpstreamConnect || ev.result != 0 || ev.aux != 0 || ev.more ||
@@ -1761,7 +1762,7 @@ inline bool http1_pipeline_request_generation_prebuilt_is_stable(
     Http1PrebuiltResponsePurpose copied_purpose) {
     if (http1_pipeline_request_is_legacy(c)) return true;
     if (!http1_pipeline_request_is_current_successor(c) || copied_config == nullptr ||
-        copied_config != c.request_config ||
+        copied_config != c.request_config.config_ptr() ||
         !copied_config->policy_bundle_id_is_valid(copied_bundle_id) ||
         !http1_pipeline_successor_semantic_shape_is_stable(c,
                                                            copied_proof,
@@ -1776,7 +1777,7 @@ inline bool http1_pipeline_request_generation_prebuilt_is_stable(
         copied_layout != Http1PrebuiltResponseLayout::FullContentLengthNonHead ||
         (copied_purpose != Http1PrebuiltResponsePurpose::StrictNonHeadCl0Success &&
          copied_purpose != Http1PrebuiltResponsePurpose::ResponseReadTimeout) ||
-        c.http1_prebuilt_deadline_config != copied_config ||
+        c.http1_prebuilt_deadline_config.config_ptr() != copied_config ||
         c.http1_prebuilt_deadline_bundle_id != copied_bundle_id ||
         c.http1_prebuilt_deadline_profile != copied_profile ||
         c.http1_prebuilt_deadline_method != copied_method ||
@@ -1844,7 +1845,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
         c.response_read_deadline_post_commit_release_target < 0 ||
         c.response_read_deadline_post_commit_send_body < 0)
         return false;
-    const RouteConfig* cfg = c.request_config;
+    const RouteConfig* cfg = c.request_config.config_ptr();
     const u16 bundle_id = c.response_read_deadline_bundle_id;
     if (cfg == nullptr || c.response_read_deadline_profile == ResponseReadDeadlineProfile::None ||
         c.response_read_deadline_owner_generation == 0 ||
@@ -2095,7 +2096,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
         c.upstream_retirement_cancel_owned != 0 || c.upstream_retirement_cancel_retry != 0 ||
         c.upstream_close_episode != 0 || c.upstream_close_target_owned != 0 ||
         c.upstream_close_cancel_owned != 0 || c.upstream_close_pause_cancel_owned ||
-        c.idle_return_fd >= 0 || c.idle_return_config != nullptr || c.close_after_idle_return)
+        c.idle_return_fd >= 0 || c.idle_return_config.pinned() || c.close_after_idle_return)
         return false;
     if (phase == ResponseReadDeadlineOwnerPhase::ValidatedBeforeArm)
         return c.response_read_deadline_state == ResponseReadDeadlineState::Validated &&
@@ -2122,7 +2123,7 @@ inline bool header_only_head_keep_alive_arm_is_stable(const Connection& c,
                                                       u16 bundle_id,
                                                       ResponseReadDeadlineOwnerPhase phase,
                                                       Connection::Callback expected_upstream_recv) {
-    if (config == nullptr || config != c.request_config ||
+    if (config == nullptr || config != c.request_config.config_ptr() ||
         c.response_read_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
         c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
         c.response_read_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
@@ -2177,7 +2178,7 @@ inline bool bodyless_get_keep_alive_precise_arm_is_stable(
     // the exact-close proof and the existing depth/stash/generation checks.
     const bool explicit_close = complete_content_length_explicit_close_request_is_stable(
         c, proof, c.response_read_deadline_buffering, c.response_read_deadline_profile);
-    if (config == nullptr || config != c.request_config ||
+    if (config == nullptr || config != c.request_config.config_ptr() ||
         c.response_read_deadline_profile !=
             ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
         !forward_response_buffering_uses_content_length_machinery(
@@ -2359,7 +2360,7 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
            c.resp_body_remaining == 0 && c.upstream_send_len == retained_len &&
            c.upstream_recv_buf.len() == retained_len &&
            c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Combined &&
-           c.response_read_deadline_send_src == c.response_header_buf.data() &&
+           c.response_read_deadline_send_src.data() == c.response_header_buf.data() &&
            c.response_read_deadline_send_len == send_len && c.fd >= 0 &&
            c.response_read_deadline_send_fd == c.fd &&
            c.response_read_deadline_send_deadline_generation ==
@@ -2383,7 +2384,7 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
         c.response_read_deadline_post_commit_release_target < 0 ||
         c.response_read_deadline_post_commit_send_body < 0)
         return false;
-    const RouteConfig* cfg = c.request_config;
+    const RouteConfig* cfg = c.request_config.config_ptr();
     const u16 bundle_id = c.response_read_deadline_bundle_id;
     const bool complete_buffering = forward_response_buffering_uses_content_length_machinery(
         c.response_read_deadline_buffering);

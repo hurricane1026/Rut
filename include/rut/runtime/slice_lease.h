@@ -144,6 +144,10 @@ struct SliceSlot {
     u8* data_ptr;
     i64 byte_cap;
 
+    [[nodiscard]] static constexpr SliceSlot from_raw(u8* ptr, i64 cap) {
+        return ptr != nullptr ? SliceSlot{ptr, cap} : SliceSlot{};
+    }
+
     [[nodiscard]] bool empty() const { return data_ptr == nullptr; }
     [[nodiscard]] explicit operator bool() const { return !empty(); }
     [[nodiscard]] i64 capacity() const { return byte_cap; }

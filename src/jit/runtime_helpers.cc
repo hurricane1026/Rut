@@ -768,7 +768,7 @@ struct JwtTokenScratch {
     i64 retry_ms = 0;
     JwtRs256IssueStatus status;
     if (reissue) {
-        const auto* cfg = connection->request_config;
+        const auto* cfg = connection->request_config.config_ptr();
         if (!cfg || !cfg->rs256) {
             frame->http_call_active = 0;
             return 0;
@@ -1119,7 +1119,7 @@ bool apply_request_body_override(ConnectionBase& conn, Str body) {
         initial_send.value() < bounded_header.value() ||
         initial_send - bounded_header < old_body_len)
         return false;
-    u8* data = conn.recv_slice;
+    u8* data = conn.recv_slice.data();
     if (data == nullptr || data != conn.recv_buf.data()) return false;
     // Response header mutations may borrow request bytes, e.g.
     // resp.set("X-Request-Path", req.path). The terminator publishes them before
@@ -4429,7 +4429,7 @@ extern "C" void rut_helper_json(void* conn,
         view = {"", 0};
     } else if (operation == json::Op::JwtVerifyRs256) {
         auto* connection = static_cast<ConnectionBase*>(conn);
-        const auto* cfg = connection ? connection->request_config : nullptr;
+        const auto* cfg = connection ? connection->request_config.config_ptr() : nullptr;
         if (!cfg || !cfg->rs256) return;
         struct timespec now{};
         if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||
@@ -4450,7 +4450,7 @@ extern "C" void rut_helper_json(void* conn,
         if (!writer.ok) return;
     } else if (operation == json::Op::JwtVerifyEs256) {
         auto* connection = static_cast<ConnectionBase*>(conn);
-        const auto* cfg = connection ? connection->request_config : nullptr;
+        const auto* cfg = connection ? connection->request_config.config_ptr() : nullptr;
         if (!cfg || !cfg->es256) return;
         struct timespec now{};
         if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||

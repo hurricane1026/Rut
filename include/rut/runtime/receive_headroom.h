@@ -17,7 +17,7 @@ template <typename Pool>
     SliceLease storage = pool.alloc_bulk_lease();
     if (!storage) return false;
     if (used) __builtin_memcpy(storage.data(), conn.recv_buf.data(), used);
-    pool.free(conn.recv_slice);
+    conn.recv_slice.release(pool);
     conn.bind_request_receive_buffer(storage.release_ownership(), SlicePool::kBulkSliceSize);
     conn.recv_buf.commit(used);
     return true;

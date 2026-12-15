@@ -359,8 +359,8 @@ TEST(drain_pool, all_slices_returned_after_drain) {
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     // Slice pointers cleared by reset.
     for (rut::u32 i = 0; i < 5; i++) {
-        CHECK_EQ(loop.conns[cids[i]].recv_slice, nullptr);
-        CHECK_EQ(loop.conns[cids[i]].send_slice, nullptr);
+        CHECK_EQ(loop.conns[cids[i]].recv_slice.data(), nullptr);
+        CHECK_EQ(loop.conns[cids[i]].send_slice.data(), nullptr);
     }
 }
 

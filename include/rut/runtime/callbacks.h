@@ -284,7 +284,7 @@ void grpc_record_handshake_result(Connection& conn, Http2Conn* h2, bool success,
 template <typename Loop>
 inline void grpc_record_handshake_result(Loop* loop, Connection& conn, bool success, u64 now_us) {
     const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
-    if (current != conn.request_config) return;
+    if (current != conn.request_config.config_ptr()) return;
     grpc_record_handshake_result(conn, resolve_h2(loop, conn), success, now_us);
 }
 template <typename Loop>

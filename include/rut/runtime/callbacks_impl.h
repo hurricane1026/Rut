@@ -230,7 +230,8 @@ inline void record_passive_response_status(Loop* loop,
 template <typename Loop>
 inline void record_passive_timeout(Loop* loop, Connection& conn) {
     const Http2Conn* h2 = resolve_h2(loop, conn);
-    const RouteConfig* health_config = h2 ? h2->async_cfg.config_ptr() : conn.request_config;
+    const RouteConfig* health_config =
+        h2 ? h2->async_cfg.config_ptr() : conn.request_config.config_ptr();
     const auto* passive = passive_health_policy(health_config, conn.upstream_idx);
     if (passive && passive->enabled && conn.upstream_fd >= 0 && !conn.proxy_resp_started &&
         conn.passive_timeout_episode != conn.upstream_episode &&
@@ -531,7 +532,7 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
 }
 inline void hold_backend_active(Connection& conn, const RouteConfig* cfg = nullptr) {
     conn.release_backend_active();
-    if (!cfg) cfg = conn.request_config;
+    if (!cfg) cfg = conn.request_config.config_ptr();
     if (!cfg || conn.shard_id >= kMaxShards || conn.upstream_idx >= RouteConfig::kMaxUpstreams ||
         conn.upstream_backend_idx >= UpstreamTarget::kMaxBackends)
         return;
@@ -666,7 +667,7 @@ void free_probe_conn(Loop* loop, Connection& conn) {
 template <typename Loop>
 inline const UpstreamTarget* current_probe_target(Loop* loop, const Connection& conn) {
     const RouteConfig* cur = pinned_config_ptr(loop->config_ptr);
-    if (cur == nullptr || cur != conn.request_config ||
+    if (cur == nullptr || cur != conn.request_config.config_ptr() ||
         cur->http_cache_identity != conn.health_probe_config_identity ||
         conn.upstream_idx >= cur->upstream_count)
         return nullptr;
@@ -769,7 +770,7 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     conn.upstream_backend_idx = static_cast<u8>(backend_idx);
     // Capture identity without retaining pointers into configuration storage.
     // A replacement at the same address must not accept this probe's verdict.
-    conn.request_config = config;
+    conn.request_config.set_borrowed(config);
     conn.health_probe_config_identity = config->http_cache_identity;
 
     // Probe-SETUP failures below (create_socket / alloc_buf / submit_connect) are
@@ -1776,7 +1777,7 @@ inline bool response_read_deadline_route_index(const RouteConfig& config,
 
 inline bool response_read_deadline_fixed_upload_route_stable(const Connection& conn,
                                                              bool require_complete) {
-    const RouteConfig* config = conn.request_config;
+    const RouteConfig* config = conn.request_config.config_ptr();
     const auto& proof = conn.response_read_deadline_upload;
     if (config == nullptr || proof.route_index >= config->route_count ||
         proof.handler_generation == 0 || proof.handler_generation != conn.handler_gen ||
@@ -1859,7 +1860,7 @@ bool prepare_response_read_deadline_preflight_for_mode(Loop* loop,
         return false;
     } else {
         const u16 id = route->preflight_forward_policy_bundle_id;
-        if (config == nullptr || conn.request_config != config ||
+        if (config == nullptr || conn.request_config.config_ptr() != config ||
             !config->policy_bundle_id_is_valid(id) || route->action != RouteAction::JitHandler ||
             route->fn == nullptr || route->needs_req_body || route->rate_limit.count != 0 ||
             route->throttle_down_bps != 0 || route->request_body_limit != 0 ||
@@ -2059,7 +2060,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev);
 #if RUT_ENABLE_WEBSOCKET
 template <typename Loop>
 bool ws_retire_handshake_storage(Loop* loop, Connection& conn) {
-    if (conn.ws_handshake_slice == nullptr) {
+    if (conn.ws_handshake_slice.empty()) {
         if (conn.ws_handshake_phase != WsHandshakePhase::None ||
             conn.ws_handshake_offers_len != 0) {
             loop->close_conn(conn);
@@ -2070,8 +2071,8 @@ bool ws_retire_handshake_storage(Loop* loop, Connection& conn) {
     if constexpr (requires(Loop* candidate, u8* slice) {
                       candidate->free_ws_handshake_slice(slice);
                   }) {
-        loop->free_ws_handshake_slice(conn.ws_handshake_slice);
-        conn.ws_handshake_slice = nullptr;
+        loop->free_ws_handshake_slice(conn.ws_handshake_slice.data());
+        conn.ws_handshake_slice = {};
         conn.ws_handshake_offers_len = 0;
         conn.ws_handshake_phase = WsHandshakePhase::None;
         return true;
@@ -2085,7 +2086,7 @@ bool ws_retire_handshake_storage(Loop* loop, Connection& conn) {
 template <typename Loop>
 bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
     if (!conn.is_ws_terminate_route) return true;
-    if (conn.ws_handshake_phase != WsHandshakePhase::None || conn.ws_handshake_slice != nullptr ||
+    if (conn.ws_handshake_phase != WsHandshakePhase::None || !conn.ws_handshake_slice.empty() ||
         conn.ws_handshake_offers_len != 0) {
         loop->close_conn(conn);
         return false;
@@ -2207,7 +2208,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
         if (conn.ws_subprotocol.len.value() != 0) {
             const u32 kOldHeader = conn.req_header_end;
             const i64 new_header_length = ws_restrict_subprotocol(
-                conn.recv_slice, kOldHeader, conn.recv_buf.len(), conn.ws_subprotocol);
+                conn.recv_slice.data(), kOldHeader, conn.recv_buf.len(), conn.ws_subprotocol);
             decltype(conn.req_header_end) new_header = 0;
             if (new_header_length <= 0 || new_header_length > kOldHeader ||
                 !range_int{new_header_length}.to(&new_header)) {
@@ -2229,7 +2230,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             reply(503, false);
             return false;
         }
-        conn.ws_handshake_slice = slice;
+        conn.ws_handshake_slice = SliceSlot::from_raw(slice, SlicePool::kSliceSize);
         conn.ws_handshake_offers_len =
             bounded_offers.template to<decltype(conn.ws_handshake_offers_len)>();
         conn.ws_handshake_phase = WsHandshakePhase::Prepared;
@@ -2271,7 +2272,8 @@ inline bool deferred_canonical_selection_route_is_valid(const Connection& conn,
                                                         const RouteEntry* route,
                                                         const RouteConfig* config,
                                                         jit::HandlerFn fn) {
-    if (route == nullptr || config == nullptr || conn.request_config != config) return false;
+    if (route == nullptr || config == nullptr || conn.request_config.config_ptr() != config)
+        return false;
     bool owned = false;
     for (u32 i = 0; i < config->route_count; i++) owned = owned || route == &config->routes[i];
     if (!owned || route->action != RouteAction::JitHandler || route->fn == nullptr ||
@@ -2293,7 +2295,8 @@ inline bool deferred_request_framing_selection_route_is_valid(const Connection& 
                                                               const RouteEntry* route,
                                                               const RouteConfig* config,
                                                               jit::HandlerFn fn) {
-    if (route == nullptr || config == nullptr || conn.request_config != config) return false;
+    if (route == nullptr || config == nullptr || conn.request_config.config_ptr() != config)
+        return false;
     bool owned = false;
     for (u32 i = 0; i < config->route_count; i++) owned = owned || route == &config->routes[i];
     if (!owned || route->action != RouteAction::JitHandler || route->fn == nullptr ||
@@ -2462,7 +2465,7 @@ void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
     // The multishot recv may have raced more body into upstream_recv_buf behind the
     // parked tail before the pause took effect; consume_upstream_sent returns it.
     const u32 kRemaining = consume_upstream_sent(conn);
-    conn.tls_send_src = nullptr;
+    conn.tls_send_src = {};
     conn.tls_send_len = 0;
     conn.tls_send_off = 0;
     if (proxy_body_complete(conn)) {
@@ -2843,7 +2846,7 @@ bool proxy_upstream_reusable(Loop* loop, Connection& conn) {
     // park its fd under the now-reused numeric key.
     if constexpr (requires { loop->config_ptr; }) {
         const RouteConfig* kCur = pinned_config_ptr(loop->config_ptr);
-        if (conn.request_config != kCur) return false;
+        if (conn.request_config.config_ptr() != kCur) return false;
     }
     return true;
 }
@@ -2985,12 +2988,13 @@ void arm_connect_timeout(Loop* loop, Connection& conn, const UpstreamTarget& tar
 template <typename Loop>
 bool retry_reused_upstream(Loop* loop, Connection& conn) {
     if (!conn.upstream_reused) return false;
-    if (conn.request_config && conn.upstream_idx < conn.request_config->upstream_count) {
-        const auto& target = conn.request_config->upstreams[conn.upstream_idx];
+    if (conn.request_config.config_ptr() &&
+        conn.upstream_idx < conn.request_config.config_ptr()->upstream_count) {
+        const auto& target = conn.request_config.config_ptr()->upstreams[conn.upstream_idx];
         const u64 now = monotonic_us();
         if ((target.minimum_healthy_weight_percent != 0 || target.hc_require_initial_success ||
              target.failover_mask != 0) &&
-            !current_health_generation(loop, conn.request_config))
+            !current_health_generation(loop, conn.request_config.config_ptr()))
             return false;
         if (target.hc_require_initial_success &&
             (conn.upstream_backend_idx >= target.addr_count ||
@@ -3032,7 +3036,7 @@ bool retry_reused_upstream(Loop* loop, Connection& conn) {
     // from this episode is stale; the fresh attempt decides delivery anew.
     conn.upstream_request_incomplete = false;
     conn.request_upload_complete = false;
-    const RouteConfig* cfg = conn.request_config;
+    const RouteConfig* cfg = conn.request_config.config_ptr();
     if (!cfg) return false;
     const auto& target = cfg->upstreams[conn.upstream_idx];
     if (conn.upstream_backend_idx >= target.addr_count) return false;
@@ -3212,7 +3216,7 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
             cap->upstream_name[i] = conn.upstream_name[i];
             if (conn.upstream_name[i] == '\0') break;
         }
-        __builtin_memcpy(cap->raw_headers, conn.capture_buf, conn.capture_header_len);
+        __builtin_memcpy(cap->raw_headers, conn.capture_buf->data, conn.capture_header_len);
         loop->capture_ring->commit_push(expected_wp);
     }
 }
@@ -3526,7 +3530,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // long wait(ms) could otherwise resolve upstream_id against a
     // different upstream table.
     const RouteConfig* config = pinned_config_ptr(loop->config_ptr);
-    conn.request_config = config;
+    conn.request_config.set_borrowed(config);
     const bool has_exact_inventory =
         config != nullptr && config->has_exact_strict_local_response_inventory();
     const bool has_strict_inventory =
@@ -3980,15 +3984,16 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         // (terminate-mode config is set unconditionally above, for every request)
         conn.upstream_attempts = 1;  // initial attempt; on_upstream_connected retries
         conn.upstream_start_us = monotonic_us();
-        const u32 kBackend = (target.hc_require_initial_success || target.failover_mask != 0) &&
-                                     !current_health_generation(loop, conn.request_config)
-                                 ? target.addr_count
-                                 : select_forward_backend(conn.request_config,
-                                                          conn.shard_id,
-                                                          conn.forward_load_balance,
-                                                          route->upstream_id,
-                                                          target.addr_count,
-                                                          conn.upstream_start_us);
+        const auto kBackend =
+            (target.hc_require_initial_success || target.failover_mask != 0) &&
+                    !current_health_generation(loop, conn.request_config.config_ptr())
+                ? target.addr_count
+                : select_forward_backend(conn.request_config.config_ptr(),
+                                         conn.shard_id,
+                                         conn.forward_load_balance,
+                                         route->upstream_id,
+                                         target.addr_count,
+                                         conn.upstream_start_us);
         if (kBackend >= target.addr_count) {
             release_upstream_slot(loop, conn);
             conn.pending_handler_fn = nullptr;
@@ -4198,7 +4203,7 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    const RouteConfig* config = conn.request_config;
+    const RouteConfig* config = conn.request_config.config_ptr();
     const RouteEntry* route = nullptr;
     RouteParam route_params[kMaxRouteParams]{};
     u32 route_param_count = 0;
@@ -4255,7 +4260,7 @@ void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     u32 consume = static_cast<u32>(ev.result);
     if (fixed_upload) {
         const auto& proof = conn.response_read_deadline_upload;
-        const RouteConfig* config = conn.request_config;
+        const RouteConfig* config = conn.request_config.config_ptr();
         if (config == nullptr || proof.route_index >= config->route_count ||
             proof.handler_generation != conn.handler_gen ||
             config->routes[proof.route_index].fn != proof.route_fn ||
@@ -4373,7 +4378,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
             (range_int{kSendLen} - range_int{conn.send_progress}).max(range_constant<0>());
         conn.transition_to_sending(&on_response_sent<Loop>);
         const u8* src =
-            conn.local_body_send_len != 0 ? conn.local_body_cursor : conn.send_buf.data();
+            conn.local_body_send_len != 0 ? conn.local_body_cursor.data() : conn.send_buf.data();
         if (!client_send(loop,
                          conn,
                          src + range_int{conn.send_progress}.template to<i64>(),
@@ -4385,7 +4390,8 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
 
     conn.send_progress = 0;
     if (conn.local_body_send_len != 0) {
-        conn.local_body_cursor += range_int{conn.local_body_send_len}.template to<i64>();
+        conn.local_body_cursor =
+            conn.local_body_cursor.advance(range_int{conn.local_body_send_len}.template to<i64>());
         conn.local_body_send_len = 0;
     }
     if (conn.local_body_remaining != 0) {
@@ -4408,8 +4414,8 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
             // A plaintext body with a sealed memfd leaves by sendfile: the
             // socket takes page-cache pages instead of a copy of the bytes.
             range_int<0, __int128_t{UINT32_MAX} + 1> body_offset;
-            if (conn.local_body_file_fd >= 0 && !conn.tls_active && conn.local_body_base &&
-                body_offset.try_set(conn.local_body_cursor - conn.local_body_base)) {
+            if (conn.local_body_file_fd >= 0 && !conn.tls_active && conn.local_body_base.valid() &&
+                body_offset.try_set(conn.local_body_cursor.data() - conn.local_body_base.data())) {
                 const auto outcome = loop->submit_send_file(
                     conn,
                     conn.local_body_file_fd,
@@ -4456,7 +4462,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
                 // Failed: fall through to the memory send below.
             }
         }
-        if (!client_send(loop, conn, conn.local_body_cursor, n) && conn.fd >= 0)
+        if (!client_send(loop, conn, conn.local_body_cursor.data(), n) && conn.fd >= 0)
             loop->close_conn(conn);
         return;
     }
@@ -4466,8 +4472,8 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
         conn.local_response_size ? conn.local_response_size : conn.send_buf.len();
     // Response bytes no longer borrow the request-local JSON arena.
     release_completed_jit_json(conn);
-    conn.local_body_cursor = nullptr;
-    conn.local_body_base = nullptr;
+    conn.local_body_cursor = {};
+    conn.local_body_base = {};
     conn.local_body_file_fd = -1;
     conn.local_response_size = 0;
     on_request_complete(loop, conn, conn.resp_status, response_size);
@@ -4884,7 +4890,7 @@ void handle_jit_outcome(Loop* loop,
     }
     if (selected_route != nullptr &&
         selected_route->forward_preflight_mode == ForwardPreflightMode::AfterCanonicalSelection) {
-        const RouteConfig* config = conn.request_config;
+        const RouteConfig* config = conn.request_config.config_ptr();
         if (!deferred_canonical_selection_route_is_valid(conn, selected_route, config, fn) ||
             !deferred_canonical_selection_state_is_neutral(conn)) {
             loop->close_conn(conn);
@@ -4915,7 +4921,7 @@ void handle_jit_outcome(Loop* loop,
     }
     if (selected_route != nullptr && selected_route->forward_preflight_mode ==
                                          ForwardPreflightMode::AfterRequestFramingSelection) {
-        const RouteConfig* config = conn.request_config;
+        const RouteConfig* config = conn.request_config.config_ptr();
         if (!deferred_request_framing_selection_route_is_valid(conn, selected_route, config, fn) ||
             !deferred_canonical_selection_state_is_neutral(conn) ||
             !deferred_request_framing_selection_outcome_is_valid(conn, *selected_route, outcome)) {
@@ -4947,7 +4953,7 @@ void handle_jit_outcome(Loop* loop,
             // route config's response_bodies table (0 = use default
             // status-reason body). Out-of-range indices fall back to
             // the default rather than rendering garbage.
-            const RouteConfig* cfg = conn.request_config;
+            const RouteConfig* cfg = conn.request_config.config_ptr();
             if (outcome.response_body_idx == 0xffffu) {
                 constexpr u32 kMaxHeaders =
                     wrapping_add(range_int{RouteConfig::kMaxHeadersPerSet}.template to<u32>(),
@@ -5110,11 +5116,13 @@ void handle_jit_outcome(Loop* loop,
                     wrapping_add(range_int{conn.send_buf.len()}.template to<u32>(),
                                  range_int{body.len}.template to<u32>());
                 conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(body.data), n);
-                conn.local_body_cursor =
-                    reinterpret_cast<const u8*>(body.data) + range_int{n}.template to<i64>();
+                conn.local_body_cursor = View::Borrowed::from(
+                    reinterpret_cast<const u8*>(body.data) + range_int{n}.template to<i64>(),
+                    (range_int{body.len} - range_int{n}).max(range_int<0, 1>{}).value());
                 conn.local_body_remaining = wrapping_sub(range_int{body.len}.template to<u32>(),
                                                          range_int{n}.template to<u32>());
-                conn.local_body_base = reinterpret_cast<const u8*>(body.data);
+                conn.local_body_base =
+                    View::Borrowed::from(reinterpret_cast<const u8*>(body.data), body.len);
                 conn.local_body_file_fd = body.file_fd();
             }
             release_completed_jit_json(conn);
@@ -5128,7 +5136,7 @@ void handle_jit_outcome(Loop* loop,
             // request-policy or upstream path can run. Unsupported input uses
             // the existing exact 400/close fallback.
             conn.pending_handler_fn = nullptr;
-            const RouteConfig* config = conn.request_config;
+            const RouteConfig* config = conn.request_config.config_ptr();
             if (config == nullptr ||
                 !config->redirect_policy_id_is_valid(outcome.redirect_policy_id)) {
                 reject_response_policy(loop, conn);
@@ -5271,7 +5279,7 @@ void handle_jit_outcome(Loop* loop,
                 return;
             } else if (contract.primary == jit::YieldArm::UpstreamConnect &&
                        outcome.timer_ms != 0) {
-                const RouteConfig* config = conn.request_config;
+                const RouteConfig* config = conn.request_config.config_ptr();
                 const u32 upstream_id =
                     wrapping_sub(range_int{outcome.timer_ms}.template to<u32>(), u32{1});
                 if (!config || upstream_id >= config->upstream_count) {
@@ -5289,7 +5297,7 @@ void handle_jit_outcome(Loop* loop,
                      current_health_generation(loop, config)) &&
                     !target.http2 && !(target.tls.enabled && conn.req_wants_upgrade) &&
                     target.addr_count <= UpstreamTarget::kMaxBackends;
-                const u32 kBackend =
+                const auto kBackend =
                     !kCanConnect ? target.addr_count
                     : target.failover_mask != 0
                         ? select_strict_backend(
@@ -5446,7 +5454,7 @@ void handle_jit_outcome(Loop* loop,
             const u16 original_outcome_failure_policy_id = outcome.failure_policy_id;
             const u16 original_outcome_timeout_failure_policy_id =
                 outcome.timeout_failure_policy_id;
-            const RouteConfig* config = conn.request_config;
+            const RouteConfig* config = conn.request_config.config_ptr();
             conn.set_live_dns_pinned(false);
             bool live_dns_target = false;
             if constexpr (requires { loop->live_dns_target(config, outcome.upstream_id); })
@@ -6133,7 +6141,7 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
             }
-            const u32 kBackend =
+            const auto kBackend =
                 live_dns_target ? 0
                 : (target.hc_require_initial_success || target.failover_mask != 0) &&
                         !current_health_generation(loop, config)
@@ -6699,8 +6707,11 @@ bool try_connect_next_backend_impl(Loop* loop,
 
 template <typename Loop>
 bool try_connect_next_backend(Loop* loop, Connection& conn) {
-    return try_connect_next_backend_impl(
-        loop, conn, conn.request_config, conn.forward_load_balance, &on_upstream_connected<Loop>);
+    return try_connect_next_backend_impl(loop,
+                                         conn,
+                                         conn.request_config.config_ptr(),
+                                         conn.forward_load_balance,
+                                         &on_upstream_connected<Loop>);
 }
 
 // Any downstream event while the old connect is being retired ends this
@@ -6724,9 +6735,10 @@ bool connect_retry_identity_valid(Loop* loop, const Connection& c) {
         c.handler_gen != c.connect_retry_handler_gen || c.req_start_us == 0 ||
         c.req_start_us != c.connect_retry_req_start_us || c.state != ConnState::Proxying ||
         c.protocol != ConnProtocol::Http11 || c.tls_active || c.proxy_resp_started ||
-        c.request_config != c.connect_retry_config || !c.request_config || !loop->config_ptr ||
-        loop->config_ptr->config_ptr() != c.request_config ||
-        c.request_config->http_cache_identity != c.connect_retry_config_identity ||
+        c.request_config.config_ptr() != c.connect_retry_config.config_ptr() ||
+        !c.request_config.config_ptr() || !loop->config_ptr ||
+        loop->config_ptr->config_ptr() != c.request_config.config_ptr() ||
+        c.request_config.config_ptr()->http_cache_identity != c.connect_retry_config_identity ||
         c.upstream_idx != c.connect_retry_upstream_idx ||
         c.upstream_slot_held != c.connect_retry_slot_held ||
         c.upstream_slot_uid != c.connect_retry_slot_uid ||
@@ -6737,9 +6749,10 @@ bool connect_retry_identity_valid(Loop* loop, const Connection& c) {
         c.on_recv != &on_connect_retry_downstream<Loop> || c.on_send || c.on_upstream_recv ||
         c.on_upstream_send || c.upstream_connect_armed || c.upstream_send_armed ||
         c.upstream_recv_armed || c.upstream_episode_quarantined ||
-        c.upstream_idx >= c.request_config->upstream_count || !request_resendable_from_recv_buf(c))
+        c.upstream_idx >= c.request_config.config_ptr()->upstream_count ||
+        !request_resendable_from_recv_buf(c))
         return false;
-    const auto& target = c.request_config->upstreams[c.upstream_idx];
+    const auto& target = c.request_config.config_ptr()->upstreams[c.upstream_idx];
     if (target.http2 || target.tls.enabled != c.connect_retry_tls_detached ||
         c.upstream_attempts >= target.connect_attempts || c.upstream_attempts >= target.addr_count)
         return false;
@@ -6783,7 +6796,7 @@ void resume_connect_retries(Loop* loop, u32 slots) {
         }
 #endif
         c.connect_retry_pending = false;
-        c.connect_retry_config = nullptr;
+        c.connect_retry_config = {};
         c.on_recv = nullptr;
         if (!try_connect_next_backend(loop, c)) loop->close_conn(c);
     }
@@ -6822,22 +6835,25 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         }
     }
     record_passive_timeout(loop, c);
-    if (!c.request_config || !loop->config_ptr ||
-        loop->config_ptr->config_ptr() != c.request_config || c.fd < 0 || c.req_start_us == 0 ||
-        c.state != ConnState::Proxying || c.protocol != ConnProtocol::Http11 || c.tls_active ||
-        c.proxy_resp_started || c.on_upstream_send != &on_upstream_connected<Loop> || c.on_recv ||
-        c.on_send || c.on_upstream_recv || c.upstream_idx >= c.request_config->upstream_count ||
+    if (!c.request_config.config_ptr() || !loop->config_ptr ||
+        loop->config_ptr->config_ptr() != c.request_config.config_ptr() || c.fd < 0 ||
+        c.req_start_us == 0 || c.state != ConnState::Proxying ||
+        c.protocol != ConnProtocol::Http11 || c.tls_active || c.proxy_resp_started ||
+        c.on_upstream_send != &on_upstream_connected<Loop> || c.on_recv || c.on_send ||
+        c.on_upstream_recv || c.upstream_idx >= c.request_config.config_ptr()->upstream_count ||
         !request_resendable_from_recv_buf(c) || loop->is_draining()) {
         loop->close_conn(c);
         return;
     }
-    if constexpr (requires { loop->live_dns_target(c.request_config, c.upstream_idx); }) {
-        if (loop->live_dns_target(c.request_config, c.upstream_idx)) {
+    if constexpr (requires {
+                      loop->live_dns_target(c.request_config.config_ptr(), c.upstream_idx);
+                  }) {
+        if (loop->live_dns_target(c.request_config.config_ptr(), c.upstream_idx)) {
             loop->close_conn(c);
             return;
         }
     }
-    const auto& target = c.request_config->upstreams[c.upstream_idx];
+    const auto& target = c.request_config.config_ptr()->upstreams[c.upstream_idx];
     if (target.http2 || c.upstream_attempts >= target.connect_attempts ||
         c.upstream_attempts >= target.addr_count) {
         loop->close_conn(c);
@@ -6877,7 +6893,7 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
     c.connect_retry_downstream_fd = c.fd;
     c.connect_retry_req_start_us = c.req_start_us;
     c.connect_retry_config = c.request_config;
-    c.connect_retry_config_identity = c.request_config->http_cache_identity;
+    c.connect_retry_config_identity = c.request_config.config_ptr()->http_cache_identity;
     c.connect_retry_upstream_idx = c.upstream_idx;
     c.connect_retry_slot_held = c.upstream_slot_held;
     c.connect_retry_slot_uid = c.upstream_slot_uid;
@@ -6937,7 +6953,7 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
                                             conn.upstream_start_us != 0;
         if (!explicit_deadline_expiry && !ordinary_zero_progress) return false;
 
-        const RouteConfig* config = conn.request_config;
+        const RouteConfig* config = conn.request_config.config_ptr();
         if (config == nullptr || conn.response_policy_id == 0 || conn.failure_policy_id == 0 ||
             conn.timeout_failure_policy_id == 0 ||
             !config->response_policy_id_is_valid(conn.response_policy_id) ||
@@ -7165,7 +7181,7 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             conn.http1_prebuilt_deadline_route_method = conn.response_read_deadline_route_method;
             conn.http1_prebuilt_deadline_generation = conn.response_read_deadline_generation;
             conn.http1_prebuilt_deadline_bundle_id = conn.response_read_deadline_bundle_id;
-            conn.http1_prebuilt_deadline_config = config;
+            conn.http1_prebuilt_deadline_config.set_borrowed(config);
             conn.http1_prebuilt_deadline_upload = conn.response_read_deadline_upload;
             conn.http1_prebuilt_header_end = timeout_parser.header_end;
             conn.http1_prebuilt_total_len = response_len;
@@ -7266,8 +7282,12 @@ void respond_upstream_timeout(Loop* loop, Connection& conn) {
                              range_int{Connection::kMaxRespHeaderMutations}.template to<u32>());
             ResponseHeaderKV headers[kMaxEffectiveHeaders];
             u32 header_count = 0;
-            if (collect_effective_response_headers(
-                    conn, conn.request_config, 0, headers, kMaxEffectiveHeaders, &header_count)) {
+            if (collect_effective_response_headers(conn,
+                                                   conn.request_config.config_ptr(),
+                                                   0,
+                                                   headers,
+                                                   kMaxEffectiveHeaders,
+                                                   &header_count)) {
                 const bool formatted =
                     format_response_with_body_and_headers(conn,
                                                           504,
@@ -7686,7 +7706,7 @@ void resume_request_body_tls_overflow(Loop* loop, Connection& conn) {
 inline bool rewrite_request_line_path(Connection& conn) {
     if (!conn.req_path_overridden) return true;
     if (!forward_target_valid(conn.req_path_override)) return false;
-    u8* buf = conn.recv_slice;
+    u8* buf = conn.recv_slice.data();
     const i64 total = range_int{conn.recv_buf.len()}.value();
     range_int<0> bounded_initial;
     if (buf == nullptr || total == 0 || !bounded_initial.try_set(conn.req_initial_send_len) ||
@@ -7761,7 +7781,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_body_override_failed) return false;
     if (conn.req_header_override_count == 0 && !conn.req_header_override_overflow) return true;
     if (conn.req_header_override_overflow) return false;
-    u8* buf = conn.recv_slice;
+    u8* buf = conn.recv_slice.data();
     if (buf == nullptr) return false;
 
     // Validate every resulting extent before moving any bytes. The buffer may
@@ -7926,7 +7946,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
 // be failed. Same in-place mechanics as rewrite_request_line_path: the header sits in the
 // buffered request, so trailing bytes shift up and the forward length / header_end shrink.
 inline void strip_ws_extensions(Connection& conn) {
-    u8* buf = conn.recv_slice;
+    u8* buf = conn.recv_slice.data();
     if (buf == nullptr) return;
     static constexpr char kHdr[] = "sec-websocket-extensions:";
     static constexpr i64 kHdrLen = sizeof(kHdr) - 1;
@@ -8088,7 +8108,7 @@ inline void strip_ws_extensions(Connection& conn) {
         conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow)
         return false;
 
-    u8* data = conn.recv_slice;
+    u8* data = conn.recv_slice.data();
     const auto total = range_int{conn.recv_buf.len()};
     if (data == nullptr || conn.recv_buf.data() != data || total.value() == 0) return false;
 
@@ -8565,8 +8585,8 @@ inline i32 request_policy_inline_request_header_index(const u8* p, u32 n) {
 inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn, u16 policy_id) {
     if (policy_id == 0 || !request_policy_is_supported(policy_id) ||
         conn.protocol == ConnProtocol::Http2 ||
-        conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
-        conn.recv_slice == nullptr || conn.send_slice == nullptr)
+        conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+        conn.recv_slice.empty() || conn.send_slice.empty())
         return RequestPolicyBodyState::Invalid;
     // ID4 targets Envoy's cleartext (non-TLS) listener profile only (see the
     // `apply_preserve_host_lowercase_request_policy` guard and the
@@ -9981,7 +10001,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         // backend (passive health → ejection past the threshold), then try the
         // next backend within the retry budget; only answer 502 once all
         // candidates are exhausted.
-        record_passive_connect_result(loop, conn.request_config, conn, ev.result);
+        record_passive_connect_result(loop, conn.request_config.config_ptr(), conn, ev.result);
         if (conn.response_read_deadline_state == ResponseReadDeadlineState::Validated) {
             loop->close_conn(conn);
             return;
@@ -10011,7 +10031,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
     // A fresh TCP connect succeeded — clear this backend's passive-health record.
     // Reused pooled sockets only prove health once they return a response.
     if (!conn.upstream_reused) {
-        record_passive_connect_result(loop, conn.request_config, conn, 0);
+        record_passive_connect_result(loop, conn.request_config.config_ptr(), conn, 0);
     }
 
     if (conn.req_malformed) {
@@ -10074,7 +10094,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
     if (conn.is_ws_terminate_route && conn.req_wants_upgrade && conn.retry_req_send_len == 0) {
         const auto kOldHeader = range_int{conn.req_header_end};
         const i64 kOldTotal = conn.recv_buf.len();
-        const i64 kNewHeader = ws_rewrite_extensions(conn.recv_slice,
+        const i64 kNewHeader = ws_rewrite_extensions(conn.recv_slice.data(),
                                                      kOldHeader.value(),
                                                      kOldTotal,
                                                      conn.recv_buf.capacity(),
@@ -10549,18 +10569,21 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
         }
     }
     conn.upstream_start_us = monotonic_us();
-    if (conn.protocol == ConnProtocol::Http11 && conn.request_config &&
-        conn.upstream_idx < conn.request_config->upstream_count &&
-        conn.request_config->upstreams[conn.upstream_idx].response_header_timeout_seconds != 0 &&
+    if (conn.protocol == ConnProtocol::Http11 && conn.request_config.config_ptr() &&
+        conn.upstream_idx < conn.request_config.config_ptr()->upstream_count &&
+        conn.request_config.config_ptr()
+                ->upstreams[conn.upstream_idx]
+                .response_header_timeout_seconds != 0 &&
         conn.response_read_deadline_state == ResponseReadDeadlineState::None &&
         conn.response_policy_id == 0 && conn.failure_policy_id == 0 &&
         conn.timeout_failure_policy_id == 0 && !conn.req_upgrade_is_websocket &&
         !conn.is_ws_terminate_route && !conn.req_body_streamed && conn.pipeline_stash_len == 0 &&
         conn.recv_buf.len() == 0) {
         conn.response_header_timeout_armed = true;
-        loop->timer.refresh(
-            &conn,
-            conn.request_config->upstreams[conn.upstream_idx].response_header_timeout_seconds);
+        loop->timer.refresh(&conn,
+                            conn.request_config.config_ptr()
+                                ->upstreams[conn.upstream_idx]
+                                .response_header_timeout_seconds);
     }
     conn.set_slots(nullptr, nullptr, &on_upstream_response<Loop>, nullptr);
     if (conn.response_read_deadline_state == ResponseReadDeadlineState::Validated) {
@@ -11006,7 +11029,7 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     const Http2Conn* passive_h2 = resolve_h2(loop, conn);
     record_passive_response_status(
         loop,
-        passive_h2 ? passive_h2->async_cfg.config_ptr() : conn.request_config,
+        passive_h2 ? passive_h2->async_cfg.config_ptr() : conn.request_config.config_ptr(),
         conn,
         resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
@@ -11037,8 +11060,8 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         if (remaining.value() > 0 && conn.upstream_recv_slice)
-            __builtin_memmove(conn.upstream_recv_slice,
-                              conn.upstream_recv_slice + range_int{kHdrEnd}.index(),
+            __builtin_memmove(conn.upstream_recv_slice.data(),
+                              conn.upstream_recv_slice.data() + range_int{kHdrEnd}.index(),
                               remaining.to_u64());
         conn.upstream_recv_buf.reset();
         if (remaining.value() > 0) {
@@ -11635,7 +11658,7 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             conn.response_read_deadline_post_commit_downstream_completed == combined_body_len &&
             conn.response_read_deadline_post_commit_inflight_body == 0 &&
             conn.response_read_deadline_post_commit_declared_body == combined_body_len &&
-            conn.response_read_deadline_send_src == conn.response_header_buf.data() &&
+            conn.response_read_deadline_send_src.data() == conn.response_header_buf.data() &&
             conn.response_read_deadline_send_len == combined_total &&
             conn.response_read_deadline_send_fd == conn.fd && conn.resp_body_remaining == 0 &&
             conn.resp_body_sent == combined_total && conn.upstream_send_len == 0 &&
@@ -11762,11 +11785,12 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
             proxy_body_complete(conn) || !loop->upstream_body_relay_eligible(conn) ||
             !loop->alloc_upstream_relay_slice(conn))
             return false;
-        u8* const sending = conn.upstream_recv_slice;
+        const SliceSlot sending = conn.upstream_recv_slice;
         u8* const next = loop->take_relay_recv_buffer(conn);
-        conn.upstream_recv_slice = next;
+        const auto next_cap = loop->relay_buffer_capacity(next);
+        conn.upstream_recv_slice = SliceSlot::from_raw(next, range_int{next_cap}.value());
         conn.upstream_relay_slice = sending;
-        conn.upstream_recv_buf.bind(next, loop->relay_buffer_capacity(next));
+        conn.upstream_recv_buf.bind(next, next_cap);
         conn.upstream_relay_send_len = send_len;
         if (range_int{send_len}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
             close_conn_if_live(loop, conn);
@@ -11776,7 +11800,7 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
         conn.state = ConnState::Sending;
         conn.set_slots(
             nullptr, &on_response_body_sent<Loop>, &on_response_body_recvd<Loop>, nullptr);
-        if (!client_send(loop, conn, sending, send_len)) {
+        if (!client_send(loop, conn, sending.data(), send_len)) {
             close_conn_if_live(loop, conn);
             return true;
         }
@@ -11867,7 +11891,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         // ciphertext — it is complete-on-drain, so ignore it. (A tail parked
         // mid-body — body NOT complete — is a genuine upstream truncation, so fall
         // through to close.)
-        if (conn.tls_proxy_stream && conn.tls_send_src && proxy_body_complete(conn)) return;
+        if (conn.tls_proxy_stream && conn.tls_send_src.valid() && proxy_body_complete(conn)) return;
         loop->close_conn(conn);
         return;
     }
@@ -11879,7 +11903,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     // still owns it via tls_send_src/off) and double-count the body. The parked
     // drain replays these appended bytes once the remainder finishes
     // (proxy_tls_parked_drained → consume_upstream_sent → synthetic recv).
-    if (conn.tls_proxy_stream && conn.tls_send_src) return;
+    if (conn.tls_proxy_stream && conn.tls_send_src.valid()) return;
 
     // A relayed chunk's client send still reads the other slice. Keep these
     // bytes buffered; on_response_body_sent replays them once that send drains.
@@ -11978,7 +12002,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 throttle_advance(conn, physical);
                 conn.upstream_send_len = enc;
                 consume_upstream_sent(conn);  // shift past encrypted; tail now at front
-                conn.tls_send_src = conn.upstream_recv_buf.data();
+                conn.tls_send_src = View::Borrowed::from(conn.upstream_recv_buf.data(), remaining);
                 conn.tls_send_len = remaining;
                 conn.tls_send_off = 0;
                 // Cancel the multishot recv; the cancel SQE can fail to queue under
@@ -13134,9 +13158,9 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
         const WsInspectStatus st = ws_inspect(conn.ws_c2u,
                                               conn.recv_buf.data(),
                                               conn.recv_buf.len(),
-                                              conn.ws_c2u_out,
+                                              conn.ws_c2u_out.data(),
                                               conn.ws_buffer_capacity(),
-                                              conn.ws_c2u_msg,
+                                              conn.ws_c2u_msg.data(),
                                               message_cap.value(),
                                               conn.ws_handler,
                                               &conn,
@@ -13160,7 +13184,7 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
                                                   conn.ws_c2u.echo_close_reason()))
                     return false;
             }
-            if (!loop->submit_send_upstream(conn, conn.ws_c2u_out, produced)) return false;
+            if (!loop->submit_send_upstream(conn, conn.ws_c2u_out.data(), produced)) return false;
             conn.ws_client_send_pending = true;
             conn.ws_client_send_len = produced;
             if (conn.ws_closing)
@@ -13228,9 +13252,9 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         const WsInspectStatus st = ws_inspect(conn.ws_u2c,
                                               conn.upstream_recv_buf.data(),
                                               conn.upstream_recv_buf.len(),
-                                              conn.ws_u2c_out,
+                                              conn.ws_u2c_out.data(),
                                               conn.ws_buffer_capacity(),
-                                              conn.ws_u2c_msg,
+                                              conn.ws_u2c_msg.data(),
                                               message_cap.value(),
                                               conn.ws_handler,
                                               &conn,
@@ -13253,7 +13277,7 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
                                                   conn.ws_u2c.echo_close_reason()))
                     return false;
             }
-            if (!client_send(loop, conn, conn.ws_u2c_out, produced)) return false;
+            if (!client_send(loop, conn, conn.ws_u2c_out.data(), produced)) return false;
             conn.ws_upstream_send_pending = true;
             conn.ws_upstream_send_len = produced;
             if (conn.ws_closing)
@@ -13605,7 +13629,7 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
 #if RUT_ENABLE_WEBSOCKET
     if (conn.is_ws_terminate_route) {
         if (conn.ws_handshake_phase != WsHandshakePhase::Validated ||
-            conn.ws_handshake_slice == nullptr || !conn.req_wants_upgrade ||
+            conn.ws_handshake_slice.empty() || !conn.req_wants_upgrade ||
             !conn.req_upgrade_is_websocket || !conn.resp_upgrade_is_websocket ||
             !ws_retire_handshake_storage(loop, conn) || !ws_arm_terminate(loop, conn)) {
             close_conn_if_live(loop, conn);
@@ -14834,7 +14858,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                   }) {
         return false;
     } else {
-        const RouteConfig* config = conn.request_config;
+        const RouteConfig* config = conn.request_config.config_ptr();
         const u16 bundle_id = conn.response_read_deadline_bundle_id;
         const bool tls_complete_get_owner =
             !conn.tls_active ||
@@ -14858,7 +14882,8 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
             conn.req_path_canon.ptr == nullptr || conn.pending_handler_fn != nullptr ||
             conn.handler_state != 0 || conn.pending_yield_kind != jit::YieldKind::Timer ||
             conn.resume_event_kind != jit::YieldKind::Timer || conn.resume_event_result != 0 ||
-            conn.handler_ctx != reinterpret_cast<const void*>(conn.handler_ctx_storage) ||
+            conn.handler_ctx !=
+                reinterpret_cast<const jit::HandlerCtx*>(conn.handler_ctx_storage) ||
             conn.yield_armed || conn.yield_timeout_armed || conn.throttle_paused ||
             conn.throttle_down_bps != 0 || conn.throttle_tat_ns != 0 || conn.recv_paused_for_send ||
             conn.recv_pause_cancel_pending || conn.recv_pause_rearm_pending ||
@@ -14960,7 +14985,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
             conn.upstream_retirement_cancel_retry != 0 || conn.upstream_close_episode != 0 ||
             conn.upstream_close_target_owned != 0 || conn.upstream_close_cancel_owned != 0 ||
             conn.upstream_close_pause_cancel_owned || conn.idle_return_fd >= 0 ||
-            conn.idle_return_config != nullptr || conn.close_after_idle_return ||
+            conn.idle_return_config.pinned() || conn.close_after_idle_return ||
             conn.request_policy_body_pending || conn.pending_forward_upstream_id != 0 ||
             conn.pending_forward_request_policy_id != 0 ||
             conn.pending_forward_response_policy_id != 0 ||
@@ -15138,7 +15163,7 @@ inline void respond_validated_preconnect_failure(Loop* loop,
     u8 scratch[SlicePool::kSliceSize];
     u32 response_len = 0;
     if (!build_failure_policy_response(conn,
-                                       *conn.request_config,
+                                       *conn.request_config.config_ptr(),
                                        conn.failure_policy_suppress_body,
                                        scratch,
                                        sizeof(scratch),
@@ -15147,7 +15172,7 @@ inline void respond_validated_preconnect_failure(Loop* loop,
         (conn.response_read_deadline_profile ==
              ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead &&
          !fixed_upload_head_preconnect_failure_response_is_stable(
-             conn, *conn.request_config, scratch, response_len))) {
+             conn, *conn.request_config.config_ptr(), scratch, response_len))) {
         fail_closed();
         return;
     }
@@ -15170,7 +15195,7 @@ inline void respond_validated_preconnect_failure(Loop* loop,
     // Envoy 503 connect-failure layout), so bookkeeping must match it rather
     // than assume the legacy 502 shape.
     const u16 policy_status =
-        conn.request_config
+        conn.request_config.config_ptr()
             ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
             .status_code;
     conn.clear_slots();
@@ -15232,7 +15257,7 @@ inline void respond_validated_connect_completion_failure(Loop* loop,
     u8 scratch[SlicePool::kSliceSize];
     u32 response_len = 0;
     if (!build_failure_policy_response(conn,
-                                       *conn.request_config,
+                                       *conn.request_config.config_ptr(),
                                        conn.failure_policy_suppress_body,
                                        scratch,
                                        sizeof(scratch),
@@ -15241,7 +15266,7 @@ inline void respond_validated_connect_completion_failure(Loop* loop,
         (conn.response_read_deadline_profile ==
              ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead &&
          !fixed_upload_head_preconnect_failure_response_is_stable(
-             conn, *conn.request_config, scratch, response_len))) {
+             conn, *conn.request_config.config_ptr(), scratch, response_len))) {
         fail_closed();
         return;
     }
@@ -15263,7 +15288,7 @@ inline void respond_validated_connect_completion_failure(Loop* loop,
         return;
     }
 
-    record_passive_connect_result(loop, conn.request_config, conn, ev.result);
+    record_passive_connect_result(loop, conn.request_config.config_ptr(), conn, ev.result);
 
     if constexpr (requires(Loop* candidate, Connection& c) {
                       candidate->disarm_response_read_deadline(c);
@@ -15278,7 +15303,7 @@ inline void respond_validated_connect_completion_failure(Loop* loop,
     // Envoy 503 connect-failure layout), so bookkeeping must match it rather
     // than assume the legacy 502 shape.
     const u16 policy_status =
-        conn.request_config
+        conn.request_config.config_ptr()
             ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
             .status_code;
     conn.clear_slots();
@@ -15377,7 +15402,7 @@ inline void respond_upstream_connect_failure(Loop* loop,
 
     bool serialized = false;
     u16 policy_status = kStatusBadGateway;
-    if (conn.failure_policy_id != 0 && conn.request_config != nullptr) {
+    if (conn.failure_policy_id != 0 && conn.request_config.config_ptr() != nullptr) {
         // Fold the shard's graceful-drain state into the persistence decision
         // before serializing the connect-failure policy -- see the identical
         // comment in respond_validated_preconnect_failure above. on_response_sent
@@ -15390,7 +15415,7 @@ inline void respond_upstream_connect_failure(Loop* loop,
         u8 scratch[SlicePool::kSliceSize];
         u32 serialized_len = 0;
         if (build_failure_policy_response(conn,
-                                          *conn.request_config,
+                                          *conn.request_config.config_ptr(),
                                           conn.failure_policy_suppress_body,
                                           scratch,
                                           sizeof(scratch),
@@ -15404,7 +15429,7 @@ inline void respond_upstream_connect_failure(Loop* loop,
             // serialized (e.g. a 503 Envoy connect-failure layout); bookkeeping
             // must match the wire response, not the legacy 502 fallback.
             policy_status =
-                conn.request_config
+                conn.request_config.config_ptr()
                     ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
                     .status_code;
         }
@@ -15436,7 +15461,7 @@ inline void respond_upstream_connect_failure(Loop* loop,
                 ResponseHeaderKV headers[kMaxEffectiveHeaders];
                 u32 header_count = 0;
                 if (collect_effective_response_headers(conn,
-                                                       conn.request_config,
+                                                       conn.request_config.config_ptr(),
                                                        0,
                                                        headers,
                                                        kMaxEffectiveHeaders,
@@ -15657,8 +15682,8 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
                                                         i64* out_query_len,
                                                         RedirectAuthorityView* out_authority) {
     if (out_req == nullptr || out_target_start == nullptr || out_path_len == nullptr ||
-        out_query_len == nullptr || out_authority == nullptr || conn.recv_slice == nullptr ||
-        conn.recv_buf.data() != conn.recv_slice || conn.recv_buf.len() == 0 ||
+        out_query_len == nullptr || out_authority == nullptr || conn.recv_slice.empty() ||
+        conn.recv_buf.data() != conn.recv_slice.data() || conn.recv_buf.len() == 0 ||
         conn.req_body_mode != BodyMode::None || conn.req_body_remaining != 0 ||
         conn.req_header_end == 0 || conn.recv_buf.len() != conn.req_header_end)
         return false;
@@ -16478,7 +16503,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
                   }) {
         return false;
     } else {
-        const RouteConfig* config = conn.request_config;
+        const RouteConfig* config = conn.request_config.config_ptr();
         u16 witnessed_status = 0;
         const bool live_event = conn.upstream_recv_armed && ev.more && ev.result > 0;
         bool terminal_event = false;
@@ -16626,7 +16651,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
         conn.http1_prebuilt_deadline_route_method = route_method;
         conn.http1_prebuilt_deadline_generation = generation;
         conn.http1_prebuilt_deadline_bundle_id = bundle_id;
-        conn.http1_prebuilt_deadline_config = config;
+        conn.http1_prebuilt_deadline_config.set_borrowed(config);
         conn.http1_prebuilt_deadline_upload = upload;
         conn.http1_prebuilt_header_end = response_len;
         conn.http1_prebuilt_total_len = response_len;
@@ -16676,10 +16701,11 @@ inline bool try_prebuilt_strict_parse_failure(Loop* loop, Connection& conn) {
         // path.  Only the paired, reusable, bodyless HEAD contract may publish
         // its configured 502 while an old recv episode drains through D2.
         // Every check before scratch serialization is mutation-free.
-        if (conn.upstream_recv_buf.len() == 0 || conn.request_config == nullptr ||
+        if (conn.upstream_recv_buf.len() == 0 || conn.request_config.config_ptr() == nullptr ||
             conn.response_policy_id == 0 || conn.failure_policy_id == 0 ||
-            !conn.request_config->response_policy_id_is_valid(conn.response_policy_id) ||
-            !conn.request_config->failure_policy_id_is_valid(conn.failure_policy_id) ||
+            !conn.request_config.config_ptr()->response_policy_id_is_valid(
+                conn.response_policy_id) ||
+            !conn.request_config.config_ptr()->failure_policy_id_is_valid(conn.failure_policy_id) ||
             !conn.response_policy_suppress_body || !conn.failure_policy_suppress_body ||
             conn.protocol != ConnProtocol::Http11 || conn.tls_active ||
             conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
@@ -16703,10 +16729,10 @@ inline bool try_prebuilt_strict_parse_failure(Loop* loop, Connection& conn) {
             return false;
 
         const auto& response =
-            conn.request_config
+            conn.request_config.config_ptr()
                 ->response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1];
         const auto& failure =
-            conn.request_config
+            conn.request_config.config_ptr()
                 ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
         if (response.version != ResponsePolicyVersion::Http11 ||
             response.framing != ResponsePolicyFraming::ContentLength ||
@@ -16721,7 +16747,7 @@ inline bool try_prebuilt_strict_parse_failure(Loop* loop, Connection& conn) {
         u8 scratch[SlicePool::kSliceSize];
         u32 header_len = 0;
         if (!build_failure_policy_response(conn,
-                                           *conn.request_config,
+                                           *conn.request_config.config_ptr(),
                                            /*suppress_body=*/true,
                                            scratch,
                                            sizeof(scratch),
@@ -16844,7 +16870,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     };
     auto record_reused_response_health = [&]() {
         if (!conn.upstream_reused) return;
-        record_passive_connect_result(loop, conn.request_config, conn, 0);
+        record_passive_connect_result(loop, conn.request_config.config_ptr(), conn, 0);
         conn.upstream_reused = false;
     };
     const bool configured_head_candidate =
@@ -17067,7 +17093,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     const Http2Conn* passive_h2 = resolve_h2(loop, conn);
     record_passive_response_status(
         loop,
-        passive_h2 ? passive_h2->async_cfg.config_ptr() : conn.request_config,
+        passive_h2 ? passive_h2->async_cfg.config_ptr() : conn.request_config.config_ptr(),
         conn,
         resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
@@ -17106,7 +17132,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         const bool fixed_upload = response_read_deadline_profile_is_fixed_upload(explicit_profile);
         const bool fixed_upload_head =
             explicit_profile == ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead;
-        const RouteConfig* config = conn.request_config;
+        const RouteConfig* config = conn.request_config.config_ptr();
         const bool pipeline_generation_exact =
             http1_pipeline_request_generation_upload_active_is_stable(conn,
                                                                       explicit_upload,
@@ -17400,7 +17426,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         conn.http1_prebuilt_deadline_route_method = explicit_route_method;
         conn.http1_prebuilt_deadline_generation = explicit_generation;
         conn.http1_prebuilt_deadline_bundle_id = explicit_bundle_id;
-        conn.http1_prebuilt_deadline_config = config;
+        conn.http1_prebuilt_deadline_config.set_borrowed(config);
         conn.http1_prebuilt_deadline_upload = explicit_upload;
         conn.http1_prebuilt_header_end = output_parser.header_end;
         conn.http1_prebuilt_total_len = output_len;
@@ -17479,9 +17505,9 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 #if RUT_ENABLE_WEBSOCKET
         if (conn.is_ws_terminate_route) {
             if (conn.ws_handshake_phase != WsHandshakePhase::Prepared ||
-                conn.ws_handshake_slice == nullptr ||
+                conn.ws_handshake_slice.empty() ||
                 !ws_handshake_response_matches(resp,
-                                               conn.ws_handshake_slice,
+                                               conn.ws_handshake_slice.data(),
                                                conn.ws_handshake_offers_len,
                                                conn.ws_subprotocol,
                                                &conn.ws_upstream_deflate)) {
@@ -17551,7 +17577,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 loop->close_conn(conn);
                 return;
             }
-            const i64 kRewritten = ws_rewrite_extensions(conn.response_header_slice,
+            const i64 kRewritten = ws_rewrite_extensions(conn.response_header_slice.data(),
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.capacity(),
@@ -17625,13 +17651,13 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             resp.status_code == 101 || (resp.status_code >= 100 && resp.status_code < 200) ||
             conn.resp_header_mutation_count != 0 || conn.resp_header_mutation_pending_count != 0 ||
             conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow ||
-            !conn.request_config || !strict_response_upload_ready(conn) ||
+            !conn.request_config.config_ptr() || !strict_response_upload_ready(conn) ||
             (conn.upstream_recv_buf.len() > resp_parser.header_end &&
              range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
                      range_int{resp_parser.header_end}.template to<i64>() >
                  static_cast<i64>(resp.content_length)) ||
             !build_strict_response_headers(conn,
-                                           *conn.request_config,
+                                           *conn.request_config.config_ptr(),
                                            resp,
                                            Http1PrebuiltResponsePurpose::None,
                                            loop->is_draining())) {

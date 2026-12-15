@@ -93,7 +93,7 @@ TEST(h2_failover, preserves_request_policy_and_backend_accounting) {
     CHECK_EQ(rig.conn->upstream_backend_idx, 1u);
     CHECK_EQ(rig.conn->upstream_attempted_backends, 3u);
     CHECK(rig.conn->on_upstream_send == &h2_on_upstream_connected<SmallLoop>);
-    CHECK(rig.conn->request_config == nullptr);
+    CHECK(rig.conn->request_config.config_ptr() == nullptr);
     CHECK(rig.conn->epoch_held);
     CHECK_EQ(rig.h2.async_stream, 1u);
     CHECK_EQ(rig.h2.async_synth_len, kLength);

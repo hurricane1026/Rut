@@ -3302,7 +3302,7 @@ route GET "/" {
     REQUIRE(config.rs256);
     auto* connection = owner.arena.alloc_t<ConnectionBase>();
     REQUIRE(connection);
-    connection->request_config = &config;
+    connection->request_config.set_borrowed(&config);
     connection->shard_id = 2;
     SlicePool pool;
     REQUIRE(pool.init(32));
@@ -3476,7 +3476,7 @@ route GET "/" {
     REQUIRE(config.es256);
     auto* connection = owner.arena.alloc_t<ConnectionBase>();
     REQUIRE(connection);
-    connection->request_config = &config;
+    connection->request_config.set_borrowed(&config);
     connection->shard_id = 2;
     SlicePool pool;
     REQUIRE(pool.init(32));

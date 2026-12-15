@@ -253,14 +253,14 @@ TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quar
     loop.free_conn(*c);
     CHECK_EQ(range_int{loop.pending_free_count}.value(), kOne);
     CHECK_EQ(range_int{loop.free_top}.value(), free_before);
-    CHECK(loop.conns[cid].recv_slice != nullptr);
-    CHECK(loop.conns[cid].send_slice != nullptr);
+    CHECK(loop.conns[cid].recv_slice.data() != nullptr);
+    CHECK(loop.conns[cid].send_slice.data() != nullptr);
 
     // Direct reclaim_slot() while pending_ops > 0 MUST refuse reclamation.
     loop.reclaim_slot(cid);
     CHECK_EQ(range_int{loop.pending_free_count}.value(), kOne);
     CHECK_EQ(range_int{loop.pool.in_use()}.value(), slices_before_free);
-    CHECK(loop.conns[cid].recv_slice != nullptr);
+    CHECK(loop.conns[cid].recv_slice.data() != nullptr);
 
     // Fail-closed quarantine blocks reclamation even when pending_ops == 0.
     loop.conns[cid].pending_ops = 0;
@@ -269,15 +269,15 @@ TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quar
     loop.reclaim_pending();
     CHECK_EQ(range_int{loop.pending_free_count}.value(), kOne);
     CHECK_EQ(range_int{loop.pool.in_use()}.value(), slices_before_free);
-    CHECK(loop.conns[cid].recv_slice != nullptr);
+    CHECK(loop.conns[cid].recv_slice.data() != nullptr);
 
     // Clear quarantine for clean loop teardown verification.
     loop.conns[cid].flight_accounting_quarantined = false;
     loop.reclaim_slot(cid);
     CHECK_EQ(range_int{loop.pending_free_count}.value(), kZero);
     CHECK_EQ(range_int{loop.free_top}.value(), free_before + 1);
-    CHECK(loop.conns[cid].recv_slice == nullptr);
-    CHECK(loop.conns[cid].send_slice == nullptr);
+    CHECK(loop.conns[cid].recv_slice.data() == nullptr);
+    CHECK(loop.conns[cid].send_slice.data() == nullptr);
 
     loop.shutdown();
 }
@@ -307,8 +307,8 @@ TEST(flight_ledger, iouring_reclaim_blocks_while_deadline_send_close_owned) {
     CHECK_EQ(range_int{loop->pending_free_count}.value(), kOne);
     CHECK_EQ(range_int{loop->free_top}.value(), free_before);
     CHECK_EQ(range_int{loop->pool.in_use()}.value(), slices_in_use);
-    CHECK(loop->conns[cid].recv_slice != nullptr);
-    CHECK(loop->conns[cid].send_slice != nullptr);
+    CHECK(loop->conns[cid].recv_slice.data() != nullptr);
+    CHECK(loop->conns[cid].send_slice.data() != nullptr);
 
     // Neither direct reclaim_slot() nor reclaim_pending() may free slices
     // while deadline_send_close_cancel_owned (or target_owned) is set.
@@ -323,8 +323,8 @@ TEST(flight_ledger, iouring_reclaim_blocks_while_deadline_send_close_owned) {
     loop->reclaim_slot(cid);
     CHECK_EQ(range_int{loop->pending_free_count}.value(), kZero);
     CHECK_EQ(range_int{loop->free_top}.value(), free_before + 1);
-    CHECK(loop->conns[cid].recv_slice == nullptr);
-    CHECK(loop->conns[cid].send_slice == nullptr);
+    CHECK(loop->conns[cid].recv_slice.data() == nullptr);
+    CHECK(loop->conns[cid].send_slice.data() == nullptr);
 }
 
 TEST(flight_ledger, iouring_tagged_send_close_underflow_quarantines_without_reclaim) {
@@ -364,8 +364,8 @@ TEST(flight_ledger, iouring_tagged_send_close_underflow_quarantines_without_recl
     CHECK_EQ(range_int{loop->pending_free_count}.value(), kOne);
     CHECK_EQ(range_int{loop->free_top}.value(), free_before);
     CHECK_EQ(range_int{loop->pool.in_use()}.value(), slices_in_use);
-    CHECK(loop->conns[cid].recv_slice != nullptr);
-    CHECK(loop->conns[cid].send_slice != nullptr);
+    CHECK(loop->conns[cid].recv_slice.data() != nullptr);
+    CHECK(loop->conns[cid].send_slice.data() != nullptr);
 
     // Even if all remaining flags clear later, quarantine permanently keeps
     // slices out of SlicePool and slot out of free_stack (zero DMA UAF).

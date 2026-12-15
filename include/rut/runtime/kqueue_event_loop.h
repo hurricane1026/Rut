@@ -196,7 +196,7 @@ public:
         }
         for (u32 i = 0; i < kMaxConns; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = capture_region_[i].data;
+                conns[i].capture_buf = &capture_region_[i];
         }
         return true;
     }
@@ -464,7 +464,8 @@ public:
     // Returns false (no live idle socket) → caller connects fresh. kqueue is
     // synchronous, so detach/reattach is a plain EV_DELETE/EV_ADD pair.
     bool reuse_idle_upstream(Connection& c, u16 upstream_id, u8 backend_idx) {
-        if (!upstream || (c.request_config && c.request_config->upstreams[upstream_id].tls.enabled))
+        if (!upstream || (c.request_config.pinned() &&
+                          c.request_config.config_ptr()->upstreams[upstream_id].tls.enabled))
             return false;
         i32 completed = 0;
         const i32 fd = upstream->take_idle(upstream_id, backend_idx, &completed);
@@ -528,19 +529,19 @@ public:
 
     bool alloc_upstream_buf(ConnectionBase& c) {
         if (c.upstream_recv_slice) return true;  // already allocated
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.upstream_recv_slice = s;
-        c.upstream_recv_buf.bind(s, SlicePool::kSliceSize);
+        c.upstream_recv_slice.store_into_empty(s.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
     bool alloc_response_header_buf(ConnectionBase& c) {
         if (c.response_header_slice) return true;
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.response_header_slice = s;
-        c.response_header_buf.bind(s, SlicePool::kSliceSize);
+        c.response_header_slice.store_into_empty(s.transfer());
+        c.response_header_buf.bind(c.response_header_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
@@ -585,10 +586,9 @@ public:
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
-        u8* const send_ptr = ss.release_ownership();
-        conns[id].send_slice = send_ptr;
-        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
+        conns[id].send_slice.store_into_empty(ss.transfer());
+        conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
+        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 
@@ -607,20 +607,20 @@ public:
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
         timer.remove(&c);
-        free_ws_handshake_slice(c.ws_handshake_slice);
-        c.ws_handshake_slice = nullptr;
+        free_ws_handshake_slice(c.ws_handshake_slice.data());
+        c.ws_handshake_slice = {};
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         // Sync backend: kernel is done with buffers. Free immediately.
-        if (c.recv_slice) pool.free(c.recv_slice);
-        if (c.send_slice) pool.free(c.send_slice);
-        if (c.upstream_recv_slice) pool.free(c.upstream_recv_slice);
-        if (c.response_header_slice) pool.free(c.response_header_slice);
+        c.recv_slice.release(pool);
+        c.send_slice.release(pool);
+        c.upstream_recv_slice.release(pool);
+        c.response_header_slice.release(pool);
         c.free_ws_codecs(pool);
-        if (c.ws_c2u_msg) pool.free(c.ws_c2u_msg);
-        if (c.ws_u2c_msg) pool.free(c.ws_u2c_msg);
-        if (c.ws_c2u_out) pool.free(c.ws_c2u_out);
-        if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
+        c.ws_c2u_msg.release(pool);
+        c.ws_u2c_msg.release(pool);
+        c.ws_c2u_out.release(pool);
+        c.ws_u2c_out.release(pool);
         if (Http2Conn* h2 = c.h2.resolve(h2_pool)) h2_clear_outbound(*h2);
         c.h2.release(h2_pool);
         backend.quarantine_upstream_episode_on_slot_release(cid);

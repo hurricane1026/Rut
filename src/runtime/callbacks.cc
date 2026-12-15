@@ -670,7 +670,7 @@ void capture_stage_headers(Connection& conn) {
     if (len == 0) return;
     u32 copy_len = len;
     if (copy_len > CaptureEntry::kMaxHeaderLen) copy_len = CaptureEntry::kMaxHeaderLen;
-    __builtin_memcpy(conn.capture_buf, data, copy_len);
+    __builtin_memcpy(conn.capture_buf->data, data, copy_len);
     conn.capture_header_len = static_cast<u16>(copy_len);
 }
 

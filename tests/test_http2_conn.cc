@@ -198,7 +198,7 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
         const i64 amount = length < 4000 ? length : 4000;
         REQUIRE(ws_h2_consume_output(*f.x, true, amount));
         output = ws_h2_output(*f.x, true, &length);
-        if (length) CHECK_EQ(output, f.x->ws->callback.ws_c2u_out + total - length);
+        if (length) CHECK_EQ(output, f.x->ws->callback.ws_c2u_out.data() + total - length);
     }
     CHECK_EQ(ws_h2_seen.messages, 1u);
 }
@@ -286,7 +286,8 @@ TEST(http2_websocket, accepted_message_limit_cannot_be_enlarged_after_allocation
         REQUIRE(ws_h2_open(*f.x));
         CHECK_EQ(f.x->ws->message_capacity(), 128);
         f.x->ws->callback.ws_max_message_size = kWsMaxMessageCapacity;
-        u8* message = from_client ? f.x->ws->callback.ws_c2u_msg : f.x->ws->callback.ws_u2c_msg;
+        u8* message =
+            from_client ? f.x->ws->callback.ws_c2u_msg.data() : f.x->ws->callback.ws_u2c_msg.data();
         u8* input = from_client ? f.x->upload : f.x->download;
         i64& input_length = from_client ? f.x->upload_len : f.x->download_len;
         const u32 index = from_client ? 0 : 1;
@@ -315,8 +316,8 @@ TEST(http2_websocket, output_ledgers_reject_invalid_spans_and_preserve_close_sta
     session.callback.ws_max_message_size = kWsMaxMessageCapacity;
     for (bool from_client : {false, true}) {
         const u32 index = from_client ? 0 : 1;
-        u8*& buffer = from_client ? session.callback.ws_c2u_out : session.callback.ws_u2c_out;
-        u8* const original = buffer;
+        SliceSlot& buffer = from_client ? session.callback.ws_c2u_out : session.callback.ws_u2c_out;
+        const SliceSlot original = buffer;
         session.output_length[index] = 4;
         session.output_offset[index] = 2;
         session.output_close[index] = true;
@@ -342,7 +343,7 @@ TEST(http2_websocket, output_ledgers_reject_invalid_spans_and_preserve_close_sta
         for (u32 i = 0; i < 5; ++i) {
             session.output_length[index] = lengths[i];
             session.output_offset[index] = offsets[i];
-            if (i == 4) buffer = nullptr;
+            if (i == 4) buffer = {};
             i64 length = 99;
             CHECK(ws_h2_output(*f.x, from_client, &length) == nullptr);
             CHECK_EQ(length, 0);
@@ -488,7 +489,7 @@ TEST(http2_websocket, h1_response_translation_owns_accept_and_excludes_hop_field
     auto connection = std::make_unique<Connection>();
     connection->reset();
     u8 expected[] = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
-    connection->ws_handshake_slice = expected;
+    connection->ws_handshake_slice = SliceSlot::from_raw(expected, SlicePool::kSliceSize);
     const hpack::Header headers[] = {{lit_str(":status"), lit_str("200")},
                                      {lit_str("sec-websocket-protocol"), lit_str("chat")},
                                      {lit_str("connection"), lit_str("keep-alive")},
@@ -520,7 +521,7 @@ TEST(http2_websocket, h1_response_translation_owns_accept_and_excludes_hop_field
     CHECK_EQ(h1ws_h2_response(*connection, headers, 4, true, &untouched, -1), 0);
     CHECK_EQ(untouched, 0x5a);
     CHECK_EQ(connection->resp_status, 400);
-    connection->ws_handshake_slice = nullptr;
+    connection->ws_handshake_slice = {};
 }
 
 TEST(http2_websocket, h1_request_translation_strips_connection_nominated_fields) {
@@ -712,7 +713,7 @@ void on_coalesced_head_headers(
         outcome.kind = JitDispatchOutcome::Kind::ReturnStatus;
         outcome.status_code = 200;
         outcome.response_body_idx = 1;
-        h2_emit_outcome(*d, sid, outcome, d->conn()->request_config, true);
+        h2_emit_outcome(*d, sid, outcome, d->conn()->request_config.config_ptr(), true);
     } else {
         h2_emit_status(*d, sid, 204);
     }
@@ -893,7 +894,7 @@ TEST(http2_conn, coalesced_head_return_status_does_not_serialize_next_headers) {
     conn.reset();
     RouteConfig cfg;
     REQUIRE_EQ(cfg.add_response_body("representation", 14), 1u);
-    conn.request_config = &cfg;
+    conn.request_config.set_borrowed(&cfg);
 
     u8 responses[1024]{};
     CoalescedHeadLoop loop;
@@ -3194,7 +3195,7 @@ struct FakeH2Loop {
         return true;
     }
     bool alloc_response_header_buf(Connection& conn) {
-        conn.response_header_slice = response_headers;
+        conn.response_header_slice = SliceSlot::from_raw(response_headers, SlicePool::kSliceSize);
         conn.response_header_buf.bind(response_headers, sizeof(response_headers));
         return true;
     }
@@ -3220,10 +3221,10 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     Connection small;
     small.reset();
     small.bind_request_receive_buffer(loop.pool.alloc(), SlicePool::kSliceSize);
-    small.send_slice = loop.pool.alloc();
-    small.send_buf.bind(small.send_slice, SlicePool::kSliceSize);
-    REQUIRE(small.recv_slice != nullptr);
-    REQUIRE(small.send_slice != nullptr);
+    small.send_slice = SliceSlot::from_raw(loop.pool.alloc(), SlicePool::kSliceSize);
+    small.send_buf.bind(small.send_slice.data(), SlicePool::kSliceSize);
+    REQUIRE(small.recv_slice.data() != nullptr);
+    REQUIRE(small.send_slice.data() != nullptr);
     u8 settings[64];
     Http2Settings empty_settings;
     empty_settings.set_defaults();
@@ -3233,19 +3234,19 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     enter_h2(&loop, small, {small.id, 1, 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(loop.owned_h2.our_settings.enable_connect_protocol, RUT_ENABLE_WEBSOCKET ? 1u : 0u);
     CHECK_FALSE(loop.closed);
-    CHECK_FALSE(loop.pool.is_bulk(small.recv_slice));
-    loop.pool.free(small.recv_slice);
-    loop.pool.free(small.send_slice);
+    CHECK_FALSE(loop.pool.is_bulk(small.recv_slice.data()));
+    loop.pool.free(small.recv_slice.data());
+    loop.pool.free(small.send_slice.data());
 
     loop.closed = false;
     loop.recv_submitted = false;
     Connection partial;
     partial.reset();
     partial.bind_request_receive_buffer(loop.pool.alloc(), SlicePool::kSliceSize);
-    partial.send_slice = loop.pool.alloc();
-    partial.send_buf.bind(partial.send_slice, SlicePool::kSliceSize);
-    REQUIRE(partial.recv_slice != nullptr);
-    REQUIRE(partial.send_slice != nullptr);
+    partial.send_slice = SliceSlot::from_raw(loop.pool.alloc(), SlicePool::kSliceSize);
+    partial.send_buf.bind(partial.send_slice.data(), SlicePool::kSliceSize);
+    REQUIRE(partial.recv_slice.data() != nullptr);
+    REQUIRE(partial.send_slice.data() != nullptr);
     REQUIRE(loop.alloc_h2(partial));
     Http2Conn* partial_h2 = resolve_h2(&loop, partial);
     REQUIRE(partial_h2 != nullptr);
@@ -3267,7 +3268,7 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     partial.recv_buf.commit(SlicePool::kSliceSize);
     on_h2_data<FakeH2Loop>(&loop, partial, {partial.id, 1, 0, 0, IoEventType::Recv, 0});
     CHECK_FALSE(loop.closed);
-    CHECK(loop.pool.is_bulk(partial.recv_slice));
+    CHECK(loop.pool.is_bulk(partial.recv_slice.data()));
     CHECK_EQ(partial.recv_buf.len(), SlicePool::kSliceSize);
     CHECK_EQ(partial.recv_buf.data()[3], 0xff);
 
@@ -3277,8 +3278,8 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     CHECK_FALSE(loop.closed);
     CHECK_EQ(partial.recv_buf.len(), 0u);
     CHECK(loop.recv_submitted);
-    loop.pool.free(partial.recv_slice);
-    loop.pool.free(partial.send_slice);
+    loop.pool.free(partial.recv_slice.data());
+    loop.pool.free(partial.send_slice.data());
 }
 
 namespace {
@@ -3716,7 +3717,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         h2.init();
         Connection conn;
         conn.reset();
-        conn.request_config = cfg;
+        conn.request_config.set_borrowed(cfg);
         FakeH2Loop loop;
         loop.bind_h2(conn, &h2);
         u8 response[256]{};
@@ -3839,7 +3840,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         h2.init();
         Connection conn;
         conn.reset();
-        conn.request_config = cfg;
+        conn.request_config.set_borrowed(cfg);
         FakeH2Loop loop;
         loop.bind_h2(conn, &h2);
         u8 response[256]{};
@@ -3896,7 +3897,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
 
         Connection conn;
         conn.reset();
-        conn.request_config = pre_route.get();
+        conn.request_config.set_borrowed(pre_route.get());
         conn.req_path_overridden = true;
         conn.req_path_override = {"/owned", 6};
         conn.target_transform_id = 9;
@@ -3963,7 +3964,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     malformed_h2.init();
     Connection malformed_conn;
     malformed_conn.reset();
-    malformed_conn.request_config = exact.get();
+    malformed_conn.request_config.set_borrowed(exact.get());
     FakeH2Loop malformed_loop;
     malformed_loop.bind_h2(malformed_conn, &malformed_h2);
     u8 malformed_response[256]{};
@@ -4340,9 +4341,9 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     Connection conn;
     conn.reset();
     conn.bind_request_receive_buffer(loop.pool.alloc(), SlicePool::kSliceSize);
-    conn.send_slice = loop.pool.alloc();
-    conn.send_buf.bind(conn.send_slice, SlicePool::kSliceSize);
-    REQUIRE(conn.recv_slice && conn.send_slice);
+    conn.send_slice = SliceSlot::from_raw(loop.pool.alloc(), SlicePool::kSliceSize);
+    conn.send_buf.bind(conn.send_slice.data(), SlicePool::kSliceSize);
+    REQUIRE(conn.recv_slice.data() && conn.send_slice.data());
     conn.recv_buf.write(kClientPreface, kClientPrefaceLen);
     Http2Settings settings;
     settings.set_defaults();
@@ -4363,7 +4364,7 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     CHECK(!loop.closed);
     const u32 partial = SlicePool::kSliceSize - kClientPrefaceLen - settings_len;
     CHECK_EQ(conn.recv_buf.len(), partial);
-    CHECK(loop.pool.is_bulk(conn.recv_slice));
+    CHECK(loop.pool.is_bulk(conn.recv_slice.data()));
     CHECK_GE(conn.recv_buf.write_avail(), kDefaultMaxFrameSize);
     CHECK_EQ(conn.recv_buf.data()[3], 0xff);
     for (u32 i = kFrameHeaderSize; i < partial; i++) CHECK_EQ(conn.recv_buf.data()[i], 0x5a);
@@ -4373,8 +4374,8 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     on_h2_data<FakeH2Loop>(&loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});
     CHECK(!loop.closed);
     CHECK_EQ(conn.recv_buf.len(), 0u);
-    loop.pool.free(conn.recv_slice);
-    loop.pool.free(conn.send_slice);
+    loop.pool.free(conn.recv_slice.data());
+    loop.pool.free(conn.send_slice.data());
 }
 
 TEST(h2_serving, partial_frame_promotion_failure_preserves_owned_slice) {
@@ -4382,7 +4383,7 @@ TEST(h2_serving, partial_frame_promotion_failure_preserves_owned_slice) {
     Connection conn;
     conn.reset();
     conn.bind_request_receive_buffer(loop.pool.alloc(), SlicePool::kSliceSize);
-    REQUIRE(conn.recv_slice);
+    REQUIRE(conn.recv_slice.data());
     conn.recv_buf.write(kClientPreface, kClientPrefaceLen);
     u8 partial[kFrameHeaderSize + 1];
     Http2FrameHeader frame{};
@@ -4391,7 +4392,7 @@ TEST(h2_serving, partial_frame_promotion_failure_preserves_owned_slice) {
     REQUIRE_EQ(write_frame_header(partial, frame), kFrameHeaderSize);
     partial[kFrameHeaderSize] = 0x5a;
     conn.recv_buf.write(partial, sizeof(partial));
-    u8* original = conn.recv_slice;
+    u8* original = conn.recv_slice.data();
     const u32 bulk_max = loop.pool.bulk_max_count;
     loop.pool.bulk_max_count = 0;
     enter_h2(&loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});
@@ -4399,10 +4400,10 @@ TEST(h2_serving, partial_frame_promotion_failure_preserves_owned_slice) {
     CHECK(loop.closed);
     CHECK(!loop.send_submitted);
     CHECK(!loop.recv_submitted);
-    CHECK_EQ(conn.recv_slice, original);
+    CHECK_EQ(conn.recv_slice.data(), original);
     CHECK_EQ(conn.recv_buf.len(), sizeof(partial));
     CHECK_EQ(__builtin_memcmp(conn.recv_buf.data(), partial, sizeof(partial)), 0);
-    loop.pool.free(conn.recv_slice);
+    loop.pool.free(conn.recv_slice.data());
 }
 
 TEST(grpc_contract, pop_rejects_invalid_lengths_without_mutation) {

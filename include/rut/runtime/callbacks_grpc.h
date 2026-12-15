@@ -550,7 +550,7 @@ inline void grpc_record_connect_result(Loop* loop,
                                        bool success,
                                        u64 now_us) {
     const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
-    if (current != conn.request_config) return;
+    if (current != conn.request_config.config_ptr()) return;
     grpc_record_connect_result(conn, success, now_us);
 }
 template <typename Loop>
@@ -575,7 +575,7 @@ template <typename Loop>
 inline void grpc_record_rpc_success(Loop* loop, Connection& conn, u64 now_us) {
     if (conn.h2.empty()) return;
     const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
-    if (current != conn.request_config) return;
+    if (current != conn.request_config.config_ptr()) return;
     grpc_record_connect_result(conn, true, now_us);
 }
 [[nodiscard]] inline bool grpc_parse_content_length(Str value, i64* out) {
@@ -1403,7 +1403,7 @@ void grpc_connected(void* lp, Connection& conn, IoEvent ev) {
         conn.fd = fd;
     } else
         conn.upstream_fd = -1;
-    const auto& target = conn.request_config->upstreams[conn.upstream_idx];
+    const auto& target = conn.request_config.config_ptr()->upstreams[conn.upstream_idx];
     if (target.tls.enabled) {
         auto& context = h2->grpc.client_tls;
         if (!init_tls_client_context(context, target.tls, !h2->grpc.websocket_http1)) {
@@ -1444,7 +1444,8 @@ void grpc_connected(void* lp, Connection& conn, IoEvent ev) {
                                                  const RouteConfig* cfg,
                                                  u16 upstream_id,
                                                  i64 backend_idx) {
-    return h2 != nullptr && conn.request_config == cfg && conn.upstream_idx == upstream_id &&
+    return h2 != nullptr && conn.request_config.config_ptr() == cfg &&
+           conn.upstream_idx == upstream_id &&
            range_int{conn.upstream_backend_idx}.value() == backend_idx && !h2->peer_goaway &&
            !h2->recv_credit_failed && h2->grpc.active < 64 && h2->last_stream_id < 0x7ffffffdu;
 }
@@ -1532,7 +1533,7 @@ template <typename Loop>
             exchange_lease.release(loop->pool);
             return false;
         }
-        x->ws->callback.request_config = cfg;
+        x->ws->callback.request_config.set_borrowed(cfg);
         opening_request = &inspected_request;
     }
     i64 offers_len = 0;
@@ -1597,7 +1598,7 @@ template <typename Loop>
         up->protocol = kHttp1 ? ConnProtocol::Http11 : ConnProtocol::Http2;
         up->state = ConnState::ReadingBody;
         up->keep_alive = true;
-        up->request_config = cfg;
+        up->request_config.set_borrowed(cfg);
         up->upstream_idx = uid;
         up->upstream_backend_idx = static_cast<u8>(backend);
         up_h2->grpc.upstream = true;
@@ -2236,8 +2237,9 @@ void grpc_tick(Loop* loop, Connection& conn) {
     }
     if (h.grpc.upstream) {
         const u64 connected_age = grpc_elapsed_us(now, h.grpc.connected_at_us);
-        const bool stale_config = h.grpc.active == 0 && loop->config_ptr &&
-                                  loop->config_ptr->config_ptr() != conn.request_config;
+        const bool stale_config =
+            h.grpc.active == 0 && loop->config_ptr &&
+            loop->config_ptr->config_ptr() != conn.request_config.config_ptr();
         if (((h.grpc.connecting || !h.peer_settings_seen) &&
              connected_age >= static_cast<u64>(loop->upstream_timeout) * 1000000) ||
             stale_config ||

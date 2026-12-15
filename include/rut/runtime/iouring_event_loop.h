@@ -664,7 +664,7 @@ public:
         }
         for (u32 i = 0; i < slots_initialized; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = capture_region_[i].data;
+                conns[i].capture_buf = &capture_region_[i];
         }
         return true;
     }
@@ -1169,7 +1169,9 @@ private:
         const bool header_only_head_timeout =
             c.http1_prebuilt_response_layout == Http1PrebuiltResponseLayout::HeaderOnlyHead &&
             response_read_timeout_header_only_head_is_stable(
-                c, c.http1_prebuilt_deadline_config, c.http1_prebuilt_deadline_bundle_id);
+                c,
+                c.http1_prebuilt_deadline_config.config_ptr(),
+                c.http1_prebuilt_deadline_bundle_id);
         const auto response_phase =
             c.state == ConnState::Sending &&
                     c.http1_prebuilt_disposition == Http1RequestBufferDisposition::ExistingPipeline
@@ -1180,18 +1182,18 @@ private:
                 if (!response_read_timeout_header_only_head_response_is_stable(
                         c,
                         c.http1_prebuilt_deadline_upload,
-                        c.http1_prebuilt_deadline_config,
+                        c.http1_prebuilt_deadline_config.config_ptr(),
                         c.http1_prebuilt_deadline_bundle_id,
                         c.http1_prebuilt_deadline_generation,
                         response_phase))
                     return false;
             } else {
                 ForwardResponseBufferingMode copied_buffering = ForwardResponseBufferingMode::None;
-                if (c.http1_prebuilt_deadline_config != nullptr &&
-                    c.http1_prebuilt_deadline_config->policy_bundle_id_is_valid(
+                if (c.http1_prebuilt_deadline_config.pinned() &&
+                    c.http1_prebuilt_deadline_config.config_ptr()->policy_bundle_id_is_valid(
                         c.http1_prebuilt_deadline_bundle_id)) {
                     copied_buffering =
-                        c.http1_prebuilt_deadline_config
+                        c.http1_prebuilt_deadline_config.config_ptr()
                             ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
                                                  .template to<i64>() -
                                              1]
@@ -1200,7 +1202,7 @@ private:
                 if (!http1_pipeline_request_generation_prebuilt_is_stable(
                         c,
                         c.http1_prebuilt_deadline_upload,
-                        c.http1_prebuilt_deadline_config,
+                        c.http1_prebuilt_deadline_config.config_ptr(),
                         c.http1_prebuilt_deadline_bundle_id,
                         c.http1_prebuilt_deadline_profile,
                         copied_buffering,
@@ -1232,9 +1234,10 @@ private:
             c.http1_prebuilt_deadline_generation == 0 ||
             c.http1_prebuilt_deadline_generation != c.response_read_deadline_generation ||
             c.http1_prebuilt_deadline_bundle_id == 0 ||
-            c.http1_prebuilt_deadline_config == nullptr ||
-            c.http1_prebuilt_deadline_config != c.request_config ||
-            !c.request_config->policy_bundle_id_is_valid(c.http1_prebuilt_deadline_bundle_id) ||
+            !c.http1_prebuilt_deadline_config.pinned() ||
+            c.http1_prebuilt_deadline_config.config_ptr() != c.request_config.config_ptr() ||
+            !c.request_config.config_ptr()->policy_bundle_id_is_valid(
+                c.http1_prebuilt_deadline_bundle_id) ||
             c.response_header_buf.data() == nullptr || c.http1_prebuilt_total_len == 0 ||
             c.http1_prebuilt_total_len != c.response_header_buf.len() ||
             c.http1_prebuilt_header_end > c.http1_prebuilt_total_len ||
@@ -1247,7 +1250,7 @@ private:
             c.http1_prebuilt_status != c.resp_status)
             return false;
         const auto& bundle =
-            c.request_config
+            c.request_config.config_ptr()
                 ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() -
                                  1];
         const bool bodyless_get_retained_policy =
@@ -1281,18 +1284,19 @@ private:
             bundle.response_policy_id != c.response_policy_id ||
             bundle.failure_policy_id != c.failure_policy_id ||
             bundle.timeout_failure_policy_id != c.timeout_failure_policy_id ||
-            !c.request_config->response_policy_id_is_valid(c.response_policy_id) ||
-            !c.request_config->failure_policy_id_is_valid(c.failure_policy_id) ||
-            !c.request_config->timeout_failure_policy_id_is_valid(c.timeout_failure_policy_id))
+            !c.request_config.config_ptr()->response_policy_id_is_valid(c.response_policy_id) ||
+            !c.request_config.config_ptr()->failure_policy_id_is_valid(c.failure_policy_id) ||
+            !c.request_config.config_ptr()->timeout_failure_policy_id_is_valid(
+                c.timeout_failure_policy_id))
             return false;
         const auto& response =
-            c.request_config
+            c.request_config.config_ptr()
                 ->response_policies[range_int{c.response_policy_id}.template to<i64>() - 1];
         const auto& failure =
-            c.request_config
+            c.request_config.config_ptr()
                 ->failure_policies[range_int{c.failure_policy_id}.template to<i64>() - 1];
         const auto& timeout =
-            c.request_config
+            c.request_config.config_ptr()
                 ->failure_policies[range_int{c.timeout_failure_policy_id}.template to<i64>() - 1];
         if (c.http1_prebuilt_response_layout == Http1PrebuiltResponseLayout::HeaderOnlyHead) {
             if (!response_read_deadline_profile_suppresses_head(
@@ -1311,7 +1315,7 @@ private:
                         return response_read_timeout_header_only_head_response_is_stable(
                             c,
                             c.http1_prebuilt_deadline_upload,
-                            c.http1_prebuilt_deadline_config,
+                            c.http1_prebuilt_deadline_config.config_ptr(),
                             c.http1_prebuilt_deadline_bundle_id,
                             c.http1_prebuilt_deadline_generation,
                             response_phase);
@@ -1320,7 +1324,7 @@ private:
                 if (!fixed_upload_head_success_proof_is_stable(
                         c,
                         c.http1_prebuilt_deadline_upload,
-                        c.http1_prebuilt_deadline_config,
+                        c.http1_prebuilt_deadline_config.config_ptr(),
                         c.http1_prebuilt_deadline_bundle_id,
                         c.http1_prebuilt_deadline_profile,
                         bundle.response_buffering,
@@ -1390,7 +1394,7 @@ private:
                 if (!fixed_upload_head_success_proof_is_stable(
                         c,
                         c.http1_prebuilt_deadline_upload,
-                        c.http1_prebuilt_deadline_config,
+                        c.http1_prebuilt_deadline_config.config_ptr(),
                         c.http1_prebuilt_deadline_bundle_id,
                         c.http1_prebuilt_deadline_profile,
                         bundle.response_buffering,
@@ -1459,16 +1463,17 @@ private:
             }
             if (c.http1_prebuilt_response_purpose !=
                     Http1PrebuiltResponsePurpose::StrictHeadHeaderOnly ||
-                !fixed_upload_head_success_proof_is_stable(c,
-                                                           c.http1_prebuilt_deadline_upload,
-                                                           c.http1_prebuilt_deadline_config,
-                                                           c.http1_prebuilt_deadline_bundle_id,
-                                                           c.http1_prebuilt_deadline_profile,
-                                                           bundle.response_buffering,
-                                                           c.http1_prebuilt_deadline_method,
-                                                           c.http1_prebuilt_deadline_route_method,
-                                                           true,
-                                                           allow_consumed_terminal_episode))
+                !fixed_upload_head_success_proof_is_stable(
+                    c,
+                    c.http1_prebuilt_deadline_upload,
+                    c.http1_prebuilt_deadline_config.config_ptr(),
+                    c.http1_prebuilt_deadline_bundle_id,
+                    c.http1_prebuilt_deadline_profile,
+                    bundle.response_buffering,
+                    c.http1_prebuilt_deadline_method,
+                    c.http1_prebuilt_deadline_route_method,
+                    true,
+                    allow_consumed_terminal_episode))
                 return false;
             HttpResponseParser parser;
             ParsedResponse parsed;
@@ -1685,10 +1690,10 @@ private:
                         /*allow_retired_episode=*/true,
                         /*require_upload_episode=*/true,
                         c.http1_prebuilt_deadline_profile,
-                        c.http1_prebuilt_deadline_config != nullptr &&
-                                c.http1_prebuilt_deadline_config->policy_bundle_id_is_valid(
-                                    c.http1_prebuilt_deadline_bundle_id)
-                            ? c.http1_prebuilt_deadline_config
+                        c.http1_prebuilt_deadline_config.pinned() &&
+                                c.http1_prebuilt_deadline_config.config_ptr()
+                                    ->policy_bundle_id_is_valid(c.http1_prebuilt_deadline_bundle_id)
+                            ? c.http1_prebuilt_deadline_config.config_ptr()
                                   ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
                                                        .template to<i64>() -
                                                    1]
@@ -1707,10 +1712,11 @@ private:
                              c,
                              c.http1_prebuilt_deadline_upload,
                              c.http1_prebuilt_deadline_profile,
-                             c.http1_prebuilt_deadline_config != nullptr &&
-                                     c.http1_prebuilt_deadline_config->policy_bundle_id_is_valid(
-                                         c.http1_prebuilt_deadline_bundle_id)
-                                 ? c.http1_prebuilt_deadline_config
+                             c.http1_prebuilt_deadline_config.pinned() &&
+                                     c.http1_prebuilt_deadline_config.config_ptr()
+                                         ->policy_bundle_id_is_valid(
+                                             c.http1_prebuilt_deadline_bundle_id)
+                                 ? c.http1_prebuilt_deadline_config.config_ptr()
                                        ->policy_bundles[range_int{
                                                             c.http1_prebuilt_deadline_bundle_id}
                                                             .template to<i64>() -
@@ -1746,8 +1752,9 @@ private:
                 if (!late.try_set((range_int{c.recv_buf.len()} - range_int{prefix}).value()))
                     return false;
                 if (late.value() != 0)
-                    __builtin_memmove(
-                        c.recv_slice, c.recv_buf.data() + range_int{prefix}.index(), late.to_u64());
+                    __builtin_memmove(c.recv_slice.data(),
+                                      c.recv_buf.data() + range_int{prefix}.index(),
+                                      late.to_u64());
                 c.clear_raw_request_target_witness();
                 c.recv_buf.set_len(late.value());
                 return true;
@@ -2008,13 +2015,13 @@ public:
         if (!c.response_body_tail.reserve_tail(pool, bulk_after)) return false;
         range_int<1, __int128_t{SlicePool::kBulkSliceSize} + 1> available;
         if (!available.try_set(c.response_body_tail.write_avail(pool))) return false;
-        const auto len =
-            available.min(range_int{kBodyRoom}).to<decltype(ChainDirectRecvOwner::len)>();
+        const auto len = available.min(range_int{kBodyRoom}).to<decltype(View::Borrowed{}.len())>();
         if (len == 0) return false;
         u8* dst = c.response_body_tail.write_ptr(pool);
         if (!backend.add_recv_upstream_direct(c.upstream_fd, c.id, c.upstream_episode, dst, len))
             return false;
-        c.chain_direct_recv_owner = {c.response_body_tail.tail, dst, len, c.upstream_episode, true};
+        c.chain_direct_recv_owner = {
+            c.response_body_tail.tail, View::Borrowed::from(dst, len), c.upstream_episode, true};
         c.upstream_recv_direct_armed = true;
         c.upstream_recv_pause_rearm_pending = false;
         return true;
@@ -2088,12 +2095,13 @@ public:
     // timeout frame, and only while TLS output ownership is settled.
     bool prebuilt_http11_tls_read_timeout_is_stable(const Connection& c,
                                                     bool sending = false) const {
-        if (c.id >= connection_capacity || c.fd < 0 || c.request_config == nullptr ||
-            c.http1_prebuilt_deadline_config != c.request_config ||
-            !c.request_config->policy_bundle_id_is_valid(c.http1_prebuilt_deadline_bundle_id))
+        if (c.id >= connection_capacity || c.fd < 0 || !c.request_config.pinned() ||
+            c.http1_prebuilt_deadline_config.config_ptr() != c.request_config.config_ptr() ||
+            !c.request_config.config_ptr()->policy_bundle_id_is_valid(
+                c.http1_prebuilt_deadline_bundle_id))
             return false;
         const auto& bundle =
-            c.request_config
+            c.request_config.config_ptr()
                 ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() -
                                  1];
         const u8 expected_wait =
@@ -2192,19 +2200,19 @@ public:
             response_read_timeout_header_only_head_response_is_stable(
                 c,
                 c.http1_prebuilt_deadline_upload,
-                c.http1_prebuilt_deadline_config,
+                c.http1_prebuilt_deadline_config.config_ptr(),
                 c.http1_prebuilt_deadline_bundle_id,
                 c.http1_prebuilt_deadline_generation,
                 ResponseReadTimeoutHeaderOnlyHeadPhase::PreBegin);
         const bool explicit_close =
             (header_only_head_timeout && c.http1_prebuilt_deadline_upload.downstream_close) ||
-            (c.http1_prebuilt_deadline_config != nullptr &&
-             c.http1_prebuilt_deadline_config->policy_bundle_id_is_valid(
+            (c.http1_prebuilt_deadline_config.pinned() &&
+             c.http1_prebuilt_deadline_config.config_ptr()->policy_bundle_id_is_valid(
                  c.http1_prebuilt_deadline_bundle_id) &&
              complete_content_length_explicit_close_request_is_stable(
                  c,
                  c.http1_prebuilt_deadline_upload,
-                 c.http1_prebuilt_deadline_config
+                 c.http1_prebuilt_deadline_config.config_ptr()
                      ->policy_bundles
                          [range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() - 1]
                      .response_buffering,
@@ -2518,7 +2526,8 @@ public:
                 c.response_read_deadline_post_commit_generation ||
             c.response_read_deadline_send_upstream_episode !=
                 c.response_read_deadline_post_commit_episode ||
-            c.response_read_deadline_send_fd != c.fd || c.response_read_deadline_send_src != src ||
+            c.response_read_deadline_send_fd != c.fd ||
+            c.response_read_deadline_send_src.data() != src ||
             c.response_read_deadline_send_len != len || c.response_read_deadline_send_kind != kind)
             return false;
 
@@ -2585,19 +2594,18 @@ public:
                 c.response_read_deadline_post_commit_generation &&
             c.response_read_deadline_send_upstream_episode ==
                 c.response_read_deadline_post_commit_episode &&
-            c.response_read_deadline_send_fd == c.fd &&
-            c.response_read_deadline_send_src != nullptr &&
+            c.response_read_deadline_send_fd == c.fd && c.response_read_deadline_send_src.valid() &&
             ((header &&
               c.response_read_deadline_post_commit_phase ==
                   ResponseReadDeadlinePostCommitPhase::HeaderSend &&
               c.on_send == &on_response_header_sent<Self> &&
-              c.response_read_deadline_send_src == c.response_header_buf.data() &&
+              c.response_read_deadline_send_src.data() == c.response_header_buf.data() &&
               c.response_read_deadline_send_len == c.response_header_buf.len()) ||
              (body &&
               c.response_read_deadline_post_commit_phase ==
                   ResponseReadDeadlinePostCommitPhase::BodySend &&
               c.on_send == &on_response_body_sent<Self> &&
-              c.response_read_deadline_send_src == c.buffered_response_data() &&
+              c.response_read_deadline_send_src.data() == c.buffered_response_data() &&
               c.response_read_deadline_send_len ==
                   c.response_read_deadline_post_commit_inflight_body) ||
              (combined &&
@@ -2605,7 +2613,7 @@ public:
                   ResponseReadDeadlinePostCommitPhase::CombinedSend &&
               c.on_send == &on_complete_response_sent<Self> &&
               response_read_deadline_combined_send_frame_is_stable(c))) &&
-            send.src.data() == c.response_read_deadline_send_src && send.fd == c.fd &&
+            send.src.data() == c.response_read_deadline_send_src.data() && send.fd == c.fd &&
             send.type == IoEventType::Send && send.generation == owner &&
             send.offset == c.response_read_deadline_send_len && send.remaining == 0;
         if (exact_shape) {
@@ -2660,24 +2668,24 @@ public:
                 return false;
         }
         if (c.tls_active) {
-            const bool exact_tuple =
-                !c.response_read_deadline_send_owner_active &&
-                c.response_read_deadline_send_owner_generation != 0 &&
-                c.response_read_deadline_send_tombstone_generation ==
-                    c.response_read_deadline_send_owner_generation &&
-                c.response_read_deadline_send_deadline_generation ==
-                    c.response_read_deadline_generation &&
-                c.response_read_deadline_send_deadline_generation ==
-                    c.response_read_deadline_post_commit_generation &&
-                c.response_read_deadline_send_upstream_episode ==
-                    c.response_read_deadline_post_commit_episode &&
-                c.response_read_deadline_send_fd == c.fd &&
-                c.response_read_deadline_send_src != nullptr &&
-                response_read_deadline_tls_send_frame_is_valid(c,
-                                                               kind,
-                                                               expected_callback,
-                                                               c.response_read_deadline_send_src,
-                                                               c.response_read_deadline_send_len);
+            const bool exact_tuple = !c.response_read_deadline_send_owner_active &&
+                                     c.response_read_deadline_send_owner_generation != 0 &&
+                                     c.response_read_deadline_send_tombstone_generation ==
+                                         c.response_read_deadline_send_owner_generation &&
+                                     c.response_read_deadline_send_deadline_generation ==
+                                         c.response_read_deadline_generation &&
+                                     c.response_read_deadline_send_deadline_generation ==
+                                         c.response_read_deadline_post_commit_generation &&
+                                     c.response_read_deadline_send_upstream_episode ==
+                                         c.response_read_deadline_post_commit_episode &&
+                                     c.response_read_deadline_send_fd == c.fd &&
+                                     c.response_read_deadline_send_src.valid() &&
+                                     response_read_deadline_tls_send_frame_is_valid(
+                                         c,
+                                         kind,
+                                         expected_callback,
+                                         c.response_read_deadline_send_src.data(),
+                                         c.response_read_deadline_send_len);
             return exact_tuple && ev.type == IoEventType::Send && !ev.more && ev.aux == 0 &&
                    ev.conn_id == c.id &&
                    ev.non_upstream_generation == c.response_read_deadline_send_owner_generation &&
@@ -2697,7 +2705,7 @@ public:
                ev.non_upstream_generation == c.response_read_deadline_send_owner_generation &&
                ev.result > 0 && static_cast<u32>(ev.result) == c.response_read_deadline_send_len &&
                !c.send_armed && c.on_send == expected_callback &&
-               send.src.data() == c.response_read_deadline_send_src && send.fd == c.fd &&
+               send.src.data() == c.response_read_deadline_send_src.data() && send.fd == c.fd &&
                send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset == c.response_read_deadline_send_len && send.remaining == 0;
@@ -2968,17 +2976,17 @@ public:
                      response_read_timeout_header_only_head_response_is_stable(
                          c,
                          c.http1_prebuilt_deadline_upload,
-                         c.http1_prebuilt_deadline_config,
+                         c.http1_prebuilt_deadline_config.config_ptr(),
                          c.http1_prebuilt_deadline_bundle_id,
                          c.http1_prebuilt_deadline_generation,
                          ResponseReadTimeoutHeaderOnlyHeadPhase::SendingRetired)) ||
-                    (c.http1_prebuilt_deadline_config != nullptr &&
-                     c.http1_prebuilt_deadline_config->policy_bundle_id_is_valid(
+                    (c.http1_prebuilt_deadline_config.pinned() &&
+                     c.http1_prebuilt_deadline_config.config_ptr()->policy_bundle_id_is_valid(
                          c.http1_prebuilt_deadline_bundle_id) &&
                      complete_content_length_explicit_close_request_is_stable(
                          c,
                          c.http1_prebuilt_deadline_upload,
-                         c.http1_prebuilt_deadline_config
+                         c.http1_prebuilt_deadline_config.config_ptr()
                              ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
                                                   .template to<i64>() -
                                               1]
@@ -3053,7 +3061,8 @@ public:
     // submit_send_upstream arms a send SQE tagged with this conn. Returns false
     // (no live idle socket) → caller connects fresh.
     bool reuse_idle_upstream(Connection& c, u16 upstream_id, u8 backend_idx) {
-        if (!upstream || (c.request_config && c.request_config->upstreams[upstream_id].tls.enabled))
+        if (!upstream || (c.request_config.pinned() &&
+                          c.request_config.config_ptr()->upstreams[upstream_id].tls.enabled))
             return false;
         i32 completed = 0;
         const i32 fd = upstream->take_idle(upstream_id, backend_idx, &completed);
@@ -3158,7 +3167,7 @@ public:
         // Pin the config this fd is parked under. If a reload swaps it before the
         // recv drains, the deferred put_idle would slip a stale-config socket past
         // poll_command's pool drain — try_deferred_upstream_rearm closes on mismatch.
-        c.idle_return_config = pinned_config_ptr(config_ptr);
+        c.idle_return_config.set_borrowed(pinned_config_ptr(config_ptr));
         c.upstream_fd = -1;
         c.upstream_send_armed = false;
     }
@@ -3166,19 +3175,19 @@ public:
     // never pay the cost. Returns false if SlicePool is exhausted.
     bool alloc_upstream_buf(ConnectionBase& c) {
         if (c.upstream_recv_slice) return true;  // already allocated
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.upstream_recv_slice = s;
-        c.upstream_recv_buf.bind(s, SlicePool::kSliceSize);
+        c.upstream_recv_slice.store_into_empty(s.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
     bool alloc_response_header_buf(ConnectionBase& c) {
         if (c.response_header_slice) return true;
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.response_header_slice = s;
-        c.response_header_buf.bind(s, SlicePool::kSliceSize);
+        c.response_header_slice.store_into_empty(s.transfer());
+        c.response_header_buf.bind(c.response_header_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
@@ -3218,9 +3227,9 @@ public:
             return false;
         }
         u8* out = static_cast<u8*>(out_region);
-        c.tls_in_slice = in;
+        c.tls_in_slice = SliceSlot::from_raw(in, kTlsInputSize);
         c.tls_in_buf.bind(in, kTlsInputSize);
-        c.tls_out_slice = out;
+        c.tls_out_slice = SliceSlot::from_raw(out, kTlsOutBufCap);
         c.tls_out_buf.bind(out, kTlsOutBufCap);
         c.tls_active = true;
         c.tls_handshake_complete = false;
@@ -3234,31 +3243,33 @@ public:
     // application frames; the existing mmap ownership remains unchanged.
     bool grow_h2_tls_input(Connection& c) {
         if (c.tls_in_buf.capacity() >= SlicePool::kBulkSliceSize) return true;
-        u8* region = pool.alloc_bulk();
+        SliceLease region = pool.alloc_bulk_lease();
         if (!region) return false;
-        const u32 n = c.tls_in_buf.len();
-        __builtin_memcpy(region, c.tls_in_buf.data(), n);
-        munmap(c.tls_in_slice, c.tls_in_buf.capacity());
-        c.tls_in_slice = region;
-        c.tls_in_buf.bind(c.tls_in_slice, SlicePool::kBulkSliceSize);
+        const auto n = c.tls_in_buf.len();
+        __builtin_memcpy(region.data(), c.tls_in_buf.data(), n);
+        munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
+        c.tls_in_slice = {};
+        c.tls_in_slice.store_into_empty(region.transfer());
+        c.tls_in_buf.bind(c.tls_in_slice.data(), SlicePool::kBulkSliceSize);
         c.tls_in_buf.commit(n);
         return true;
     }
 
     void free_tls_in_buf(ConnectionBase& c) {
-        if (!c.tls_in_slice) return;
-        if (pool.is_bulk(c.tls_in_slice))
-            pool.free(c.tls_in_slice);
-        else
-            munmap(c.tls_in_slice, c.tls_in_buf.capacity());
-        c.tls_in_slice = nullptr;
+        if (c.tls_in_slice.empty()) return;
+        if (pool.is_bulk(c.tls_in_slice.data())) {
+            c.tls_in_slice.release(pool);
+        } else {
+            munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
+            c.tls_in_slice = {};
+        }
         c.tls_in_buf.bind(nullptr, 0);
     }
 
     void free_tls_out_buf(ConnectionBase& c) {
-        if (!c.tls_out_slice) return;  // tls_out_slice is the mmap base (see tls_setup)
-        munmap(c.tls_out_slice, kTlsOutBufCap);
-        c.tls_out_slice = nullptr;
+        if (c.tls_out_slice.empty()) return;  // tls_out_slice is the mmap base (see tls_setup)
+        munmap(c.tls_out_slice.data(), kTlsOutBufCap);
+        c.tls_out_slice = {};
         c.tls_out_buf.bind(nullptr, 0);
     }
 
@@ -3321,34 +3332,15 @@ public:
             RUT_TRAP("IoUringEventLoop::finalize_quiescent_slot proof/slot mismatch");
         if (c.is_health_probe || c.health_probe_guard_inherited) release_health_probe_guard(c);
         if (c.recv_slice) {
-            pool.free(c.recv_slice);
-            c.recv_slice = nullptr;
+            c.recv_slice.release(pool);
             c.recv_slice_capacity = 0;
         }
-        if (c.send_slice) {
-            pool.free(c.send_slice);
-            c.send_slice = nullptr;
-        }
-        if (c.upstream_recv_slice) {
-            pool.free(c.upstream_recv_slice);
-            c.upstream_recv_slice = nullptr;
-        }
-        if (c.upstream_relay_slice) {
-            pool.free(c.upstream_relay_slice);
-            c.upstream_relay_slice = nullptr;
-        }
-        if (c.response_header_slice) {
-            pool.free(c.response_header_slice);
-            c.response_header_slice = nullptr;
-        }
-        if (c.ws_c2u_out) {
-            pool.free(c.ws_c2u_out);
-            c.ws_c2u_out = nullptr;
-        }
-        if (c.ws_u2c_out) {
-            pool.free(c.ws_u2c_out);
-            c.ws_u2c_out = nullptr;
-        }
+        c.send_slice.release(pool);
+        c.upstream_recv_slice.release(pool);
+        c.upstream_relay_slice.release(pool);
+        c.response_header_slice.release(pool);
+        c.ws_c2u_out.release(pool);
+        c.ws_u2c_out.release(pool);
         close_response_splice_pipe(c);
         release_deferred_epoch(c);
         c.response_body_tail.release();
@@ -3459,10 +3451,9 @@ public:
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
-        u8* const send_ptr = ss.release_ownership();
-        conns[id].send_slice = send_ptr;
-        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
+        conns[id].send_slice.store_into_empty(ss.transfer());
+        conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
+        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 
@@ -3477,8 +3468,8 @@ public:
     void free_conn_impl(Connection& c) {
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
-        free_ws_handshake_slice(c.ws_handshake_slice);
-        c.ws_handshake_slice = nullptr;
+        free_ws_handshake_slice(c.ws_handshake_slice.data());
+        c.ws_handshake_slice = {};
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         timer.remove(&c);
@@ -3498,14 +3489,8 @@ public:
         // kernel op), so reclaim them now. Output slices can be owned by a send and
         // are reclaimed only after pending operations drain.
         c.free_ws_codecs(pool);
-        if (c.ws_c2u_msg) {
-            pool.free(c.ws_c2u_msg);
-            c.ws_c2u_msg = nullptr;
-        }
-        if (c.ws_u2c_msg) {
-            pool.free(c.ws_u2c_msg);
-            c.ws_u2c_msg = nullptr;
-        }
+        c.ws_c2u_msg.release(pool);
+        c.ws_u2c_msg.release(pool);
         // Reclaim immediately only when FlightLedger proves every ordinary op,
         // independent kernel owner, deadline send close ledger, and batch reuse
         // pin have drained and accounting is not quarantined.
@@ -3520,20 +3505,20 @@ public:
             return;
         }
         // Kernel ownership remains: defer until its CQEs drain.
-        u8* ws_c2u_out = c.ws_c2u_out;
-        u8* ws_u2c_out = c.ws_u2c_out;
-        u8* rs = c.recv_slice;
-        u8* ss = c.send_slice;
+        const SliceSlot ws_c2u_out = c.ws_c2u_out;
+        const SliceSlot ws_u2c_out = c.ws_u2c_out;
+        const SliceSlot rs = c.recv_slice;
+        const SliceSlot ss = c.send_slice;
         auto response_body_tail = c.response_body_tail;
         const auto chain_direct_recv_owner = c.chain_direct_recv_owner;
         const auto relay_owner = c.relay_owner;
         const bool upstream_recv_direct_armed = c.upstream_recv_direct_armed;
-        u8* us = c.upstream_recv_slice;
-        u8* relay = c.upstream_relay_slice;
-        u8* hs = c.response_header_slice;
-        u8* tin = c.tls_in_slice;
+        const SliceSlot us = c.upstream_recv_slice;
+        const SliceSlot relay = c.upstream_relay_slice;
+        const SliceSlot hs = c.response_header_slice;
+        const SliceSlot tin = c.tls_in_slice;
         const i64 tin_capacity = c.tls_in_buf.capacity();
-        u8* tout = c.tls_out_slice;
+        const SliceSlot tout = c.tls_out_slice;
         u32 ops = c.pending_ops;
         const u8 allocated_shard = c.shard_id;
         const u32 retiring_episode = c.upstream_retiring_episode;
@@ -3570,7 +3555,7 @@ public:
         conns[cid].ws_c2u_out = ws_c2u_out;
         conns[cid].ws_u2c_out = ws_u2c_out;
         conns[cid].recv_slice = rs;
-        conns[cid].recv_slice_capacity = rs != nullptr ? SlicePool::kSliceSize : 0;
+        conns[cid].recv_slice_capacity = !rs.empty() ? SlicePool::kSliceSize : 0;
         conns[cid].send_slice = ss;
         conns[cid].response_body_tail = response_body_tail;
         conns[cid].chain_direct_recv_owner = chain_direct_recv_owner;
@@ -3580,7 +3565,7 @@ public:
         conns[cid].upstream_relay_slice = relay;
         conns[cid].response_header_slice = hs;
         conns[cid].tls_in_slice = tin;
-        if (tin) conns[cid].tls_in_buf.bind(tin, tin_capacity);
+        if (tin) conns[cid].tls_in_buf.bind(tin.data(), tin_capacity);
         conns[cid].tls_out_slice = tout;
         conns[cid].pending_ops = ops;
         conns[cid].upstream_retiring_episode = retiring_episode;
@@ -3746,14 +3731,15 @@ public:
         if (c.id >= connection_capacity || c.fd < 0 || !c.tls_active || !c.tls_out_inflight ||
             c.tls_out_inflight_len == 0 || c.tls_out_inflight_generation == 0 ||
             (c.tls_out_inflight_generation & kNonUpstreamSendCancelBit) != 0 ||
-            c.tls_out_inflight_fd != c.fd || c.tls_out_inflight_src == nullptr ||
-            c.tls_out_inflight_src != c.tls_out_buf.data() ||
+            c.tls_out_inflight_fd != c.fd || !c.tls_out_inflight_src.valid() ||
+            c.tls_out_inflight_src.data() != c.tls_out_buf.data() ||
             c.tls_out_inflight_len > c.tls_out_buf.len() || !c.send_armed || c.pending_ops == 0)
             return false;
         const auto& send = backend.send_state[c.id];
         const i64 kRemaining = (range_int{c.tls_out_inflight_len} - range_int{send.offset}).value();
-        return send.src.data() == c.tls_out_inflight_src && send.fd == c.tls_out_inflight_fd &&
-               send.type == IoEventType::Send && send.generation == c.tls_out_inflight_generation &&
+        return send.src.data() == c.tls_out_inflight_src.data() &&
+               send.fd == c.tls_out_inflight_fd && send.type == IoEventType::Send &&
+               send.generation == c.tls_out_inflight_generation &&
                range_int{send.remaining}.value() <= kRemaining;
     }
 
@@ -3801,7 +3787,8 @@ public:
                 c.response_read_deadline_send_owner_active &&
                 c.response_read_deadline_send_owner_generation == witness.generation &&
                 c.response_read_deadline_send_fd == witness.fd &&
-                TlsSendSourceToken::from_ptr(c.response_read_deadline_send_src) == witness.src &&
+                TlsSendSourceToken::from_ptr(c.response_read_deadline_send_src.data()) ==
+                    witness.src &&
                 c.response_read_deadline_send_len == witness.len &&
                 c.response_read_deadline_send_tombstone_generation < witness.generation &&
                 c.response_read_deadline_send_deadline_generation ==
@@ -3809,7 +3796,11 @@ public:
                 c.response_read_deadline_send_upstream_episode ==
                     c.response_read_deadline_post_commit_episode &&
                 response_read_deadline_tls_send_frame_is_valid(
-                    c, strict_kind, continuation, c.response_read_deadline_send_src, witness.len);
+                    c,
+                    strict_kind,
+                    continuation,
+                    c.response_read_deadline_send_src.data(),
+                    witness.len);
             if (!owner_matches) {
                 close_conn(c);
                 return;
@@ -3876,7 +3867,7 @@ public:
         c.tls_out_inflight_len = len;
         c.tls_out_inflight_generation = generation;
         c.tls_out_inflight_fd = c.fd;
-        c.tls_out_inflight_src = src;
+        c.tls_out_inflight_src = View::Borrowed::from(src, len);
         c.pending_ops++;
         c.send_armed = true;
         c.on_send = &tls_on_out_drain<Self>;
@@ -3923,7 +3914,7 @@ public:
                     c.response_read_deadline_buffering)
                     ? c.response_read_deadline_post_commit_episode
                     : c.upstream_episode;
-            c.response_read_deadline_send_src = buf;
+            c.response_read_deadline_send_src = View::Borrowed::from(buf, len);
             c.response_read_deadline_send_len = len;
             c.response_read_deadline_send_fd = c.fd;
             c.response_read_deadline_send_kind = kind;
@@ -4056,7 +4047,7 @@ public:
                c.local_body_remaining == 0 &&
                ((buf == c.send_buf.data() && len == c.send_buf.len() &&
                  c.local_body_send_len == 0) ||
-                (buf == c.local_body_cursor && len == c.local_body_send_len));
+                (buf == c.local_body_cursor.data() && len == c.local_body_send_len));
     }
 
     static constexpr bool supports_buffered_send_vector() { return true; }
@@ -4073,8 +4064,7 @@ public:
             // accounting. A single-shot send owns its continuation until the
             // final ciphertext target drains, including after encryption ends.
             if (c.tls_proxy_stream || buf == nullptr || len == 0 || !send_result_fits(len) ||
-                c.fd < 0 || !c.tls_single_shot_send_owner_is_neutral() ||
-                c.tls_send_src != nullptr) {
+                c.fd < 0 || !c.tls_single_shot_send_owner_is_neutral() || c.tls_send_src.valid()) {
                 close_conn(c);
                 return false;
             }
@@ -4093,7 +4083,7 @@ public:
             c.tls_send_owner_fd = c.fd;
             c.tls_send_owner_handler_generation = c.handler_gen;
             c.tls_pending_on_send = c.on_send;
-            c.tls_send_src = buf;
+            c.tls_send_src = View::Borrowed::from(buf, len);
             c.tls_send_len = len;
             c.tls_send_off = 0;
             if (strict_kind != ResponseReadDeadlineSendKind::None) {
@@ -4102,7 +4092,7 @@ public:
                     c.response_read_deadline_post_commit_generation;
                 c.response_read_deadline_send_upstream_episode =
                     c.response_read_deadline_post_commit_episode;
-                c.response_read_deadline_send_src = buf;
+                c.response_read_deadline_send_src = View::Borrowed::from(buf, len);
                 c.response_read_deadline_send_len = len;
                 c.response_read_deadline_send_fd = c.fd;
                 c.response_read_deadline_send_kind = strict_kind;
@@ -4152,7 +4142,7 @@ public:
     bool advance_ws_tls_shutdown(Connection& c) {
         if (!c.ws_tls_shutdown_pending || !c.ws_upstream_send_pending || !c.ws_closing ||
             !c.tls_active || c.tls_engine.ssl == nullptr || c.tls_send_owner_generation != 0 ||
-            c.tls_send_src != nullptr || c.tls_pending_on_send != nullptr || c.tls_proxy_stream)
+            c.tls_send_src.valid() || c.tls_pending_on_send != nullptr || c.tls_proxy_stream)
             return false;
         if (c.tls_out_inflight || c.tls_out_buf.len() != 0)
             return tls_ensure_draining<Self>(this, c);
@@ -4204,9 +4194,9 @@ public:
 
     bool alloc_upstream_relay_slice(Connection& c) {
         if (c.upstream_relay_slice) return true;
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.upstream_relay_slice = s;
+        c.upstream_relay_slice.store_into_empty(s.transfer());
         return true;
     }
 
@@ -4759,7 +4749,7 @@ public:
     // regardless of whether a direct recv is currently armed into the
     // *other* buffer (c.upstream_recv_slice) — they're never the same one.
     u8* take_relay_recv_buffer(Connection& c) {
-        u8* idle = c.upstream_relay_slice;
+        u8* idle = c.upstream_relay_slice.data();
         if (idle == nullptr || pool.is_bulk(idle) || c.resp_body_remaining < kBulkRelayMinRemaining)
             return idle;
         u8* bulk = pool.alloc_bulk();
@@ -4784,27 +4774,25 @@ public:
     // kernel memory; the next opportunity (or release_upstream_relay_slice)
     // retries it once the recv is no longer armed direct.
     void upgrade_upstream_recv_to_bulk(Connection& c) {
-        u8* cur = c.upstream_recv_slice;
+        u8* cur = c.upstream_recv_slice.data();
         if (cur == nullptr || pool.is_bulk(cur) || c.resp_body_mode != BodyMode::ContentLength ||
             c.resp_body_remaining < kBulkRelayMinRemaining || c.upstream_recv_direct_armed)
             return;
-        u8* bulk = pool.alloc_bulk();
-        if (bulk == nullptr) return;
-        const u32 kBuffered = c.upstream_recv_buf.len();
-        if (kBuffered != 0) __builtin_memcpy(bulk, c.upstream_recv_buf.data(), kBuffered);
-        c.upstream_recv_slice = bulk;
-        c.upstream_recv_buf.bind(bulk, SlicePool::kBulkSliceSize);
+        SliceLease bulk = pool.alloc_bulk_lease();
+        if (!bulk) return;
+        const auto kBuffered = c.upstream_recv_buf.len();
+        if (kBuffered != 0) __builtin_memcpy(bulk.data(), c.upstream_recv_buf.data(), kBuffered);
+        c.upstream_recv_slice.store(pool, bulk.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kBulkSliceSize);
         c.upstream_recv_buf.commit(kBuffered);
-        pool.free(cur);
     }
 
     // Response boundary: return the relay slice unless a send still reads it,
     // and trade a bulk recv buffer back for an ordinary slice so an idle
     // keep-alive connection never pins one.
     void release_upstream_relay_slice(Connection& c) {
-        if (c.upstream_relay_slice != nullptr && c.upstream_relay_send_len == 0) {
-            pool.free(c.upstream_relay_slice);
-            c.upstream_relay_slice = nullptr;
+        if (!c.upstream_relay_slice.empty() && c.upstream_relay_send_len == 0) {
+            c.upstream_relay_slice.release(pool);
         }
         // A still-armed provided-buffer recv copies into whatever buffer is
         // bound when its CQE is processed, so the swap is normally safe with
@@ -4814,14 +4802,13 @@ public:
         // this boundary rather than free/rebind live kernel memory; an idle
         // keep-alive connection that stays pinned this way is a correctness
         // requirement, not just an optimization (see add_recv_upstream_direct).
-        u8* bulk = c.upstream_recv_slice;
+        u8* bulk = c.upstream_recv_slice.data();
         if (!pool.is_bulk(bulk) || c.upstream_recv_buf.len() != 0 || c.upstream_recv_direct_armed)
             return;
-        u8* s = pool.alloc();
-        if (s == nullptr) return;  // keep it; close or the next boundary returns it
-        pool.free(bulk);
-        c.upstream_recv_slice = s;
-        c.upstream_recv_buf.bind(s, SlicePool::kSliceSize);
+        SliceLease s = pool.alloc_lease();
+        if (!s) return;  // keep it; close or the next boundary returns it
+        c.upstream_recv_slice.store(pool, s.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
     }
 
     // A provided-buffer multishot recv can complete several 4 KiB CQEs in one
@@ -4854,7 +4841,7 @@ public:
             !c.upstream_abandoned)
             return true;
 #endif
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         const bool ordinary_response_owner = c.on_upstream_recv == &on_upstream_response<Self> ||
                                              c.on_upstream_recv == &on_response_body_recvd<Self>;
         const bool normal_state = c.state == ConnState::Proxying || c.state == ConnState::Sending;
@@ -4881,7 +4868,7 @@ public:
                !c.upstream_recv_paused_for_send && !c.upstream_recv_pause_cancel_pending &&
                !c.upstream_recv_pause_rearm_pending && !c.upstream_recv_cancel_inflight &&
                !c.upstream_recv_terminal_stale && !strict_upstream_retirement_blocks_reclaim(c) &&
-               c.idle_return_fd < 0 && c.idle_return_config == nullptr &&
+               c.idle_return_fd < 0 && !c.idle_return_config.pinned() &&
                !c.close_after_idle_return && !c.upstream_recv_idle_stale_bytes &&
                !c.http1_boundary_deferred &&
                c.http1_prebuilt_disposition == Http1RequestBufferDisposition::None;
@@ -4935,7 +4922,7 @@ public:
         if (one_shot) {
             const auto available = range_int{c.upstream_recv_buf.write_avail()};
             if (available.value() == 0) return false;
-            if (pool.is_bulk(c.upstream_recv_slice)) {
+            if (pool.is_bulk(c.upstream_recv_slice.data())) {
                 // The destination is a bulk relay buffer: recv straight into
                 // it (Part A/B) instead of through a provided-buffer ring, so
                 // a 256 KiB chunk costs one CQE and no ring-to-buffer copy.
@@ -4972,7 +4959,8 @@ public:
     bool response_read_deadline_profile_is_stable(const Connection& c,
                                                   const RouteConfig& cfg,
                                                   u16 bundle_id) const {
-        if (c.request_config != &cfg || c.response_read_deadline_bundle_id != bundle_id)
+        if (c.request_config.config_ptr() != &cfg ||
+            c.response_read_deadline_bundle_id != bundle_id)
             return false;
         if (c.response_read_deadline_profile == ResponseReadDeadlineProfile::HeaderOnlyHead &&
             c.response_read_deadline_upload.downstream_close)
@@ -4996,7 +4984,7 @@ public:
     }
 
     [[nodiscard]] bool arm_first_response_read_deadline(Connection& c) {
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         const u16 bundle_id = c.response_read_deadline_bundle_id;
         if (c.response_read_deadline_state != ResponseReadDeadlineState::Validated ||
             c.response_read_deadline_owner_generation == 0 ||
@@ -5065,7 +5053,7 @@ public:
             c.upstream_retirement_cancel_retry != 0 || c.upstream_close_episode != 0 ||
             c.upstream_close_target_owned != 0 || c.upstream_close_cancel_owned != 0 ||
             c.upstream_close_pause_cancel_owned || c.idle_return_fd >= 0 ||
-            c.idle_return_config != nullptr || c.close_after_idle_return ||
+            c.idle_return_config.pinned() || c.close_after_idle_return ||
             c.h2_proxy_recv_draining || c.h2_proxy_synth_quarantined ||
             c.pending_ops != ordinary_pending)
             return false;
@@ -5107,7 +5095,7 @@ public:
             !valid_upstream_episode(c.upstream_episode) ||
             c.response_read_deadline_upstream_episode != c.upstream_episode)
             return false;
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         if (cfg == nullptr) return false;
         if (c.response_read_deadline_profile ==
                 ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead &&
@@ -5202,7 +5190,7 @@ public:
             ev.copy_deadline_profile != static_cast<u8>(c.response_read_deadline_profile) ||
             ev.copy_deadline_method != c.response_read_deadline_method)
             return false;
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         return cfg != nullptr &&
                c.response_read_deadline_profile ==
                    ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead &&
@@ -5232,7 +5220,7 @@ public:
             c.response_read_timer_upstream_episode != owner.upstream_episode)
             return false;
         if (response_read_deadline_uses_precise_timer(c)) return true;
-        if (!owner.saw_positive || owner.first_copy_begin == 0 || c.request_config == nullptr ||
+        if (!owner.saw_positive || owner.first_copy_begin == 0 || !c.request_config.pinned() ||
             c.response_read_deadline_profile !=
                 ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead ||
             c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
@@ -5241,7 +5229,7 @@ public:
         return fixed_upload_head_after_host_precise_progress_is_stable(
             c,
             c.response_read_deadline_upload,
-            c.request_config,
+            c.request_config.config_ptr(),
             c.response_read_deadline_bundle_id,
             ResponseReadDeadlineOwnerPhase::ActiveAfterCopy,
             &on_upstream_response<Self>,
@@ -5298,7 +5286,7 @@ public:
                    c.response_read_deadline_generation &&
                c.response_read_deadline_send_upstream_episode == c.upstream_episode &&
                c.response_read_deadline_send_fd == c.fd &&
-               c.response_read_deadline_send_src == source &&
+               c.response_read_deadline_send_src.data() == source &&
                c.response_read_deadline_send_len == length &&
                c.response_read_deadline_send_kind == (header
                                                           ? ResponseReadDeadlineSendKind::Header
@@ -5354,7 +5342,7 @@ public:
     }
 
     bool response_read_deadline_identity_is_stable(const Connection& c) const {
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         const u16 bundle_id = c.response_read_deadline_bundle_id;
         const bool post_commit =
             c.response_read_deadline_post_commit_phase != ResponseReadDeadlinePostCommitPhase::None;
@@ -5435,7 +5423,7 @@ public:
                c.upstream_retirement_cancel_owned == 0 && c.upstream_retirement_cancel_retry == 0 &&
                c.upstream_close_episode == 0 && c.upstream_close_target_owned == 0 &&
                c.upstream_close_cancel_owned == 0 && !c.upstream_close_pause_cancel_owned &&
-               c.idle_return_fd < 0 && c.idle_return_config == nullptr &&
+               c.idle_return_fd < 0 && !c.idle_return_config.pinned() &&
                !c.close_after_idle_return && !c.h2_proxy_recv_draining &&
                !c.h2_proxy_synth_quarantined;
     }
@@ -6496,7 +6484,7 @@ public:
                !c.upstream_recv_cancel_inflight && !c.upstream_recv_pause_cancel_pending &&
                !c.upstream_recv_pause_rearm_pending && !c.upstream_retirement_active &&
                !c.upstream_episode_quarantined && c.idle_return_fd < 0 && upstream && config_ptr &&
-               config_ptr->config_ptr() == c.request_config && !is_draining();
+               config_ptr->config_ptr() == c.request_config.config_ptr() && !is_draining();
     }
 
     void release_retired_bounded_origin(Connection& c, bool reusable) {
@@ -6655,8 +6643,8 @@ public:
             c.response_read_deadline_send_owner_generation != 0 ||
             c.response_read_deadline_send_deadline_generation != 0 ||
             c.response_read_deadline_send_upstream_episode != 0 ||
-            c.response_read_deadline_send_src != nullptr ||
-            c.response_read_deadline_send_len != 0 || c.response_read_deadline_send_fd != -1 ||
+            c.response_read_deadline_send_src.valid() || c.response_read_deadline_send_len != 0 ||
+            c.response_read_deadline_send_fd != -1 ||
             c.response_read_deadline_send_kind != ResponseReadDeadlineSendKind::None ||
             c.response_read_deadline_send_close_generation != 0 ||
             c.response_read_deadline_send_close_target_owned ||
@@ -7762,8 +7750,8 @@ public:
             c.idle_return_fd = -1;
             // The pin is consumed with the fd: left set, the connection would look
             // non-neutral to every later request (successor-neutrality predicates).
-            const RouteConfig* const kParkedConfig = c.idle_return_config;
-            c.idle_return_config = nullptr;
+            const RouteConfig* const kParkedConfig = c.idle_return_config.config_ptr();
+            c.idle_return_config = {};
             // A reload landed while the cancel drained: the pinned config no longer
             // matches the live one, so poll_command's pool drain already ran and this
             // fd's (uid, bidx) may now map to a different backend — close, don't pool.
@@ -7840,7 +7828,7 @@ public:
 
     [[nodiscard]] bool local_body_send_holds_epoch(const Connection& c) const {
         if (c.id >= connection_capacity || !c.send_armed || c.pending_ops == 0 || c.fd < 0 ||
-            c.tls_active || c.local_body_cursor == nullptr || c.local_body_send_len == 0 ||
+            c.tls_active || !c.local_body_cursor.valid() || c.local_body_send_len == 0 ||
             c.epoch_leave_deferred || (c.req_start_us == 0 && !c.epoch_held) ||
             c.send_progress >= c.local_body_send_len ||
             c.response_read_deadline_post_commit_phase !=
@@ -7856,12 +7844,14 @@ public:
         // must outlive the send, or LoadedProgram::destroy could close (and
         // the kernel recycle) the memfd under a pending continuation.
         const bool memory_send =
-            send.src.data() == c.local_body_cursor + range_int{c.send_progress}.template to<i64>();
+            send.src.data() ==
+            c.local_body_cursor.data() + range_int{c.send_progress}.template to<i64>();
+        range_int<0, __int128_t{UINT32_MAX} + 1> body_offset;
         const bool file_send =
             !send.src.valid() && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&
-            c.local_body_base != nullptr && c.local_body_cursor >= c.local_body_base &&
-            send.file_base == static_cast<i64>(c.local_body_cursor - c.local_body_base) +
-                                  range_int{c.send_progress}.template to<i64>();
+            c.local_body_base.valid() && c.local_body_cursor.data() >= c.local_body_base.data() &&
+            body_offset.try_set(c.local_body_cursor.data() - c.local_body_base.data()) &&
+            range_int{send.file_base}.value() == (body_offset + range_int{c.send_progress}).value();
         return send.type == IoEventType::Send && send.fd == c.fd && send.generation == 0 &&
                (memory_send || file_send) && send.offset <= remaining &&
                send.remaining == wrapping_sub(range_int{remaining}.template to<u32>(),
@@ -8112,8 +8102,8 @@ public:
             const i32 completed = c.idle_return_completed_requests;
             c.idle_return_completed_requests = 0;
             c.idle_return_fd = -1;
-            const RouteConfig* const kParkedConfig = c.idle_return_config;
-            c.idle_return_config = nullptr;
+            const RouteConfig* const kParkedConfig = c.idle_return_config.config_ptr();
+            c.idle_return_config = {};
             // Same refusals as the deferred drain in try_deferred_upstream_rearm: a
             // config swap (poll_command drained the pool) or surplus bytes copied into
             // upstream_recv_buf both desync reuse — close rather than pool.
@@ -8426,22 +8416,22 @@ public:
             return false;
         // Protocol / transport: HTTP/1.1 plaintext only.
         if (c.protocol != ConnProtocol::Http11 || c.tls_active || c.tls_engine.ssl != nullptr ||
-            c.tls_in_slice != nullptr || c.tls_out_slice != nullptr || !c.h2.empty() ||
+            !c.tls_in_slice.empty() || !c.tls_out_slice.empty() || !c.h2.empty() ||
             c.is_ws_tunnel || c.is_ws_terminate)
             return false;
         // Buffers: bound as allocated, nothing received, no live View, no stash or
         // retry snapshot. (send_buf's own length is checked per slice at trim time.)
         // is_released() first: Buffer::data() traps while a View is alive.
         if (c.recv_buf.is_released() || c.send_buf.is_released()) return false;
-        if (c.recv_slice == nullptr || c.send_slice == nullptr ||
-            c.recv_buf.data() != c.recv_slice || c.send_buf.data() != c.send_slice ||
+        if (c.recv_slice.empty() || c.send_slice.empty() ||
+            c.recv_buf.data() != c.recv_slice.data() || c.send_buf.data() != c.send_slice.data() ||
             c.recv_buf.len() != 0 || c.pipeline_stash_len != 0 || c.retry_req_send_len != 0 ||
             c.pipeline_depth != 0 || c.send_progress != 0)
             return false;
         // Sends: none in flight (an IORING_OP_SEND reads its slice asynchronously),
         // no local body mid-stream.
         if (c.send_armed || c.direct_write_completion_pending || c.local_body_remaining != 0 ||
-            c.local_body_send_len != 0 || c.local_body_cursor != nullptr)
+            c.local_body_send_len != 0 || c.local_body_cursor.valid())
             return false;
         if (c.id >= connection_capacity) return false;
         const auto& send = backend.send_state[c.id];
@@ -8485,7 +8475,7 @@ public:
             c.upstream_recv_idle_stale_bytes || c.upstream_recv_close_quarantine ||
             c.upstream_retirement_active || c.upstream_close_target_owned != 0 ||
             c.upstream_close_cancel_owned != 0 || c.upstream_close_pause_cancel_owned ||
-            c.response_header_slice != nullptr || c.response_body_tail.size != 0 ||
+            !c.response_header_slice.empty() || c.response_body_tail.size != 0 ||
             c.throttle_pending_len != 0 || c.resp_fully_buffered)
             return false;
         return true;
@@ -8498,11 +8488,11 @@ public:
     // large relay is refused by SlicePool::bound_slice_valid; the relay slice is never
     // touched and its presence (possible in-flight source) skips this slice too.
     [[nodiscard]] static bool idle_trim_upstream_slice_quiet(const Connection& c) {
-        if (c.upstream_recv_slice == nullptr || c.upstream_relay_slice != nullptr ||
+        if (c.upstream_recv_slice.empty() || !c.upstream_relay_slice.empty() ||
             c.upstream_relay_send_len != 0 || c.upstream_send_len != 0 ||
             c.upstream_recv_buf.is_released())
             return false;
-        return c.upstream_recv_buf.data() == c.upstream_recv_slice &&
+        return c.upstream_recv_buf.data() == c.upstream_recv_slice.data() &&
                c.upstream_recv_buf.len() == 0;
     }
 
@@ -8513,14 +8503,15 @@ public:
         if (!idle_trim_eligible(c)) return false;
         const u32 first = idle_trim_nranges;
         u32 n = first;
-        if (pool.bound_slice_valid(c.recv_slice)) queue_trim_range(n++, c.recv_slice);
+        if (pool.bound_slice_valid(c.recv_slice.data())) queue_trim_range(n++, c.recv_slice.data());
         // A proxied request on a reused upstream socket leaves its retry-snapshot
         // bytes in send_buf after completion (length kept, nothing will replay
         // them); a non-empty send_buf is never touched, so that slice stays as is.
-        if (c.send_buf.len() == 0 && pool.bound_slice_valid(c.send_slice))
-            queue_trim_range(n++, c.send_slice);
-        if (idle_trim_upstream_slice_quiet(c) && pool.bound_slice_valid(c.upstream_recv_slice))
-            queue_trim_range(n++, c.upstream_recv_slice);
+        if (c.send_buf.len() == 0 && pool.bound_slice_valid(c.send_slice.data()))
+            queue_trim_range(n++, c.send_slice.data());
+        if (idle_trim_upstream_slice_quiet(c) &&
+            pool.bound_slice_valid(c.upstream_recv_slice.data()))
+            queue_trim_range(n++, c.upstream_recv_slice.data());
         if (n == first) return false;
         idle_trim_first[idle_trim_queued++] = static_cast<u16>(first);
         idle_trim_nranges = n;
@@ -9606,7 +9597,7 @@ private:
                 ::close(conns[i].idle_return_fd);
                 conns[i].idle_return_fd = -1;
                 conns[i].idle_return_completed_requests = 0;
-                conns[i].idle_return_config = nullptr;
+                conns[i].idle_return_config = {};
             }
         }
     }
