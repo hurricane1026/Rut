@@ -67,11 +67,23 @@ UAF_FIELD_MESSAGES = (
     UAF_VOID_PTR_MESSAGE,
 )
 UAF_POINTER_MESSAGES = (*UAF_FIELD_MESSAGES, UAF_ORIGIN_MESSAGE)
+UAF_RAW_SLICE_ALLOC_MESSAGE = (
+    'runtime calls raw SlicePool allocator/deallocator; use SliceLease or SliceSlot'
+)
+UAF_RAW_SLAB_ALLOC_MESSAGE = (
+    'runtime calls raw SlabPool allocator/deallocator; use SlabLease or SlabSlot'
+)
+UAF_ESCAPE_HATCH_MESSAGE = (
+    'runtime calls raw linear-lease escape hatch; '
+    'keep ownership in SliceLease, SliceSlot, or SlabLease'
+)
+UAF_RAW_ALLOC_MESSAGES = (UAF_RAW_SLICE_ALLOC_MESSAGE, UAF_RAW_SLAB_ALLOC_MESSAGE)
+UAF_ALLOCATOR_MESSAGES = (*UAF_RAW_ALLOC_MESSAGES, UAF_ESCAPE_HATCH_MESSAGE)
 STRICT_SIGNED_BUFFER_MESSAGE = 'narrow buffer extent in strict signed function'
 STRICT_SIGNED_BUFFER_OBSERVED = 'strict signed function definition observed'
 ARITHMETIC_MESSAGES = (ARITHMETIC_MESSAGE, NARROWING_MESSAGE)
 MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, MIXED_SIGN_COMPARE_MESSAGE,
-            *UAF_POINTER_MESSAGES,
+            *UAF_POINTER_MESSAGES, *UAF_ALLOCATOR_MESSAGES,
             STRICT_SIGNED_BUFFER_MESSAGE, STRICT_SIGNED_BUFFER_OBSERVED, STR_BOUND_MESSAGE,
             STR_NARROW_MESSAGE, EXPLICIT_I64_MESSAGE, OVERFLOW_MESSAGE, OVERFLOW_NODISCARD_MESSAGE,
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
@@ -268,15 +280,52 @@ def stale_uaf_allowlist_entries(allowed_uaf_files, covered_files, uaf_field_file
     return stale
 
 
-def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_uaf_files=None):
+def resolve_uaf_escape_allowlist(args, parser=None):
+    def fail(message):
+        if parser is not None:
+            parser.error(message)
+        raise SystemExit(message)
+
+    allow_paths = getattr(args, 'allow_uaf_escape_in', ())
+    if allow_paths and not getattr(args, 'strict_uaf_allocators', False):
+        fail('--allow-uaf-escape-in requires --strict-uaf-allocators')
+    allowed_escape_files = {(ROOT / path).resolve() for path in allow_paths}
+    for path in allowed_escape_files:
+        if not in_runtime_scope(path) or not path.is_file():
+            fail(f'invalid allowlisted uaf escape file {path}')
+    return allowed_escape_files
+
+
+def uaf_allocator_strict_rejection(path, message, *, strict_uaf_allocators, allowed_escape_files):
+    if not strict_uaf_allocators:
+        return False
+    if message in UAF_RAW_ALLOC_MESSAGES:
+        return True
+    if message == UAF_ESCAPE_HATCH_MESSAGE:
+        return path not in allowed_escape_files
+    return False
+
+
+def stale_uaf_escape_entries(allowed_escape_files, covered_files, uaf_escape_files):
+    stale = sorted((allowed_escape_files & covered_files) - uaf_escape_files)
+    for path in stale:
+        print(f'{path.relative_to(ROOT)}: unused --allow-uaf-escape-in entry '
+              '(file has no linear-lease escape hatch calls)')
+    return stale
+
+
+def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_uaf_files=None,
+                            allowed_escape_files=None):
     if strict_uaf_files is None or allowed_uaf_files is None:
         strict_uaf_files, allowed_uaf_files = resolve_uaf_policy_files(args)
+    if allowed_escape_files is None:
+        allowed_escape_files = resolve_uaf_escape_allowlist(args)
     paths = {ROOT / path for path in ('src/runtime/kqueue_backend.cc',
                                       'include/rut/runtime/kqueue_backend.h',
                                       'include/rut/runtime/kqueue_event_loop.h')}
     names = {path.name for path in paths}
     sources = {ROOT / 'src/runtime/kqueue_backend.cc', ROOT / 'src/runtime/callbacks.cc'}
-    uaf_tracked_files = paths | sources | strict_uaf_files | allowed_uaf_files
+    uaf_tracked_files = paths | sources | strict_uaf_files | allowed_uaf_files | allowed_escape_files
     uaf_tracked_names = {path.name for path in uaf_tracked_files}
     changes = changed_source_lines(args.u32_parameter_base)
     field_changes = changed_source_lines(args.integer_field_base) if args.integer_field_base else {}
@@ -297,7 +346,9 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     uaf_covered = set()
     findings = set()
     strict_uaf_pointers = getattr(args, 'strict_uaf_pointers', False)
-    kqueue_messages = (*PARAMETER_MESSAGES, *FIELD_MESSAGES, *UAF_POINTER_MESSAGES)
+    strict_uaf_allocators = getattr(args, 'strict_uaf_allocators', False)
+    kqueue_messages = (*PARAMETER_MESSAGES, *FIELD_MESSAGES, *UAF_POINTER_MESSAGES,
+                       *UAF_ALLOCATOR_MESSAGES)
     for cwd, path, flags in sorted(commands):
         run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error',
                               '-fno-color-diagnostics', '-fno-caret-diagnostics',
@@ -320,6 +371,9 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
                     (message in UAF_FIELD_MESSAGES and
                      (reported in uaf_tracked_files or
                       (strict_uaf_pointers and in_runtime_scope(reported)))) or
+                    (message in UAF_ALLOCATOR_MESSAGES and
+                     (reported in uaf_tracked_files or
+                      (strict_uaf_allocators and in_runtime_scope(reported)))) or
                     (message == UAF_ORIGIN_MESSAGE and first_party(reported))):
                 span = tuple(map(int, (first, start, last, end))) if first else ()
                 findings.add((reported, int(line), int(column), span, message, identity))
@@ -331,17 +385,29 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     for path in sorted(uncovered_uaf):
         print(f'{path.relative_to(ROOT)}: missing native kqueue compile coverage '
               'for strict UAF pointer checks')
+    uncovered_escape = allowed_escape_files - uaf_covered
+    for path in sorted(uncovered_escape):
+        print(f'{path.relative_to(ROOT)}: missing native kqueue compile coverage '
+              'for strict UAF allocator checks')
     uaf_field_files = {
         path for path, _, _, _, message, _ in findings if message in UAF_FIELD_MESSAGES
     }
     stale_uaf_allowlist = stale_uaf_allowlist_entries(
         allowed_uaf_files, uaf_covered, uaf_field_files
     )
+    uaf_escape_files = {
+        path for path, _, _, _, message, _ in findings if message == UAF_ESCAPE_HATCH_MESSAGE
+    }
+    stale_escape_allowlist = stale_uaf_escape_entries(
+        allowed_escape_files, uaf_covered, uaf_escape_files
+    )
     inventory = []
     field_inventory = []
     uaf_inventory = []
+    uaf_allocator_inventory = []
     rejected = 0
     strict_uaf_rejected = 0
+    strict_alloc_rejected = 0
     for path, line, column, span, message, identity in sorted(findings):
         first, last = (span[0], span[2]) if span else (line, line)
         if message in UAF_POINTER_MESSAGES:
@@ -350,8 +416,10 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
             comparison = field_changes
         else:
             comparison = changes
-        changed = any(interval and interval.start <= last and first < interval.stop
-                      for interval in comparison.get(path, ()))
+        changed = (message not in UAF_ALLOCATOR_MESSAGES) and any(
+            interval and interval.start <= last and first < interval.stop
+            for interval in comparison.get(path, ())
+        )
         strict_rejected = (
             message in UAF_POINTER_MESSAGES and
             uaf_strict_rejection(
@@ -362,13 +430,24 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
                 allowed_uaf_files=allowed_uaf_files,
             )
         )
-        site_rejected = changed or strict_rejected
+        alloc_rejected = (
+            message in UAF_ALLOCATOR_MESSAGES and
+            uaf_allocator_strict_rejection(
+                path,
+                message,
+                strict_uaf_allocators=strict_uaf_allocators,
+                allowed_escape_files=allowed_escape_files,
+            )
+        )
+        site_rejected = changed or strict_rejected or alloc_rejected
         if site_rejected:
             print(f'{path.relative_to(ROOT)}:{line}:{column}: {message}')
             if changed:
                 rejected += 1
-            else:
+            elif strict_rejected:
                 strict_uaf_rejected += 1
+            else:
+                strict_alloc_rejected += 1
         if message == UNSIGNED_PARAMETER_MESSAGE:
             if not identity:
                 raise RuntimeError(f'missing native kqueue parameter identity at {path}:{line}')
@@ -384,6 +463,11 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
             kind = 'origin' if message == UAF_ORIGIN_MESSAGE else 'field'
             uaf_inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
                                       kind=kind, message=message, rejected=site_rejected))
+        if message in UAF_ALLOCATOR_MESSAGES and getattr(args, 'uaf_allocator_inventory', None):
+            kind = 'escape' if message == UAF_ESCAPE_HATCH_MESSAGE else 'raw_alloc'
+            uaf_allocator_inventory.append(dict(path=str(path.relative_to(ROOT)), line=line,
+                                                column=column, kind=kind, message=message,
+                                                rejected=site_rejected))
     if args.u32_parameter_inventory:
         args.u32_parameter_inventory.write_text(
             ''.join(json.dumps(row) + '\n' for row in inventory))
@@ -393,13 +477,18 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     if args.uaf_pointer_inventory:
         args.uaf_pointer_inventory.write_text(
             ''.join(json.dumps(row) + '\n' for row in uaf_inventory))
+    if getattr(args, 'uaf_allocator_inventory', None):
+        args.uaf_allocator_inventory.write_text(
+            ''.join(json.dumps(row) + '\n' for row in uaf_allocator_inventory))
     summary = (f'{len(covered)}/{len(paths)} native kqueue sources covered, '
                f'{len(inventory)} unmarked parameters, {rejected} changed sites rejected')
     if strict_uaf_rejected:
         summary += f', {strict_uaf_rejected} strict UAF pointer sites rejected'
+    if strict_alloc_rejected:
+        summary += f', {strict_alloc_rejected} strict UAF allocator sites rejected'
     print(summary)
-    return bool(uncovered or uncovered_uaf or stale_uaf_allowlist or
-                rejected or strict_uaf_rejected)
+    return bool(uncovered or uncovered_uaf or uncovered_escape or stale_uaf_allowlist or
+                stale_escape_allowlist or rejected or strict_uaf_rejected or strict_alloc_rejected)
 
 
 def main():
@@ -471,6 +560,12 @@ def main():
                         help='allow legacy UAF-prone raw pointer fields in this runtime file under --strict-uaf-pointers')
     parser.add_argument('--strict-uaf-pointers-in', type=Path, action='append', default=[],
                         help='require production compile coverage and reject all UAF-prone raw pointer fields in this runtime file')
+    parser.add_argument('--uaf-allocator-inventory', type=Path,
+                        help='write runtime raw SlicePool/SlabPool and linear-lease escape-hatch diagnostics as JSONL')
+    parser.add_argument('--strict-uaf-allocators', action='store_true',
+                        help='reject all raw SlicePool/SlabPool allocator calls in runtime and reject linear-lease escape hatches outside --allow-uaf-escape-in')
+    parser.add_argument('--allow-uaf-escape-in', type=Path, action='append', default=[],
+                        help='allow legacy linear-lease escape-hatch calls in this runtime file under --strict-uaf-allocators')
     parser.add_argument('--strict-signed-buffer-function', action='append', default=[],
                         help='reject narrow buffer extents in this qualified function')
     parser.add_argument('--range-cast-inventory', type=Path,
@@ -494,15 +589,19 @@ def main():
                              '-Xclang', '-plugin-arg-rut-u32-parameters', '-Xclang', str(ROOT)]
     uaf_pointer_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-pointer-gate',
                          '-Xclang', '-plugin-arg-rut-uaf-pointer-gate', '-Xclang', str(ROOT)]
+    uaf_allocator_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-allocator-gate',
+                           '-Xclang', '-plugin-arg-rut-uaf-allocator-gate', '-Xclang', str(ROOT)]
     strict_uaf_files, allowed_uaf_files = resolve_uaf_policy_files(args, parser)
+    allowed_escape_files = resolve_uaf_escape_allowlist(args, parser)
     if args.audit_kqueue_parameters:
         if not args.u32_parameter_base:
             parser.error('the native kqueue audit requires a parameter comparison base')
         return audit_kqueue_parameters(
             args,
-            [*load_plugin, *parameter_width_check, *uaf_pointer_check],
+            [*load_plugin, *parameter_width_check, *uaf_pointer_check, *uaf_allocator_check],
             strict_uaf_files=strict_uaf_files,
             allowed_uaf_files=allowed_uaf_files,
+            allowed_escape_files=allowed_escape_files,
         )
     if (args.u32_parameter_baseline and args.write_u32_parameter_baseline and
             args.u32_parameter_baseline.resolve() == args.write_u32_parameter_baseline.resolve()):
@@ -562,7 +661,7 @@ def main():
             for identity in parameter_budget.keys() | previous_counts.keys()
         } & tracked_parameter_files
     parameter_files = (strict_parameter_files | strict_field_files | strict_uaf_files |
-                       allowed_uaf_files | tracked_parameter_files)
+                       allowed_uaf_files | allowed_escape_files | tracked_parameter_files)
     parameter_file_names = {path.name for path in parameter_files}
     subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
                     '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
@@ -634,6 +733,11 @@ def main():
                         str(args.plugin.resolve()), *uaf_verify_check, '-Xclang', '-verify',
                         '-isystem', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/uaf_pointer_gate_cases.cc'], check=True)
+    uaf_allocator_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-allocator-gate']
+    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *uaf_allocator_verify_check, '-Xclang', '-verify',
+                    '-isystem', ROOT / 'include', '-std=c++23',
+                    ROOT / 'scripts/clang/uaf_allocator_gate_cases.cc'], check=True)
     cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
     subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
@@ -739,8 +843,8 @@ def main():
                     '-fdiagnostics-print-source-range-info']
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check,
-                         *mixed_sign_compare_check, *uaf_pointer_check, *overflow_check,
-                         *arithmetic_check, *nodiscard_check, *address_check]
+                         *mixed_sign_compare_check, *uaf_pointer_check, *uaf_allocator_check,
+                         *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
             compiler += parameter_width_check
             if parameter_files:
                 compiler.append('-H')
@@ -768,7 +872,7 @@ def main():
             if message in CAST_MESSAGES:
                 if not in_cast_scope(path):
                     continue
-            elif message in UAF_FIELD_MESSAGES:
+            elif message in UAF_FIELD_MESSAGES or message in UAF_ALLOCATOR_MESSAGES:
                 if not in_runtime_scope(path):
                     continue
             elif not first_party(path):
@@ -813,6 +917,9 @@ def main():
     uncovered_uaf = (strict_uaf_files | allowed_uaf_files) - covered
     for path in sorted(uncovered_uaf):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict UAF pointer checks')
+    uncovered_uaf_escape = allowed_escape_files - covered
+    for path in sorted(uncovered_uaf_escape):
+        print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict UAF allocator checks')
     uncovered_legacy = legacy_parameter_files - covered
     for path in sorted(uncovered_legacy):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for parameter baseline')
@@ -855,7 +962,7 @@ def main():
     failures = [site for site in sites if site[-1] not in
                 (*ARITHMETIC_MESSAGES, *CAST_MESSAGES, NODISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
                  SIGNED_BUFFER_MESSAGE, MIXED_SIGN_COMPARE_MESSAGE, *UAF_POINTER_MESSAGES,
-                 *PARAMETER_MESSAGES, *FIELD_MESSAGES)]
+                 *UAF_ALLOCATOR_MESSAGES, *PARAMETER_MESSAGES, *FIELD_MESSAGES)]
     parameters = [site for site in sites if site[-1] in PARAMETER_MESSAGES]
     current_parameter_counts = sum(parameter_keys.values(), Counter())
     if args.write_u32_parameter_baseline and not (uncovered or uncovered_legacy or uncovered_sources):
@@ -988,6 +1095,37 @@ def main():
     print(f'{rejected_uaf_fields} rejected UAF-prone raw pointer fields and '
           f'{rejected_uaf_origins} changed type sources rejected '
           f'({uaf_field_count} fields in runtime, {uaf_origin_count} type sources)')
+    uaf_allocators = [site for site in sites if site[-1] in UAF_ALLOCATOR_MESSAGES]
+    uaf_escape_files = {
+        path for path, _, _, _, message in uaf_allocators if message == UAF_ESCAPE_HATCH_MESSAGE
+    }
+    stale_uaf_escape = stale_uaf_escape_entries(
+        allowed_escape_files, covered, uaf_escape_files
+    )
+    uaf_alloc_rows = []
+    for path, line, column, span, message in uaf_allocators:
+        rejected = uaf_allocator_strict_rejection(
+            path,
+            message,
+            strict_uaf_allocators=args.strict_uaf_allocators,
+            allowed_escape_files=allowed_escape_files,
+        )
+        if rejected:
+            failures.append((path, line, column, span, message))
+        if args.uaf_allocator_inventory:
+            kind = 'escape' if message == UAF_ESCAPE_HATCH_MESSAGE else 'raw_alloc'
+            uaf_alloc_rows.append(json.dumps(dict(path=str(path.relative_to(ROOT)), line=line,
+                                                  column=column, kind=kind, message=message,
+                                                  rejected=rejected)))
+    if args.uaf_allocator_inventory:
+        args.uaf_allocator_inventory.write_text(''.join(row + '\n' for row in uaf_alloc_rows))
+    rejected_uaf_raw_allocs = sum(site[-1] in UAF_RAW_ALLOC_MESSAGES for site in failures)
+    rejected_uaf_escapes = sum(site[-1] == UAF_ESCAPE_HATCH_MESSAGE for site in failures)
+    uaf_raw_alloc_count = sum(site[-1] in UAF_RAW_ALLOC_MESSAGES for site in uaf_allocators)
+    uaf_escape_count = sum(site[-1] == UAF_ESCAPE_HATCH_MESSAGE for site in uaf_allocators)
+    print(f'{rejected_uaf_raw_allocs} rejected raw pool allocator calls and '
+          f'{rejected_uaf_escapes} rejected linear-lease escape hatches '
+          f'({uaf_raw_alloc_count} raw allocator calls, {uaf_escape_count} escape hatches in runtime)')
     casts = [site for site in sites if site[-1] in CAST_MESSAGES]
     if args.cast_inventory:
         args.cast_inventory.write_text(''.join(
@@ -1080,8 +1218,9 @@ def main():
     direct = check_builtin_locations()
     for location in direct:
         print(location)
-    return bool(failures or direct or uncovered or uncovered_uaf or stale_uaf_allowlist or
-                uncovered_legacy or uncovered_sources or missing_strict_functions)
+    return bool(failures or direct or uncovered or uncovered_uaf or uncovered_uaf_escape or
+                stale_uaf_allowlist or stale_uaf_escape or uncovered_legacy or
+                uncovered_sources or missing_strict_functions)
 
 
 if __name__ == '__main__':

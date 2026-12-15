@@ -37,6 +37,10 @@ jobs:
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-pointer-gate -Xclang -verify \
             scripts/clang/uaf_pointer_gate_cases.cc
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
+            -Xclang -add-plugin -Xclang rut-uaf-allocator-gate -Xclang -verify \
+            scripts/clang/uaf_allocator_gate_cases.cc
       - name: Build and test native developer environment
         env:
           CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
@@ -67,7 +71,15 @@ jobs:
             --clang "$llvm_prefix/bin/clang" --audit-kqueue-parameters \
             --u32-parameter-base "$base" --u32-parameter-inventory kqueue-parameters.jsonl \
             --32bit-field-base "$field_base" --32bit-field-inventory kqueue-fields.jsonl \
-            --uaf-pointer-base "$uaf_base" --uaf-pointer-inventory kqueue-uaf-pointers.jsonl
+            --uaf-pointer-base "$uaf_base" --uaf-pointer-inventory kqueue-uaf-pointers.jsonl \
+            --uaf-allocator-inventory kqueue-uaf-allocators.jsonl \
+            --strict-uaf-allocators \
+            --allow-uaf-escape-in include/rut/runtime/callbacks_grpc.h \
+            --allow-uaf-escape-in include/rut/runtime/connection_base.h \
+            --allow-uaf-escape-in include/rut/runtime/event_loop.h \
+            --allow-uaf-escape-in include/rut/runtime/kqueue_event_loop.h \
+            --allow-uaf-escape-in include/rut/runtime/receive_headroom.h \
+            --allow-uaf-escape-in include/rut/runtime/response_body_chain.h
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -76,6 +88,7 @@ jobs:
             kqueue-parameters.jsonl
             kqueue-fields.jsonl
             kqueue-uaf-pointers.jsonl
+            kqueue-uaf-allocators.jsonl
           if-no-files-found: ignore
       - name: Build and test without JIT
         run: |

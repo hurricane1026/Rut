@@ -3535,6 +3535,176 @@ class UafPointerGateAction : public PluginASTAction {
         return true;
     }
 };
+
+class UafAllocatorGateVisitor : public RecursiveASTVisitor<UafAllocatorGateVisitor> {
+    ASTContext& context;
+    std::string checkout;
+    unsigned tcb_depth = 0;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> reported;
+
+    static bool is_allocator_tcb_record(llvm::StringRef name) {
+        return name == "rut::SlicePool" || name == "rut::SliceLease" || name == "rut::SliceSlot" ||
+               name == "rut::SlabPool" || name == "rut::SlabLease" || name == "rut::SlabSlot" ||
+               name == "rut::PoolHandle";
+    }
+
+    static bool decl_in_allocator_tcb(const Decl* decl) {
+        for (const DeclContext* dc = decl ? decl->getDeclContext() : nullptr; dc != nullptr;
+             dc = dc->getParent()) {
+            const auto* record = dyn_cast<CXXRecordDecl>(dc);
+            if (!record) continue;
+            if (is_allocator_tcb_record(record->getQualifiedNameAsString())) return true;
+        }
+        return false;
+    }
+
+    bool path_has_prefix(llvm::StringRef path, llvm::StringRef sub) const {
+        if (checkout.empty()) return false;
+        if (!path.consume_front(checkout)) return false;
+        if (!path.consume_front("/")) return false;
+        return path.starts_with(sub);
+    }
+
+    bool is_runtime_location(SourceLocation loc) const {
+        if (loc.isInvalid()) return false;
+        const auto& source = context.getSourceManager();
+        const auto file = source.getFileEntryRefForID(source.getFileID(loc));
+        if (!file) return false;
+        if (checkout.empty()) return !source.isInSystemHeader(loc);
+        const llvm::StringRef name = file->getName();
+        const llvm::StringRef real_path = file->getFileEntry().tryGetRealPathName();
+        return path_has_prefix(name, "include/rut/runtime/") ||
+               path_has_prefix(name, "src/runtime/") ||
+               path_has_prefix(real_path, "include/rut/runtime/") ||
+               path_has_prefix(real_path, "src/runtime/");
+    }
+
+    static const char* classify_forbidden_method(const CXXMethodDecl* method, unsigned& kind_id) {
+        if (!method || !method->getIdentifier()) return nullptr;
+        const auto* parent = method->getParent();
+        if (!parent) return nullptr;
+        const std::string owner = parent->getQualifiedNameAsString();
+        const llvm::StringRef name = method->getName();
+        if (owner == "rut::SlicePool") {
+            if (name == "alloc" || name == "free" || name == "alloc_bulk" || name == "free_bulk" ||
+                name == "alloc_bulk_for_overwrite" || name == "free_bulk_after_overwrite") {
+                kind_id = 1;
+                return "runtime calls raw SlicePool allocator/deallocator; "
+                       "use SliceLease or SliceSlot";
+            }
+            return nullptr;
+        }
+        if (owner == "rut::SlabPool") {
+            if (name == "alloc" || name == "alloc_with_id" || name == "free" ||
+                name == "free_slot") {
+                kind_id = 2;
+                return "runtime calls raw SlabPool allocator/deallocator; "
+                       "use SlabLease or SlabSlot";
+            }
+            return nullptr;
+        }
+        if ((owner == "rut::SliceLease" && (name == "adopt_raw" || name == "release_ownership" ||
+                                            name == "release_ownership_as")) ||
+            (owner == "rut::SliceSlot" && name == "from_raw") ||
+            (owner == "rut::SlabLease" && name == "release_ownership")) {
+            kind_id = 3;
+            return "runtime calls raw linear-lease escape hatch; "
+                   "keep ownership in SliceLease, SliceSlot, or SlabLease";
+        }
+        return nullptr;
+    }
+
+    void check_method_use(const CXXMethodDecl* method, SourceLocation loc, SourceRange range) {
+        if (tcb_depth > 0 || !method) return;
+        unsigned kind_id = 0;
+        const char* message = classify_forbidden_method(method, kind_id);
+        if (!message) return;
+        const auto& source = context.getSourceManager();
+        const SourceLocation exp_loc = source.getExpansionLoc(loc);
+        if (!is_runtime_location(exp_loc)) return;
+        if (!reported.insert({exp_loc.getRawEncoding(), kind_id}).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
+        diagnostics.Report(exp_loc, id) << message << source.getExpansionRange(range);
+    }
+
+public:
+    UafAllocatorGateVisitor(ASTContext& context, std::string checkout)
+        : context(context), checkout(std::move(checkout)) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool TraverseCXXRecordDecl(CXXRecordDecl* record) {
+        const bool tcb = record && is_allocator_tcb_record(record->getQualifiedNameAsString());
+        if (tcb) ++tcb_depth;
+        const bool ok = RecursiveASTVisitor::TraverseCXXRecordDecl(record);
+        if (tcb) --tcb_depth;
+        return ok;
+    }
+
+    bool TraverseCXXMethodDecl(CXXMethodDecl* method) {
+        const bool tcb = decl_in_allocator_tcb(method);
+        if (tcb) ++tcb_depth;
+        const bool ok = RecursiveASTVisitor::TraverseCXXMethodDecl(method);
+        if (tcb) --tcb_depth;
+        return ok;
+    }
+
+    bool TraverseCXXConstructorDecl(CXXConstructorDecl* ctor) {
+        const bool tcb = decl_in_allocator_tcb(ctor);
+        if (tcb) ++tcb_depth;
+        const bool ok = RecursiveASTVisitor::TraverseCXXConstructorDecl(ctor);
+        if (tcb) --tcb_depth;
+        return ok;
+    }
+
+    bool TraverseCXXDestructorDecl(CXXDestructorDecl* dtor) {
+        const bool tcb = decl_in_allocator_tcb(dtor);
+        if (tcb) ++tcb_depth;
+        const bool ok = RecursiveASTVisitor::TraverseCXXDestructorDecl(dtor);
+        if (tcb) --tcb_depth;
+        return ok;
+    }
+
+    bool VisitMemberExpr(const MemberExpr* member) {
+        if (const auto* method = dyn_cast_or_null<CXXMethodDecl>(member->getMemberDecl())) {
+            check_method_use(method, member->getMemberLoc(), member->getSourceRange());
+        }
+        return true;
+    }
+
+    bool VisitDeclRefExpr(const DeclRefExpr* ref) {
+        if (const auto* method = dyn_cast_or_null<CXXMethodDecl>(ref->getDecl())) {
+            check_method_use(method, ref->getLocation(), ref->getSourceRange());
+        }
+        return true;
+    }
+};
+
+class UafAllocatorGateConsumer : public ASTConsumer {
+    std::string checkout;
+
+public:
+    explicit UafAllocatorGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
+
+    void HandleTranslationUnit(ASTContext& context) override {
+        UafAllocatorGateVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class UafAllocatorGateAction : public PluginASTAction {
+    std::string checkout;
+
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<UafAllocatorGateConsumer>(checkout);
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        if (args.size() > 1) return false;
+        if (!args.empty()) checkout = args.front();
+        return true;
+    }
+};
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
@@ -3575,3 +3745,8 @@ static FrontendPluginRegistry::Add<MixedSignCompareAction> mixed_sign_compare_re
 static FrontendPluginRegistry::Add<UafPointerGateAction> uaf_pointer_gate_registration(
     "rut-uaf-pointer-gate",
     "Disallow new raw UAF-prone pointer fields in persistent runtime structs outside TCB");
+
+static FrontendPluginRegistry::Add<UafAllocatorGateAction> uaf_allocator_gate_registration(
+    "rut-uaf-allocator-gate",
+    "Disallow raw SlicePool/SlabPool allocator calls and ungated linear-lease escape hatches in "
+    "runtime code outside TCB");

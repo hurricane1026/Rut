@@ -1807,7 +1807,7 @@ template <typename Loop>
     if (nh < 0 || nh > Http2Conn::kMaxHeadersPerReq) return false;
     if constexpr (requires {
                       loop->grpc_upstreams;
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                       loop->alloc_conn();
                       loop->disarm_yield_timer(down);
                       loop->arm_throttle_timer(down, u64{1});
@@ -1822,7 +1822,7 @@ template <typename Loop>
 [[nodiscard]] i64 grpc_pump_downstream(Loop* loop, Connection& down, u8* out, i64 cap) {
     if constexpr (!(requires {
                       loop->grpc_upstreams;
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                   }))
         return 0;
     else {
@@ -1951,7 +1951,7 @@ void grpc_kick_downstream(Loop* loop, Connection& down) {
     Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
     if (!down_h2 || down_h2->grpc.busy || down.on_send || down_h2->async_stream) return;
     if constexpr (requires {
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                       loop->upstream_release(u16{});
                   }) {
         if (down_h2->grpc.websocket_http1_downstream) {
@@ -2020,7 +2020,7 @@ void grpc_request_trailers(
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
     if constexpr (requires {
                       d->loop->grpc_upstreams;
-                      d->loop->pool.alloc_bulk();
+                      d->loop->pool.alloc_bulk_lease();
                   }) {
         auto* x = grpc_find(h, sid);
         if (!x) return;

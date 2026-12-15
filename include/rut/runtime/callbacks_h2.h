@@ -2384,7 +2384,7 @@ void h2_on_data_cb(void* ctx,
     if (d->close_after_process) return;
     if constexpr (requires {
                       d->loop->grpc_upstreams;
-                      d->loop->pool.alloc_bulk();
+                      d->loop->pool.alloc_bulk_lease();
                   }) {
         if (auto* x = grpc_find(c, stream_id)) {
             if (Connection* conn = d->conn())
@@ -2447,7 +2447,7 @@ void h2_on_reset_dispatch_cb(void* ctx, Http2Conn& c, Http2WireStreamId stream_i
         passwords->cancel_request(conn->id, password_h2_generation(stream_id));
     if constexpr (requires {
                       d->loop->grpc_upstreams;
-                      d->loop->pool.alloc_bulk();
+                      d->loop->pool.alloc_bulk_lease();
                   }) {
         if (auto* x = grpc_find(c, stream_id)) grpc_release(d->loop, x, true);
     }
@@ -2719,7 +2719,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     // Nonzero tail space can still be smaller than the next provided-buffer
     // completion. Promote after process releases its input view and compaction;
     // an empty ordinary slice keeps its existing allocation.
-    if constexpr (requires { loop->pool.alloc_bulk(); }) {
+    if constexpr (requires { loop->pool.alloc_bulk_lease(); }) {
         if (!r.close && !reserve_request_receive_headroom(loop->pool, conn, kDefaultMaxFrameSize)) {
             loop->close_conn(conn);
             return;
@@ -2751,7 +2751,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     h2->grpc.busy = false;
     if constexpr (requires {
                       loop->grpc_upstreams;
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                   }) {
         if (h2->grpc.timer_deadline_us) grpc_refresh_timer(loop, conn);
         if (h2->grpc.active == 0 && h2->grpc.timer_deadline_us == 0 && h2->outbound_stream == 0 &&

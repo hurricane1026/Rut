@@ -479,7 +479,7 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
     }
     if constexpr (requires {
                       loop->grpc_upstreams;
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                       loop->upstream_release(u16{});
                   }) {
         if (const Http2Conn* h2 = resolve_h2(loop, c);

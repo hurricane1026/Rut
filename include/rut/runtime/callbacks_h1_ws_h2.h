@@ -334,7 +334,7 @@ template <typename Loop>
 bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) {
     if constexpr (!RUT_ENABLE_WEBSOCKET || !(requires {
                       loop->grpc_upstreams;
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                       loop->upstream_release(u16{});
                       loop->alloc_h2(c);
                   }))
