@@ -2,6 +2,7 @@
 
 #include "rut/common/access_log_sink.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/strict_local_response.h"
 
@@ -1625,19 +1626,31 @@ FrontendResult<bool> validate_proxy_hide_header(const Server& server,
     return true;
 }
 
+template <i64 Capacity>
+[[nodiscard]] bool append_generated_source(char (&data)[Capacity], u32* len, Str text) {
+    if (len == nullptr || (text.ptr == nullptr && text.len.value() != 0)) return false;
+    range_int<0, Capacity> start;
+    range_int<0, Capacity> bytes;
+    // Reserve the final byte for the terminating NUL.
+    range_int<0, Capacity> end;
+    if (!start.try_set(*len) || !bytes.try_set(text.len.value()) ||
+        !end.try_set((start + bytes).value()))
+        return false;
+
+    checked_index_range<Capacity> indices;
+    if (!checked_index_range<Capacity>::try_make(bytes.value(), &indices)) return false;
+    char* destination = data + start.index();
+    for (const auto index : indices) destination[index.index()] = text.ptr[index.index()];
+    *len = end.template to<u32>();
+    return true;
+}
+
 class Writer {
 public:
     explicit Writer(RutSource& output) : output_(output) {}
 
-    bool put(Str text) {
-        if (text.len.value() >=
-            range_int{RutSource::kCapacity}.to<i64>() - range_int{output_.len}.to<i64>())
-            return false;
-        range_int<0, __int128_t{RutSource::kCapacity} + 1> end;
-        if (!end.try_set(range_int{output_.len}.to<i64>() + text.len.value())) return false;
-        for (i64 i = 0; i < text.len.value(); i++) output_.data[output_.len + i] = text.ptr[i];
-        output_.len = end.to<u32>();
-        return true;
+    [[nodiscard]] bool put(Str text) {
+        return append_generated_source(output_.data, &output_.len, text);
     }
 
     [[nodiscard]] bool put_lit(const char* text, i64 len) { return put(Str{text, len}); }
@@ -2566,15 +2579,7 @@ FrontendResult<HttpProfileRutSource> lower_to_rut(const HttpProfile& profile) {
 
     HttpProfileRutSource output{};
     const auto put = [&](Str text) {
-        if (text.ptr == nullptr ||
-            text.len.value() >= range_int{HttpProfileRutSource::kCapacity}.to<i64>() -
-                                    range_int{output.len}.to<i64>())
-            return false;
-        range_int<0, __int128_t{HttpProfileRutSource::kCapacity} + 1> end;
-        if (!end.try_set(range_int{output.len}.to<i64>() + text.len.value())) return false;
-        for (i64 i = 0; i < text.len.value(); i++) output.data[output.len + i] = text.ptr[i];
-        output.len = end.to<u32>();
-        return true;
+        return text.ptr != nullptr && append_generated_source(output.data, &output.len, text);
     };
     if ((fresh.access_log.destination_profile == AccessLogDestinationProfile::FilePath &&
          (!put({kAccessLogPrefix, sizeof(kAccessLogPrefix) - 1u}) || !put(fresh.access_log.path) ||
