@@ -3180,6 +3180,8 @@ struct LiveRegexHandle {
     u64 generation = 0;
 };
 
+using LiveRegexCount = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
 thread_local RegexScratchCache* t_regex_scratch_cache = nullptr;
 u64 g_regex_generation = 1;
 
@@ -3318,16 +3320,24 @@ static bool register_regex_handle(RegexHandle* handle) {
         pthread_mutex_unlock(&g_regex_registry_mutex);
         return false;
     }
-    if (g_regex_live_count == g_regex_live_cap) {
-        u32 next_cap = g_regex_live_cap ? g_regex_live_cap * 2 : 32;
-        void* p = realloc(g_regex_live_handles, sizeof(LiveRegexHandle) * next_cap);
+    const auto count = range_int{g_regex_live_count};
+    if (count == g_regex_live_cap) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> next_cap;
+        const auto doubled = range_int{g_regex_live_cap}.scaled_by<2>();
+        void* p = nullptr;
+        if (next_cap.try_set(g_regex_live_cap == 0 ? 32 : doubled.value())) {
+            const auto bytes = next_cap.scaled_by<sizeof(LiveRegexHandle)>().to_u64();
+            if (bytes <= SIZE_MAX) p = realloc(g_regex_live_handles, bytes);
+        }
         if (p) {
             g_regex_live_handles = static_cast<LiveRegexHandle*>(p);
-            g_regex_live_cap = next_cap;
+            g_regex_live_cap = next_cap.to<decltype(g_regex_live_cap)>();
         }
     }
-    if (g_regex_live_count < g_regex_live_cap) {
-        g_regex_live_handles[g_regex_live_count++] = {handle, handle->generation};
+    LiveRegexCount appended;
+    if (appended.try_set_at_most(count + range_constant<1>(), range_int{g_regex_live_cap})) {
+        g_regex_live_handles[count.index()] = {handle, handle->generation};
+        g_regex_live_count = appended.to<decltype(g_regex_live_count)>();
         pthread_mutex_unlock(&g_regex_registry_mutex);
         return true;
     }
@@ -3358,14 +3368,16 @@ static void end_regex_scan(RegexHandle* handle) {
 
 static void unregister_regex_handle(const RegexHandle* handle) {
     pthread_mutex_lock(&g_regex_registry_mutex);
-    for (u32 i = 0; i < g_regex_live_count; i++) {
-        if (g_regex_live_handles[i].handle == handle &&
-            g_regex_live_handles[i].generation == handle->generation) {
-            g_regex_live_count--;
-            if (i != g_regex_live_count)
-                g_regex_live_handles[i] = g_regex_live_handles[g_regex_live_count];
+    const auto count = range_int{g_regex_live_count};
+    for (LiveRegexCount slot; slot < count.value();) {
+        auto& entry = g_regex_live_handles[slot.index()];
+        if (entry.handle == handle && entry.generation == handle->generation) {
+            const auto last = count.max(range_constant<1>()) - range_constant<1>();
+            g_regex_live_count = last.to<decltype(g_regex_live_count)>();
+            if (slot != last.value()) entry = g_regex_live_handles[last.index()];
             break;
         }
+        if (!slot.try_set_at_most(slot + range_constant<1>(), count)) break;
     }
     pthread_mutex_unlock(&g_regex_registry_mutex);
 

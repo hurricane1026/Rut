@@ -12328,7 +12328,7 @@ TEST(helpers, str_regex_match) {
 TEST(helpers, str_regex_scratch_cache_grows_and_reuses_entries) {
     if (!rut_helper_regex_backend_available()) SKIP("vectorscan backend not available");
 
-    static constexpr u32 kRegexCount = 40;
+    static constexpr u32 kRegexCount = 65;
     char patterns[kRegexCount][16]{};
     u32 lens[kRegexCount]{};
     void* dbs[kRegexCount]{};
@@ -12358,6 +12358,22 @@ TEST(helpers, str_regex_scratch_cache_grows_and_reuses_entries) {
         CHECK(rut_helper_str_regex_match(value, static_cast<u32>(n), dbs[i]) == 1);
     }
     CHECK(rut_helper_regex_scratch_cache_entry_count_for_test() == warmed_count);
+
+    constexpr auto kRemoved = range_constant<17>();
+    constexpr auto kLast = range_constant<kRegexCount - 1>();
+    auto& replaced = kRemoved.at(dbs);
+    rut_helper_regex_free(replaced);
+    CHECK_EQ(rut_helper_regex_scratch_cache_entry_count_for_test(),
+             (range_int{before_count} + kLast).value());
+    CHECK_EQ(rut_helper_str_regex_match("/r64", 4, kLast.at(dbs)), 1u);
+
+    constexpr auto kPattern = lit_str("^/replacement$");
+    constexpr auto kSubject = lit_str("/replacement");
+    replaced = rut_helper_regex_compile(kPattern.ptr, kPattern.len.value());
+    REQUIRE(replaced != nullptr);
+    CHECK_EQ(rut_helper_str_regex_match(kSubject.ptr, kSubject.len.value(), replaced), 1u);
+    CHECK_EQ(rut_helper_str_regex_match("/r17", 4, replaced), 0u);
+    CHECK_EQ(rut_helper_regex_scratch_cache_entry_count_for_test(), warmed_count);
 
     for (u32 i = 0; i < kRegexCount; i++) {
         rut_helper_regex_free(dbs[i]);
