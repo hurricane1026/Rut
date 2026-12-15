@@ -2978,16 +2978,20 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
                name == "rut::MappedArray" || name == "rut::Arena" || name == "rut::BasicBuffer" ||
                name == "rut::BasicView" || name == "rut::BufferedSendVector" ||
                name == "rut::TimerWheel" || name == "rut::TimerNode" || name == "rut::IoEvent" ||
-               name == "rut::ScopedH2Dispatch";
+               name == "rut::ScopedH2Dispatch" || name == "rut::ResponseBodyChain";
     }
 
     static bool is_pooled_object_name(llvm::StringRef name) {
         return name == "rut::Connection" || name == "rut::ConnectionBase" ||
-               name == "rut::Http2Conn" || name == "rut::H1TlsUpstream" || name == "rut::TimerNode";
+               name == "rut::Http2Conn" || name == "rut::H1TlsUpstream" ||
+               name == "rut::TimerNode" || name == "rut::WsDeflateCodec" ||
+               name == "rut::WsH2Session" || name == "rut::GrpcExchange" ||
+               name == "rut::CaptureSlice" || name == "rut::ResponseBodyChain::Node";
     }
 
     static bool is_rcu_config_name(llvm::StringRef name) {
-        return name == "rut::RouteConfig" || name == "rut::RouteEntry";
+        return name == "rut::RouteConfig" || name == "rut::RouteEntry" ||
+               name == "rut::WsTextRewrite" || name == "rut::WsClosePolicy";
     }
 
     static bool record_in_tcb_or_local(const CXXRecordDecl* record) {
@@ -3258,6 +3262,22 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
                 continue;
             }
 
+            if (const auto* reference = dyn_cast<ReferenceType>(type.getTypePtr())) {
+                const QualType pointee = reference->getPointeeType();
+                if (pointee.getCanonicalType()->isFunctionType()) return nullptr;
+                seen_pointer = true;
+                if (const auto rtl = type_loc_as<ReferenceTypeLoc>(type_loc)) {
+                    if (rtl.getSigilLoc().isMacroID())
+                        origins.macro_locs.push_back(rtl.getSigilLoc());
+                    type_loc = rtl.getPointeeLoc();
+                } else {
+                    type_loc = TypeLoc{};
+                }
+                qualifier_loc = {};
+                type = pointee;
+                continue;
+            }
+
             if (!seen_pointer) return nullptr;
 
             collect_type_loc_macros(type_loc, origins.macro_locs);
@@ -3504,9 +3524,37 @@ public:
         return true;
     }
 
+    void audit_global_var(const VarDecl& var) {
+        if (var.isImplicit() || isa<ParmVarDecl>(var)) return;
+        for (const DeclContext* dc = var.getDeclContext(); dc != nullptr; dc = dc->getParent()) {
+            if (const auto* cur = dyn_cast<CXXRecordDecl>(dc)) {
+                if (is_tcb_record_name(cur->getQualifiedNameAsString())) return;
+            }
+        }
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(var.getLocation());
+        if (!is_runtime_location(loc)) return;
+        OriginInfo origins;
+        TemplateFrames frames;
+        bool substituted = false;
+        const TypeLoc var_tl =
+            var.getTypeSourceInfo() ? var.getTypeSourceInfo()->getTypeLoc() : TypeLoc{};
+        const SourceRange var_range(var.getBeginLoc(), var.getLocation());
+        if (const char* message = classify_forbidden_pointer(
+                var.getType(), var_tl, origins, frames, -1, substituted)) {
+            report_field(
+                loc, var_range, source.getSpellingLoc(var.getLocation()), message, origins);
+            return;
+        }
+        frames.clear();
+        audit_member_templates(var.getType(), var_tl, OriginInfo{}, frames, -1, loc, var_range);
+    }
+
     bool VisitVarDecl(const VarDecl* declaration) {
         if (declaration->isStaticDataMember())
             audit_member(*declaration, dyn_cast<CXXRecordDecl>(declaration->getDeclContext()));
+        else if (declaration->hasGlobalStorage())
+            audit_global_var(*declaration);
         return true;
     }
 };
@@ -3705,6 +3753,131 @@ class UafAllocatorGateAction : public PluginASTAction {
         return true;
     }
 };
+
+class UafHeapGateVisitor : public RecursiveASTVisitor<UafHeapGateVisitor> {
+    ASTContext& context;
+    std::string checkout;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> reported;
+
+    bool path_has_prefix(llvm::StringRef path, llvm::StringRef sub) const {
+        if (checkout.empty()) return false;
+        if (!path.consume_front(checkout)) return false;
+        if (!path.consume_front("/")) return false;
+        return path.starts_with(sub);
+    }
+
+    bool is_runtime_location(SourceLocation loc) const {
+        if (loc.isInvalid()) return false;
+        const auto& source = context.getSourceManager();
+        const auto file = source.getFileEntryRefForID(source.getFileID(loc));
+        if (!file) return false;
+        if (checkout.empty()) return !source.isInSystemHeader(loc);
+        const llvm::StringRef name = file->getName();
+        const llvm::StringRef real_path = file->getFileEntry().tryGetRealPathName();
+        return path_has_prefix(name, "include/rut/runtime/") ||
+               path_has_prefix(name, "src/runtime/") ||
+               path_has_prefix(real_path, "include/rut/runtime/") ||
+               path_has_prefix(real_path, "src/runtime/");
+    }
+
+    static bool is_global_or_std_context(const DeclContext* dc) {
+        while (dc) {
+            if (dc->isTranslationUnit()) return true;
+            if (const auto* ls = dyn_cast<LinkageSpecDecl>(dc)) {
+                dc = ls->getParent();
+                continue;
+            }
+            if (const auto* ns = dyn_cast<NamespaceDecl>(dc)) {
+                if (ns->isStdNamespace() || ns->isInline()) {
+                    dc = ns->getParent();
+                    continue;
+                }
+                return false;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    void report(SourceLocation loc, SourceRange range, unsigned kind_id, const char* message) {
+        const auto& source = context.getSourceManager();
+        const SourceLocation exp_loc = source.getExpansionLoc(loc);
+        if (!is_runtime_location(exp_loc)) return;
+        if (!reported.insert({exp_loc.getRawEncoding(), kind_id}).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
+        diagnostics.Report(exp_loc, id) << message << source.getExpansionRange(range);
+    }
+
+public:
+    UafHeapGateVisitor(ASTContext& context, std::string checkout)
+        : context(context), checkout(std::move(checkout)) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitCallExpr(const CallExpr* call) {
+        const auto* fn = call->getDirectCallee();
+        if (!fn || isa<CXXMethodDecl>(fn) || !fn->getIdentifier()) return true;
+        if (!is_global_or_std_context(fn->getDeclContext())) return true;
+        const llvm::StringRef name = fn->getName();
+        if (name == "malloc" || name == "calloc" || name == "realloc" || name == "aligned_alloc" ||
+            name == "free") {
+            report(
+                call->getExprLoc(),
+                call->getSourceRange(),
+                1,
+                "runtime calls raw heap allocator/deallocator; use Arena, SlicePool, or SlabPool");
+        }
+        return true;
+    }
+
+    bool VisitCXXNewExpr(const CXXNewExpr* expr) {
+        // Only single-pointer placement new (`new (storage) T(...)`) constructs inside
+        // Arena/SlicePool/SlabPool memory; `new (std::nothrow)` is still a raw heap allocation.
+        if (expr->getNumPlacementArgs() == 1) {
+            const Expr* arg = expr->getPlacementArg(0);
+            if (arg->isTypeDependent() || arg->getType()->isPointerType()) return true;
+        }
+        report(expr->getBeginLoc(),
+               expr->getSourceRange(),
+               2,
+               "runtime uses raw heap new/delete; use Arena, SlicePool, or SlabPool");
+        return true;
+    }
+
+    bool VisitCXXDeleteExpr(const CXXDeleteExpr* expr) {
+        report(expr->getBeginLoc(),
+               expr->getSourceRange(),
+               2,
+               "runtime uses raw heap new/delete; use Arena, SlicePool, or SlabPool");
+        return true;
+    }
+};
+
+class UafHeapGateConsumer : public ASTConsumer {
+    std::string checkout;
+
+public:
+    explicit UafHeapGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
+
+    void HandleTranslationUnit(ASTContext& context) override {
+        UafHeapGateVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class UafHeapGateAction : public PluginASTAction {
+    std::string checkout;
+
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<UafHeapGateConsumer>(checkout);
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        if (args.size() > 1) return false;
+        if (!args.empty()) checkout = args.front();
+        return true;
+    }
+};
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
@@ -3750,3 +3923,6 @@ static FrontendPluginRegistry::Add<UafAllocatorGateAction> uaf_allocator_gate_re
     "rut-uaf-allocator-gate",
     "Disallow raw SlicePool/SlabPool allocator calls and ungated linear-lease escape hatches in "
     "runtime code outside TCB");
+
+static FrontendPluginRegistry::Add<UafHeapGateAction> uaf_heap_gate_registration(
+    "rut-uaf-heap-gate", "Disallow raw heap malloc/free/new/delete calls in runtime code");

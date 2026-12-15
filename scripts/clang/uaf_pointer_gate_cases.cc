@@ -277,4 +277,54 @@ inline void local_scope_helper(Connection* c, u8* buf, void* ctx) {
     (void)fn();
 }
 
+struct WsDeflateCodec {};
+struct WsH2Session {};
+struct GrpcExchange {};
+struct CaptureSlice {};
+struct WsTextRewrite {};
+struct WsClosePolicy {};
+
+struct ResponseBodyChain {
+    struct Node {
+        Node* next = nullptr;
+    };
+    Node* head = nullptr;
+};
+
+struct BadExpandedAndRefState {
+    // expected-warning@+1 {{persistent runtime field stores raw pooled-object pointer}}
+    Connection& conn_ref;
+    // expected-warning@+1 {{persistent runtime field stores raw RCU config pointer}}
+    const RouteConfig& cfg_ref;
+    // expected-warning@+1 {{persistent runtime field stores raw byte-slice pointer}}
+    u8& slice_ref;
+    // expected-warning@+1 {{persistent runtime field stores raw pooled-object pointer}}
+    WsDeflateCodec* deflate_codec = nullptr;
+    // expected-warning@+1 {{persistent runtime field stores raw pooled-object pointer}}
+    WsH2Session* ws_h2 = nullptr;
+    // expected-warning@+1 {{persistent runtime field stores raw pooled-object pointer}}
+    GrpcExchange* grpc_exchange = nullptr;
+    // expected-warning@+1 {{persistent runtime field stores raw pooled-object pointer}}
+    CaptureSlice* capture = nullptr;
+    // expected-warning@+1 {{persistent runtime field stores raw pooled-object pointer}}
+    ResponseBodyChain::Node* body_node = nullptr;
+    // expected-warning@+1 {{persistent runtime field stores raw RCU config pointer}}
+    const WsTextRewrite* ws_rewrite = nullptr;
+    // expected-warning@+1 {{persistent runtime field stores raw RCU config pointer}}
+    const WsClosePolicy* ws_close = nullptr;
+};
+
+// expected-warning@+1 {{persistent runtime field stores raw void* pointer}}
+static void* g_raw_opaque = nullptr;
+// expected-warning@+1 {{persistent runtime field stores raw pooled-object pointer}}
+thread_local Http2Conn* tls_raw_h2 = nullptr;
+// expected-warning@+1 {{persistent runtime field stores raw byte-slice pointer}}
+static u8* g_raw_slice = nullptr;
+
+inline void bad_function_static_pointer() {
+    // expected-warning@+1 {{persistent runtime field stores raw RCU config pointer}}
+    static const RouteConfig* cached_cfg = nullptr;
+    (void)cached_cfg;
+}
+
 }  // namespace rut
