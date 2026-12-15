@@ -62,25 +62,38 @@ void child_setup_failure(const char* stage, int error_number) {
     static constexpr char kErrno[] = " errno=";
     static constexpr char kNewline[] = "\n";
     char digits[10];
-    i64 digit_count = 0;
-    unsigned int value = error_number < 0 ? 0u : static_cast<unsigned int>(error_number);
+    range_int<0, sizeof(digits) + 1> digit_count;
+    range_int<0, INT_MAX + 1LL> value;
+    if (!value.try_set(error_number < 0 ? 0 : error_number)) return;
     do {
-        digits[digit_count++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
-        value /= 10u;
-    } while (value && digit_count < range_constant<sizeof(digits)>().value());
+        range_int<0, sizeof(digits)> digit_slot;
+        if (!digit_slot.try_set(digit_count.value())) return;
+        digits[digit_slot.index()] =
+            (range_constant<'0'>() + bounded_remainder<10>(value.to_u64())).to<char>();
+        const auto quotient = value.divided_by<10>();
+        if (!value.try_set(quotient.value())) return;
+        const auto next_count = digit_count + range_constant<1>();
+        if (!digit_count.try_set(next_count.value())) return;
+    } while (value != 0);
 
-    i64 stage_length = 0;
-    for (i64 i = 0; i < INT64_MAX; ++i) {
-        if (!stage[i]) {
-            stage_length = i;
+    range_int<0, INT64_MAX> stage_length;
+    range_int<0, INT64_MAX> stage_index;
+    for (;;) {
+        if (!stage[stage_index.index()]) {
+            stage_length = stage_index;
             break;
         }
+        const auto next = stage_index + range_constant<1>();
+        if (!stage_index.try_set(next.value())) return;
     }
     child_write_all(STDERR_FILENO, kPrefix, range_constant<sizeof(kPrefix) - 1>().value());
-    child_write_all(STDERR_FILENO, stage, stage_length);
+    child_write_all(STDERR_FILENO, stage, stage_length.value());
     child_write_all(STDERR_FILENO, kErrno, range_constant<sizeof(kErrno) - 1>().value());
-    while (digit_count) {
-        const char kDigit = digits[--digit_count];
+    while (digit_count != 0) {
+        range_int<0, sizeof(digits)> digit_slot;
+        if (!digit_slot.try_set((digit_count - range_constant<1>()).value())) return;
+        if (!digit_count.try_set(digit_slot.value())) return;
+        const char kDigit = digits[digit_slot.index()];
         child_write_all(STDERR_FILENO, &kDigit, 1);
     }
     child_write_all(STDERR_FILENO, kNewline, range_constant<sizeof(kNewline) - 1>().value());

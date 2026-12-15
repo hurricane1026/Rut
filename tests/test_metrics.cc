@@ -319,6 +319,34 @@ TEST_F(MetricsLoopF, rate_limit_retry_after_h1_wire) {
                         "Retry-After: 60\r\n"));
 }
 
+TEST_F(MetricsLoopF, headers_only_content_length_handles_unsigned_boundaries) {
+    REQUIRE(self.accept_and_recv());
+    auto check_length = [&](u32 length, const char* expected) {
+        self.c->send_buf.reset();
+        REQUIRE(format_response_with_body_and_headers(*self.c,
+                                                      200,
+                                                      nullptr,
+                                                      length,
+                                                      nullptr,
+                                                      0,
+                                                      false,
+                                                      false,
+                                                      false,
+                                                      true,
+                                                      false,
+                                                      HttpVersion::Http11));
+        CHECK(prom_contains(reinterpret_cast<const char*>(self.c->send_buf.data()),
+                            self.c->send_buf.len(),
+                            expected));
+    };
+    check_length(0, "Content-Length: 0\r\n");
+    check_length(9, "Content-Length: 9\r\n");
+    check_length(10, "Content-Length: 10\r\n");
+    check_length(99, "Content-Length: 99\r\n");
+    check_length(100, "Content-Length: 100\r\n");
+    check_length(UINT32_MAX, "Content-Length: 4294967295\r\n");
+}
+
 TEST(callback_metrics, no_crash_without_metrics) {
     SmallLoop loop;
     loop.setup();

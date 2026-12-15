@@ -1063,12 +1063,16 @@ static void write_content_length_digits(Connection& conn, u32 body_len) {
 
 // Count ASCII digits needed to represent `v` in base 10 (at least 1).
 static u32 decimal_digit_count(u32 v) {
-    u32 n = 1;
-    while (v >= 10u) {
-        v /= 10u;
-        n++;
+    range_int<0, UINT32_MAX + 1LL> value;
+    if (!value.try_set(v)) RUT_TRAP("decimal digit count input exceeds range");
+    range_int<1, 11> n = range_constant<1>();
+    while (value >= 10u) {
+        const auto quotient = value.divided_by<10>();
+        if (!value.try_set(quotient.value())) RUT_TRAP("decimal digit count division failed");
+        const auto next = n + range_constant<1>();
+        if (!n.try_set(next.value())) RUT_TRAP("decimal digit count overflow");
     }
-    return n;
+    return n.to<u32>();
 }
 
 bool format_response_with_body_and_headers(Connection& conn,
