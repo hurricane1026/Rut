@@ -21,10 +21,12 @@ struct SliceLease {
 
 struct SliceSlot {
     u8* ptr = nullptr;
+    bool empty() const { return ptr == nullptr; }
     u8* data() const { return ptr; }
     void release(SlicePool&) { ptr = nullptr; }
     SliceLease take() { return SliceLease{ptr}; }
     void store(SlicePool&, SliceLease&&) {}
+    void store_into_empty(SliceLease&&) {}
 };
 
 struct EpochLease {
@@ -50,6 +52,10 @@ struct FakeLoop {
     void close_conn(Connection&) {}
     void free_conn(Connection&) {}
     Connection* resolve_conn(i64) { return nullptr; }
+    void free_ws_handshake_slice([[clang::param_typestate(unconsumed)]] [[clang::return_typestate(
+        consumed)]] SliceLease&& slice) {
+        slice.release(pool);
+    }
 };
 
 struct FakeBoolLoop {
@@ -57,6 +63,7 @@ struct FakeBoolLoop {
 };
 
 inline void consume_bytes(const u8*, i64) {}
+inline void observe_lease(const SliceLease&) {}
 
 // Legal: alias used before release, early return on release branch, and fresh alias after store.
 inline void legal_patterns(FakeLoop* loop, Connection& c, bool early_exit) {
@@ -290,6 +297,113 @@ inline void bad_ref_alias_write_after_release(SlicePool& pool,
     loop->close_conn(c);
     // expected-warning@+1 {{use of connection or pooled object after close/free}}
     ref = other;
+}
+
+// Bad: owner reference/pointer aliases resolve to their underlying slot and do not false-positive
+// on checks like s.empty() after s.release(pool).
+inline void bad_owner_ref_and_ptr_aliases(
+    SlicePool& pool, Connection& c, Connection& c1, Connection& c2, bool flag) {
+    auto& s = c.recv_slice;
+    auto& s2 = s;
+    auto* p = s2.data();
+    c.recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+
+    // Releasing via alias invalidates aliases derived from underlying slot; s.empty() stays valid.
+    auto* p2 = c.recv_slice.data();
+    s.release(pool);
+    if (s.empty()) {
+        // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+        p2[0] = 2;
+    }
+
+    // Joined pointer owner alias and connection-pointer member owner normalization.
+    SliceSlot* sp = flag ? &c1.recv_slice : &c2.recv_slice;
+    u8* p3 = sp->data();
+    c1.recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p3[0] = 3;
+
+    Connection* cp = &c2;
+    u8* p4 = cp->recv_slice.data();
+    c2.recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p4[0] = 4;
+}
+
+// Bad: passing a tracked lease directly to a consuming sink invalidates cached aliases, while
+// const-ref observers do not.
+inline void bad_direct_consuming_lease_store(SlicePool& pool, FakeLoop* loop, Connection& c) {
+    SliceLease lease{nullptr};
+    u8* p = lease.data();
+    observe_lease(lease);
+    p[0] = 1;
+    c.recv_slice.store(pool, static_cast<SliceLease&&>(lease));
+    c.recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 2;
+
+    SliceLease ws_lease{nullptr};
+    u8* ws_ptr = ws_lease.data();
+    loop->free_ws_handshake_slice(static_cast<SliceLease&&>(ws_lease));
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    ws_ptr[0] = 3;
+}
+
+// Bad: self-referential pointer arithmetic preserves RHS provenance before clearing destination,
+// and does not launder an already-dead pointer back to live.
+inline void bad_self_referential_pointer_rebind(SlicePool& pool) {
+    SliceLease lease{nullptr};
+    auto* p = lease.data();
+    p = p + 4;
+    lease.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+
+    SliceLease lease2{nullptr};
+    SliceLease fresh{nullptr};
+    u8* q = lease2.data();
+    lease2.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    q = q + 4;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    q[0] = 2;
+
+    // Rebinding from a live owner whose ternary condition merely tests an old dead pointer stays
+    // valid.
+    u8* r = (q != nullptr) ? fresh.data() : nullptr;
+    if (r != nullptr) r[0] = 3;
+    fresh.release(pool);
+}
+
+// Bad: non-generic and generic lambda call operators are analyzed by CFG gate.
+inline void bad_lambda_call_operators(SlicePool& pool) {
+    auto non_generic_bad = [&pool]() {
+        SliceLease lease{nullptr};
+        u8* p = lease.data();
+        lease.release(pool);
+        // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+        p[0] = 1;
+    };
+    non_generic_bad();
+
+    auto generic_bad = [](auto& p_pool) {
+        SliceLease lease{nullptr};
+        u8* p = lease.data();
+        lease.release(p_pool);
+        // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+        p[0] = 2;
+    };
+    generic_bad(pool);
+
+    auto safe_lambda = [&pool]() {
+        SliceLease lease{nullptr};
+        u8* p = lease.data();
+        p[0] = 3;
+        lease.release(pool);
+    };
+    safe_lambda();
 }
 
 }  // namespace rut
