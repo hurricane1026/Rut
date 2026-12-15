@@ -3780,12 +3780,16 @@ namespace {
 [[nodiscard]] bool b64url_decode(Str in, char* out, i64 cap, i64* out_len) {
     if (!out_len) return false;
     *out_len = 0;
-    if (cap < 0 || (cap && !out) || (in.len.value() && !in.ptr)) return false;
+    StrLength capacity;
+    if (!capacity.try_set(cap) || (cap && !out) || (in.len.value() && !in.ptr)) return false;
+    StrLength written;
     if (in.len.value() % 4 == 1) return false;
     u32 acc = 0;
     range_int<0, 8> bits;
-    for (i64 i = 0; i < in.len.value(); ++i) {
-        const char c = in.ptr[i];
+    for (StrLength cursor; cursor < in.len.value();) {
+        range_int<0, INT64_MAX> slot;
+        if (!slot.try_set(cursor.value())) RUT_TRAP("Base64URL input cursor invariant violated");
+        const char c = in.ptr[slot.index()];
         u32 value = 0;
         range_int<'A', 'Z' + 1> upper;
         range_int<'a', 'z' + 1> lower;
@@ -3806,13 +3810,19 @@ namespace {
         const auto accumulated = bits + range_constant<6>();
         if (accumulated >= 8) {
             bits = accumulated.max(range_constant<8>()) - range_constant<8>();
-            if (*out_len == cap) return false;
+            range_int<0, INT64_MAX> output_slot;
+            if (written >= capacity.value()) return false;
+            if (!output_slot.try_set(written.value()))
+                RUT_TRAP("Base64URL output cursor invariant violated");
             const u8 byte = bounded_remainder<256>(acc >> bits.to<u32>()).to<u8>();
-            __builtin_memcpy(out + *out_len, &byte, 1);
-            ++*out_len;
+            __builtin_memcpy(out + output_slot.index(), &byte, 1);
+            written = output_slot + range_constant<1>();
+            *out_len = written.value();
         } else {
             bits = accumulated.min(range_constant<7>());
         }
+        if (!cursor.try_set_at_most(slot + range_constant<1>(), in.len))
+            RUT_TRAP("Base64URL input length invariant violated");
     }
     // A canonical unpadded base64url tail has its unused low bits cleared.
     if (bits != 0 && (acc & ((1u << bits.to<u32>()) - 1u)) != 0) return false;
