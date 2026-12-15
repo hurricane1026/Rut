@@ -43,11 +43,29 @@ struct PinnedConfigSlot {
     void release() { cfg = nullptr; }
 };
 
+template <typename Size>
+struct BasicBuffer {
+    u8* ptr = nullptr;
+    const u8* data() const { return ptr; }
+    u8* write_ptr() { return ptr; }
+};
+
+using SliceBuffer = BasicBuffer<i64>;
+
+struct ResponseBodyChain {
+    u8* ptr = nullptr;
+    const u8* data() const { return ptr; }
+};
+
 struct Connection {
     i64 fd = -1;
     u8 inline_buf[16]{};
     i64* ext_ptr = nullptr;
     SliceSlot recv_slice;
+    SliceBuffer recv_buf;
+    ResponseBodyChain response_body_tail;
+    SliceBuffer* capture_buf = nullptr;
+    const u8* buffered_response_data() const { return response_body_tail.data(); }
 };
 
 template <typename T>
@@ -757,6 +775,75 @@ inline void nested_owner_ref_invalidated_by_enclosing_slab(SlabPool<SlabHolder>&
     (void)slice2.empty();
     // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     cached2[0] = 2;
+}
+
+// Aggregate pointer and reference aliases normalize embedded owner identity across accesses.
+inline void aggregate_aliases_normalize_embedded_owners(SlabPool<SlabHolder>& slab_pool,
+                                                        SlicePool& slice_pool,
+                                                        SlabSlot<SlabHolder>& outer1,
+                                                        SlabSlot<SlabHolder>& outer2,
+                                                        SlabHolder* param_holder,
+                                                        SlabHolder& other) {
+    SlabHolder* a = outer1.resolve(slab_pool);
+    SlabHolder* b = a;
+    u8* p = a->slice.data();
+    b->slice.release(slice_pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+
+    SlabHolder* a2 = outer2.resolve(slab_pool);
+    SlabHolder& r2 = *a2;
+    u8* p2 = a2->slice.data();
+    r2.slice.release(slice_pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p2[0] = 2;
+
+    SlabHolder* old = param_holder;
+    param_holder = &other;
+    u8* p3 = param_holder->slice.data();
+    old->slice.release(slice_pool);
+    p3[0] = 3;
+}
+
+// Connection buffer-getter results track the enclosing connection and invalidate on close, while
+// external buffer pointers stored in Connection fields remain exempt.
+inline void connection_buffer_getters_invalidate_on_close(FakeLoop* loop,
+                                                          Connection& c1,
+                                                          Connection& c2,
+                                                          Connection& c3,
+                                                          Connection& c4,
+                                                          Connection& c5,
+                                                          Connection& c6) {
+    const u8* p1 = c1.recv_buf.data();
+    loop->close_conn(c1);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    consume_bytes(p1, 1);
+
+    SliceBuffer& rb = c2.recv_buf;
+    u8* p2 = rb.write_ptr();
+    loop->close_conn(c2);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    p2[0] = 1;
+
+    const u8* p3 = c3.buffered_response_data();
+    loop->close_conn(c3);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    consume_bytes(p3, 1);
+
+    const u8* p4 = c4.response_body_tail.data();
+    loop->close_conn(c4);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    consume_bytes(p4, 1);
+
+    const u8* ext = c5.capture_buf->data();
+    loop->close_conn(c5);
+    consume_bytes(ext, 1);
+
+    loop->close_conn(c6);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    const u8* p6 = c6.recv_buf.data();
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    consume_bytes(p6, 1);
 }
 
 }  // namespace rut
