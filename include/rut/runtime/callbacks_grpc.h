@@ -1485,9 +1485,10 @@ template <typename Loop>
         deadline_base = stream->headers_received_us;
     u64 deadline = 0;
     if (kWebsocket) {
-        u64 seconds = 30;
-        if constexpr (requires { loop->upstream_timeout; }) seconds = loop->upstream_timeout;
-        if (add_overflow(deadline_base, seconds * 1000000ULL, &deadline)) return false;
+        u64 timeout_us = 30'000'000;
+        if constexpr (requires { loop->upstream_timeout; })
+            timeout_us = range_int{loop->upstream_timeout}.template scaled_by<1'000'000>().to_u64();
+        if (add_overflow(deadline_base, timeout_us, &deadline)) return false;
     }
     for (i64 i = 0; i < nh; i++) {
         if (kWebsocket || !hs[i].name.eq({"grpc-timeout", 12})) continue;
@@ -2074,11 +2075,18 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
         g.timer_deadline_us = 0;
         return;
     }
-    if (delay > 3600000000ull) delay = 3600000000ull;
-    if constexpr (!(requires { loop->arm_throttle_timer(conn, delay * 1000); })) {
+    constexpr u64 kMaxDelayUs = 3'600'000'000ull;
+    if (delay > kMaxDelayUs) delay = kMaxDelayUs;
+    range_int<1, kMaxDelayUs + 1> bounded_delay;
+    if (!bounded_delay.try_set(delay)) {
         g.timer_deadline_us = 0;
         return;
-    } else if (!loop->arm_throttle_timer(conn, delay * 1000)) {
+    }
+    const u64 delay_ns = bounded_delay.scaled_by<1000>().to_u64();
+    if constexpr (!(requires { loop->arm_throttle_timer(conn, u64{}); })) {
+        g.timer_deadline_us = 0;
+        return;
+    } else if (!loop->arm_throttle_timer(conn, u64{delay_ns})) {
         g.timer_deadline_us = 0;
         if (g.websocket_http1_downstream && conn.on_send) {
             loop->close_conn(conn);
@@ -2243,13 +2251,15 @@ void grpc_tick(Loop* loop, Connection& conn) {
             h.grpc.active == 0 && loop->config_ptr &&
             loop->config_ptr->config_ptr() != conn.request_config.config_ptr();
         if (((h.grpc.connecting || !h.peer_settings_seen) &&
-             connected_age >= static_cast<u64>(loop->upstream_timeout) * 1000000) ||
+             connected_age >=
+                 range_int{loop->upstream_timeout}.template scaled_by<1'000'000>().to_u64()) ||
             stale_config ||
-            grpc_idle_upstream_should_close(h.grpc,
-                                            h.peer_goaway,
-                                            loop->is_draining(),
-                                            now,
-                                            static_cast<u64>(loop->keepalive_timeout) * 1000000)) {
+            grpc_idle_upstream_should_close(
+                h.grpc,
+                h.peer_goaway,
+                loop->is_draining(),
+                now,
+                range_int{loop->keepalive_timeout}.template scaled_by<1'000'000>().to_u64())) {
             grpc_record_session_failure(loop, conn, now);
             loop->close_conn(conn);
             return;
