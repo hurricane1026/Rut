@@ -1600,10 +1600,15 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 i++;
-                access_log_level = 0;
+                range_int<0, __int128_t{INT32_MAX} + 1> parsed;
+                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                    if (!append_cli_digit(parsed, *p)) {
+                        write_str("--access-log-level must be at most 2147483647\n");
+                        return 1;
+                    }
+                }
+                access_log_level = parsed.to<i32>();
                 cli_access_log_level_present = true;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++)
-                    access_log_level = access_log_level * 10 + i32{*p - '0'};
             } else if (str_eq(argv[i], "--opt")) {
                 if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
                     write_str("--opt requires a numeric argument (0-3)\n");
