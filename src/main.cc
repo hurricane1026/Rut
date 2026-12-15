@@ -88,53 +88,73 @@ u32 live_dns_active = RouteConfig::kMaxUpstreams;
 }
 void live_dns_tick() {
     if (!live_dns_config) return;
+    using Upstreams = checked_index_range<RouteConfig::kMaxUpstreams>;
+    Upstreams upstreams;
+    range_int<1, RouteConfig::kMaxUpstreams + 1> upstream_count;
+    if (!Upstreams::try_make(live_dns_config->upstream_count, &upstreams) ||
+        !upstream_count.try_set(upstreams.size().value()))
+        return;
     if (live_dns_pending) {
+        Upstreams::index_type pending;
+        if (!pending.try_set(live_dns_pending_message.upstream) ||
+            pending.value() >= upstream_count.value())
+            return;
         if (!live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message)) {
-            live_dns_next[live_dns_pending_message.upstream] =
-                live_dns_pending_message.next_refresh;
+            pending.at(live_dns_next) = live_dns_pending_message.next_refresh;
             live_dns_pending = false;
         } else
             return;
     }
-    const u64 now = monotonic_us() / 1000;
+    using Milliseconds = decltype(bounded_quotient<1000>(u64{}));
+    const auto now = bounded_quotient<1000>(monotonic_us());
     if (live_dns_active == RouteConfig::kMaxUpstreams) {
-        for (u32 n = 0; n < live_dns_config->upstream_count; ++n) {
-            const u32 i = (live_dns_cursor + n) % live_dns_config->upstream_count;
-            if (live_dns_control.slots[i].enabled && now >= live_dns_next[i]) {
-                live_dns_active = i;
-                live_dns_cursor = (i + 1) % live_dns_config->upstream_count;
-                live_dns_started = now;
+        Upstreams::index_type cursor;
+        if (!cursor.try_set(live_dns_cursor) || cursor.value() >= upstream_count.value()) return;
+        for (auto offset : upstreams) {
+            Upstreams::index_type slot;
+            if (!slot.try_set((cursor + offset).value() % upstream_count.value())) return;
+            if (slot.at(live_dns_control.slots).enabled && now.to_u64() >= slot.at(live_dns_next)) {
+                Upstreams::index_type next;
+                if (!next.try_set((slot + range_constant<1>()).value() % upstream_count.value()))
+                    return;
+                live_dns_active = slot.to<u32>();
+                live_dns_cursor = next.to<u32>();
+                live_dns_started = now.to_u64();
                 break;
             }
         }
     }
     if (live_dns_active == RouteConfig::kMaxUpstreams) return;
-    const u32 i = live_dns_active;
+    Upstreams::index_type slot;
+    Milliseconds started;
+    if (!slot.try_set(live_dns_active) || slot.value() >= upstream_count.value() ||
+        !started.try_set(live_dns_started))
+        return;
     u64 expires = 0;
     int result = live_dns_resolver.resolve(live_dns_query,
-                                           live_dns_config->upstreams[i].dns_host,
+                                           slot.at(live_dns_config->upstreams).dns_host,
                                            live_dns_server,
                                            live_dns_port,
                                            1,
-                                           now,
+                                           now.to_u64(),
                                            &expires);
-    if (result == 0 && now - live_dns_started < 3000) return;
+    const auto elapsed = (now - started).max(range_constant<0>());
+    if (result == 0 && elapsed < 3000) return;
+    const auto retry = (now + range_constant<1000>()).to_u64();
     LiveDnsSnapshot snapshot{};
     if (result == 1 && !live_dns_query.result.overflow &&
         snapshot.set(live_dns_query.result.addresses,
                      live_dns_query.result.count,
                      live_dns_deadline(expires))) {
-        live_dns_control.slots[i].snapshot = snapshot;
-        live_dns_pending_message = {LiveDnsConfigToken::from_config(live_dns_config),
-                                    i,
-                                    snapshot,
-                                    expires > now ? expires : now + 1000};
+        slot.at(live_dns_control.slots).snapshot = snapshot;
+        live_dns_pending_message = {
+            LiveDnsConfigToken::from_config(live_dns_config), slot.to<u32>(), snapshot, expires > now.to_u64() ? expires : retry};
         const bool delivered =
             !live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message);
         live_dns_pending = !delivered;
-        live_dns_next[i] = delivered ? live_dns_pending_message.next_refresh : now + 1000;
+        slot.at(live_dns_next) = delivered ? live_dns_pending_message.next_refresh : retry;
     } else {
-        live_dns_next[i] = now + 1000;
+        slot.at(live_dns_next) = retry;
     }
     live_dns_query.close();
     live_dns_query = DnsQuery{};
