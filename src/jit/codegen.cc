@@ -935,16 +935,24 @@ struct Ctx {
 
         LLVMValueRef db_global = LLVMAddGlobal(llvm_mod, ptr_ty, db_name);
         LLVMSetLinkage(db_global, LLVMExternalLinkage);
-        if (regex_global_count == regex_global_cap) {
-            u32 new_cap = regex_global_cap ? regex_global_cap * 2 : 32;
-            void* p = realloc(regex_globals, sizeof(RegexGlobalEntry) * new_cap);
+        const auto count = range_int{regex_global_count};
+        if (count == regex_global_cap) {
+            range_int<1, __int128_t{UINT32_MAX} + 1> next_cap;
+            const auto doubled = range_int{regex_global_cap}.scaled_by<2>();
+            void* p = nullptr;
+            if (next_cap.try_set(regex_global_cap == 0 ? 32 : doubled.value())) {
+                const auto bytes = next_cap.scaled_by<sizeof(RegexGlobalEntry)>().to_u64();
+                if (bytes <= SIZE_MAX) p = realloc(regex_globals, bytes);
+            }
             if (p) {
                 regex_globals = static_cast<RegexGlobalEntry*>(p);
-                regex_global_cap = new_cap;
+                regex_global_cap = next_cap.to<decltype(regex_global_cap)>();
             }
         }
-        if (regex_global_count < regex_global_cap) {
-            regex_globals[regex_global_count++] = {pattern, db_global, capture};
+        range_int<0, __int128_t{UINT32_MAX} + 1> appended;
+        if (appended.try_set_at_most(count + range_constant<1>(), range_int{regex_global_cap})) {
+            regex_globals[count.index()] = {pattern, db_global, capture};
+            regex_global_count = appended.to<decltype(regex_global_count)>();
         }
         return LLVMBuildLoad2(builder, ptr_ty, db_global, "regex.db");
     }

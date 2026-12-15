@@ -11,6 +11,7 @@
 #include "fixtures/string_split.h"
 #include "fixtures/string_trim.h"
 #include "framing_selection_preflight_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/analyze.h"
@@ -11319,6 +11320,90 @@ TEST(jit, duplicate_regex_literals_share_one_db_symbol) {
     REQUIRE(engine.compile(cg.mod, cg.ctx));
     CHECK(engine.regex_slot_count == 1);
 
+    engine.shutdown();
+    tc.destroy();
+}
+
+TEST(jit, duplicate_regex_literal_reuses_original_symbol_after_codegen_growth) {
+    if (!rut_helper_regex_backend_available()) SKIP("vectorscan backend not available");
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto* fn = V(b.create_function(lit("grown_regex_guard"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto path = V(b.emit_req_path());
+    (void)V(b.emit_str_regex_match(path, lit("^/r0$")));
+
+    constexpr i64 kAdditionalPatterns = 64;
+    char patterns[kAdditionalPatterns][16]{};
+    checked_index_range<kAdditionalPatterns> slots;
+    REQUIRE(decltype(slots)::try_make(kAdditionalPatterns, &slots));
+    auto last = kNoValue;
+    for (auto slot : slots) {
+        auto& pattern = slot.at(patterns);
+        const auto number = slot + range_constant<1>();
+        const auto written = snprintf(pattern, sizeof(pattern), "^/r%u$", number.to<u32>());
+        range_int<1, sizeof(pattern)> length;
+        REQUIRE(length.try_set(written));
+        last = V(b.emit_str_regex_match(path, {pattern, length.value()}));
+    }
+    char duplicate_pattern[] = "^/r0$";
+    auto duplicate = V(b.emit_str_regex_match(path, lit(duplicate_pattern)));
+    auto accepted = V(b.emit_const_i32(202));
+    auto no_content = V(b.emit_const_i32(204));
+    auto not_found = V(b.emit_const_i32(404));
+    auto other_status = V(b.emit_select(last, accepted, not_found));
+    auto status = V(b.emit_select(duplicate, no_content, other_status));
+    VOK(b.emit_ret_status(status));
+    REQUIRE(rir::verify_module(tc.mod).ok);
+    auto cg = codegen(tc.mod);
+    REQUIRE(cg.ok);
+
+    const auto kDbPrefix = lit_str("__rut_regex_db_");
+    LLVMValueRef first_db = nullptr;
+    for (auto global = LLVMGetFirstGlobal(cg.mod); global; global = LLVMGetNextGlobal(global)) {
+        size_t length = 0;
+        const char* name = LLVMGetValueName2(global, &length);
+        if (length >= kDbPrefix.len.to_u64() &&
+            memcmp(name, kDbPrefix.ptr, kDbPrefix.len.to_u64()) == 0) {
+            first_db = global;
+            break;
+        }
+    }
+    REQUIRE(first_db != nullptr);
+    auto first_use = LLVMGetFirstUse(first_db);
+    REQUIRE(first_use != nullptr);
+    auto second_use = LLVMGetNextUse(first_use);
+    REQUIRE(second_use != nullptr);
+    CHECK(LLVMIsALoadInst(LLVMGetUser(first_use)) != nullptr);
+    CHECK(LLVMIsALoadInst(LLVMGetUser(second_use)) != nullptr);
+    CHECK(LLVMGetNextUse(second_use) == nullptr);
+
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    CHECK_EQ(engine.regex_slot_count, 65u);
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_grown_regex_guard"));
+    REQUIRE(handler);
+    const struct {
+        Str wire;
+        u16 status;
+    } requests[] = {
+        {lit("GET /r0 HTTP/1.1\r\nHost: test\r\n\r\n"), 204},
+        {lit("GET /r64 HTTP/1.1\r\nHost: test\r\n\r\n"), 202},
+        {lit("GET /other HTTP/1.1\r\nHost: test\r\n\r\n"), 404},
+    };
+    for (const auto& request : requests) {
+        const auto result =
+            HandlerResult::unpack(handler(nullptr,
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(request.wire.ptr),
+                                          request.wire.len.value(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, request.status);
+    }
     engine.shutdown();
     tc.destroy();
 }
