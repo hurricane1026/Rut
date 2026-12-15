@@ -1715,18 +1715,22 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
 }
 
 // Equal source positions retain emission order unless the caller supplies a tie-breaker.
-static void sort_route_steps(auto& steps, auto before) {
-    range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
-    while (cursor.try_set((cursor + range_constant<1>()).value()) && cursor < steps.len) {
-        const auto key = steps[cursor.index()];
-        auto previous = cursor;
-        i64 pos = cursor.index();
-        while (previous.try_decrement() && before(key, steps[previous.index()])) {
-            steps[pos] = steps[previous.index()];
-            pos = previous.index();
+template <typename Step, u32 Cap, typename Before>
+[[nodiscard]] static bool sort_route_steps(FixedVec<Step, Cap>& steps, Before before) {
+    checked_index_range<Cap> slots;
+    if (!decltype(slots)::try_make(steps.len, &slots)) return false;
+    for (const auto i : slots) {
+        if (i == 0) continue;
+        const Step key = i.at(steps.data);
+        auto position = i;
+        auto previous = i;
+        while (previous.try_decrement() && before(key, previous.at(steps.data))) {
+            position.at(steps.data) = previous.at(steps.data);
+            position = previous;
         }
-        steps[pos] = key;
+        position.at(steps.data) = key;
     }
+    return true;
 }
 
 // A count can reach capacity. A nonempty reservation must start below it.
@@ -3502,8 +3506,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 if (!wi.try_set(next.value()))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
-            sort_route_steps(
-                steps, [](const auto& a, const auto& b) { return a.span.start < b.span.start; });
+            if (!sort_route_steps(steps, [](const auto& a, const auto& b) {
+                    return a.span.start < b.span.start;
+                }))
+                return frontend_error(FrontendError::TooManyItems, fn.span);
             const auto step_count = steps.len;
             const auto terminal_index = step_count;
             BlockPlan plan;
@@ -4631,10 +4637,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             for (i64 fi = 0; fi < source_route.for_loops.len; fi++)
                 if (!steps.push({RtStep::Kind::For, fi, source_route.for_loops[fi].span.start}))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
-            sort_route_steps(steps, [](const auto& a, const auto& b) {
-                return a.order < b.order || (a.order == b.order && b.kind == RtStep::Kind::Bind &&
-                                             a.kind == RtStep::Kind::Guard);
-            });
+            if (!sort_route_steps(steps, [](const auto& a, const auto& b) {
+                    return a.order < b.order ||
+                           (a.order == b.order && b.kind == RtStep::Kind::Bind &&
+                            a.kind == RtStep::Kind::Guard);
+                }))
+                return frontend_error(FrontendError::TooManyItems, fn.span);
             const i64 step_count = steps.len;
 
             auto push_block = [&](Str label) -> FrontendResult<i64> {
@@ -5422,8 +5430,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                              top_base);
                 if (!emitted) return core::make_unexpected(emitted.error());
             }
-            sort_route_steps(
-                steps, [](const auto& a, const auto& b) { return a.order_start < b.order_start; });
+            if (!sort_route_steps(steps, [](const auto& a, const auto& b) {
+                    return a.order_start < b.order_start;
+                }))
+                return frontend_error(FrontendError::TooManyItems, source_route.span);
 
             u32 step_count = steps.len;
             bool has_terminating_step = false;
