@@ -7188,7 +7188,11 @@ template <typename Predicate>
                    local.init.tuple_types[1] == MirTypeKind::Bool;
         };
         if (persistent_frame_locals) {
-            i64 next_slot = kPersistentLocalSlotBase;
+            using FrameCursor =
+                range_int<kPersistentLocalSlotBase, __int128_t{kMaxJitHandlerSlots} + 1>;
+            using ScalarWidth = range_int<1, 3>;
+            using OverflowWidth = range_int<0, 2>;
+            FrameCursor next_slot;
             static_assert(MirFunction::kMaxLocals <= kMaxPersistentScalarLocals);
             for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
                 const auto& local = mir.functions[i].locals[li];
@@ -7204,18 +7208,19 @@ template <typename Predicate>
                                 "Bool, integer, checked result and timer-handle locals"));
                 if (!scalar && !checked_result) continue;
                 const auto type = checked_result ? local.init.tuple_types[0] : local.type;
-                const i64 scalar_slots = type == MirTypeKind::Int ? 2 : 1;
-                const i64 slots = scalar_slots + (checked_result ? 1 : 0);
-                if (slots > kMaxJitHandlerSlots - next_slot)
+                const auto scalar_slots = type == MirTypeKind::Int ? ScalarWidth::constant<2>()
+                                                                   : ScalarWidth::constant<1>();
+                const auto overflow_slots =
+                    checked_result ? OverflowWidth::constant<1>() : OverflowWidth::constant<0>();
+                const auto scalar_end = next_slot + scalar_slots;
+                FrameCursor end;
+                if (!end.try_set((scalar_end + overflow_slots).value()))
                     return frontend_error(FrontendError::TooManyItems,
                                           local.span,
                                           lit_str("timer wait locals exceed the handler frame"));
-                frame_slots[li] = next_slot;
-                next_slot += scalar_slots;
-                if (checked_result) {
-                    frame_overflow_slots[li] = next_slot;
-                    ++next_slot;
-                }
+                frame_slots[li] = next_slot.value();
+                if (checked_result) frame_overflow_slots[li] = scalar_end.value();
+                next_slot = end;
             }
         }
         const bool lexical_locals = callout_locals || timer_locals || lexical_checks;

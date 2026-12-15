@@ -991,6 +991,88 @@ TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
     }
 }
 
+TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
+    constexpr u32 kBoolCounts[] = {11, 12};
+    for (const u32 bool_count : kBoolCounts) {
+        std::string source =
+            "route GET \"/\" {\n"
+            "let wide: int = int(parseInt(req.header(\"X-N\").or(\"0\")).or(0))\n"
+            "let checked = wide / wide\n";
+        for (u32 i = 0; i < bool_count; ++i) source += "let b" + std::to_string(i) + " = true\n";
+        source += "wait(1)\nreturn 204\n}\n";
+
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        const auto& mir_fn = mir->functions[0];
+        CHECK_EQ(mir_fn.waits.len, 1u);
+        REQUIRE_GE(mir_fn.locals.len, 2u);
+        const auto& wide = mir_fn.locals[0];
+        CHECK(wide.name.eq(lit_str("wide")));
+        CHECK(wide.type == MirTypeKind::Int);
+        CHECK_FALSE(wide.may_nil);
+        CHECK_FALSE(wide.may_error);
+        const auto& checked = mir_fn.locals[1];
+        CHECK(checked.name.eq(lit_str("checked")));
+        CHECK(checked.type == MirTypeKind::Tuple);
+        CHECK(checked.init.checked_arithmetic);
+        CHECK_FALSE(checked.init.checked_arithmetic_folded);
+        REQUIRE_EQ(checked.init.tuple_len, 2u);
+        CHECK(checked.init.tuple_types[0] == MirTypeKind::Int);
+        CHECK(checked.init.tuple_types[1] == MirTypeKind::Bool);
+
+        FrontendRirModule rir{};
+        const auto lowered = lower_to_rir(mir.value(), rir);
+        if (bool_count == 12) {
+            REQUIRE_FALSE(lowered);
+            CHECK(lowered.error().code == FrontendError::TooManyItems);
+            CHECK_EQ(lowered.error().span.line, 15u);
+            CHECK_EQ(lowered.error().span.col, 1u);
+            CHECK(lowered.error().detail.eq(lit_str("timer wait locals exceed the handler frame")));
+            rir.destroy();
+            continue;
+        }
+        REQUIRE(lowered);
+        CHECK(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool seen[kMaxJitHandlerSlots]{};
+        for (u32 bi = 0; bi < fn.block_count; ++bi) {
+            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
+                const auto& instruction = fn.blocks[bi].insts[ii];
+                if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
+                range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
+                REQUIRE(slot.try_set(instruction.imm.i32_val));
+                REQUIRE_EQ(instruction.operand_count, 1u);
+                const auto value = instruction.operand(0);
+                REQUIRE_LT(value.id, fn.value_count);
+                const auto* type = fn.values[value.id].type;
+                REQUIRE(type != nullptr);
+                if (slot == 8 || slot == 10) {
+                    CHECK(type->kind == rir::TypeKind::Int);
+                } else {
+                    CHECK_GE(slot.value(), 12);
+                    CHECK(type->kind == rir::TypeKind::Bool);
+                }
+                slot.at(seen) = true;
+            }
+        }
+        CHECK(seen[8]);
+        CHECK_FALSE(seen[9]);
+        CHECK(seen[10]);
+        CHECK_FALSE(seen[11]);
+        checked_index_range<kMaxJitHandlerSlots> slots;
+        REQUIRE(decltype(slots)::try_make(kMaxJitHandlerSlots, &slots));
+        for (const auto slot : slots)
+            if (slot >= 12) CHECK(slot.at(seen));
+        rir.destroy();
+    }
+}
+
 TEST(frontend, dynamic_timer_wait_rejects_borrowed_or_optional_local_storage) {
     const char* sources[] = {
         "timer tick, after: 60s { return 204 } route POST \"/\" { "
