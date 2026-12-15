@@ -11790,11 +11790,10 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
             conn.upstream_relay_slice.store_into_empty(next_lease.transfer());
             return false;
         }
-        u8* const next = next_lease.data();
-        const i64 next_cap = next_lease.capacity();
         conn.upstream_recv_slice.store_into_empty(next_lease.transfer());
         conn.upstream_relay_slice.store_into_empty(sending_lease.transfer());
-        conn.upstream_recv_buf.bind(next, next_cap);
+        conn.upstream_recv_buf.bind(conn.upstream_recv_slice.data(),
+                                    conn.upstream_recv_slice.capacity());
         conn.upstream_relay_send_len = send_len;
         if (range_int{send_len}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
             close_conn_if_live(loop, conn);

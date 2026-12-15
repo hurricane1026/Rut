@@ -317,6 +317,7 @@ jobs:
           python3 scripts/test_uaf_pointer_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_allocator_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_heap_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_uaf_cfg_gate.py build/check_u64_to_i64.so --clang clang-22
           audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
@@ -403,6 +404,9 @@ jobs:
             --allow-uaf-heap-in include/rut/runtime/compile_to_config.h \
             --allow-uaf-heap-in include/rut/runtime/route_table.h \
             --allow-uaf-heap-in src/runtime/tls.cc \
+            --uaf-cfg-inventory uaf-cfg-findings.jsonl \
+            --strict-uaf-cfg \
+            --allow-uaf-cfg-in include/rut/runtime/iouring_event_loop.h \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
             --strict-signed-buffer-function rut::build_redirect_response \
@@ -518,6 +522,7 @@ jobs:
             uaf-pointer-fields.jsonl
             uaf-allocator-calls.jsonl
             uaf-heap-calls.jsonl
+            uaf-cfg-findings.jsonl
             unsigned-32-parameter-coverage.json
             unsigned-32-parameter-identities.json
             nodiscard.txt

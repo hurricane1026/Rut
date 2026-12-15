@@ -45,6 +45,10 @@ jobs:
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-heap-gate -Xclang -verify \
             scripts/clang/uaf_heap_gate_cases.cc
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
+            -Xclang -add-plugin -Xclang rut-uaf-cfg-gate -Xclang -verify \
+            scripts/clang/uaf_cfg_gate_cases.cc
       - name: Build and test native developer environment
         env:
           CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
@@ -86,7 +90,9 @@ jobs:
             --allow-uaf-escape-in include/rut/runtime/response_body_chain.h \
             --uaf-heap-inventory kqueue-uaf-heap.jsonl \
             --strict-uaf-heap \
-            --allow-uaf-heap-in include/rut/runtime/route_table.h
+            --allow-uaf-heap-in include/rut/runtime/route_table.h \
+            --uaf-cfg-inventory kqueue-uaf-cfg.jsonl \
+            --strict-uaf-cfg
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -97,6 +103,7 @@ jobs:
             kqueue-uaf-pointers.jsonl
             kqueue-uaf-allocators.jsonl
             kqueue-uaf-heap.jsonl
+            kqueue-uaf-cfg.jsonl
           if-no-files-found: ignore
       - name: Build and test without JIT
         run: |
