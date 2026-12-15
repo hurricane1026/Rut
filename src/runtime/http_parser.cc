@@ -172,18 +172,30 @@ struct FieldCursor {
     Offset pos{};
 
     [[nodiscard]] bool more() const { return pos < length.value(); }
-    [[nodiscard]] u8 current(const u8* data) const { return data[pos.index()]; }
-    void advance() { pos = (pos + range_constant<1>()).min(length); }
-    void skip_ows(const u8* data) {
-        while (more() && is_ows(current(data))) advance();
+    [[nodiscard]] u8 current(const u8* data) const {
+        range_int<0, UINT32_MAX> index;
+        if (!index.try_set(pos.value())) RUT_TRAP("HTTP field cursor at maximum endpoint");
+        return data[index.index()];
     }
+    void advance() { pos = (pos + range_constant<1>()).min(length); }
+    template <typename Predicate>
+    void skip_while(const u8* data, Predicate predicate) {
+        if (!more()) return;
+        // The nonempty suffix belongs to the admitted scan span.
+        const auto* cursor = data + pos.index();
+        const auto* end = data + length.index();
+        while (cursor != end && predicate(*cursor)) ++cursor;
+        if (!pos.try_set(cursor - data)) RUT_TRAP("HTTP field cursor outside scan extent");
+    }
+
+    void skip_ows(const u8* data) { skip_while(data, is_ows); }
 
     // Connection and the legacy chunked flag accept both commas and OWS
     // as separators. Strict Transfer-Encoding classification is separate.
     [[nodiscard]] bool word(const u8* data, Offset* start) {
-        while (more() && (is_ows(current(data)) || current(data) == ',')) advance();
+        skip_while(data, [](u8 ch) { return is_ows(ch) || ch == ','; });
         *start = pos;
-        while (more() && !is_ows(current(data)) && current(data) != ',') advance();
+        skip_while(data, [](u8 ch) { return !is_ows(ch) && ch != ','; });
         return pos != start->value();
     }
 
@@ -209,8 +221,7 @@ static inline bool is_transfer_coding_token_char(u8 c) {
     for (;;) {
         cursor.skip_ows(data);
         const auto start = cursor.pos;
-        while (cursor.more() && is_transfer_coding_token_char(cursor.current(data)))
-            cursor.advance();
+        cursor.skip_while(data, is_transfer_coding_token_char);
         if (cursor.pos == start.value()) return RequestTransferEncoding::Unsupported;
         const bool chunked = cursor.matches(data, start, "chunked");
         cursor.skip_ows(data);
@@ -226,7 +237,7 @@ inline void match_upgrade(const u8* data, FieldCursor cursor, ParsedRequest* req
     while (cursor.more()) {
         cursor.skip_ows(data);
         const auto start = cursor.pos;
-        while (cursor.more() && cursor.current(data) != ',') cursor.advance();
+        cursor.skip_while(data, [](u8 ch) { return ch != ','; });
         const auto end = trim_end(data, start, cursor.pos);
         if (end > start.value()) req->has_upgrade_header = true;
         if (end - start == 9 && str_ci_eq(data + start.index(), "websocket"))
@@ -505,7 +516,7 @@ template <bool Response, typename Message, typename End>
     Offset reason = range_constant<12>();
     if (buf[12] == ' ') reason = range_constant<13>();
     FieldCursor line{scan_length, reason};
-    while (line.more() && line.current(buf) != '\r') line.advance();
+    line.skip_while(buf, [](u8 ch) { return ch != '\r'; });
     const auto lf = line.pos + range_constant<1>();
     if (UNLIKELY(lf >= len)) return ParseStatus::Incomplete;
     if (UNLIKELY(buf[lf.index()] != '\n')) return ParseStatus::Error;
