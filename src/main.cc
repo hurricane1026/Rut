@@ -1288,7 +1288,7 @@ int main(int argc, char** argv) {
     BackendSelection backend_selection = BackendSelection::Auto;
     bool backend_specified = false;
     bool live_dns_enabled = false;
-    u32 upstream_dns_stale_ttl = 0;
+    range_int<0, 3601> upstream_dns_stale_ttl;
     u32 upstream_dns_server = 0;
     u16 upstream_dns_port = 53;
     bool upstream_dns_specified = false;
@@ -1371,7 +1371,7 @@ int main(int argc, char** argv) {
                     return 1;
                 }
             }
-            upstream_dns_stale_ttl = value.to<u32>();
+            upstream_dns_stale_ttl = value;
             live_dns_enabled = true;
             continue;
         }
@@ -1894,14 +1894,25 @@ int main(int argc, char** argv) {
             return ok ? 0 : 1;
         }
         if (live_dns_enabled) {
-            live_dns_stale_ms = static_cast<u64>(upstream_dns_stale_ttl) * 1000;
+            using UpstreamSlots = checked_index_range<RouteConfig::kMaxUpstreams>;
+            UpstreamSlots upstreams;
+            if (!UpstreamSlots::try_make(program.config.upstream_count, &upstreams)) {
+                write_str("invalid upstream count for live DNS\n");
+                program.destroy();
+                destroy_tls_server_context(tls_server);
+                return 1;
+            }
+            live_dns_stale_ms = upstream_dns_stale_ttl.scaled_by<1000>().to_u64();
             live_dns_server = upstream_dns_server;
             live_dns_port = upstream_dns_port;
             live_dns_resolver.init();
-            for (u32 i = 0; i < program.config.upstream_count; ++i) {
-                const auto& target = program.config.upstreams[i];
+            for (const auto upstream : upstreams) {
+                const auto& target = upstream.at(program.config.upstreams);
                 if (!target.dns_host[0]) continue;
-                if (target.addr_count == 0 || target.addr_count > UpstreamTarget::kMaxBackends ||
+                using AddressSlots = checked_index_range<UpstreamTarget::kMaxBackends>;
+                AddressSlots address_slots;
+                if (target.addr_count == 0 ||
+                    !AddressSlots::try_make(target.addr_count, &address_slots) ||
                     target.addrs[0].sin_addr.s_addr == 0 || target.tls.enabled || target.http2 ||
                     target.failover_mask || target.hc_enabled || target.passive_health.enabled ||
                     target.hc_require_initial_success || target.minimum_healthy_weight_percent) {
@@ -1912,19 +1923,20 @@ int main(int argc, char** argv) {
                     destroy_tls_server_context(tls_server);
                     return 1;
                 }
-                auto& slot = live_dns_control.slots[i];
+                auto& slot = upstream.at(live_dns_control.slots);
                 slot.enabled = true;
                 u32 addresses[UpstreamTarget::kMaxBackends]{};
-                for (u32 j = 0; j < target.addr_count; ++j)
-                    addresses[j] = target.addrs[j].sin_addr.s_addr;
+                for (const auto address : address_slots)
+                    address.at(addresses) = address.at(target.addrs).sin_addr.s_addr;
+                const auto expires = upstream.at(program.dns_expires);
                 if (!slot.snapshot.set(
-                        addresses, target.addr_count, live_dns_deadline(program.dns_expires[i]))) {
+                        addresses, address_slots.size().to<u32>(), live_dns_deadline(expires))) {
                     write_str("invalid live upstream DNS addresses\n");
                     program.destroy();
                     destroy_tls_server_context(tls_server);
                     return 1;
                 }
-                live_dns_next[i] = program.dns_expires[i];
+                upstream.at(live_dns_next) = expires;
             }
             live_dns_config = &program.config;
         }
