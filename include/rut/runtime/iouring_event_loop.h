@@ -320,6 +320,12 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     }
 
 private:
+    static void record_submitted_op(Connection& c) {
+        const auto next = range_int{c.pending_ops} + range_constant<1>();
+        if (!next.to(&c.pending_ops))
+            RUT_TRAP("pending operation count overflow for connection %u", c.id);
+    }
+
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;
@@ -872,7 +878,7 @@ public:
                         continue;
                     }
                     --relay_cancel_retry_count;
-                    ++c.pending_ops;
+                    record_submitted_op(c);
                 }
             }
             if (r.write_cancel_retry && r.write_armed && !r.write_cancel_owned) {
@@ -888,7 +894,7 @@ public:
                         continue;
                     }
                     --relay_cancel_retry_count;
-                    ++c.pending_ops;
+                    record_submitted_op(c);
                 }
             }
         }
@@ -1895,7 +1901,7 @@ private:
             if (backend.cancel_retiring_upstream(
                     c.id, upstream_event_for_op(op), retiring_episode)) {
                 c.upstream_retirement_cancel_owned |= op;
-                c.pending_ops++;
+                record_submitted_op(c);
             } else {
                 c.upstream_retirement_cancel_retry |= op;
                 upstream_retirement_retry_count++;
@@ -2798,7 +2804,7 @@ public:
                     continue;
                 c.upstream_retirement_cancel_retry &= static_cast<u8>(~op);
                 c.upstream_retirement_cancel_owned |= op;
-                c.pending_ops++;
+                record_submitted_op(c);
                 upstream_retirement_retry_count--;
             }
         }
@@ -3722,7 +3728,7 @@ public:
         const bool kSubmitted = kBoundedWs ? backend.add_recv_once(c.fd, c.id, kAvailable)
                                            : backend.add_recv(c.fd, c.id);
         if (kSubmitted) {
-            c.pending_ops++;
+            record_submitted_op(c);
             c.recv_armed = true;
             c.recv_pause_rearm_pending = false;
             return true;
@@ -3887,7 +3893,7 @@ public:
         c.tls_out_inflight_generation = generation;
         c.tls_out_inflight_fd = c.fd;
         c.tls_out_inflight_src = View::Borrowed::from(src, len);
-        c.pending_ops++;
+        record_submitted_op(c);
         c.send_armed = true;
         c.on_send = &tls_on_out_drain<Self>;
         return true;
@@ -3951,7 +3957,7 @@ public:
                 if (written == len) (void)::shutdown(c.fd, SHUT_WR);
                 if (backend.add_send_after_direct_write(
                         c.fd, c.id, buf, len, written, generation)) {
-                    c.pending_ops++;
+                    record_submitted_op(c);
                     c.send_armed = true;
                     c.direct_write_completion_pending = true;
                     return true;
@@ -4004,7 +4010,7 @@ public:
                                                         generation,
                                                         vector,
                                                         extra_flags)) {
-                    c.pending_ops++;
+                    record_submitted_op(c);
                     c.send_armed = true;
                     return true;
                 }
@@ -4013,7 +4019,7 @@ public:
         }
         if (backend.add_send(
                 c.fd, c.id, buf, len, generation, c.plaintext_send_has_follow_up(len), vector)) {
-            c.pending_ops++;
+            record_submitted_op(c);
             c.send_armed = true;
             return true;
         }
@@ -4049,7 +4055,7 @@ public:
             // synchronously (see the comment on SendFileOutcome).
             return SendFileOutcome::CompletedSync;
         }
-        c.pending_ops++;
+        record_submitted_op(c);
         c.send_armed = true;
         // Bytes and FIN are on the wire: a client that read them and reset
         // must not pre-empt the completion that accounts the request.
@@ -4141,7 +4147,7 @@ public:
         if (detail::injected_iouring_submit_failure(detail::kTestIoUringConnectSubmit))
             return false;
         if (backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode)) {
-            c.pending_ops++;
+            record_submitted_op(c);
             c.upstream_connect_armed = true;
             return true;
         }
@@ -4150,7 +4156,7 @@ public:
 
     [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
         if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
-            c.pending_ops++;
+            record_submitted_op(c);
             c.upstream_send_armed = true;
             return true;
         }
@@ -4502,7 +4508,7 @@ public:
                 c.upstream_fd, c.id, IoEventType::RelayRead, c.relay_owner.upstream_episode))
             return false;
         study_poll_started[0][c.id] = monotonic_ns();
-        c.pending_ops++;
+        record_submitted_op(c);
         c.relay_owner.read_armed = true;
         c.relay_owner.phase = RelayPhase::Reading;
         return true;
@@ -4578,7 +4584,7 @@ public:
                 c.fd, c.id, IoEventType::RelayWrite, c.relay_owner.upstream_episode))
             return false;
         study_poll_started[1][c.id] = monotonic_ns();
-        c.pending_ops++;
+        record_submitted_op(c);
         c.relay_owner.write_armed = true;
         c.relay_owner.phase = RelayPhase::Writing;
         return true;
@@ -4908,7 +4914,7 @@ public:
                     available.to<decltype(c.upstream_recv_buf.write_avail())>()))
                 return false;
             c.upstream_recv_direct_armed = true;
-            ++c.pending_ops;
+            record_submitted_op(c);
             c.upstream_recv_armed = true;
             return true;
         }
@@ -4968,7 +4974,7 @@ public:
         }
         if (submitted) {
             c.upstream_recv_direct_armed = direct;
-            c.pending_ops++;
+            record_submitted_op(c);
             c.upstream_recv_armed = true;
             c.upstream_recv_pause_rearm_pending = false;
             this->arm_response_body_idle(c);
@@ -5082,7 +5088,7 @@ public:
             c.clear_response_read_deadline();
             return false;
         }
-        c.pending_ops++;
+        record_submitted_op(c);
         c.upstream_recv_armed = true;
         c.response_read_deadline_upstream_episode = c.upstream_episode;
         c.response_read_deadline_state = ResponseReadDeadlineState::Armed;
@@ -6010,7 +6016,7 @@ public:
             c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
             !add_response_read_recv(c))
             return false;
-        c.pending_ops++;
+        record_submitted_op(c);
         c.upstream_recv_armed = true;
         c.response_read_deadline_state = ResponseReadDeadlineState::RefreshPending;
         return true;
@@ -6143,7 +6149,7 @@ public:
                     c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
                     !add_response_read_recv(c))
                     return false;
-                c.pending_ops++;
+                record_submitted_op(c);
                 c.upstream_recv_armed = true;
             }
         }
@@ -6281,7 +6287,7 @@ public:
                 c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
                 !add_response_read_recv(c))
                 return false;
-            c.pending_ops++;
+            record_submitted_op(c);
             c.upstream_recv_armed = true;
         }
         c.response_read_deadline_state = ResponseReadDeadlineState::RefreshPending;
@@ -6921,7 +6927,7 @@ public:
                 c.upstream_recv_cancel_inflight ||
                 !add_response_read_recv(c, /*direct_buffered_body=*/owner.post_commit_at_start))
                 return false;
-            c.pending_ops++;
+            record_submitted_op(c);
             c.upstream_recv_armed = true;
         }
 
@@ -7159,7 +7165,7 @@ public:
                         close_conn(c);
                         continue;
                     }
-                    c.pending_ops++;
+                    record_submitted_op(c);
                     c.upstream_recv_armed = true;
                 }
                 if (!saw_semantic_target) continue;
@@ -7299,7 +7305,7 @@ public:
                         close_conn(c);
                         continue;
                     }
-                    c.pending_ops++;
+                    record_submitted_op(c);
                     c.upstream_recv_armed = true;
                 }
                 const bool streaming_timer = post_commit_incremental_release_active(c);
@@ -7378,7 +7384,7 @@ public:
                             close_conn(c);
                             continue;
                         }
-                        c.pending_ops++;
+                        record_submitted_op(c);
                         c.upstream_recv_armed = true;
                     }
                     if (!response_read_deadline_uses_precise_timer(c))
@@ -7409,7 +7415,7 @@ public:
                             close_conn(c);
                             continue;
                         }
-                        c.pending_ops++;
+                        record_submitted_op(c);
                         c.upstream_recv_armed = true;
                     }
                     const bool streaming_timer = post_commit_incremental_release_active(c);
@@ -7743,7 +7749,7 @@ public:
         // terminal is stale post-body data to suppress. Captured now because
         // proxy_stream_complete clears resp_fully_buffered before that terminal drains.
         c.upstream_recv_terminal_stale = c.upstream_recv_terminal_stale || c.resp_fully_buffered;
-        c.pending_ops++;
+        record_submitted_op(c);
         return true;
     }
 
@@ -7843,7 +7849,7 @@ public:
         c.recv_pause_target_inflight = true;
         // Keep the cancel SQE as an independent lifetime owner. Its CQE may
         // arrive before or after the target recv terminal.
-        c.pending_ops++;
+        record_submitted_op(c);
         return true;
     }
 
@@ -8020,7 +8026,7 @@ public:
                 backend.cancel_retiring_upstream(
                     c.id, IoEventType::RelayRead, c.relay_owner.upstream_episode)) {
                 c.relay_owner.read_cancel_owned = true;
-                c.pending_ops++;
+                record_submitted_op(c);
             } else if (c.relay_owner.read_armed && !c.relay_owner.read_cancel_owned) {
                 if (!c.relay_owner.read_cancel_retry) {
                     c.relay_owner.read_cancel_retry = true;
@@ -8031,7 +8037,7 @@ public:
                 backend.cancel_retiring_upstream(
                     c.id, IoEventType::RelayWrite, c.relay_owner.upstream_episode)) {
                 c.relay_owner.write_cancel_owned = true;
-                c.pending_ops++;
+                record_submitted_op(c);
             } else if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned) {
                 if (!c.relay_owner.write_cancel_retry) {
                     c.relay_owner.write_cancel_retry = true;
@@ -8192,7 +8198,7 @@ public:
         if (backend.add_yield_timeout(conn.id, conn, ms)) {
             conn.yield_armed = true;
             conn.yield_timeout_armed = true;
-            conn.pending_ops++;
+            record_submitted_op(conn);
             return true;
         }
         // Catastrophic SQ pressure — add_yield_timeout already did one
@@ -8240,7 +8246,7 @@ public:
         if (backend.add_yield_timeout(conn.id, conn, ms)) {
             conn.yield_armed = true;
             conn.yield_timeout_armed = true;
-            conn.pending_ops++;
+            record_submitted_op(conn);
             return true;
         }
         return false;
