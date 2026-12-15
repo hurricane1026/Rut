@@ -1636,7 +1636,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!result) return frontend_error(FrontendError::UnsupportedSyntax, span);
             return result.value();
         }
-        if (value.args.len != 1 || !value.args[0] || value.int_value < 1 || value.int_value > 64)
+        checked_index_range<64> slots;
+        if (value.args.len != 1 || !value.args[0] || value.int_value < 1 ||
+            !decltype(slots)::try_make(value.int_value, &slots))
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto array_type = rir_type_for_flat_shape(resolved_shape(mir, value),
                                                   variant_infos,
@@ -1647,8 +1649,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                   span);
         if (!array_type || array_type.value()->kind != rir::TypeKind::Array)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
-        auto allocated = b.emit_array_new(
-            array_type.value()->inner, static_cast<u32>(value.int_value), location);
+        auto allocated =
+            b.emit_array_new(array_type.value()->inner, slots.size().to<u32>(), location);
         if (!allocated) return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto fail = b.create_block(b.cur_func, lit("collect.fail"));
         auto success = b.create_block(b.cur_func, lit("collect.success"));
@@ -1666,7 +1668,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         // Compile the fixed work budget to a forward-only graph. The existing
         // automaton verifier therefore proves termination without a trusted
         // backedge annotation or hidden runtime callback/function pointer.
-        for (u32 iteration = 0; iteration < static_cast<u32>(value.int_value); ++iteration) {
+        for (const auto slot : slots) {
             const rir::Builder::ValueBinding state_binding{
                 value.rhs, state.value(), &input_binding};
             const auto* previous = b.value_bindings;
@@ -1699,17 +1701,15 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
             auto stored = b.emit_array_push(array.value(), item.value(), location);
             auto committed = b.create_block(b.cur_func, lit("collect.committed"));
-            auto next = iteration + 1 == static_cast<u32>(value.int_value)
-                            ? fail
-                            : b.create_block(b.cur_func, lit("collect.next"));
+            const bool final_step = (slot + range_constant<1>()).value() == slots.size().value();
+            auto next = final_step ? fail : b.create_block(b.cur_func, lit("collect.next"));
             if (!stored || !committed || !next ||
                 !b.emit_br(stored.value(), committed.value(), fail.value(), location))
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
             b.set_insert_point(b.cur_func, committed.value());
             if (!b.emit_br(done.value(), success.value(), next.value(), location))
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
-            if (iteration + 1 < static_cast<u32>(value.int_value))
-                b.set_insert_point(b.cur_func, next.value());
+            if (!final_step) b.set_insert_point(b.cur_func, next.value());
             state = next_state.value();
         }
         b.set_insert_point(b.cur_func, fail.value());
@@ -4979,10 +4979,12 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
         u32 load_balance = 0;
         if (term.forward_load_balance.policy != LoadBalancePolicy::None) {
-            if (b.mod->forward_site_count >= kMaxForwardSites)
+            range_int<0, kMaxForwardSites> previous;
+            if (!previous.try_set(b.mod->forward_site_count))
                 return frontend_error(FrontendError::TooManyItems, term.span);
-            const u32 site = ++b.mod->forward_site_count;
-            load_balance = (site << 8) | static_cast<u8>(term.forward_load_balance.policy);
+            const auto site = previous + range_constant<1>();
+            b.mod->forward_site_count = site.to<u32>();
+            load_balance = site.scaled_by<256>().to<u32>() | u8(term.forward_load_balance.policy);
         }
         if (term.forward_response_read_timeout_seconds != 0 &&
             !response_read_timeout_seconds_valid(term.forward_response_read_timeout_seconds))
@@ -6381,7 +6383,7 @@ template <typename Predicate>
         constexpr i32 kMaxEffectBindings =
             static_cast<i32>(MirFunction::kMaxBlocks * MirBlock::kMaxEffects);
         rir::Builder::ValueBinding effect_bindings[kMaxEffectBindings]{};
-        i32 effect_binding_count = 0;
+        range_int<0, kMaxEffectBindings + 1> effect_binding_count;
         b.value_bindings = nullptr;
         auto fn = b.create_function(name, path, mir.functions[i].method);
         if (!fn) {
@@ -8515,10 +8517,12 @@ template <typename Predicate>
                     return core::make_unexpected(emitted.error());
                 }
                 if (effect.binds_value) {
-                    if (effect_binding_count >= kMaxEffectBindings ||
+                    range_int<0, kMaxEffectBindings> slot;
+                    if (!slot.try_set(effect_binding_count.value()) ||
                         emitted.value() == rir::kNoValue)
                         return frontend_error(FrontendError::TooManyItems, effect.span);
-                    auto& binding = effect_bindings[effect_binding_count++];
+                    auto& binding = slot.at(effect_bindings);
+                    effect_binding_count = slot + range_constant<1>();
                     binding.key = &mir.functions[i].values[effect.value_index];
                     binding.value = emitted.value();
                     binding.parent = b.value_bindings;
