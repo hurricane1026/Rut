@@ -211,21 +211,18 @@ static FrontendResult<u16> intern_target_transform(rir::Module& mod,
     if (mod.target_transform_count >= kMaxForwardTargetTransforms)
         return frontend_error(FrontendError::TooManyItems, span);
 
-    i64 used = 0;
+    using TransformBytes = range_int<0, __int128_t{kForwardTargetTransformBytes} + 1>;
+    TransformBytes remaining = range_constant<kForwardTargetTransformBytes>();
+    const auto account_bytes =
+        [&remaining] [[nodiscard]] (const ForwardTargetTransformSpec& value) {
+            return remaining.try_set((remaining - value.strip_prefix.len).value()) &&
+                   remaining.try_set((remaining - value.replace_prefix.len).value());
+        };
     for (u32 i = 0; i < mod.target_transform_count; i++) {
-        const auto& existing = mod.target_transforms[i];
-        if (existing.strip_prefix.len.value() > kForwardTargetTransformBytes - used)
+        if (!account_bytes(mod.target_transforms[i]))
             return frontend_error(FrontendError::TooManyItems, span);
-        used += existing.strip_prefix.len.value();
-        if (existing.replace_prefix.len.value() > kForwardTargetTransformBytes - used)
-            return frontend_error(FrontendError::TooManyItems, span);
-        used += existing.replace_prefix.len.value();
     }
-    if (spec.strip_prefix.len.value() > kForwardTargetTransformBytes - used)
-        return frontend_error(FrontendError::TooManyItems, span);
-    used += spec.strip_prefix.len.value();
-    if (spec.replace_prefix.len.value() > kForwardTargetTransformBytes - used)
-        return frontend_error(FrontendError::TooManyItems, span);
+    if (!account_bytes(spec)) return frontend_error(FrontendError::TooManyItems, span);
 
     auto copy = [&](Str src, Str* out) -> bool {
         u32 size = 0;
