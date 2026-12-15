@@ -29065,30 +29065,36 @@ static FrontendResult<HirModule*> analyze_file_internal(
     // dot, empty octet). `len` is the number of bytes at `s` to
     // consider (does NOT need to be NUL-terminated).
     auto parse_ipv4 = [](const char* s, i64 len, u32* out_ip) -> bool {
-        u32 octets[4] = {0, 0, 0, 0};
-        u32 octet_idx = 0;
-        u32 digit_count = 0;
+        if (!s || !out_ip || len < 7) return false;
+        checked_index_range<15> characters;
+        if (!checked_index_range<15>::try_make(len, &characters)) return false;
+        u8 octets[4]{};
+        range_int<0, 4> octet_idx, digit_count;
         range_int<0, 256> cur;
-        for (i64 i = 0; i < len; i++) {
-            const char c = s[i];
+        for (const auto i : characters) {
+            const char c = s[i.index()];
             if (c == '.') {
-                if (digit_count == 0 || octet_idx >= 3) return false;
-                octets[octet_idx++] = cur.to<u32>();
+                const auto current = octet_idx;
+                if (digit_count == 0 || !octet_idx.try_set((current + range_constant<1>()).value()))
+                    return false;
+                current.at(octets) = cur.to<u8>();
                 cur = {};
-                digit_count = 0;
+                digit_count = {};
                 continue;
             }
-            if (c < '0' || c > '9') return false;
+            if (c < '0' || c > '9' ||
+                !digit_count.try_set((digit_count + range_constant<1>()).value()))
+                return false;
             range_int<0, 10> digit;
             if (!digit.try_set((range_int{byte_value(c)} - range_int<'0', '0' + 1>{}).value()) ||
                 !cur.try_set((cur.scaled_by<10>() + digit).value()))
                 return false;
-            digit_count++;
-            if (digit_count > 3) return false;
         }
         if (digit_count == 0 || octet_idx != 3) return false;
-        octets[3] = cur.to<u32>();
-        *out_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+        octet_idx.at(octets) = cur.to<u8>();
+        *out_ip = range_int{octets[0]}.scaled_by<0x01000000>().to<u32>() |
+                  range_int{octets[1]}.scaled_by<0x00010000>().to<u32>() |
+                  range_int{octets[2]}.scaled_by<0x00000100>().to<u32>() | octets[3];
         return true;
     };
 

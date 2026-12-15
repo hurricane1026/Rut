@@ -12333,16 +12333,57 @@ TEST(frontend, parse_upstream_no_address_still_works) {
     CHECK(!hir->upstreams[0].has_address);
 }
 
-TEST(frontend, parse_upstream_rejects_malformed_ip) {
-    // IPv4 dotted-quad with an out-of-range octet → analyze rejects.
-    const char* src = "upstream api at \"256.0.0.1:8080\"\nroute GET \"/u\" { return 200 }\n";
+TEST(frontend, parse_upstream_ipv4_forms_preserve_host_order) {
+    const char* src = R"rut(upstream packed at "0.0.0.0:1"
+upstream split { host: "255.255.255.255", port: 65535 }
+upstream grouped { backends: ["001.002.003.004:89", "010.020.030.040:90"], failover: ["10.20.30.40:90"] }
+)rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE(!hir);
-    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->upstreams.len, 3u);
+    const auto& packed = hir->upstreams[0];
+    CHECK(packed.has_address);
+    CHECK_EQ(packed.ip, 0u);
+    CHECK_EQ(packed.port, 1u);
+    const auto& split = hir->upstreams[1];
+    CHECK(split.has_address);
+    CHECK_EQ(split.ip, UINT32_MAX);
+    CHECK_EQ(split.port, 65535u);
+    CHECK_EQ(split.dns_host.len.value(), 0);
+    const auto& grouped = hir->upstreams[2];
+    CHECK(grouped.has_address);
+    CHECK_EQ(grouped.ip, 0x01020304u);
+    CHECK_EQ(grouped.port, 89u);
+    REQUIRE_EQ(grouped.extra_count, 1u);
+    CHECK_EQ(grouped.extra_ips[0], 0x0a141e28u);
+    CHECK_EQ(grouped.extra_ports[0], 90u);
+    CHECK_EQ(grouped.failover_mask, 2u);
+}
+
+TEST(frontend, parse_upstream_rejects_malformed_ip) {
+    for (const char* host : {"1.2.3",
+                             "1.2..34",
+                             "1.2.3.4.5",
+                             "1.2.3.4.",
+                             "1.2.3.a",
+                             "256.0.0.1",
+                             "0000.0.0.1",
+                             "0000.255.255.255"}) {
+        char source[128];
+        snprintf(source, sizeof(source), "upstream api at \"%s:8080\"", host);
+        auto lexed = lex(lit(source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(!hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.eq(lit(host)));
+    }
 }
 
 TEST(frontend, parse_upstream_rejects_hostname) {
