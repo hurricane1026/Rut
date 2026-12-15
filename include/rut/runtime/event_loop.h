@@ -1728,14 +1728,18 @@ public:
         bool was_pending = false;
         ConnectionSlotIndex pending_slot;
         const auto pending = checked_connection_count(pending_free_count, capacity.value());
-        for (ConnectionSlotCount i; i < pending.value(); i = advance_connection_count(i, pending)) {
-            if (pending_free.data()[i.index()] == cid) {
-                pending_slot = pending_free.data()[i.index()];
-                pending_free.data()[i.index()] =
-                    pop_connection_slot(pending_free.data(), &pending_free_count, capacity);
-                was_pending = true;
-                break;
-            }
+        if (pending > 0) {
+            const ConnectionSlotIndex last = pending.max(range_constant<1>()) - range_constant<1>();
+            ConnectionSlotIndex position;
+            do {
+                auto& entry = pending_free.data()[position.index()];
+                if (entry == cid) {
+                    pending_slot = entry;
+                    entry = pop_connection_slot(pending_free.data(), &pending_free_count, capacity);
+                    was_pending = true;
+                    break;
+                }
+            } while (position.try_set_at_most(position + range_constant<1>(), last));
         }
         if (!was_pending) {
             proof.dismiss();
@@ -1750,10 +1754,13 @@ public:
     // Slots still waiting for either class remain in pending_free.
     void reclaim_pending() {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
-        ConnectionSlotCount remaining;
         const auto pending = checked_connection_count(pending_free_count, capacity.value());
-        for (ConnectionSlotCount i; i < pending.value(); i = advance_connection_count(i, pending)) {
-            const auto slot = pending_free.data()[i.index()];
+        if (pending == 0) return;
+        const ConnectionSlotIndex last = pending.max(range_constant<1>()) - range_constant<1>();
+        ConnectionSlotCount remaining;
+        ConnectionSlotIndex position;
+        do {
+            const auto slot = pending_free.data()[position.index()];
             const auto cid = slot.template to<decltype(Connection::id)>();
             QuiescentProof proof = FlightLedger::try_prove_quiescent(
                 range_int{cid}.value(), quiescence_input_for(conns[cid]));
@@ -1761,10 +1768,12 @@ public:
                 finalize_quiescent_slot(
                     conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
             } else {
-                pending_free.data()[remaining.index()] = slot;
-                remaining = advance_connection_count(remaining, pending);
+                // At most one entry has been retained per earlier input slot.
+                const ConnectionSlotIndex destination = remaining.min(position);
+                pending_free.data()[destination.index()] = slot;
+                remaining = destination + range_constant<1>();
             }
-        }
+        } while (position.try_set_at_most(position + range_constant<1>(), last));
         pending_free_count = remaining.template to<decltype(pending_free_count)>();
     }
 

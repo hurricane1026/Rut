@@ -64,12 +64,13 @@ inline void append_connection_slot(Slot* slots,
                                    ConnectionSlotIndex slot) {
     const auto position = checked_connection_count(*length, capacity.value());
     const auto next = advance_connection_count(position, capacity);
+    const ConnectionSlotIndex index = next.max(range_constant<1>()) - range_constant<1>();
     const auto admitted = checked_connection_slot(slot.value(), capacity.value());
     if (slots == nullptr) RUT_TRAP("connection stack has no storage");
     if constexpr (__is_same(Slot, ConnectionSlotIndex))
-        slots[position.index()] = admitted;
+        slots[index.index()] = admitted;
     else
-        slots[position.index()] = admitted.template to<Slot>();
+        slots[index.index()] = admitted.template to<Slot>();
     *length = next.template to<StoredCount>();
 }
 
