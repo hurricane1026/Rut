@@ -6403,19 +6403,30 @@ template <typename Predicate>
         fn.value()->timer_interval_ms = mir.functions[i].timer_interval_ms;
         fn.value()->timer_one_shot = mir.functions[i].timer_one_shot;
         fn.value()->timer_shard = mir.functions[i].timer_shard;
-        if (mir.functions[i].waits.len > 0) {
+        using WaitSlots = checked_index_range<MirFunction::kMaxWaits>;
+        using ResumeSlots = checked_index_range<MirFunction::kMaxWaits + 1>;
+        WaitSlots wait_slots;
+        ResumeSlots resume_slots;
+        if (!WaitSlots::try_make(mir.functions[i].waits.len, &wait_slots) ||
+            !ResumeSlots::try_make((wait_slots.size() + range_constant<1>()).value(),
+                                   &resume_slots)) {
+            out.destroy();
+            return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
+        }
+        if (wait_slots.size() != 0) {
             u32 ms_list[MirFunction::kMaxWaits]{};
             u8 kind_list[MirFunction::kMaxWaits]{};
             u8 arm_mask_list[MirFunction::kMaxWaits]{};
-            for (i64 wi = 0; wi < mir.functions[i].waits.len; wi++) {
-                const auto& wait = mir.functions[i].waits[wi];
-                ms_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.ms;
-                kind_list[wi] = wait.kind == WaitKind::HttpRace ? rir::kUnloweredHttpRaceYieldKind
-                                                                : yield_kind_abi(wait.event_kind);
-                arm_mask_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.arm_mask;
+            for (const auto slot : wait_slots) {
+                const auto& wait = slot.at(mir.functions[i].waits.data);
+                slot.at(ms_list) = wait.kind == WaitKind::HttpRace ? 0 : wait.ms;
+                slot.at(kind_list) = wait.kind == WaitKind::HttpRace
+                                         ? rir::kUnloweredHttpRaceYieldKind
+                                         : yield_kind_abi(wait.event_kind);
+                slot.at(arm_mask_list) = wait.kind == WaitKind::HttpRace ? 0 : wait.arm_mask;
             }
             if (!b.set_yield_payload(
-                    fn.value(), ms_list, mir.functions[i].waits.len, kind_list, arm_mask_list)) {
+                    fn.value(), ms_list, wait_slots.size().to<u32>(), kind_list, arm_mask_list)) {
                 out.destroy();
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
@@ -7370,10 +7381,10 @@ template <typename Predicate>
         if (persistent_frame_locals) {
             if (!mir.functions[i].has_explicit_resume_blocks)
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
-            for (u32 ri = 0; ri <= mir.functions[i].waits.len; ++ri) {
+            for (const auto state : resume_slots) {
                 auto gate = b.create_block(fn.value(), lit("frame.check"));
                 if (!gate) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
-                frame_gate[ri] = gate.value();
+                state.at(frame_gate) = gate.value();
             }
             auto failure = b.create_block(fn.value(), lit("frame.missing"));
             if (!failure) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
@@ -7391,42 +7402,42 @@ template <typename Predicate>
             }
             block_ids[bi] = block.value();
         }
-        for (i64 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
-            if (mir.functions[i].waits[wi].kind != WaitKind::HttpRace) continue;
-            if (mir.functions[i].resume_blocks[wi + 1] >= mir.functions[i].blocks.len)
+        for (const auto slot : wait_slots) {
+            if (slot.at(mir.functions[i].waits.data).kind != WaitKind::HttpRace) continue;
+            const auto state = slot + range_constant<1>();
+            const u32 continuation = state.at(mir.functions[i].resume_blocks);
+            if (continuation >= mir.functions[i].blocks.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             auto gate = b.create_block(fn.value(), lit("http.race.resume"));
             if (!gate) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
-            race_ctx.waits[wi].resume_gate = gate.value();
-            race_ctx.waits[wi].continuation =
-                persistent_frame_locals ? frame_gate[wi + 1]
-                                        : block_ids[mir.functions[i].resume_blocks[wi + 1]];
+            auto& race = slot.at(race_ctx.waits);
+            race.resume_gate = gate.value();
+            race.continuation =
+                persistent_frame_locals ? state.at(frame_gate) : block_ids[continuation];
         }
         if (mir.functions[i].blocks.len == 0) {
             out.destroy();
             return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
         }
         if (mir.functions[i].has_explicit_resume_blocks) {
-            if (mir.functions[i].waits.len + 1 > rir::Function::kMaxResumeBlocks) {
-                out.destroy();
-                return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
-            }
             rir::BlockId resume_blocks[rir::Function::kMaxResumeBlocks]{};
-            for (u32 ri = 0; ri <= mir.functions[i].waits.len; ri++) {
-                if (mir.functions[i].resume_blocks[ri] >= mir.functions[i].blocks.len) {
+            for (const auto state : resume_slots) {
+                const u32 continuation = state.at(mir.functions[i].resume_blocks);
+                if (continuation >= mir.functions[i].blocks.len) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
                 }
-                resume_blocks[ri] =
-                    ri > 0 && ri - 1 < mir.functions[i].waits.len &&
-                            mir.functions[i].waits[ri - 1].kind == WaitKind::HttpRace
-                        ? race_ctx.waits[ri - 1].resume_gate
-                        : (persistent_frame_locals ? frame_gate[ri]
-                                                   : block_ids[mir.functions[i].resume_blocks[ri]]);
+                const auto wait_slot = state.max(range_constant<1>()) - range_constant<1>();
+                state.at(resume_blocks) =
+                    state != 0 &&
+                            wait_slot.at(mir.functions[i].waits.data).kind == WaitKind::HttpRace
+                        ? wait_slot.at(race_ctx.waits).resume_gate
+                        : (persistent_frame_locals ? state.at(frame_gate)
+                                                   : block_ids[continuation]);
             }
-            if (has_error_prelude) resume_blocks[0] = prelude_block;
+            if (has_error_prelude) range_constant<0>().at(resume_blocks) = prelude_block;
             if (!b.set_explicit_resume_blocks(
-                    fn.value(), resume_blocks, mir.functions[i].waits.len + 1)) {
+                    fn.value(), resume_blocks, resume_slots.size().to<u32>())) {
                 out.destroy();
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             }
@@ -7444,8 +7455,8 @@ template <typename Predicate>
             b.set_insert_point(fn.value(), frame_failure);
             if (!b.emit_ret_status(503, location))
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
-            for (u32 ri = 0; ri <= mir.functions[i].waits.len; ++ri) {
-                b.set_insert_point(fn.value(), frame_gate[ri]);
+            for (const auto state : resume_slots) {
+                b.set_insert_point(fn.value(), state.at(frame_gate));
                 auto count = b.emit_ctx_slot_count(location);
                 auto required = b.emit_const_i32(static_cast<i32>(kMaxJitHandlerSlots), location);
                 if (!count || !required)
@@ -7453,7 +7464,7 @@ template <typename Predicate>
                 auto enough =
                     b.emit_cmp(rir::Opcode::CmpGe, count.value(), required.value(), location);
                 if (!enough || !b.emit_br(enough.value(),
-                                          block_ids[mir.functions[i].resume_blocks[ri]],
+                                          block_ids[state.at(mir.functions[i].resume_blocks)],
                                           frame_failure,
                                           location))
                     return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
@@ -7909,31 +7920,25 @@ template <typename Predicate>
                                    : block_ids[bi]);
             if (mir.functions[i].has_explicit_resume_blocks) {
                 const Span store_span = mir.functions[i].blocks[bi].term.span;
-                for (u32 wi = 0; wi < mir.functions[i].waits.len; wi++) {
-                    WaitIndex wait_index;
-                    if (!wait_index.try_set(wi)) {
-                        out.destroy();
-                        return frontend_error(FrontendError::UnsupportedSyntax, store_span);
-                    }
-                    if (mir.functions[i]
-                            .resume_blocks[(wait_index + range_constant<1>()).index()] != bi)
+                for (const auto wait_index : wait_slots) {
+                    const auto state = wait_index + range_constant<1>();
+                    if (state.at(mir.functions[i].resume_blocks) != bi) continue;
+                    if (wait_index.at(mir.functions[i].waits.data).kind == WaitKind::HttpRace)
                         continue;
-                    if (mir.functions[i].waits[wi].kind == WaitKind::HttpRace) continue;
                     // Slot persistence is optional at runtime: some callers run
                     // handlers without frame slots by leaving ctx.slot_count==0.
                     // Codegen defends against this by guarding slot writes with
                     // the stored slot_count.
                     auto kind = b.emit_resume_event_kind({store_span.line, store_span.col});
-                    if (!kind ||
-                        !b.emit_ctx_store_slot_i32(wait_kind_slot(wait_index).to<decltype(wi)>(),
-                                                   kind.value(),
-                                                   {store_span.line, store_span.col})) {
+                    if (!kind || !b.emit_ctx_store_slot_i32(wait_kind_slot(wait_index).to<u32>(),
+                                                            kind.value(),
+                                                            {store_span.line, store_span.col})) {
                         out.destroy();
                         return frontend_error(FrontendError::OutOfMemory, store_span);
                     }
                     auto result = b.emit_resume_event_result({store_span.line, store_span.col});
                     if (!result ||
-                        !b.emit_ctx_store_slot_i32(wait_result_slot(wait_index).to<decltype(wi)>(),
+                        !b.emit_ctx_store_slot_i32(wait_result_slot(wait_index).to<u32>(),
                                                    result.value(),
                                                    {store_span.line, store_span.col})) {
                         out.destroy();
@@ -8003,10 +8008,11 @@ template <typename Predicate>
             if (persistent_frame_locals && checked_wait_locals && bi != 0) {
                 bool is_resume_block = false;
                 Span current_wait{};
-                for (i64 ri = 1; ri <= mir.functions[i].waits.len; ++ri) {
-                    if (mir.functions[i].resume_blocks[ri] != bi) continue;
+                for (const auto slot : wait_slots) {
+                    const auto state = slot + range_constant<1>();
+                    if (state.at(mir.functions[i].resume_blocks) != bi) continue;
                     is_resume_block = true;
-                    current_wait = mir.functions[i].waits[ri - 1].span;
+                    current_wait = slot.at(mir.functions[i].waits.data).span;
                     break;
                 }
                 if (is_resume_block) {
