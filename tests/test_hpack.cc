@@ -6,6 +6,9 @@
 #include "rut/runtime/hpack.h"
 #include "test.h"
 
+#include <sys/mman.h>
+#include <unistd.h>
+
 using namespace rut;
 
 namespace {
@@ -233,6 +236,12 @@ TEST(hpack_huffman, invalid_signed_spans_are_rejected_before_access) {
     CHECK_EQ(hpack::huffman_encode(&byte, &byte, INT64_MAX), -1);
     CHECK_EQ(hpack::huffman_decode(&byte, -1, &byte, 1), -1);
     CHECK_EQ(hpack::huffman_decode(&byte, 1, &byte, -1), -1);
+    CHECK_EQ(hpack::huffman_decode(&byte, 1, nullptr, 1), -1);
+    CHECK_EQ(hpack::huffman_decode(nullptr, 1, &byte, 0), -1);
+    CHECK_EQ(hpack::huffman_decode(&byte, 1, nullptr, 0), 0);
+    const u8 encoded[] = {0x1f};  // "a"
+    CHECK_EQ(hpack::huffman_decode(&byte, 0, encoded, sizeof(encoded)), -1);
+    CHECK_EQ(hpack::huffman_decode(nullptr, 0, encoded, sizeof(encoded)), -1);
     CHECK_EQ(byte, 0x5a);
     CHECK_EQ(hpack::huffman_encode(nullptr, nullptr, 0), 0);
     CHECK_EQ(hpack::huffman_decode(nullptr, 0, nullptr, 0), 0);
@@ -246,10 +255,41 @@ TEST(hpack_huffman, decode_eos_symbol_is_error) {
     CHECK_EQ(hpack::huffman_decode(dec, sizeof(dec), buf, sizeof(buf)), -1);
 }
 
-TEST(hpack_huffman, decode_overflow_is_error) {
-    const u8 want[] = {0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
-    u8 dec[4];  // too small for "www.example.com"
-    CHECK_EQ(hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want)), -1);
+TEST(hpack_huffman, decode_guarded_input_with_exact_and_short_output) {
+    constexpr u8 kEncoded[] = {
+        0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
+    constexpr u8 kPlain[] = "www.example.com";
+    constexpr auto kExact = range_constant<sizeof(kPlain) - 1>();
+    constexpr auto kShort = kExact - range_constant<1>();
+    range_int<sizeof(kEncoded), INT64_MAX / 2 + 1> page;
+    REQUIRE(page.try_set(sysconf(_SC_PAGESIZE)));
+    const auto mapping_size = page.scaled_by<2>().to_u64();
+    auto* mapping = static_cast<u8*>(
+        mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    REQUIRE(mapping != MAP_FAILED);
+    const int protected_page = mprotect(mapping + page.index(), page.to_u64(), PROT_NONE);
+    if (protected_page != 0) munmap(mapping, mapping_size);
+    REQUIRE_EQ(protected_page, 0);
+    auto* input = mapping + (page - range_constant<sizeof(kEncoded)>()).index();
+    __builtin_memcpy(input, kEncoded, sizeof(kEncoded));
+
+    constexpr u8 kCanary = 0x5a;
+    u8 output[sizeof(kPlain) + 1];
+    __builtin_memset(output, kCanary, sizeof(output));
+    auto* decoded = &output[1];
+    CHECK_EQ(hpack::huffman_decode(decoded, kShort.value(), input, sizeof(kEncoded)), -1);
+    CHECK(bytes_eq(decoded, kPlain, kShort.to<u32>()));
+    CHECK_EQ(output[0], kCanary);
+    CHECK_EQ(decoded[kShort.index()], kCanary);
+    CHECK_EQ(decoded[kExact.index()], kCanary);
+
+    CHECK_EQ(hpack::huffman_decode(decoded, kExact.value(), input, sizeof(kEncoded)),
+             kExact.value());
+    CHECK(bytes_eq(decoded, kPlain, kExact.to<u32>()));
+    CHECK_EQ(output[0], kCanary);
+    CHECK_EQ(decoded[kExact.index()], kCanary);
+    CHECK_EQ(hpack::huffman_decode(nullptr, 0, mapping + page.index(), 0), 0);
+    CHECK_EQ(munmap(mapping, mapping_size), 0);
 }
 
 // === String literals (RFC 7541 §5.2) ===

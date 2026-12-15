@@ -335,7 +335,9 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
 }
 
 [[nodiscard]] i64 huffman_decode(u8* out, i64 cap, const u8* src, i64 len) {
-    if (len < 0 || cap < 0 || (len != 0 && !src) || (cap != 0 && !out)) return -1;
+    StrLength input_length;
+    if (!input_length.try_set(len) || cap < 0 || (len != 0 && !src) || (cap != 0 && !out))
+        return -1;
     StrLength written;
     auto emit = [&] [[nodiscard]] (u16 symbol) {
         range_int<0, INT64_MAX> slot;
@@ -345,8 +347,11 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         return true;
     };
     i16 node = 0;
-    for (i64 i = 0; i < len; i++) {
-        const u8 kByte = src[i];
+    for (StrLength cursor; cursor < input_length.value();) {
+        range_int<0, INT64_MAX> slot;
+        if (!slot.try_set(cursor.value()))
+            RUT_TRAP("HPACK Huffman cursor reached its terminal value");
+        const u8 kByte = src[slot.index()];
         // High nibble then low nibble — one FSM step each.
         const u32 kHi = kByte >> 4;
         if (kFsm.fail[node][kHi]) return -1;  // EOS symbol in the stream
@@ -358,6 +363,8 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         const u16 kLoSymbol = kFsm.sym[node][kLo];
         if (kLoSymbol < kNoHuffmanByte && !emit(kLoSymbol)) return -1;
         node = kFsm.next[node][kLo];
+        if (!cursor.try_set_at_most(slot + range_constant<1>(), input_length))
+            RUT_TRAP("HPACK Huffman cursor exceeded its length");
     }
     // Trailing bits must be a valid EOS-prefix padding (root or 1..7 ones).
     if (!kFsm.pad_ok[node]) return -1;
