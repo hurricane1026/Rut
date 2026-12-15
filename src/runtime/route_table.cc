@@ -35,6 +35,17 @@
 namespace rut {
 
 namespace {
+// Preserve forward copy order when policy fields reference the destination pool.
+template <__int128_t End>
+void copy_policy_bytes(char* destination, const char* source, range_int<0, End> length) {
+    if (length == 0) return;
+    const auto* end = source + length.index();
+    for (; source != end; ++source) {
+        *destination = *source;
+        ++destination;
+    }
+}
+
 // Preflight every field before touching a policy record or its byte pool.
 template <i64 Capacity, i64 Fields>
 struct PolicyBytePlan {
@@ -66,9 +77,7 @@ struct PolicyBytePlan {
             if constexpr (BulkCopy) {
                 if (length > 0) __builtin_memcpy(out, i.at(fields).ptr, length.to_u64());
             } else {
-                for (Offset c; c < length.value();
-                     c = c.min(length - range_constant<1>()) + range_constant<1>())
-                    out[c.index()] = i.at(fields).ptr[c.index()];
+                copy_policy_bytes(out, i.at(fields).ptr, length);
             }
             *i.at(destinations) = {out, length.value()};
             if (!i.try_set((i + range_constant<1>()).value())) break;
@@ -1133,9 +1142,7 @@ u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
     auto copy = [&](Str src, Str& dst, range_int<0, kMaxHideFieldCount> field) {
         const auto length = field.at(bytes.lengths);
         char* out = response_policy_bytes + field.at(bytes.offsets).index();
-        for (Plan::Offset c; c < length.value();
-             c = c.min(length - range_constant<1>()) + range_constant<1>())
-            out[c.index()] = src.ptr[c.index()];
+        copy_policy_bytes(out, src.ptr, length);
         dst = {out, length.value()};
     };
     auto& dst = slot.at(response_policies);
@@ -1345,9 +1352,7 @@ u16 RouteConfig::add_target_transform(const ForwardTargetTransformSpec& spec) {
         return 0;
     auto copy = [&](Str src, PrefixBytes length, PoolBytes cursor, Str& dst) {
         char* out = target_transform_bytes + cursor.index();
-        for (PrefixBytes c; c < length.value();
-             c = c.min(length - range_constant<1>()) + range_constant<1>())
-            out[c.index()] = src.ptr[c.index()];
+        copy_policy_bytes(out, src.ptr, length);
         dst = {out, length.value()};
     };
     auto& dst = slot.at(target_transforms);
