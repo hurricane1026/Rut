@@ -1033,9 +1033,7 @@ bool RouteConfig::add_jit_handler(const char* path,
         !end.try_set((used + length).value()))
         return 0;
     char* dst = body_pool + used.index();
-    for (PoolBytes i; i < length.value();
-         i = i.min(length - range_constant<1>()) + range_constant<1>())
-        dst[i.index()] = data[i.index()];
+    copy_policy_bytes(dst, data, length);
     body_pool_used = end.to<NativeMetadataSize>();
     idx.at(response_bodies) = {dst, length.to<NativeMetadataSize>()};
     const auto id = idx + range_constant<1>();
