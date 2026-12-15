@@ -2027,18 +2027,21 @@ TEST(jit, builtin_bytes_integer_reads_execute_and_validate_scalar_shapes) {
     struct Reader {
         json::Op operation;
         bool wide;
-        i64 expected;
+        i64 all_ff;
+        i64 asymmetric;
     };
-    const Reader readers[] = {{json::Op::BytesReadU16BE, false, 65535},
-                              {json::Op::BytesReadU16LE, false, 65535},
-                              {json::Op::BytesReadI16BE, false, -1},
-                              {json::Op::BytesReadI16LE, false, -1},
-                              {json::Op::BytesReadU32BE, true, 4294967295},
-                              {json::Op::BytesReadU32LE, true, 4294967295},
-                              {json::Op::BytesReadI32BE, false, -1},
-                              {json::Op::BytesReadI32LE, false, -1},
-                              {json::Op::BytesReadI64BE, true, -1},
-                              {json::Op::BytesReadI64LE, true, -1}};
+    const Reader readers[] = {
+        {json::Op::BytesReadU16BE, false, 65535, 0x0123},
+        {json::Op::BytesReadU16LE, false, 65535, 0x2301},
+        {json::Op::BytesReadI16BE, false, -1, 0x0123},
+        {json::Op::BytesReadI16LE, false, -1, 0x2301},
+        {json::Op::BytesReadU32BE, true, 4294967295, 0x01234567},
+        {json::Op::BytesReadU32LE, true, 4294967295, 0x67452301},
+        {json::Op::BytesReadI32BE, false, -1, 0x01234567},
+        {json::Op::BytesReadI32LE, false, -1, 0x67452301},
+        {json::Op::BytesReadI64BE, true, -1, 0x0123456789abcdef},
+        {json::Op::BytesReadI64LE, true, -1, signed_wrapping_value(u64{0xefcdab8967452301})},
+    };
     for (const auto& reader : readers) {
         TestContext tc;
         REQUIRE(tc.init());
@@ -2058,13 +2061,19 @@ TEST(jit, builtin_bytes_integer_reads_execute_and_validate_scalar_shapes) {
         const auto result = V(builder.emit_json(op, kind, true, args, 2));
         const auto type = V(builder.make_type(kind));
         const auto value = V(builder.emit_opt_unwrap(result, type));
-        const auto expected = reader.wide
-                                  ? V(builder.emit_const_i64(reader.expected))
-                                  : V(builder.emit_const_i32(static_cast<i32>(reader.expected)));
-        const auto equal = V(builder.emit_cmp(Opcode::CmpEq, value, expected));
-        const auto ok = V(builder.emit_const_i32(204));
+        const auto emit_constant = [&](i64 expected) {
+            return reader.wide ? builder.emit_const_i64(expected)
+                               : builder.emit_const_i32(static_cast<i32>(expected));
+        };
+        const auto expected_ff = V(emit_constant(reader.all_ff));
+        const auto expected_asymmetric = V(emit_constant(reader.asymmetric));
+        const auto all_ff = V(builder.emit_cmp(Opcode::CmpEq, value, expected_ff));
+        const auto asymmetric = V(builder.emit_cmp(Opcode::CmpEq, value, expected_asymmetric));
+        const auto ff_status = V(builder.emit_const_i32(204));
+        const auto asymmetric_status = V(builder.emit_const_i32(205));
         const auto bad = V(builder.emit_const_i32(500));
-        VOK(builder.emit_ret_status(V(builder.emit_select(equal, ok, bad))));
+        const auto other = V(builder.emit_select(asymmetric, asymmetric_status, bad));
+        VOK(builder.emit_ret_status(V(builder.emit_select(all_ff, ff_status, other))));
         CHECK(verify_module(tc.mod).ok);
         auto cg = codegen(tc.mod);
         REQUIRE(cg.ok);
@@ -2073,15 +2082,22 @@ TEST(jit, builtin_bytes_integer_reads_execute_and_validate_scalar_shapes) {
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         const auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_bytes_integer"));
         REQUIRE(handler);
-        const char wire[] =
+        const auto ff_wire = lit_str(
             "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\n\r\n"
-            "\xff\xff\xff\xff\xff\xff\xff\xff";
-        CHECK_EQ(
-            HandlerResult::unpack(
-                handler(
-                    nullptr, nullptr, reinterpret_cast<const u8*>(wire), sizeof(wire) - 1, nullptr))
-                .status_code,
-            204u);
+            "\xff\xff\xff\xff\xff\xff\xff\xff");
+        const auto asymmetric_wire = lit_str(
+            "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\n\r\n"
+            "\x01\x23\x45\x67\x89\xab\xcd\xef");
+        const auto status_for = [&](Str wire) {
+            return HandlerResult::unpack(handler(nullptr,
+                                                 nullptr,
+                                                 reinterpret_cast<const u8*>(wire.ptr),
+                                                 wire.len.value(),
+                                                 nullptr))
+                .status_code;
+        };
+        CHECK_EQ(status_for(ff_wire), 204u);
+        CHECK_EQ(status_for(asymmetric_wire), 205u);
         auto& instruction = fn->blocks[entry.id].insts[2];
         instruction.operands[1] = body;
         CHECK_FALSE(verify_module(tc.mod).ok);

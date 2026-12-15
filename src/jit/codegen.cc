@@ -1,5 +1,6 @@
 #include "rut/jit/codegen.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
@@ -3562,13 +3563,18 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             const auto bytes_read = json::bytes_read_spec(kJsonOp);
             if (bytes_read.width) {
+                checked_index_range<8> positions;
+                if (!decltype(positions)::try_make(bytes_read.width, &positions) ||
+                    positions.size() == 0)
+                    RUT_TRAP("invalid JIT bytes read width");
+                const auto last_position = positions.size() - range_constant<1>();
                 auto bytes = c.get_value(inst.operands[0]);
                 auto index = c.get_value(inst.operands[1]);
                 if (LLVMTypeOf(index) == c.i32_ty)
                     index = LLVMBuildSExt(c.builder, index, c.i64_ty, "bytes.index.wide");
                 auto pointer = LLVMBuildExtractValue(c.builder, bytes, 0, "bytes.ptr");
                 auto length = LLVMBuildExtractValue(c.builder, bytes, 1, "bytes.len");
-                auto width = LLVMConstInt(c.i64_ty, bytes_read.width, 0);
+                auto width = LLVMConstInt(c.i64_ty, positions.size().to_u64(), 0);
                 auto enough = LLVMBuildICmp(c.builder, LLVMIntUGE, length, width, "bytes.enough");
                 auto last = LLVMBuildSub(c.builder, length, width, "bytes.last");
                 auto in_bounds = LLVMBuildICmp(c.builder, LLVMIntULE, index, last, "bytes.bounds");
@@ -3599,17 +3605,21 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     LLVMBuildGEP2(c.builder, c.i8_ty, pointer, &index, 1, "bytes.address");
                 auto integer_type = bytes_read.wide ? c.i64_ty : c.i32_ty;
                 auto number = LLVMConstInt(integer_type, 0, 0);
-                for (u32 i = 0; i < bytes_read.width; ++i) {
-                    auto byte_offset = LLVMConstInt(c.i32_ty, i, 0);
+                for (auto position : positions) {
+                    auto byte_offset = LLVMConstInt(c.i32_ty, position.to_u64(), 0);
                     auto byte_address = LLVMBuildGEP2(
                         c.builder, c.i8_ty, address, &byte_offset, 1, "bytes.byte.address");
                     auto byte = LLVMBuildLoad2(c.builder, c.i8_ty, byte_address, "bytes.byte");
                     auto octet = LLVMBuildZExt(c.builder, byte, integer_type, "bytes.octet");
-                    const u32 shift = (bytes_read.little_endian ? i : bytes_read.width - i - 1) * 8;
-                    if (shift)
+                    auto shift_position = position;
+                    if (!bytes_read.little_endian &&
+                        !shift_position.try_set((last_position - position).value()))
+                        RUT_TRAP("invalid JIT bytes read shift position");
+                    const auto shift = shift_position.scaled_by<8>();
+                    if (shift != 0)
                         octet = LLVMBuildShl(c.builder,
                                              octet,
-                                             LLVMConstInt(integer_type, shift, 0),
+                                             LLVMConstInt(integer_type, shift.to_u64(), 0),
                                              "bytes.shifted");
                     number = LLVMBuildOr(c.builder, number, octet, "bytes.number");
                 }
