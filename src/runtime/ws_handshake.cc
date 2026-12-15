@@ -27,12 +27,10 @@ Str trim_ows(Str value) {
     if (value.ptr == nullptr) return value;
     StrLength start;
     auto end = value.len;
-    while (start < end.value() &&
-           (value.ptr[start.index()] == ' ' || value.ptr[start.index()] == '\t')) {
-        range_int<0, INT64_MAX> index;
-        if (!index.try_set(start.value())) return {};
-        start = index + range_constant<1>();
-    }
+    const auto* first = value.ptr;
+    const auto* limit = first + end.index();
+    while (first != limit && (*first == ' ' || *first == '\t')) ++first;
+    if (!start.try_set(first - value.ptr)) return {};
     while (end > start.value()) {
         const auto previous = end.max(range_constant<1>()) - range_constant<1>();
         const char last = value.ptr[previous.index()];
@@ -98,9 +96,10 @@ struct CommaItems {
 
     [[nodiscard]] Str item() {
         end = start;
-        while (end < value.len.value() && value.ptr[end.index()] != ',') {
+        while (end < value.len.value()) {
             range_int<0, INT64_MAX> index;
             if (!index.try_set(end.value())) return {};
+            if (value.ptr[index.index()] == ',') break;
             end = index + range_constant<1>();
         }
         return trim_ows(value.slice(start.value(), end.value()));
