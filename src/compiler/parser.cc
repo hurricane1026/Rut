@@ -4846,16 +4846,20 @@ struct Parser {
             auto first = expect(TokenType::IntLit);
             if (!first) return core::make_unexpected(first.error());
             octets[0] = first.value();
-            for (u32 i = 1; i < 4; i++) {
-                auto dot = expect_adjacent(TokenType::Dot, *octets[i - 1]);
+            constexpr range_int<0, 3> kPreviousOctets[] = {
+                range_constant<0>(), range_constant<1>(), range_constant<2>()};
+            for (const auto previous : kPreviousOctets) {
+                auto dot = expect_adjacent(TokenType::Dot, *previous.at(octets));
                 if (!dot) return core::make_unexpected(dot.error());
                 auto octet = expect_adjacent(TokenType::IntLit, *dot.value());
                 if (!octet) return core::make_unexpected(octet.error());
-                octets[i] = octet.value();
+                const auto next = previous + range_constant<1>();
+                next.at(octets) = octet.value();
             }
-            for (u32 i = 0; i < 4; i++) {
-                auto octet = parse_bounded_decimal(*octets[i], 255u, true);
+            for (const auto* token : octets) {
+                auto octet = parse_bounded_decimal(*token, 255u, true);
                 if (!octet) return core::make_unexpected(octet.error());
+                // At most three previously admitted octets occupy 24 bits before the shift.
                 ipv4_host = (ipv4_host << 8u) | octet.value();
             }
             exact_address_span =
