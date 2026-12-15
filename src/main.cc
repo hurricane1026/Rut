@@ -311,28 +311,37 @@ static bool has_cap_ipc_lock() {
     char buf[4096];
     const ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
-    if (n <= 0) return false;
-    buf[n] = '\0';
-    static const char kKey[] = "CapEff:";
-    for (ssize_t i = 0; i + 7 < n; i++) {
-        if ((i == 0 || buf[i - 1] == '\n') && memcmp(buf + i, kKey, 7) == 0) {
-            u64 caps = 0;
-            for (const char* p = buf + i + 7; *p; p++) {
-                const char c = *p;
-                if (c == ' ' || c == '\t') continue;
-                range_int<'0', '9' + 1> digit;
-                range_int<'a', 'f' + 1> hex;
-                u64 nibble = 0;
-                if (digit.try_set(byte_value(c)))
-                    nibble = (digit - range_constant<'0'>()).to_u64();
-                else if (hex.try_set(byte_value(c)))
-                    nibble = (hex - range_constant<'a'>() + range_constant<10>()).to_u64();
-                else
-                    break;
-                caps = (caps << 4) | nibble;
-            }
-            return (caps >> 14) & 1;
+    range_int<1, sizeof(buf)> length;
+    if (!length.try_set(n)) return false;
+    length.at(buf) = '\0';
+
+    static constexpr char kKey[] = "CapEff:";
+    constexpr auto key_size = range_constant<sizeof(kKey) - 1>();
+    checked_index_range<sizeof(buf) - key_size.value()> candidates;
+    if (!decltype(candidates)::try_make((length - key_size).value(), &candidates)) return false;
+    for (const auto start : candidates) {
+        if (start != 0 && (start.max(range_constant<1>()) - range_constant<1>()).at(buf) != '\n')
+            continue;
+        if (memcmp(buf + start.index(), kKey, key_size.to_u64()) != 0) continue;
+
+        // Only bit 14 is observed, so retain the low 16 bits even for long runs.
+        range_int<0, 65536> caps;
+        const auto digits = start + key_size;
+        for (const char* p = buf + digits.index(); *p; p++) {
+            const char c = *p;
+            if (c == ' ' || c == '\t') continue;
+            range_int<'0', '9' + 1> digit;
+            range_int<'a', 'f' + 1> hex;
+            range_int<0, 16> nibble;
+            if (digit.try_set(byte_value(c)))
+                nibble = digit - range_constant<'0'>();
+            else if (hex.try_set(byte_value(c)))
+                nibble = hex - range_constant<'a'>() + range_constant<10>();
+            else
+                break;
+            caps = bounded_remainder<65536>((caps.scaled_by<16>() + nibble).to_u64());
         }
+        return (caps.to<u16>() & 0x4000u) != 0;
     }
     return false;
 }
