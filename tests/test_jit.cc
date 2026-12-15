@@ -33946,13 +33946,58 @@ TEST(helpers, string_concat_retains_bytes_and_never_turns_failure_into_empty_tex
     CHECK_EQ(pool.in_use(), 8u);
     CHECK(output == nullptr);
     CHECK_EQ(size, 0u);
-    parts[0] = {"", 0};
+    parts[0] = {nullptr, 0};
     parts[1] = {"", 0};
     CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size), 1u);
     CHECK(output != nullptr);
     CHECK_EQ(size, 0u);
     for (auto* slice : held) pool.free(slice);
     conn->json_arena.destroy();
+    pool.destroy();
+}
+
+TEST(helpers, string_concat_traverses_all_parts_and_checks_budget_before_arena_use) {
+    SlicePool pool;
+    REQUIRE(pool.init(8));
+    SliceArena storage;
+    storage.backend.pool = &pool;
+    constexpr char kBytes[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+";
+    constexpr i64 kPartCount = 64;
+    static_assert(sizeof(kBytes) == kPartCount);
+    RawStr parts[kPartCount]{};
+    checked_index_range<kPartCount> slots;
+    REQUIRE(decltype(slots)::try_make(kPartCount, &slots));
+    for (auto slot : slots) slot.at(parts) = {&slot.at(kBytes), 1};
+    const char* output = nullptr;
+    i64 size = 0;
+    REQUIRE(rut_helper_str_concat(nullptr, &storage, parts, kPartCount, &output, &size));
+    CHECK((Str{output, size}.eq({kBytes, sizeof(kBytes)})));
+    storage.destroy();
+
+    SliceArena budget_storage;
+    budget_storage.backend.pool = &pool;
+    char backing[4097]{};
+    for (auto& part : parts) part = {backing, 4096};
+    auto& last = range_constant<kPartCount - 1>().at(parts);
+    last.len = sizeof(backing);
+    output = kBytes;
+    size = sizeof(kBytes);
+    CHECK_EQ(rut_helper_str_concat(nullptr, &budget_storage, parts, kPartCount, &output, &size),
+             0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(size, 0);
+    CHECK(budget_storage.current == nullptr);
+    CHECK_EQ(pool.in_use(), 0u);
+
+    // The raw budget admits exactly 256 KiB. The ordinary slice cannot store it.
+    last.len = 4096;
+    CHECK_EQ(rut_helper_str_concat(nullptr, &budget_storage, parts, kPartCount, &output, &size),
+             0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(size, 0);
+    CHECK(budget_storage.current != nullptr);
+    CHECK_EQ(budget_storage.space_used(), 0u);
+    budget_storage.destroy();
     pool.destroy();
 }
 

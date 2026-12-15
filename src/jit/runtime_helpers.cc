@@ -2,6 +2,7 @@
 
 #include "core/placement_new.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
@@ -3645,16 +3646,24 @@ void rut_helper_regex_free(void* db) {
     if (!out_ptr || !out_size) return 0;
     *out_ptr = nullptr;
     *out_size = 0;
-    if (!parts || count <= 0 || count > 64) return 0;
-    Str checked_parts[64]{};
-    i64 size = 0;
+    static constexpr i64 kMaxParts = 64;
     static constexpr i64 kBudget = 262144;
-    for (i64 i = 0; i < count; ++i) {
-        if (!Str::try_make(parts[i].ptr, parts[i].len, &checked_parts[i]) ||
-            (!checked_parts[i].ptr && checked_parts[i].len.value()) ||
-            checked_parts[i].len.value() > kBudget - size)
+    checked_index_range<kMaxParts> slots;
+    if (!parts || !decltype(slots)::try_make(count, &slots) || slots.size() == 0) return 0;
+    using ConcatLength = range_int<0, kBudget + 1>;
+    struct CheckedPart {
+        const char* ptr;
+        ConcatLength size;
+    };
+    CheckedPart checked_parts[kMaxParts];
+    ConcatLength size;
+    for (auto slot : slots) {
+        const auto& part = parts[slot.index()];
+        ConcatLength part_size;
+        if (!part_size.try_set(part.len) || (!part.ptr && part_size != 0) ||
+            !size.try_set_at_most(size + part_size, range_constant<kBudget>()))
             return 0;
-        size += checked_parts[i].len.value();
+        slot.at(checked_parts) = {part.ptr, part_size};
     }
     if (size == 0) {
         *out_ptr = "";
@@ -3662,22 +3671,23 @@ void rut_helper_regex_free(void* db) {
     }
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
-    range_int<0, 262145> physical_size;
-    if (!physical_size.try_set(size) || !storage || !storage->backend.pool ||
-        storage->space_used() > (range_int<262144, 262145>{} - physical_size).to_u64() ||
+    if (!storage || !storage->backend.pool ||
+        storage->space_used() > (range_constant<kBudget>() - size).to_u64() ||
         (!storage->current && !storage->init(storage->backend.pool)))
         return 0;
-    void* raw_storage = storage->alloc(physical_size);
+    void* raw_storage = storage->alloc(size);
     if (!raw_storage) return 0;
-    auto* result = ::new (raw_storage) char[physical_size.index()];
-    i64 offset = 0;
-    for (i64 i = 0; i < count; ++i) {
-        if (checked_parts[i].len.value())
-            __builtin_memcpy(result + offset, checked_parts[i].ptr, checked_parts[i].len.to_u64());
-        offset += checked_parts[i].len.value();
+    auto* result = ::new (raw_storage) char[size.index()];
+    // The admitted sum bounds each copy and cursor step within the new array.
+    auto* cursor = result;
+    for (auto slot : slots) {
+        const auto& part = slot.at(checked_parts);
+        if (part.size == 0) continue;
+        __builtin_memcpy(cursor, part.ptr, part.size.to_u64());
+        cursor += part.size.index();
     }
     *out_ptr = result;
-    *out_size = size;
+    *out_size = size.value();
     return 1;
 }
 
