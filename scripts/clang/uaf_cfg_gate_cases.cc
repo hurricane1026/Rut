@@ -48,6 +48,7 @@ struct BasicBuffer {
     u8* ptr = nullptr;
     const u8* data() const { return ptr; }
     u8* write_ptr() { return ptr; }
+    void bind(u8* p, Size) { ptr = p; }
 };
 
 using SliceBuffer = BasicBuffer<i64>;
@@ -63,9 +64,20 @@ struct Connection {
     i64* ext_ptr = nullptr;
     SliceSlot recv_slice;
     SliceBuffer recv_buf;
+    SliceSlot send_slice;
+    SliceBuffer send_buf;
+    SliceSlot upstream_recv_slice;
+    SliceBuffer upstream_recv_buf;
+    SliceSlot response_header_slice;
+    SliceBuffer response_header_buf;
+    SliceSlot tls_in_slice;
+    SliceBuffer tls_in_buf;
+    SliceSlot tls_out_slice;
+    SliceBuffer tls_out_buf;
     ResponseBodyChain response_body_tail;
     SliceBuffer* capture_buf = nullptr;
     const u8* buffered_response_data() const { return response_body_tail.data(); }
+    void bind_request_receive_buffer(u8* slice, i64 capacity) { recv_buf.bind(slice, capacity); }
 };
 
 template <typename T>
@@ -508,11 +520,14 @@ inline void pointer_to_bool_nullness_checks(SlicePool& pool,
     u8* p = lease.data();
     u8** pp = lease.as<u8*>();
     u8* const& p_ref = p;
+    u8* const& dangling_ref = *pp;
     lease.release(pool);
 
     if (p) {
     }
     if (p && ok) {
+    }
+    if (p_ref) {
     }
     const bool b1 = p ? true : false;
     const bool b2 = bool(p);
@@ -528,7 +543,7 @@ inline void pointer_to_bool_nullness_checks(SlicePool& pool,
     if (*pp) {
     }
     // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    if (p_ref) {
+    if (dangling_ref) {
     }
 
     loop->close_conn(c);
@@ -824,13 +839,13 @@ inline void connection_buffer_getters_invalidate_on_close(FakeLoop* loop,
                                                           Connection& c6) {
     const u8* p1 = c1.recv_buf.data();
     loop->close_conn(c1);
-    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     consume_bytes(p1, 1);
 
     SliceBuffer& rb = c2.recv_buf;
     u8* p2 = rb.write_ptr();
     loop->close_conn(c2);
-    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     p2[0] = 1;
 
     const u8* p3 = c3.buffered_response_data();
@@ -924,6 +939,113 @@ inline void pinned_config_ptr_tracks_slot_lifetime(PinnedConfigSlot& slot,
     const RouteConfig* cfg2 = pinned_config_ptr(ext_cfg);
     slot2.release();
     consume_i64(cfg2->version);
+}
+
+// Connection buffer getters also track their backing SliceSlot so releasing/replacing the slot
+// invalidates cached buffer pointers without closing the connection, while rebinding and reading a
+// fresh pointer stays valid.
+inline void connection_buffer_getters_track_backing_slots(SlicePool& pool,
+                                                          Connection& c1,
+                                                          Connection& c2,
+                                                          Connection& c3,
+                                                          Connection& c4,
+                                                          Connection& c5,
+                                                          Connection& c6,
+                                                          Connection& c7,
+                                                          Connection& c8,
+                                                          Connection& c9,
+                                                          u8* ext_storage) {
+    c1.bind_request_receive_buffer(ext_storage, 64);
+    const u8* p_recv = c1.recv_buf.data();
+    c1.recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(p_recv, 1);
+
+    const u8* p_send = c2.send_buf.data();
+    c2.send_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(p_send, 1);
+
+    const u8* p_up = c3.upstream_recv_buf.data();
+    c3.upstream_recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(p_up, 1);
+
+    u8* p_hdr = c4.response_header_buf.write_ptr();
+    c4.response_header_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p_hdr[0] = 1;
+
+    const u8* p_tin = c5.tls_in_buf.data();
+    c5.tls_in_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(p_tin, 1);
+
+    u8* p_tout = c6.tls_out_buf.write_ptr();
+    c6.tls_out_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p_tout[0] = 2;
+
+    SliceBuffer& rb = c7.recv_buf;
+    u8* p_rb = rb.write_ptr();
+    c7.recv_slice.release(pool);
+    rb.bind(ext_storage, 64);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p_rb[0] = 3;
+
+    SliceBuffer* bp = &c8.send_buf;
+    const u8* p_bp = bp->data();
+    c8.send_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(p_bp, 1);
+
+    c9.recv_slice.release(pool);
+    c9.bind_request_receive_buffer(ext_storage, 64);
+    const u8* fresh = c9.recv_buf.data();
+    consume_bytes(fresh, 1);
+    const u8* ext = c9.capture_buf->data();
+    c9.send_slice.release(pool);
+    consume_bytes(ext, 1);
+}
+
+// Null checks through references to live local pointer storage are exempt (and resetting through
+// them stays valid), whereas dereferencing the dangling pointer or checking a reference into a
+// released allocation remains diagnosed.
+inline void null_checks_through_live_vs_dangling_pointer_ref(SlicePool& pool,
+                                                             Connection& c1,
+                                                             Connection& c2,
+                                                             Connection& c3) {
+    u8* p1 = c1.recv_slice.data();
+    u8*& ref1 = p1;
+    c1.recv_slice.release(pool);
+    if (ref1 != nullptr) ref1 = nullptr;
+
+    u8* p2 = c2.recv_slice.data();
+    u8*& ref2 = p2;
+    c2.recv_slice.release(pool);
+    if (ref2) {
+    }
+    if (!ref2) {
+    }
+    if (ref2 == nullptr) {
+    }
+
+    u8* p3 = c3.recv_slice.data();
+    u8*& ref3 = p3;
+    c3.recv_slice.release(pool);
+    if (ref3 != nullptr) {
+        // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+        ref3[0] = 1;
+    }
+
+    SliceLease lease{nullptr};
+    u8*& dangling = *lease.as<u8*>();
+    lease.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    if (dangling != nullptr) {
+        // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+        dangling = nullptr;
+    }
 }
 
 }  // namespace rut
