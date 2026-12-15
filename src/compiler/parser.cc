@@ -330,10 +330,15 @@ struct Parser {
                                                      bool reject_leading_zero) {
         if (reject_leading_zero && token.text.len.value() > 1u && token.text.ptr[0] == '0')
             return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
+        checked_index_range<INT64_MAX> slots;
+        if (!decltype(slots)::try_make(token.text.len.value(), &slots))
+            return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
         BoundedDecimal value;
-        for (i64 i = 0; i < token.text.len.value(); i++) {
+        for (const auto slot : slots) {
             range_int<0, 10> digit;
-            if (!digit.try_set(token.text.ptr[i] - '0') ||
+            const auto digit_value =
+                range_int{token.text.ptr[slot.index()]} - range_constant<'0'>();
+            if (!digit.try_set(digit_value.value()) ||
                 !value.try_set((value.scaled_by<10>() + digit).value()) || value > maximum)
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
         }
