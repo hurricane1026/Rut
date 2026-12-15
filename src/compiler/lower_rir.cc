@@ -7594,9 +7594,25 @@ template <typename Predicate>
                 if (action_managed_local_ref[li]) block_end_locals[bi][li] = rir::kNoValue;
         for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) rir_exit_block[bi] = block_ids[bi];
 
+        using CfgSlots = checked_index_range<MirFunction::kMaxBlocks>;
+        using CfgSlot = CfgSlots::index_type;
+        using CfgCount = CfgSlots::count_type;
+        CfgSlots cfg_blocks;
+        if (!CfgSlots::try_make(mir.functions[i].blocks.len, &cfg_blocks)) {
+            out.destroy();
+            return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
+        }
         struct CfgPreds {
-            i64 list[MirFunction::kMaxBlocks]{};
-            i64 count = 0;
+            CfgSlot list[MirFunction::kMaxBlocks]{};
+            CfgCount count;
+
+            [[nodiscard]] bool append(CfgSlot from) {
+                CfgSlot slot;
+                if (!slot.try_set(count.value())) return false;
+                slot.at(list) = from;
+                count = slot + range_constant<1>();
+                return true;
+            }
         };
         CfgPreds preds[MirFunction::kMaxBlocks]{};
         rir::BlockId edge_target[MirFunction::kMaxBlocks][MirFunction::kMaxBlocks]{};
@@ -7623,91 +7639,118 @@ template <typename Predicate>
 
         struct Trampoline {
             rir::BlockId blk{};
-            i64 pred_a_idx = 0;
-            i64 pred_b_idx = 0;
+            CfgSlot pred_a_idx;
+            CfgSlot pred_b_idx;
             bool pred_a_is_trampoline = false;
-            i64 pred_a_trampoline = 0;
+            CfgSlot pred_a_trampoline;
             rir::BlockId next_blk{};
         };
+        using JoinOffsets = checked_index_range<MirFunction::kMaxBlocks - 2>;
+        struct TrampolineRange {
+            CfgCount start;
+            JoinOffsets offsets;
+            CfgSlot last;
+
+            [[nodiscard]] CfgSlot slot_at(JoinOffsets::index_type offset) const {
+                CfgSlot slot;
+                if (!slot.try_set_at_most(start + offset, last))
+                    RUT_TRAP("RIR trampoline index exceeded the admitted join range");
+                return slot;
+            }
+        };
         Trampoline trampolines[MirFunction::kMaxBlocks]{};
-        i64 trampoline_start[MirFunction::kMaxBlocks]{};
-        i64 trampoline_count[MirFunction::kMaxBlocks]{};
-        i64 total_trampolines = 0;
+        TrampolineRange joins[MirFunction::kMaxBlocks]{};
 
         if (has_cfg_state) {
-            for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) {
-                const auto& t = mir.functions[i].blocks[bi].term;
-                if (t.kind == MirTerminatorKind::Branch ||
-                    t.kind == MirTerminatorKind::LoopHeader) {
-                    if (t.then_block < mir.functions[i].blocks.len) {
-                        auto& p = preds[t.then_block];
-                        p.list[p.count++] = bi;
-                    }
-                    if (t.else_block < mir.functions[i].blocks.len) {
-                        auto& p = preds[t.else_block];
-                        p.list[p.count++] = bi;
-                    }
-                } else if (t.kind == MirTerminatorKind::Jump) {
-                    if (t.then_block < mir.functions[i].blocks.len) {
-                        auto& p = preds[t.then_block];
-                        p.list[p.count++] = bi;
-                    }
+            using MirBlockTarget = range_int<0, __int128_t{UINT32_MAX} + 1>;
+            const auto append_pred = [&] [[nodiscard]] (MirBlockTarget raw_target, CfgSlot from) {
+                if (raw_target >= cfg_blocks.size().value()) return true;
+                CfgSlot target;
+                return target.try_set(raw_target.value()) && target.at(preds).append(from);
+            };
+            for (const auto bi : cfg_blocks) {
+                const auto& t = bi.at(mir.functions[i].blocks.data).term;
+                const bool branch =
+                    t.kind == MirTerminatorKind::Branch || t.kind == MirTerminatorKind::LoopHeader;
+                if ((branch || t.kind == MirTerminatorKind::Jump) &&
+                    (!append_pred(range_int{t.then_block}, bi) ||
+                     (branch && !append_pred(range_int{t.else_block}, bi)))) {
+                    out.destroy();
+                    return frontend_error(
+                        FrontendError::TooManyItems, t.span, lit_str("too many CFG predecessors"));
                 }
             }
-            for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) {
-                if (mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::LoopHeader ||
-                    preds[bi].count <= 2)
-                    continue;
-                trampoline_start[bi] = total_trampolines;
-                const i64 kTramp = preds[bi].count - 2;
-                trampoline_count[bi] = kTramp;
-                for (i64 ti = 0; ti < kTramp; ++ti) {
+
+            // All joins share the same fixed trampoline storage.
+            CfgCount total_trampolines;
+            for (const auto bi : cfg_blocks) {
+                const auto& term = bi.at(mir.functions[i].blocks.data).term;
+                const auto predecessors = bi.at(preds).count;
+                if (term.kind == MirTerminatorKind::LoopHeader || predecessors <= 2) continue;
+                auto& join = bi.at(joins);
+                join.start = total_trampolines;
+                if (!JoinOffsets::try_make((predecessors - range_constant<2>()).value(),
+                                           &join.offsets) ||
+                    !total_trampolines.try_set((join.start + join.offsets.size()).value())) {
+                    out.destroy();
+                    return frontend_error(FrontendError::TooManyItems,
+                                          term.span,
+                                          lit_str("too many CFG join trampolines"));
+                }
+                join.last = total_trampolines.max(range_constant<1>()) - range_constant<1>();
+            }
+
+            for (const auto bi : cfg_blocks) {
+                const auto& join = bi.at(joins);
+                for (const auto offset : join.offsets) {
                     auto tb = b.create_block(fn.value(), lit("loop"));
                     if (!tb) {
                         out.destroy();
                         return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
                     }
-                    trampolines[total_trampolines + ti].blk = tb.value();
+                    join.slot_at(offset).at(trampolines).blk = tb.value();
                 }
-                for (i64 ti = 0; ti < kTramp; ++ti) {
-                    auto& tr = trampolines[total_trampolines + ti];
-                    tr.next_blk = (ti + 1 < kTramp) ? trampolines[total_trampolines + ti + 1].blk
-                                                    : block_ids[bi];
-                    if (ti == 0) {
-                        tr.pred_a_idx = preds[bi].list[0];
-                        tr.pred_b_idx = preds[bi].list[1];
-                        edge_target[tr.pred_a_idx][bi] = tr.blk;
-                        edge_target[tr.pred_b_idx][bi] = tr.blk;
+                const auto& predecessors = bi.at(preds).list;
+                for (const auto offset : join.offsets) {
+                    const auto slot = join.slot_at(offset);
+                    auto& tr = slot.at(trampolines);
+                    CfgSlot next;
+                    tr.next_blk = next.try_set_at_most(slot + range_constant<1>(), join.last)
+                                      ? next.at(trampolines).blk
+                                      : bi.at(block_ids);
+                    tr.pred_b_idx = (offset + range_constant<1>()).at(predecessors);
+                    if (offset == 0) {
+                        tr.pred_a_idx = predecessors[0];
+                        bi.at(tr.pred_a_idx.at(edge_target)) = tr.blk;
                     } else {
                         tr.pred_a_is_trampoline = true;
-                        tr.pred_a_trampoline = total_trampolines + ti - 1;
-                        tr.pred_b_idx = preds[bi].list[ti + 1];
-                        edge_target[tr.pred_b_idx][bi] = tr.blk;
+                        tr.pred_a_trampoline = slot.max(range_constant<1>()) - range_constant<1>();
                     }
+                    bi.at(tr.pred_b_idx.at(edge_target)) = tr.blk;
                 }
-                total_trampolines += kTramp;
             }
         }
 
         auto restore_cfg_state = [&](i64 bi) -> FrontendResult<void> {
             if (preds[bi].count == 1) {
-                const i64 p0 = preds[bi].list[0];
+                const auto p0 = preds[bi].list[0];
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                    local_vals[li] = block_end_locals[p0][li];
+                    local_vals[li] = p0.at(block_end_locals)[li];
             } else if (preds[bi].count == 2) {
-                const i64 p0 = preds[bi].list[0];
-                const i64 p1 = preds[bi].list[1];
+                const auto p0 = preds[bi].list[0];
+                const auto p1 = preds[bi].list[1];
                 const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
                                          mir.functions[i].blocks[bi].term.span.col};
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                    local_vals[li] = block_end_locals[p0][li];
+                    local_vals[li] = p0.at(block_end_locals)[li];
                 for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
-                    const rir::ValueId v0 = block_end_locals[p0][ref];
-                    const rir::ValueId v1 = block_end_locals[p1][ref];
+                    const rir::ValueId v0 = p0.at(block_end_locals)[ref];
+                    const rir::ValueId v1 = p1.at(block_end_locals)[ref];
                     if (v0 != v1) {
-                        auto pv = b.emit_phi(v0, rir_exit_block[p0], v1, rir_exit_block[p1], loc);
+                        auto pv =
+                            b.emit_phi(v0, p0.at(rir_exit_block), v1, p1.at(rir_exit_block), loc);
                         if (!pv) {
                             return frontend_error(FrontendError::OutOfMemory,
                                                   mir.functions[i].blocks[bi].term.span);
@@ -7719,22 +7762,23 @@ template <typename Predicate>
                 const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
                                          mir.functions[i].blocks[bi].term.span.col};
                 rir::ValueId tramp_locals[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
-                const i64 tstart = trampoline_start[bi];
-                const i64 tcount = trampoline_count[bi];
+                const auto& join = joins[bi];
                 const rir::BlockId saved_blk = b.cur_block_id;
-                for (i64 ti = 0; ti < tcount; ++ti) {
-                    const auto& tr = trampolines[tstart + ti];
+                for (const auto offset : join.offsets) {
+                    const auto slot = join.slot_at(offset);
+                    const auto& tr = slot.at(trampolines);
                     b.set_insert_point(fn.value(), tr.blk);
                     const rir::BlockId blk_a = tr.pred_a_is_trampoline
-                                                   ? trampolines[tr.pred_a_trampoline].blk
-                                                   : rir_exit_block[tr.pred_a_idx];
-                    const rir::BlockId blk_b = rir_exit_block[tr.pred_b_idx];
+                                                   ? tr.pred_a_trampoline.at(trampolines).blk
+                                                   : tr.pred_a_idx.at(rir_exit_block);
+                    const rir::BlockId blk_b = tr.pred_b_idx.at(rir_exit_block);
                     const rir::ValueId* vals_a = tr.pred_a_is_trampoline
-                                                     ? tramp_locals[tr.pred_a_trampoline]
-                                                     : block_end_locals[tr.pred_a_idx];
-                    const rir::ValueId* vals_b = block_end_locals[tr.pred_b_idx];
+                                                     ? tr.pred_a_trampoline.at(tramp_locals)
+                                                     : tr.pred_a_idx.at(block_end_locals);
+                    const rir::ValueId* vals_b = tr.pred_b_idx.at(block_end_locals);
+                    auto& slot_locals = slot.at(tramp_locals);
                     for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                        tramp_locals[tstart + ti][li] = vals_a[li];
+                        slot_locals[li] = vals_a[li];
                     for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                         if (!mir.functions[i].locals[li].is_mutable) continue;
                         const i64 ref = mir.functions[i].locals[li].ref_index;
@@ -7744,7 +7788,7 @@ template <typename Predicate>
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       mir.functions[i].blocks[bi].term.span);
                             }
-                            tramp_locals[tstart + ti][ref] = pv.value();
+                            slot_locals[ref] = pv.value();
                         }
                     }
                     if (!b.emit_jmp(tr.next_blk, loc)) {
@@ -7753,18 +7797,19 @@ template <typename Predicate>
                     }
                 }
                 b.set_insert_point(fn.value(), saved_blk);
-                const auto& last_tr = trampolines[tstart + tcount - 1];
-                const rir::BlockId last_blk = last_tr.blk;
-                const i64 last_pred = preds[bi].list[preds[bi].count - 1];
-                const rir::ValueId* vals_a = tramp_locals[tstart + tcount - 1];
-                const rir::ValueId* vals_b = block_end_locals[last_pred];
+                const rir::BlockId last_blk = join.last.at(trampolines).blk;
+                const auto last_pred_slot =
+                    preds[bi].count.max(range_constant<1>()) - range_constant<1>();
+                const auto last_pred = last_pred_slot.at(preds[bi].list);
+                const rir::ValueId* vals_a = join.last.at(tramp_locals);
+                const rir::ValueId* vals_b = last_pred.at(block_end_locals);
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li) local_vals[li] = vals_a[li];
                 for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
                     if (vals_a[ref] != vals_b[ref]) {
                         auto pv = b.emit_phi(
-                            vals_a[ref], last_blk, vals_b[ref], rir_exit_block[last_pred], loc);
+                            vals_a[ref], last_blk, vals_b[ref], last_pred.at(rir_exit_block), loc);
                         if (!pv) {
                             return frontend_error(FrontendError::OutOfMemory,
                                                   mir.functions[i].blocks[bi].term.span);
@@ -8017,10 +8062,11 @@ template <typename Predicate>
             if (has_cfg_state &&
                 mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::LoopHeader) {
                 const auto& term = mir.functions[i].blocks[bi].term;
-                const i64 pre_idx =
-                    preds[bi].list[0] != term.latch_block ? preds[bi].list[0] : preds[bi].list[1];
+                const auto& predecessors = preds[bi].list;
+                const auto pre_idx =
+                    predecessors[0] != term.latch_block ? predecessors[0] : predecessors[1];
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                    local_vals[li] = block_end_locals[pre_idx][li];
+                    local_vals[li] = pre_idx.at(block_end_locals)[li];
                 const bool is_int =
                     term.lhs.type == MirTypeKind::Int || term.rhs.type == MirTypeKind::Int;
                 const bool is_i64 = !is_int && (term.lhs.type == MirTypeKind::I64 ||
@@ -8029,8 +8075,11 @@ template <typename Predicate>
                 const rir::ValueId zero_val = is_int   ? cfg_zero_int
                                               : is_i64 ? cfg_zero_i64
                                                        : cfg_zero_i32;
-                auto iter_phi_res = b.emit_phi(
-                    zero_val, rir_exit_block[pre_idx], zero_val, block_ids[term.latch_block], loc);
+                auto iter_phi_res = b.emit_phi(zero_val,
+                                               pre_idx.at(rir_exit_block),
+                                               zero_val,
+                                               block_ids[term.latch_block],
+                                               loc);
                 if (!iter_phi_res) {
                     out.destroy();
                     return frontend_error(FrontendError::OutOfMemory, term.span);
@@ -8044,7 +8093,7 @@ template <typename Predicate>
                     const i64 ref = mir.functions[i].locals[li].ref_index;
                     if (local_vals[ref] == rir::kNoValue) continue;
                     auto vphi = b.emit_phi(local_vals[ref],
-                                           rir_exit_block[pre_idx],
+                                           pre_idx.at(rir_exit_block),
                                            local_vals[ref],
                                            block_ids[term.latch_block],
                                            loc);

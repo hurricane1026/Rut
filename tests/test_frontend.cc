@@ -54333,6 +54333,101 @@ TEST(frontend, mir_unrolls_for_loop_break_and_continue) {
     }
 }
 
+TEST(frontend, range_loop_joins_emit_cfg_trampoline_chains) {
+    struct Case {
+        const char* source;
+        u32 joins;
+        u32 predecessors;
+    };
+    const Case cases[] = {
+        {"route GET \"/\" { var n = 0 for i in 0..<4 { "
+         "n = n &+ 1 guard i != 1 else { break } "
+         "n = n &+ 4 guard i != 2 else { break } n = n &+ 8 "
+         "} if n == 14 { return 200 } else { return 400 } }",
+         1,
+         3},
+        {"route GET \"/\" { var n = 0 for i in 0..<4 { "
+         "n = n &+ 1 guard i != 1 else { continue } "
+         "n = n &+ 4 guard i != 2 else { continue } n = n &+ 8 "
+         "} if n == 32 { return 200 } else { return 400 } }",
+         1,
+         3},
+        {"route GET \"/\" { var n = 0 for i in 0..<4 { "
+         "n = n &+ 1 guard i != 1 else { break } "
+         "n = n &+ 4 guard i != 2 else { break } "
+         "n = n &+ 8 if i == 3 { break } else { n = n &+ 16 } "
+         "} if n == 30 { return 200 } else { return 400 } }",
+         1,
+         4},
+        {"route GET \"/\" { var n = 0 for i in 0..<4 { "
+         "n = n &+ 1 guard i != 1 else { break } "
+         "n = n &+ 4 guard i != 2 else { break } n = n &+ 8 "
+         "} for j in 0..<4 { n = n &+ 1 guard j != 1 else { continue } "
+         "n = n &+ 4 guard j != 2 else { continue } n = n &+ 8 "
+         "} if n == 46 { return 200 } else { return 400 } }",
+         2,
+         3},
+    };
+    for (const auto& test : cases) {
+        auto tokens = lex(lit(test.source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        const auto& mir_fn = mir->functions[0];
+        u32 incoming[MirFunction::kMaxBlocks]{};
+        for (u32 bi = 0; bi < mir_fn.blocks.len; ++bi) {
+            const auto& term = mir_fn.blocks[bi].term;
+            const bool branch = term.kind == MirTerminatorKind::Branch ||
+                                term.kind == MirTerminatorKind::LoopHeader;
+            if (branch || term.kind == MirTerminatorKind::Jump) {
+                REQUIRE_LT(term.then_block, mir_fn.blocks.len);
+                ++incoming[term.then_block];
+            }
+            if (branch) {
+                REQUIRE_LT(term.else_block, mir_fn.blocks.len);
+                ++incoming[term.else_block];
+            }
+        }
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        u32 join_count = 0;
+        u32 next_trampoline = mir_fn.blocks.len;
+        for (u32 bi = 0; bi < mir_fn.blocks.len; ++bi) {
+            if (mir_fn.blocks[bi].term.kind == MirTerminatorKind::LoopHeader || incoming[bi] <= 2)
+                continue;
+            ++join_count;
+            CHECK_EQ(incoming[bi], test.predecessors);
+            const u32 first = next_trampoline;
+            const u32 end = next_trampoline + incoming[bi] - 2;
+            REQUIRE_LE(end, fn.block_count);
+            for (; next_trampoline < end; ++next_trampoline) {
+                const auto& trampoline = fn.blocks[next_trampoline];
+                CHECK(trampoline.label.eq(lit_str("loop")));
+                REQUIRE_GE(trampoline.inst_count, 2u);
+                REQUIRE(trampoline.insts[0].op == rir::Opcode::Phi);
+                if (next_trampoline != first)
+                    CHECK_EQ(trampoline.insts[0].imm.block_targets[0].id, next_trampoline - 1);
+                const auto* jump = trampoline.terminator();
+                REQUIRE(jump && jump->op == rir::Opcode::Jmp);
+                const u32 target = next_trampoline + 1 < end ? next_trampoline + 1 : bi;
+                CHECK_EQ(jump->imm.block_targets[0].id, target);
+            }
+            const auto& join_block = fn.blocks[bi];
+            REQUIRE_GT(join_block.inst_count, 0u);
+            REQUIRE(join_block.insts[0].op == rir::Opcode::Phi);
+            CHECK_EQ(join_block.insts[0].imm.block_targets[0].id, end - 1);
+        }
+        CHECK_EQ(join_count, test.joins);
+        rir.destroy();
+    }
+}
+
 TEST(frontend, upstream_connect_attempts_bounds_and_prebound) {
     for (const char* value : {"1", "3", "8", "0x8", "0b1"}) {
         char source[160];
