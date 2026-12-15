@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/linear_type.h"
+#include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 
@@ -161,8 +162,10 @@ struct FlightStateModel {
     static constexpr u8 kUpstreamBit = 4u;
     static constexpr u8 kAllLaneBits = 7u;
     static constexpr i64 kLaneCount = 3;
+    using LaneCount = range_int<0, kLaneCount + 1>;
+    using PendingCount = range_int<0, 2 * kLaneCount + 1>;
 
-    i64 pending_ops = 0;
+    PendingCount pending_ops;
     u8 target_mask = 0;
     u8 cancel_mask = 0;
     u8 cancel_retry_mask = 0;
@@ -177,21 +180,21 @@ struct FlightStateModel {
         return kUpstreamBit;
     }
 
-    [[nodiscard]] static constexpr i64 popcount3(u8 mask) {
-        i64 count = 0;
-        if ((mask & kRecvBit) != 0) count += 1;
-        if ((mask & kSendBit) != 0) count += 1;
-        if ((mask & kUpstreamBit) != 0) count += 1;
-        return count;
+    [[nodiscard]] static constexpr LaneCount popcount3(u8 mask) {
+        const auto owned = [mask](u8 bit) -> range_int<0, 2> {
+            if ((mask & bit) != 0) return range_constant<1>();
+            return {};
+        };
+        return owned(kRecvBit) + owned(kSendBit) + owned(kUpstreamBit);
     }
 
     [[nodiscard]] constexpr i64 expected_pending_ops() const {
-        return popcount3(target_mask) + popcount3(cancel_mask);
+        return (popcount3(target_mask) + popcount3(cancel_mask)).value();
     }
 
     [[nodiscard]] constexpr FlightQuiescenceInput quiescence_input() const {
         FlightQuiescenceInput in{};
-        in.pending_ops = pending_ops;
+        in.pending_ops = pending_ops.value();
         in.batch_reuse_pinned = batch_pinned;
         in.upstream_close_has_owned =
             ((target_mask | cancel_mask | cancel_retry_mask) & kUpstreamBit) != 0;
@@ -211,13 +214,24 @@ struct FlightStateModel {
 
     constexpr void quarantine_fail_closed() { quarantined = true; }
 
+private:
+    template <i64 Delta>
+    [[nodiscard]] constexpr bool prepare_pending_count(PendingCount& next) {
+        if (next.try_set((pending_ops + range_constant<Delta>()).value())) return true;
+        quarantine_fail_closed();
+        return false;
+    }
+
+public:
     constexpr void submit_target(FlightLane lane) {
         if (closing || quarantined) return;
         const u8 bit = lane_bit(lane);
         if ((target_mask & bit) != 0 || (cancel_mask & bit) != 0 || (cancel_retry_mask & bit) != 0)
             return;
+        PendingCount next;
+        if (!prepare_pending_count<1>(next)) return;
         target_mask |= bit;
-        pending_ops += 1;
+        pending_ops = next;
     }
 
     constexpr void request_cancel(FlightLane lane, bool sq_available) {
@@ -226,8 +240,10 @@ struct FlightStateModel {
         if ((target_mask & bit) == 0 || (cancel_mask & bit) != 0 || (cancel_retry_mask & bit) != 0)
             return;
         if (sq_available) {
+            PendingCount next;
+            if (!prepare_pending_count<1>(next)) return;
             cancel_mask |= bit;
-            pending_ops += 1;
+            pending_ops = next;
         } else {
             cancel_retry_mask |= bit;
         }
@@ -238,10 +254,15 @@ struct FlightStateModel {
         const u8 bit = lane_bit(lane);
         const u8 keep_mask = kAllLaneBits ^ bit;
         if ((cancel_retry_mask & bit) == 0) return;
+        if ((target_mask & bit) == 0) {
+            cancel_retry_mask &= keep_mask;
+            return;
+        }
+        PendingCount next;
+        if (!prepare_pending_count<1>(next)) return;
         cancel_retry_mask &= keep_mask;
-        if ((target_mask & bit) == 0) return;
         cancel_mask |= bit;
-        pending_ops += 1;
+        pending_ops = next;
     }
 
     constexpr void on_target_cqe(FlightLane lane, bool more) {
@@ -250,12 +271,10 @@ struct FlightStateModel {
         const u8 keep_mask = kAllLaneBits ^ bit;
         if ((target_mask & bit) == 0) return;  // unowned/duplicate CQE: idempotent no-op
         if (more) return;                      // multishot F_MORE keeps SQE in flight
-        if (pending_ops == 0) {
-            quarantine_fail_closed();
-            return;
-        }
+        PendingCount next;
+        if (!prepare_pending_count<-1>(next)) return;
         target_mask &= keep_mask;
-        pending_ops -= 1;
+        pending_ops = next;
         // If a cancel was queued for SQ retry and the target completed first,
         // no kernel SQE remains to cancel; retire the retry obligation now.
         if ((cancel_retry_mask & bit) != 0) cancel_retry_mask &= keep_mask;
@@ -266,12 +285,10 @@ struct FlightStateModel {
         const u8 bit = lane_bit(lane);
         const u8 keep_mask = kAllLaneBits ^ bit;
         if ((cancel_mask & bit) == 0) return;  // unowned/duplicate CQE: idempotent no-op
-        if (pending_ops == 0) {
-            quarantine_fail_closed();
-            return;
-        }
+        PendingCount next;
+        if (!prepare_pending_count<-1>(next)) return;
         cancel_mask &= keep_mask;
-        pending_ops -= 1;
+        pending_ops = next;
     }
 
 #pragma GCC diagnostic push
@@ -520,31 +537,36 @@ template <bool kIncludeUpstreamLane>
         // quiescence even if all remaining flags are cleared.
         if (cur.target_mask != 0) {
             FlightStateModel corrupted = cur;
-            corrupted.pending_ops = 0;
+            corrupted.pending_ops = range_constant<0>();
             if ((cur.target_mask & FlightStateModel::kRecvBit) != 0)
                 corrupted.on_target_cqe(FlightLane::Recv, false);
             else if ((cur.target_mask & FlightStateModel::kSendBit) != 0)
                 corrupted.on_target_cqe(FlightLane::Send, false);
             else
                 corrupted.on_target_cqe(FlightLane::Upstream, false);
-            if (!corrupted.quarantined || corrupted.is_quiescent()) return false;
+            if (!corrupted.quarantined || corrupted.is_quiescent() ||
+                corrupted.target_mask != cur.target_mask)
+                return false;
         }
         if (cur.cancel_mask != 0) {
             FlightStateModel corrupted = cur;
-            corrupted.pending_ops = 0;
+            corrupted.pending_ops = range_constant<0>();
             if ((cur.cancel_mask & FlightStateModel::kRecvBit) != 0)
                 corrupted.on_cancel_cqe(FlightLane::Recv);
             else if ((cur.cancel_mask & FlightStateModel::kSendBit) != 0)
                 corrupted.on_cancel_cqe(FlightLane::Send);
             else
                 corrupted.on_cancel_cqe(FlightLane::Upstream);
-            if (!corrupted.quarantined || corrupted.is_quiescent()) return false;
+            if (!corrupted.quarantined || corrupted.is_quiescent() ||
+                corrupted.cancel_mask != cur.cancel_mask)
+                return false;
         }
 
         // Theorem 4 (Multishot F_MORE Safety): intermediate multishot recv CQE
         // never decrements pending_ops or clears target ownership.
         const FlightStateModel after_more = cur.step(FlightAction::RecvMoreCqe);
-        if (after_more.pending_ops != cur.pending_ops || after_more.target_mask != cur.target_mask)
+        if (after_more.pending_ops != cur.pending_ops.value() ||
+            after_more.target_mask != cur.target_mask)
             return false;
 
         auto explore = [&](FlightAction action) constexpr -> bool {

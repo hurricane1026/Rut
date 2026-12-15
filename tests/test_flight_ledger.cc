@@ -187,19 +187,19 @@ TEST(flight_ledger, state_model_handles_out_of_order_cancel_and_sq_full_retry) {
     s = s.step(FlightAction::SubmitUpstream);
     s = s.step(FlightAction::ArmTimer);
     s = s.step(FlightAction::PinBatch);
-    CHECK_EQ(s.pending_ops, kThree);
+    CHECK_EQ(s.pending_ops.value(), kThree);
     CHECK_FALSE(s.is_quiescent());
 
     // Multishot F_MORE keeps Recv in flight and pending_ops unchanged.
     s = s.step(FlightAction::RecvMoreCqe);
-    CHECK_EQ(s.pending_ops, kThree);
+    CHECK_EQ(s.pending_ops.value(), kThree);
 
     // Close with mixed SQ availability: Recv/Send cancel SQ ok, Upstream SQ full.
     s = s.step(FlightAction::BeginClose);
     s = s.step(FlightAction::CancelRecvSqOk);
     s = s.step(FlightAction::CancelSendSqOk);
     s = s.step(FlightAction::CancelUpstreamSqFull);
-    CHECK_EQ(s.pending_ops, kFive);
+    CHECK_EQ(s.pending_ops.value(), kFive);
     CHECK_FALSE(s.is_quiescent());
 
     // Cancel arrives before target on Recv; target arrives before cancel on Send.
@@ -211,17 +211,17 @@ TEST(flight_ledger, state_model_handles_out_of_order_cancel_and_sq_full_retry) {
     // Target completes on Upstream while cancel retry was queued -> retry retired.
     s = s.step(FlightAction::UpstreamFinalCqe);
     CHECK_EQ(s.cancel_retry_mask, u8{0});
-    CHECK_EQ(s.pending_ops, kTwo);
+    CHECK_EQ(s.pending_ops.value(), kTwo);
     CHECK_FALSE(s.is_quiescent());
 
     // Duplicate/stale completions are idempotent no-ops.
     s = s.step(FlightAction::UpstreamFinalCqe);
     s = s.step(FlightAction::CancelRecvCqe);
-    CHECK_EQ(s.pending_ops, kTwo);
+    CHECK_EQ(s.pending_ops.value(), kTwo);
 
     s = s.step(FlightAction::RecvFinalCqe);
     s = s.step(FlightAction::CancelSendCqe);
-    CHECK_EQ(s.pending_ops, kZero);
+    CHECK_EQ(s.pending_ops.value(), kZero);
     // Still blocked by independent timer and batch reuse pin.
     CHECK_FALSE(s.is_quiescent());
 
@@ -230,6 +230,45 @@ TEST(flight_ledger, state_model_handles_out_of_order_cancel_and_sq_full_retry) {
 
     s = s.step(FlightAction::UnpinBatch);
     CHECK(s.is_quiescent());
+}
+
+TEST(flight_ledger, state_model_drains_six_owned_targets_and_cancels) {
+    FlightStateModel state{};
+    const FlightAction submit_and_cancel[] = {
+        FlightAction::SubmitRecv,
+        FlightAction::SubmitSend,
+        FlightAction::SubmitUpstream,
+        FlightAction::BeginClose,
+        FlightAction::CancelRecvSqOk,
+        FlightAction::CancelSendSqOk,
+        FlightAction::CancelUpstreamSqFull,
+        FlightAction::RetryCancelUpstream,
+    };
+    for (const auto action : submit_and_cancel) state = state.step(action);
+    REQUIRE_EQ(state.pending_ops.value(), 6);
+    CHECK_EQ(state.expected_pending_ops(), 6);
+    CHECK_EQ(state.cancel_retry_mask, u8{0});
+    CHECK_FALSE(state.is_quiescent());
+
+    struct Completion {
+        FlightAction action;
+        i64 remaining;
+    };
+    const Completion completions[] = {
+        {FlightAction::CancelRecvCqe, 5},
+        {FlightAction::SendFinalCqe, 4},
+        {FlightAction::UpstreamFinalCqe, 3},
+        {FlightAction::RecvFinalCqe, 2},
+        {FlightAction::CancelUpstreamCqe, 1},
+        {FlightAction::CancelSendCqe, 0},
+    };
+    for (const auto& completion : completions) {
+        state = state.step(completion.action);
+        CHECK_EQ(state.pending_ops.value(), completion.remaining);
+        CHECK_EQ(state.expected_pending_ops(), completion.remaining);
+        CHECK_FALSE(state.quarantined);
+    }
+    CHECK(state.is_quiescent());
 }
 
 TEST(flight_ledger, full_three_lane_exhaustive_state_space_proof) {
