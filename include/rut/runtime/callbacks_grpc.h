@@ -7,6 +7,7 @@
 #include "rut/runtime/callbacks_h2.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/grpc_protocol.h"
+#include "rut/runtime/parse_integer.h"
 #include "rut/runtime/receive_headroom.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/upstream_pool.h"
@@ -588,21 +589,11 @@ inline void grpc_record_rpc_success(Loop* loop, Connection& conn, u64 now_us) {
     grpc_record_connect_result(conn, true, now_us);
 }
 [[nodiscard]] inline bool grpc_parse_content_length(Str value, i64* out) {
-    if (value.len.value() == 0) return false;
-    range_int<0, UINT32_MAX + 1LL> value_len;
-    if (!value_len.try_set(value.len.value())) return false;
-    i64 parsed = 0;
-    const char* cursor = value.ptr;
-    const char* const kEnd = cursor + value_len.index();
-    while (cursor != kEnd) {
-        GrpcDecimalDigit digit;
-        if (!grpc_decimal_digit(*cursor++, &digit)) return false;
-        const i64 kDigit = digit.value();
-        if (parsed > (INT64_MAX - kDigit) / 10) return false;
-        parsed = parsed * 10 + kDigit;
-    }
-    *out = parsed;
-    return true;
+    range_int<1, UINT32_MAX + 1LL> size;
+    if (!value.ptr || !out || !size.try_set(value.len.value())) return false;
+    const u8 first = byte_value(*value.ptr);
+    if (first < '0' || first > '9') return false;
+    return parse_integer<true>(value, out);
 }
 template <typename Loop>
 inline void grpc_detach_upstream_exchange(Loop* loop, Http2Conn& h, GrpcExchange& x) {

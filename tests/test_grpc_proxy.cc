@@ -5355,15 +5355,31 @@ TEST(grpc_proxy, upstream_tls_rejections_iouring) {
 
 TEST(grpc_proxy, content_length_preserves_output_on_invalid_input) {
     i64 length = 0;
+    REQUIRE(
+        grpc_parse_content_length(lit_str("0000000000000000000000000000000000000000"), &length));
+    CHECK_EQ(length, 0);
     REQUIRE(grpc_parse_content_length(lit_str("0004294967295"), &length));
     CHECK_EQ(length, i64{UINT32_MAX});
     REQUIRE(grpc_parse_content_length(lit_str("4294967296"), &length));
     CHECK_EQ(length, i64{UINT32_MAX} + 1);
     REQUIRE(grpc_parse_content_length(lit_str("9223372036854775807"), &length));
     CHECK_EQ(length, INT64_MAX);
-    CHECK_FALSE(grpc_parse_content_length(lit_str("9223372036854775808"), &length));
-    CHECK_FALSE(grpc_parse_content_length(lit_str("12x"), &length));
+    REQUIRE(
+        grpc_parse_content_length(lit_str("0000000000000000000000009223372036854775807"), &length));
     CHECK_EQ(length, INT64_MAX);
+    for (const Str invalid : {lit_str("9223372036854775808"),
+                              lit_str("12x"),
+                              lit_str("+12"),
+                              lit_str("-0"),
+                              lit_str(" 12"),
+                              lit_str("12\t"),
+                              lit_str(""),
+                              Str{nullptr, 1},
+                              Str{"1", i64{UINT32_MAX} + 1}}) {
+        CHECK_FALSE(grpc_parse_content_length(invalid, &length));
+        CHECK_EQ(length, INT64_MAX);
+    }
+    CHECK_FALSE(grpc_parse_content_length(lit_str("1"), nullptr));
 }
 
 TEST(grpc_proxy, observed_status_metadata) {
