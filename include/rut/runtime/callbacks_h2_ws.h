@@ -163,15 +163,19 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     if (Connection* down = grpc_resolve_conn(loop, down_handle)) grpc_kick_downstream(loop, *down);
 }
 
-[[nodiscard]] inline bool h2ws_h1_response_headers(Connection& c,
-                                                   GrpcExchange& x,
-                                                   const ParsedResponse& response,
-                                                   hpack::Header* headers,
-                                                   u32* count,
-                                                   char* names,
-                                                   i64 capacity) {
-    if (capacity < 3 || response.headers_truncated || response.content_length_count > 1 ||
-        (response.chunked && response.has_content_length))
+[[nodiscard]] inline bool h2ws_h1_response_headers(
+    Connection& c,
+    GrpcExchange& x,
+    const ParsedResponse& response,
+    hpack::Header (&headers)[Http2Conn::kMaxHeadersPerReq],
+    u32* count,
+    char* names,
+    i64 capacity) {
+    checked_index_range<kMaxHeaders> response_slots;
+    range_int<3, kI64ExclusiveEnd> scratch;
+    if (!scratch.try_set(capacity) || response.headers_truncated ||
+        response.content_length_count > 1 || (response.chunked && response.has_content_length) ||
+        !decltype(response_slots)::try_make(response.header_count, &response_slots))
         return false;
     const bool kUpgraded = response.status_code == 101;
     if (kUpgraded &&
@@ -184,38 +188,24 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     status[1] = last_decimal_digit(range_int{c.resp_status}.divided_by<10>().to_u64());
     status[2] = last_decimal_digit(range_int{c.resp_status}.to_u64());
     headers[0] = {{":status", 7}, {status, 3}};
-    *count = 1;
-    i64 used = 3;
-    for (i64 i = 0; i < response.header_count; ++i) {
-        const auto& h = response.headers[i];
+    range_int<1, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> written;
+    *count = written.to<u32>();
+    StrLength remaining = scratch - range_constant<3>();
+    for (const auto i : response_slots) {
+        const auto& h = i.at(response.headers);
         if (h2_is_prohibited_response_header(h.name.ptr, h.name.len.value()) ||
             http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "sec-websocket-accept", 20) ||
             http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-length", 14))
             continue;
         bool nominated = false;
-        for (i64 j = 0; j < response.header_count; ++j) {
-            const auto& connection = response.headers[j];
+        for (const auto j : response_slots) {
+            const auto& connection = j.at(response.headers);
             if (!http_header_name_eq_ci(
                     connection.name.ptr, connection.name.len.value(), "connection", 10))
                 continue;
-            const i64 connection_len = connection.value.len.value();
-            i64 start = 0;
-            while (start < connection_len) {
-                while (start < connection_len &&
-                       (connection.value.ptr[start] == ' ' || connection.value.ptr[start] == '\t' ||
-                        connection.value.ptr[start] == ','))
-                    ++start;
-                i64 end = start;
-                while (end < connection_len && connection.value.ptr[end] != ',') ++end;
-                i64 last = end;
-                while (last > start && (connection.value.ptr[last - 1] == ' ' ||
-                                        connection.value.ptr[last - 1] == '\t'))
-                    --last;
-                const i64 token_len = last - start;
-                nominated |= http_header_name_eq_ci(
-                    h.name.ptr, h.name.len.value(), connection.value.ptr + start, token_len);
-                if (end == connection_len) break;
-                start = end + 1;
+            if (ws_connection_list_contains(connection.value, h.name)) {
+                nominated = true;
+                break;
             }
         }
         if (nominated && kUpgraded &&
@@ -224,15 +214,25 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
                  h.name.ptr, h.name.len.value(), "sec-websocket-extensions", 24)))
             return false;
         if (nominated) continue;
-        const i64 name_len = h.name.len.value();
-        if (*count >= Http2Conn::kMaxHeadersPerReq || name_len > capacity - used) return false;
-        for (i64 j = 0; j < name_len; ++j) {
-            const char kCh = h.name.ptr[j];
-            constexpr char kLowercase[] = "abcdefghijklmnopqrstuvwxyz";
-            names[used + j] = kCh >= 'A' && kCh <= 'Z' ? kLowercase[kCh - 'A'] : kCh;
+        range_int<1, Http2Conn::kMaxHeadersPerReq> slot;
+        StrLength offset, next_remaining;
+        checked_index_range<INT64_MAX> name_bytes;
+        if (!slot.try_set(written.value()) || !offset.try_set((scratch - remaining).value()) ||
+            !next_remaining.try_set((remaining - h.name.len).value()) ||
+            !decltype(name_bytes)::try_make(h.name.len.value(), &name_bytes))
+            return false;
+        char* const name = names + offset.index();
+        for (const auto j : name_bytes) {
+            char ch = h.name.ptr[j.index()];
+            range_int<'A', 'Z' + 1> upper;
+            if (upper.try_set(range_int{ch}.value()))
+                ch = (upper + range_constant<'a' - 'A'>()).to<char>();
+            name[j.index()] = ch;
         }
-        headers[(*count)++] = {{names + used, name_len}, h.value};
-        used += name_len;
+        slot.at(headers) = {{name, h.name.len}, h.value};
+        written = slot + range_constant<1>();
+        *count = written.to<u32>();
+        remaining = next_remaining;
     }
     if (!kUpgraded) {
         c.resp_body_mode = response.status_code == 304   ? BodyMode::None

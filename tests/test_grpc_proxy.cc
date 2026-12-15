@@ -1418,6 +1418,94 @@ TEST(http2_websocket, http1_tls_bridge_iouring) {
     websocket_h2_case<IoUringEventLoop>(_tc, true, true, false, true);
 }
 
+TEST(http2_websocket, http1_response_header_slots_and_name_scratch) {
+    constexpr char kWire[] =
+        "HTTP/1.1 403 Forbidden\r\n"
+        "X: value\r\n"
+        "X-LaSt: tail\r\n"
+        "Connection: close\r\n\r\n";
+    ParsedResponse response{};
+    HttpResponseParser parser{};
+    REQUIRE(parser.parse(reinterpret_cast<const u8*>(kWire), sizeof(kWire) - 1, &response) ==
+            ParseStatus::Complete);
+    REQUIRE(response.header_count == 3);
+
+    constexpr auto kRepeatedCount = range_constant<Http2Conn::kMaxHeadersPerReq - 2>();
+    constexpr auto kConnectionSlot = kRepeatedCount + range_constant<1>();
+    constexpr auto kTailOffset = range_constant<3>() + kRepeatedCount;
+    constexpr auto kScratchSize = kTailOffset + range_constant<lit_str("X-LaSt").len.value()>();
+    const auto repeated = response.headers[0];
+    const auto tail = response.headers[1];
+    const auto connection = response.headers[2];
+    checked_index_range<kMaxHeaders> repeated_slots;
+    REQUIRE(decltype(repeated_slots)::try_make(kRepeatedCount.value(), &repeated_slots));
+    for (const auto slot : repeated_slots) slot.at(response.headers) = repeated;
+    kRepeatedCount.at(response.headers) = tail;
+    kConnectionSlot.at(response.headers) = connection;
+    response.header_count = kMaxHeaders;
+
+    Connection c{};
+    GrpcExchange x{};
+    hpack::Header headers[Http2Conn::kMaxHeadersPerReq]{};
+    char names[(kScratchSize + range_constant<1>()).value()];
+    u32 count = 0;
+    memset(names, '#', sizeof(names));
+    REQUIRE(h2ws_h1_response_headers(c, x, response, headers, &count, names, kScratchSize.value()));
+    CHECK_EQ(count, Http2Conn::kMaxHeadersPerReq);
+    CHECK(headers[0].name.eq(lit_str(":status")));
+    CHECK(headers[0].value.eq(lit_str("403")));
+    CHECK(kConnectionSlot.at(headers).name.eq(lit_str("x-last")));
+    CHECK(kConnectionSlot.at(headers).value.eq(lit_str("tail")));
+    CHECK_EQ(kScratchSize.at(names), '#');
+
+    memset(names, '#', sizeof(names));
+    kConnectionSlot.at(headers) = {lit_str("sentinel"), {}};
+    CHECK_FALSE(h2ws_h1_response_headers(
+        c, x, response, headers, &count, names, (kScratchSize - range_constant<1>()).value()));
+    CHECK_EQ(count, kConnectionSlot.to<u32>());
+    CHECK(kConnectionSlot.at(headers).name.eq(lit_str("sentinel")));
+    CHECK_EQ(kTailOffset.at(names), '#');
+
+    kConnectionSlot.at(response.headers) = repeated;
+    CHECK_FALSE(h2ws_h1_response_headers(c, x, response, headers, &count, names, sizeof(names)));
+    CHECK_EQ(count, Http2Conn::kMaxHeadersPerReq);
+    CHECK(kConnectionSlot.at(headers).name.eq(lit_str("x-last")));
+    CHECK_EQ(kScratchSize.at(names), '#');
+
+    c.resp_status = 418;
+    names[0] = '#';
+    count = 0;
+    response.header_count = kMaxHeaders + 1;
+    CHECK_FALSE(h2ws_h1_response_headers(c, x, response, headers, &count, names, sizeof(names)));
+    CHECK_EQ(c.resp_status, 418);
+    CHECK_EQ(count, 0u);
+    CHECK_EQ(names[0], '#');
+}
+
+TEST(http2_websocket, http1_response_connection_nomination_matches_exact_tokens) {
+    constexpr char kWire[] =
+        "HTTP/1.1 403 Forbidden\r\n"
+        "X-ExAcT: hidden\r\n"
+        "X-VeRsIoN: forwarded\r\n"
+        "Connection: , \tX-EXACT \t, x-version/1, \t\r\n"
+        "Content-Length: 0\r\n\r\n";
+    ParsedResponse response{};
+    HttpResponseParser parser{};
+    REQUIRE(parser.parse(reinterpret_cast<const u8*>(kWire), sizeof(kWire) - 1, &response) ==
+            ParseStatus::Complete);
+    Connection c{};
+    GrpcExchange x{};
+    hpack::Header headers[Http2Conn::kMaxHeadersPerReq]{};
+    char names[16];
+    u32 count = 0;
+    REQUIRE(h2ws_h1_response_headers(c, x, response, headers, &count, names, sizeof(names)));
+    REQUIRE(count == 2);
+    CHECK(headers[1].name.eq(lit_str("x-version")));
+    CHECK(headers[1].value.eq(lit_str("forwarded")));
+    CHECK(c.resp_body_mode == BodyMode::ContentLength);
+    CHECK_EQ(c.resp_body_remaining, 0);
+}
+
 struct H1WebSocketClient {
     int fd = -1;
     bool eof = false;
