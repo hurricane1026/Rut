@@ -50,6 +50,20 @@
 
 namespace rut {
 
+namespace detail {
+using CaptureSliceCount = range_int<0, UINT32_MAX + 1LL>;
+
+template <u32 SliceSize>
+[[nodiscard]] constexpr auto capture_slice_bytes(CaptureSliceCount slices) {
+    return slices.scaled_by<SliceSize>();
+}
+
+template <u32 SliceSize>
+[[nodiscard]] constexpr bool try_capture_mapping_bytes(CaptureSliceCount capacity, size_t* bytes) {
+    return capacity != 0 && capture_slice_bytes<SliceSize>(capacity).try_to_unsigned(bytes);
+}
+}  // namespace detail
+
 // CRTP base — provides submit/close/alloc methods via static dispatch.
 // No virtual functions, no vtable, no RTTI. The compiler inlines everything.
 //
@@ -1472,6 +1486,12 @@ public:
     bool set_capture(CaptureRing* ring) {
         capture_ring = ring;
         if (!ring) return true;
+        size_t bytes;
+        if (!detail::try_capture_mapping_bytes<kCaptureSliceSize>(range_int{connection_capacity},
+                                                                  &bytes)) {
+            capture_ring = nullptr;
+            return false;
+        }
         if (!capture_region_.initialized()) {
             if (!capture_region_.init_lazy(connection_capacity)) {
                 capture_ring = nullptr;
@@ -1480,7 +1500,7 @@ public:
         }
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_region_[i];
+                conns[i].capture_buf = &capture_region_.data()[checked_connection_slot(i, connection_capacity).index()];
         }
         return true;
     }
@@ -1852,7 +1872,9 @@ public:
         conns[id].json_arena.backend.pool = &pool;
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
+        if (capture_region_.initialized())
+            conns[id].capture_buf =
+                &capture_region_.data()[checked_connection_slot(id, connection_capacity).index()];
         return &conns[id];
     }
 
