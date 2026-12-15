@@ -970,11 +970,14 @@ struct FrameResult {
             if (kErr != Http2Error::NoError) return kErr;
             // Adjust live stream send windows by the INITIAL_WINDOW_SIZE delta.
             const auto delta = range_int{parsed_settings.initial_window_size} - old_window;
+            StreamSlots slots;
             if (delta.value() != 0) {
-                for (u32 i = 0; i < c.nstreams; i++) {
-                    if (c.streams[i].state == Http2StreamState::Closed) continue;
+                if (!StreamSlots::try_make(c.nstreams, &slots)) return Http2Error::InternalError;
+                for (const auto slot : slots) {
+                    const auto& stream = slot.at(c.streams);
+                    if (stream.state == Http2StreamState::Closed) continue;
                     i32 next;
-                    if (!(range_int{c.streams[i].send_window} + delta).to(&next))
+                    if (!(range_int{stream.send_window} + delta).to(&next))
                         return Http2Error::FlowControlError;
                 }
             }
@@ -987,10 +990,10 @@ struct FrameResult {
                 return Http2Error::InternalError;
             c.peer_settings = parsed_settings;
             if (delta.value() != 0) {
-                for (u32 i = 0; i < c.nstreams; i++) {
-                    if (c.streams[i].state == Http2StreamState::Closed) continue;
-                    if (!(range_int{c.streams[i].send_window} + delta)
-                             .to(&c.streams[i].send_window))
+                for (const auto slot : slots) {
+                    auto& stream = slot.at(c.streams);
+                    if (stream.state == Http2StreamState::Closed) continue;
+                    if (!(range_int{stream.send_window} + delta).to(&stream.send_window))
                         return Http2Error::FlowControlError;
                 }
             }
@@ -1362,8 +1365,16 @@ struct FrameResult {
                 conn_recv_credit = 0;
             }
         }
-        for (u32 i = 0; i < nstreams; i++) {
-            Http2Stream& s = streams[i];
+        StreamSlots slots;
+        if (!StreamSlots::try_make(nstreams, &slots)) {
+            goaway_sent = w.emit<kLongControlFrame>(
+                              write_goaway, last_stream_id, Http2Error::InternalError) ||
+                          goaway_sent;
+            *out_written = w.used().value();
+            return {pos.value(), true};
+        }
+        for (const auto slot : slots) {
+            Http2Stream& s = slot.at(streams);
             if (s.recv_credit && w.room(kShortControlFrame)) {
                 if (s.state == Http2StreamState::Open ||
                     s.state == Http2StreamState::HalfClosedLocal) {
