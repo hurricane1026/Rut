@@ -13017,7 +13017,7 @@ template <typename Loop>
 bool ws_finish_tls_shutdown(Loop* loop, Connection& conn) {
     if constexpr (requires {
                       loop->grpc_upstreams;
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                       loop->upstream_release(u16{});
                   }) {
         if (const Http2Conn* h2 = resolve_h2(loop, conn);
@@ -13049,7 +13049,7 @@ template <typename Loop>
 bool ws_drive_close(Loop* loop, Connection& conn) {
     if constexpr (requires {
                       loop->grpc_upstreams;
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                       loop->upstream_release(u16{});
                   }) {
         const Http2Conn* h2 = resolve_h2(loop, conn);

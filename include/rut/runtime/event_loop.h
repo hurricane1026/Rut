@@ -463,11 +463,11 @@ public:
         c.reset_passive_health_observations();
         if constexpr (
             requires {
-                self().pool.alloc();
+                self().pool.alloc_lease();
                 self().tls_setup(c);
             } ||
             requires {
-                self().pool.alloc();
+                self().pool.alloc_lease();
                 self().backend.add_send_tls(c, c.send_buf.data(), 1u);
             }) {
             if ((!c.is_health_probe || !c.health_probe_tcp) && c.request_config.pinned() &&
@@ -678,7 +678,7 @@ public:
             return;
         }
         if (ev.result > 0) {
-            if constexpr (requires { self().pool.alloc_bulk(); }) {
+            if constexpr (requires { self().pool.alloc_bulk_lease(); }) {
                 // H2 input can arrive while a downstream send owns the slots.
                 // Reserve the next complete receive without running its parser
                 // or changing the pending send callback/progress.

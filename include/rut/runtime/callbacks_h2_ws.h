@@ -16,7 +16,7 @@ template <typename Loop>
 void h2ws_open_sessions(Loop* loop, Connection& down) {
     if constexpr (requires {
                       loop->grpc_upstreams;
-                      loop->pool.alloc_bulk();
+                      loop->pool.alloc_bulk_lease();
                   }) {
         Http2Conn* down_h2 = resolve_h2(loop, down);
         if (!down_h2 || down_h2->grpc.upstream) return;

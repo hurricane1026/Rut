@@ -315,6 +315,7 @@ jobs:
           python3 scripts/test_functional_cast_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_mixed_sign_compare_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_pointer_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_uaf_allocator_gate.py build/check_u64_to_i64.so --clang clang-22
           audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
@@ -380,6 +381,18 @@ jobs:
             --uaf-pointer-inventory uaf-pointer-fields.jsonl \
             --strict-uaf-pointers \
             --allow-uaf-pointer-in include/rut/runtime/crypto_c.h \
+            --uaf-allocator-inventory uaf-allocator-calls.jsonl \
+            --strict-uaf-allocators \
+            --allow-uaf-escape-in include/rut/runtime/callbacks_grpc.h \
+            --allow-uaf-escape-in include/rut/runtime/connection_base.h \
+            --allow-uaf-escape-in include/rut/runtime/epoll_event_loop.h \
+            --allow-uaf-escape-in include/rut/runtime/event_loop.h \
+            --allow-uaf-escape-in include/rut/runtime/iouring_event_loop.h \
+            --allow-uaf-escape-in include/rut/runtime/receive_headroom.h \
+            --allow-uaf-escape-in include/rut/runtime/response_body_chain.h \
+            --allow-uaf-escape-in src/runtime/arena.cc \
+            --allow-uaf-escape-in src/runtime/ws_deflate.cc \
+            --allow-uaf-escape-in src/runtime/ws_h2.cc \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
             --strict-signed-buffer-function rut::build_redirect_response \
@@ -493,6 +506,7 @@ jobs:
             unsigned-32-parameters.jsonl
             32bit-fields.jsonl
             uaf-pointer-fields.jsonl
+            uaf-allocator-calls.jsonl
             unsigned-32-parameter-coverage.json
             unsigned-32-parameter-identities.json
             nodiscard.txt
