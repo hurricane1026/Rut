@@ -5091,7 +5091,7 @@ public:
             const bool precise_timer_ok = backend.add_response_read_timer(
                 c.id,
                 c,
-                static_cast<u32>(c.response_read_deadline_seconds) * 1000u,
+                range_int{c.response_read_deadline_seconds}.scaled_by<1000>().to<u32>(),
                 c.response_read_deadline_generation,
                 c.upstream_episode);
             if (!precise_timer_ok) {
@@ -5262,7 +5262,7 @@ public:
             c.response_read_timer_last_progress_ns == 0)
             return false;
         const u64 timeout_ns =
-            static_cast<u64>(c.response_read_deadline_seconds) * 1'000'000'000ull;
+            range_int{c.response_read_deadline_seconds}.scaled_by<1'000'000'000>().to_u64();
         const u32 remaining_ms = response_read_timer_remaining_ms(
             c.response_read_timer_last_progress_ns, timeout_ns, now_ns);
         if (remaining_ms == 0) return false;
@@ -5341,7 +5341,7 @@ public:
         return backend.add_response_read_timer(
             c.id,
             c,
-            static_cast<u32>(c.response_read_deadline_seconds) * 1000u,
+            range_int{c.response_read_deadline_seconds}.scaled_by<1000>().to<u32>(),
             c.response_read_deadline_generation,
             c.upstream_episode);
     }
@@ -6413,7 +6413,7 @@ public:
         if (c.response_read_timer_last_progress_ns == 0 ||
             response_read_timer_remaining_ms(
                 c.response_read_timer_last_progress_ns,
-                static_cast<u64>(c.response_read_deadline_seconds) * 1'000'000'000ull,
+                range_int{c.response_read_deadline_seconds}.scaled_by<1'000'000'000>().to_u64(),
                 monotonic_ns()) != 0)
             return false;
 
@@ -6928,7 +6928,7 @@ public:
         if (saw_timer_target) {
             const u64 now_ns = monotonic_ns();
             const u64 timeout_ns =
-                static_cast<u64>(c.response_read_deadline_seconds) * 1'000'000'000ull;
+                range_int{c.response_read_deadline_seconds}.scaled_by<1'000'000'000>().to_u64();
             if (response_read_timer_remaining_ms(
                     c.response_read_timer_last_progress_ns, timeout_ns, now_ns) == 0) {
                 record_passive_timeout(this, c);
@@ -7165,7 +7165,7 @@ public:
                 if (!saw_semantic_target) continue;
                 const u64 now_ns = monotonic_ns();
                 const u64 timeout_ns =
-                    static_cast<u64>(c.response_read_deadline_seconds) * 1'000'000'000ull;
+                    range_int{c.response_read_deadline_seconds}.scaled_by<1'000'000'000>().to_u64();
                 const u64 last = c.response_read_timer_last_progress_ns;
                 const bool due = response_read_timer_remaining_ms(last, timeout_ns, now_ns) == 0;
                 if (due) {
