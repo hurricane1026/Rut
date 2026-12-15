@@ -4440,12 +4440,27 @@ struct WsOutputLiteralBounds {
     bool complete = true;
 };
 
+constexpr i64 kWsOutputVisitBudget = 4096;
+constexpr i64 kWsOutputMaxDepth = 128;
+using WsOutputLocalSlots = checked_index_range<AstFunctionDecl::kMaxParams + HirRoute::kMaxLocals>;
+using WsOutputVisits = range_int<0, kWsOutputVisitBudget + 1>;
+// Keep the first rejected depth so that reaching it still counts as a visit.
+using WsOutputDepth = range_int<0, kWsOutputMaxDepth + 2>;
+
 // Follow only the produced String/Bytes value, not inputs to JSON/hash work.
 // Dynamic data retains runtime checks; literal Text components and a proven
 // minimum length retain the compile-time guarantees of the recipe path.
-static WsOutputLiteralBounds ws_output_literal_bounds(
-    const HirExpr& value, const HirLocal* locals, u32 count, u32& visits, u32 depth = 0) {
-    if (++visits > 4096 || depth > 128) return {0, true, false};
+[[nodiscard]] static WsOutputLiteralBounds ws_output_literal_bounds(
+    const HirExpr& value,
+    const HirLocal* locals,
+    const WsOutputLocalSlots& local_slots,
+    WsOutputVisits& visits,
+    WsOutputDepth depth = {}) {
+    range_int<0, kWsOutputMaxDepth + 1> active_depth;
+    if (!visits.try_set((visits + range_constant<1>()).value()) ||
+        !active_depth.try_set(depth.value()))
+        return {0, true, false};
+    const auto next_depth = active_depth + range_constant<1>();
     if (value.kind == HirExprKind::StrLit || value.kind == HirExprKind::BytesLit) {
         u32 length = 0;
         if (!range_int(value.str_value.len.value()).to(&length)) return {0, true, false};
@@ -4453,35 +4468,42 @@ static WsOutputLiteralBounds ws_output_literal_bounds(
                 value.kind == HirExprKind::BytesLit || ws_valid_text_payload(value.str_value)};
     }
     if (value.kind == HirExprKind::LocalRef) {
-        for (u32 i = 0; i < count; ++i)
-            if (locals[i].ref_index == value.local_index)
-                return ws_output_literal_bounds(locals[i].init, locals, count, visits, depth + 1);
+        for (const auto slot : local_slots) {
+            const auto& local = locals[slot.index()];
+            if (local.ref_index == value.local_index)
+                return ws_output_literal_bounds(
+                    local.init, locals, local_slots, visits, next_depth);
+        }
         return {};
     }
     if ((value.kind == HirExprKind::BoundValue || value.kind == HirExprKind::ValueOf) && value.lhs)
-        return ws_output_literal_bounds(*value.lhs, locals, count, visits, depth + 1);
+        return ws_output_literal_bounds(*value.lhs, locals, local_slots, visits, next_depth);
     if (value.kind == HirExprKind::LetIn && value.rhs)
-        return ws_output_literal_bounds(*value.rhs, locals, count, visits, depth + 1);
+        return ws_output_literal_bounds(*value.rhs, locals, local_slots, visits, next_depth);
     if (value.kind == HirExprKind::StringConcat && value.lhs && value.rhs) {
-        const auto kLhs = ws_output_literal_bounds(*value.lhs, locals, count, visits, depth + 1);
-        const auto kRhs = ws_output_literal_bounds(*value.rhs, locals, count, visits, depth + 1);
-        const u64 kSize = u64{kLhs.minimum} + kRhs.minimum;
-        return {kSize > 0xffffffffu ? 0xffffffffu : static_cast<u32>(kSize),
+        const auto kLhs =
+            ws_output_literal_bounds(*value.lhs, locals, local_slots, visits, next_depth);
+        const auto kRhs =
+            ws_output_literal_bounds(*value.rhs, locals, local_slots, visits, next_depth);
+        const auto kSize = range_int{kLhs.minimum} + range_int{kRhs.minimum};
+        return {kSize.min(range_constant<UINT32_MAX>()).to<u32>(),
                 kLhs.valid_utf8 && kRhs.valid_utf8,
                 kLhs.complete && kRhs.complete};
     }
     if (value.kind == HirExprKind::IfElse && value.lhs && value.rhs && value.args.len == 1 &&
         value.args[0]) {
         ConstValue condition{};
-        if (const_eval_expr(*value.lhs, locals, count, &condition, 0) &&
+        if (const_eval_expr(*value.lhs, locals, local_slots.size().value(), &condition, 0) &&
             condition.type == HirTypeKind::Bool)
             return ws_output_literal_bounds(condition.bool_value ? *value.rhs : *value.args[0],
                                             locals,
-                                            count,
+                                            local_slots,
                                             visits,
-                                            depth + 1);
-        const auto kYes = ws_output_literal_bounds(*value.rhs, locals, count, visits, depth + 1);
-        const auto kNo = ws_output_literal_bounds(*value.args[0], locals, count, visits, depth + 1);
+                                            next_depth);
+        const auto kYes =
+            ws_output_literal_bounds(*value.rhs, locals, local_slots, visits, next_depth);
+        const auto kNo =
+            ws_output_literal_bounds(*value.args[0], locals, local_slots, visits, next_depth);
         return {kYes.minimum < kNo.minimum ? kYes.minimum : kNo.minimum,
                 kYes.valid_utf8 && kNo.valid_utf8,
                 kYes.complete && kNo.complete};
@@ -10735,9 +10757,12 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         return frontend_error(FrontendError::UnsupportedSyntax, call.args[i]->span);
                 }
                 if (kForward || i == 1) {
-                    u32 visits = 0;
+                    WsOutputLocalSlots local_slots;
+                    if (!WsOutputLocalSlots::try_make(local_count, &local_slots))
+                        return frontend_error(FrontendError::TooManyItems, call.args[i]->span);
+                    WsOutputVisits visits;
                     const auto kBounds =
-                        ws_output_literal_bounds(value.value(), locals, local_count, visits);
+                        ws_output_literal_bounds(value.value(), locals, local_slots, visits);
                     if (!kBounds.complete)
                         return frontend_error(FrontendError::TooManyItems, call.args[i]->span);
                     const i64 kMaximum = kForward ? (scratch->ws_handler.max_message_size
