@@ -145,14 +145,10 @@ using IoUringEnterFlags = u32;  // RUT_32BIT: ABI Linux io_uring_enter flags.
     u64 ns = 0;
     if (sub_overflow(deadline_ns, now, &ns)) return io_uring_enter(fd, to_submit, 0, flags);
     IoTimespec timeout{};
-    const u64 seconds = ns / 1'000'000'000;
-    range_int<0, __int128_t{INT64_MAX} + 1> bounded_seconds;
-    if (!bounded_seconds.try_set(seconds))
-        timeout.tv_sec = INT64_MAX;
-    else
-        timeout.tv_sec = bounded_seconds.to<i64>();
-    const i32 nanoseconds = static_cast<i32>(ns % 1'000'000'000);
-    timeout.tv_nsec = nanoseconds;
+    const auto seconds = bounded_quotient<1'000'000'000>(ns);
+    const auto nanoseconds = bounded_remainder<1'000'000'000>(ns);
+    timeout.tv_sec = seconds.template to<decltype(IoTimespec::tv_sec)>();
+    timeout.tv_nsec = nanoseconds.template to<decltype(IoTimespec::tv_nsec)>();
     io_uring_getevents_arg args{};
     args.ts = static_cast<decltype(args.ts)>(reinterpret_cast<uintptr_t>(&timeout));
     const i32 ret = static_cast<i32>(syscall(
