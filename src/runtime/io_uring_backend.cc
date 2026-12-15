@@ -1388,13 +1388,18 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
         return 0;
     // Only cancel op types that are actually in flight to avoid wasting
     // SQ/CQ capacity with no-op cancels that produce -ENOENT completions.
-    u32 submitted = 0;
+    range_int<0, 7> submitted;
+    const auto record_submission = [&]() {
+        const auto next = submitted + range_constant<1>();
+        if (!submitted.try_set(next.value()))
+            RUT_TRAP("cancel submission count exceeded its fixed bound");
+    };
     if (recv_armed) {
         if (cancel_by_user_data(encode_user_data(conn_id, IoEventType::Recv),
                                 conn_id,
                                 IoEventType::Recv,
                                 kDownstreamCloseCancelAux))
-            submitted++;
+            record_submission();
     }
     if (send_armed) {
         const u32 generation = conn_id < connection_capacity ? send_state[conn_id].generation : 0;
@@ -1402,7 +1407,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                                 conn_id,
                                 IoEventType::Send,
                                 generation == 0 ? 0 : generation | kNonUpstreamSendCancelBit)) {
-            submitted++;
+            record_submission();
             if (send_cancel_owned) *send_cancel_owned = generation != 0;
         }
     }
@@ -1415,7 +1420,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                     IoEventType::UpstreamRecv,
                     kUpstreamCloseCancelAux,
                     upstream_episode)) {
-                submitted++;
+                record_submission();
                 if (upstream_cancel_mask) *upstream_cancel_mask |= kUpstreamOpRecv;
             }
         }
@@ -1426,7 +1431,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                     IoEventType::UpstreamSend,
                     kUpstreamCloseCancelAux,
                     upstream_episode)) {
-                submitted++;
+                record_submission();
                 if (upstream_cancel_mask) *upstream_cancel_mask |= kUpstreamOpSend;
             }
         }
@@ -1437,7 +1442,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                 IoEventType::UpstreamConnect,
                 kUpstreamCloseCancelAux,
                 upstream_episode)) {
-            submitted++;
+            record_submission();
             if (upstream_cancel_mask) *upstream_cancel_mask |= kUpstreamOpConnect;
         }
     }
@@ -1450,7 +1455,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                 conn_id,
                 IoEventType::HandlerTimer,
                 yield_timer_gen))
-            submitted++;
+            record_submission();
     }
 
     // Submit immediately so cancels take effect before close_conn_impl()
@@ -1466,7 +1471,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
         record_enter_error(ret.error());
         break;  // other error — event loop will stop instead of retrying forever
     }
-    return submitted;
+    return submitted.to<u32>();
 }
 
 // --- Wait (submit + harvest) ---
