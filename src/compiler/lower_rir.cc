@@ -7023,57 +7023,63 @@ template <typename Predicate>
             // (a compare there masks the error as a plain value — the
             // masquerade the prelude exists to stop), as do eager local
             // inits: both evaluate with the error live.
+            using BlockSlots = checked_index_range<MirFunction::kMaxBlocks>;
+            using BlockSlot = BlockSlots::index_type;
+            const auto& function = mir.functions[i];
+            BlockSlots slots;
+            if (!BlockSlots::try_make(function.blocks.len, &slots)) return true;
             bool error_reachable[MirFunction::kMaxBlocks]{};
-            if (mir.functions[i].blocks.len > 0) {
-                u32 stack[MirFunction::kMaxBlocks]{};
-                u32 sp = 0;
-                error_reachable[0] = true;
-                stack[sp++] = 0;
-                while (sp > 0) {
-                    const u32 bi = stack[--sp];
-                    const auto& term = mir.functions[i].blocks[bi].term;
-                    u32 succ[2]{};
-                    u32 succ_count = 0;
-                    if (term.kind == MirTerminatorKind::Jump) {
-                        succ[succ_count++] = term.then_block;
-                    } else if (term.kind == MirTerminatorKind::LoopHeader) {
-                        succ[succ_count++] = term.then_block;
-                        succ[succ_count++] = term.else_block;
-                    } else if (term.kind == MirTerminatorKind::Branch) {
-                        bool err_then = true;
-                        bool err_else = true;
-                        bool outcome = false;
-                        if (!term.use_cmp &&
-                            RecoveryScan::fold_error_outcome(&term.cond, ci, &outcome)) {
-                            err_then = outcome;
-                            err_else = !outcome;
-                        } else if (term.use_cmp && term.rhs.kind == MirValueKind::BoolConst &&
-                                   RecoveryScan::fold_error_outcome(&term.lhs, ci, &outcome)) {
-                            // Match-subject form: branch taken when the folded
-                            // subject equals the arm's pattern.
-                            err_then = outcome == term.rhs.bool_value;
-                            err_else = !err_then;
-                        }
-                        if (err_then) succ[succ_count++] = term.then_block;
-                        if (err_else) succ[succ_count++] = term.else_block;
-                    } else if (is_mir_yield(term.kind)) {
-                        if (mir.functions[i].has_explicit_resume_blocks &&
-                            term.yield_next_state <= mir.functions[i].waits.len) {
-                            succ[succ_count++] =
-                                mir.functions[i].resume_blocks[term.yield_next_state];
-                        } else {
-                            // Resume target unknown — conservatively treat
-                            // every block as error-reachable.
-                            for (u32 all = 0; all < mir.functions[i].blocks.len; all++)
-                                error_reachable[all] = true;
-                            break;
-                        }
+            BlockSlot stack[MirFunction::kMaxBlocks]{};
+            BlockSlots::count_type pending;
+            auto enqueue = [&](u32 id) {
+                if (id >= slots.size().to<u32>()) return true;
+                BlockSlot node;
+                if (!node.try_set(id)) return false;
+                if (node.at(error_reachable)) return true;
+                BlockSlot slot;
+                if (!slot.try_set(pending.value())) return false;
+                node.at(error_reachable) = true;
+                slot.at(stack) = node;
+                pending = slot + range_constant<1>();
+                return true;
+            };
+            if (!enqueue(0)) return true;
+            while (pending != 0) {
+                const auto slot = pending.max(range_constant<1>()) - range_constant<1>();
+                pending = slot;
+                const auto bi = slot.at(stack);
+                const auto& term = bi.at(function.blocks.data).term;
+                if (term.kind == MirTerminatorKind::Jump) {
+                    if (!enqueue(term.then_block)) return true;
+                } else if (term.kind == MirTerminatorKind::LoopHeader) {
+                    if (!enqueue(term.then_block) || !enqueue(term.else_block)) return true;
+                } else if (term.kind == MirTerminatorKind::Branch) {
+                    bool err_then = true;
+                    bool err_else = true;
+                    bool outcome = false;
+                    if (!term.use_cmp &&
+                        RecoveryScan::fold_error_outcome(&term.cond, ci, &outcome)) {
+                        err_then = outcome;
+                        err_else = !outcome;
+                    } else if (term.use_cmp && term.rhs.kind == MirValueKind::BoolConst &&
+                               RecoveryScan::fold_error_outcome(&term.lhs, ci, &outcome)) {
+                        // Match-subject form: branch taken when the folded
+                        // subject equals the arm's pattern.
+                        err_then = outcome == term.rhs.bool_value;
+                        err_else = !err_then;
                     }
-                    for (u32 si = 0; si < succ_count; si++) {
-                        if (succ[si] >= mir.functions[i].blocks.len) continue;
-                        if (error_reachable[succ[si]]) continue;
-                        error_reachable[succ[si]] = true;
-                        stack[sp++] = succ[si];
+                    if ((err_then && !enqueue(term.then_block)) ||
+                        (err_else && !enqueue(term.else_block)))
+                        return true;
+                } else if (is_mir_yield(term.kind)) {
+                    if (function.has_explicit_resume_blocks &&
+                        term.yield_next_state <= function.waits.len) {
+                        if (!enqueue(function.resume_blocks[term.yield_next_state])) return true;
+                    } else {
+                        // Resume target unknown — conservatively treat
+                        // every block as error-reachable.
+                        for (const auto all : slots) all.at(error_reachable) = true;
+                        break;
                     }
                 }
             }
@@ -7086,9 +7092,9 @@ template <typename Predicate>
                         &mir.functions[i].locals[li].init, ci, /*top_level_cond=*/false))
                     return true;
             }
-            for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
-                if (!error_reachable[bi]) continue;
-                const auto& block = mir.functions[i].blocks[bi];
+            for (const auto bi : slots) {
+                if (!bi.at(error_reachable)) continue;
+                const auto& block = bi.at(function.blocks.data);
                 for (u32 ei = 0; ei < block.effects.len; ei++) {
                     const u32 value_index = block.effects[ei].value_index;
                     if (value_index >= mir.functions[i].values.len) continue;
