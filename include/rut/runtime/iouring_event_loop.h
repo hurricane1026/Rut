@@ -8221,19 +8221,17 @@ public:
     // owns its wakeup — otherwise waits longer than keepalive_timeout
     // get resumed early by the wheel's 1-second tick.
     //
-    // Falls back to the 1-second wheel if the SQ is full; the wheel
-    // tick callback checks pending_handler_fn and resumes from there,
-    // degrading precision but preserving liveness.
+    // Falls back to the 1-second wheel if the SQ is full or precise timer
+    // generations are exhausted. The wheel tick resumes pending_handler_fn.
     //
     // On success, increments pending_ops and sets yield_armed so
     // close_conn_impl will submit a cancel SQE — keeping the slot
     // pinned until the timer's CQE is harvested, so a late stale
     // HandlerTimer can't resume a handler on a reused slot.
     //
-    // Returns false if no timer could be scheduled faithfully: under
-    // catastrophic SQ pressure (IORING_OP_TIMEOUT fails even after
-    // flush+retry) AND the requested wait exceeds what the 1-second
-    // wheel fallback can represent (~63s). Caller fails the request.
+    // Returns false if a precise timer is unavailable and the requested wait
+    // exceeds what the 1-second wheel can represent (~63s). Caller fails the
+    // request.
     [[nodiscard]] bool schedule_yield_timer(Connection& conn, u32 ms) {
         timer.remove(&conn);
         // Ensure a recv is in flight so peer disconnect during wait(ms)
@@ -8263,8 +8261,7 @@ public:
             record_submitted_op(conn);
             return true;
         }
-        // Catastrophic SQ pressure — add_yield_timeout already did one
-        // flush+retry. Fall back to the 1-second wheel, but only if
+        // Fall back to the 1-second wheel, but only if
         // the wait actually fits: 64 slots × 1s, so seconds in
         // [1, 63] land faithfully; seconds 64+ would wrap mod-64 and
         // fire far too early. Fail the request rather than shorten.
@@ -8282,7 +8279,10 @@ public:
         const bool timeout_armed = conn.yield_timeout_armed;
         conn.yield_armed = false;
         conn.yield_timeout_armed = false;
-        conn.yield_timer_gen++;
+        // The final generation is never issued to the kernel. Once reached,
+        // it stays invalid even when a later wheel-backed wait is disarmed.
+        conn.yield_timer_gen =
+            (range_int{old_gen} + range_constant<1>()).min(range_constant<UINT32_MAX>()).to<u32>();
         timer.remove(&conn);
         if (timeout_armed) (void)backend.cancel_yield_timeout(conn.id, old_gen);
     }
@@ -8291,8 +8291,8 @@ public:
     // TIMEOUT SQE (ms granularity — fine for byte pacing; throttle_resume
     // re-checks the budget so rounding/early wake is safe). Reuses the JIT yield
     // timeout machinery; the HandlerTimer CQE routes back to throttle_resume when
-    // the connection is throttle_paused. Returns false on SQ pressure → caller
-    // falls back to the keepalive wheel.
+    // the connection is throttle_paused. A false return lets the caller fall
+    // back to the keepalive wheel when a precise timer is unavailable.
     [[nodiscard]] bool arm_throttle_timer(Connection& conn, u64 delay_ns) {
         if (!conn.ws_shutdown_deadline_armed)
             timer.remove(&conn);

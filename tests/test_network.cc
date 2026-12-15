@@ -44184,6 +44184,71 @@ TEST(iouring_local_body_epoch, unowned_local_body_send_does_not_defer_epoch) {
     close(downstream[1]);
 }
 
+TEST(iouring_yield_timer, exhaustion_keeps_cancelled_target_stale_and_allows_short_wheel) {
+    ScopedIoUringLoopForRetirement guard;
+    if (!guard.init(64)) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    i32 sockets[2] = {-1, -1};
+    REQUIRE_EQ(rut::test::stream_socketpair(sockets), 0);
+    ScopedListenerTestFd peer(sockets[1]);
+    ScopedListenerTestFd downstream(sockets[0]);
+    conn->fd = downstream.fd;
+    conn->yield_timer_gen = UINT32_MAX - 2;
+
+    REQUIRE(loop->schedule_yield_timer(*conn, 60'000));
+    REQUIRE_EQ(conn->yield_timer_gen, UINT32_MAX - 1);
+    REQUIRE(conn->yield_timeout_armed);
+    REQUIRE(conn->recv_armed);
+    REQUIRE_EQ(conn->pending_ops, 2u);
+    loop->disarm_yield_timer(*conn);
+    REQUIRE_EQ(conn->yield_timer_gen, UINT32_MAX);
+    CHECK_FALSE(conn->yield_timeout_armed);
+    REQUIRE_EQ(conn->pending_ops, 2u);
+
+    const auto previous_timespec = conn->yield_timespec;
+    const u32 previous_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
+    const u32 previous_pending = loop->backend.pending;
+    CHECK_FALSE(loop->schedule_yield_timer(*conn, 64'000));
+    REQUIRE(loop->schedule_yield_timer(*conn, 5));
+    CHECK_EQ(conn->yield_timer_gen, UINT32_MAX);
+    CHECK(conn->yield_armed);
+    CHECK_FALSE(conn->yield_timeout_armed);
+    CHECK_FALSE(conn->timer_node.empty());
+    CHECK_EQ(conn->yield_timespec.tv_sec, previous_timespec.tv_sec);
+    CHECK_EQ(conn->yield_timespec.tv_nsec, previous_timespec.tv_nsec);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), previous_tail);
+    CHECK_EQ(loop->backend.pending, previous_pending);
+
+    const u64 until = monotonic_ns() + 1'000'000'000ull;
+    u32 timer_completions = 0;
+    while (conn->pending_ops == 2 && monotonic_ns() < until) {
+        IoEvent events[8]{};
+        const u32 count =
+            loop->backend.wait(events, 8, loop->conns, loop->slots_initialized, false);
+        for (u32 i = 0; i < count; ++i) {
+            if (events[i].type != IoEventType::HandlerTimer) continue;
+            CHECK_EQ(events[i].conn_id, conn->id);
+            CHECK_EQ(static_cast<u32>(events[i].result), UINT32_MAX - 1);
+            ++timer_completions;
+            loop->dispatch(events[i]);
+        }
+        if (count == 0) usleep(1000);
+    }
+    CHECK_EQ(timer_completions, 1u);
+    CHECK_EQ(conn->pending_ops, 1u);
+    CHECK(conn->yield_armed);
+    CHECK_FALSE(conn->yield_timeout_armed);
+    CHECK_FALSE(conn->timer_node.empty());
+
+    loop->disarm_yield_timer(*conn);
+    CHECK_EQ(conn->yield_timer_gen, UINT32_MAX);
+    CHECK(conn->timer_node.empty());
+    downstream.fd = -1;  // close_conn owns this fd from here.
+    loop->close_conn(*conn);
+}
+
 TEST(iouring_response_read_timer,
      armed_owner_blocks_reuse_and_exact_expiry_reclaims_without_live_behavior) {
     ScopedIoUringLoopForRetirement guard;

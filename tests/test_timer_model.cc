@@ -185,12 +185,12 @@ TEST(timer_model, epoll_disarm_removes_all_entries_and_preserves_peer) {
     REQUIRE(loop.yield_heap.push(150, 1, (c->id + 1) % 64));
     loop.disarm_yield_timer(*c);
     CHECK_FALSE(c->yield_armed);
-    CHECK_EQ(c->yield_timer_gen, 10u);
+    CHECK_EQ(c->yield_timer_gen, 9u);
     CHECK(c->timer_node.empty());
     CHECK_EQ(loop.yield_heap.size, 1u);
     CHECK_EQ(loop.yield_heap.top().deadline_ns, 150u);
     loop.disarm_yield_timer(*c);
-    CHECK_EQ(c->yield_timer_gen, 10u);
+    CHECK_EQ(c->yield_timer_gen, 9u);
     loop.pool.destroy();
     loop.destroy_slot_storage();
 }

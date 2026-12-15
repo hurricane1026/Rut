@@ -1195,7 +1195,6 @@ public:
     void disarm_yield_timer(Connection& conn) {
         if (!conn.yield_armed) return;
         conn.yield_armed = false;
-        conn.yield_timer_gen++;
         timer.remove(&conn);
         if (yield_heap.remove_by_conn(conn.id) > 0) rearm_yield_timerfd();
     }

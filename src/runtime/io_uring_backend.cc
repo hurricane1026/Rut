@@ -1212,6 +1212,10 @@ bool IoUringBackend::flush_pending_nonblocking() {
 bool IoUringBackend::add_yield_timeout(u32 conn_id, Connection& conn, u32 ms) {
     if (connection_capacity == 0 || conn_id >= connection_capacity || conn.id != conn_id)
         return false;
+    // Keep UINT32_MAX out of user_data so it can invalidate the last token.
+    range_int<1, UINT32_MAX> next_generation;
+    if (!next_generation.try_set((range_int{conn.yield_timer_gen} + range_constant<1>()).value()))
+        return false;
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return false;
 
@@ -1225,8 +1229,9 @@ bool IoUringBackend::add_yield_timeout(u32 conn_id, Connection& conn, u32 ms) {
     sqe->addr = reinterpret_cast<u64>(&conn.yield_timespec);
     sqe->len = 1;  // one timespec
     sqe->off = 0;  // count=0 → plain relative timeout (no "wait for N events" semantics)
-    conn.yield_timer_gen++;
-    sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, conn.yield_timer_gen);
+    const u32 generation = next_generation.to<u32>();
+    sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, generation);
+    conn.yield_timer_gen = generation;
 
     commit_sqe();
     return true;
