@@ -3907,6 +3907,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         std::map<const VarDecl*, std::set<OwnerKey>> aliases;
         std::map<const VarDecl*, std::set<OwnerKey>> owner_aliases;
         std::map<const VarDecl*, std::set<const VarDecl*>> conn_aliases;
+        std::map<const VarDecl*, std::set<const VarDecl*>> conn_subobject_aliases;
         std::set<const VarDecl*> dead_aliases;
         std::set<const VarDecl*> dead_conns;
 
@@ -3923,16 +3924,25 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             return changed;
         }
 
-        bool join_from(const CfgState& pred) {
-            bool changed = join_owner_map(aliases, pred.aliases);
-            if (join_owner_map(owner_aliases, pred.owner_aliases)) changed = true;
-            for (const auto& [var, targets] : pred.conn_aliases) {
+        static bool join_var_map(
+            std::map<const VarDecl*, std::set<const VarDecl*>>& dst_map,
+            const std::map<const VarDecl*, std::set<const VarDecl*>>& src_map) {
+            bool changed = false;
+            for (const auto& [var, targets] : src_map) {
                 if (targets.empty()) continue;
-                auto& dst = conn_aliases[var];
+                auto& dst = dst_map[var];
                 for (const VarDecl* target : targets) {
                     if (target && dst.insert(target).second) changed = true;
                 }
             }
+            return changed;
+        }
+
+        bool join_from(const CfgState& pred) {
+            bool changed = join_owner_map(aliases, pred.aliases);
+            if (join_owner_map(owner_aliases, pred.owner_aliases)) changed = true;
+            if (join_var_map(conn_aliases, pred.conn_aliases)) changed = true;
+            if (join_var_map(conn_subobject_aliases, pred.conn_subobject_aliases)) changed = true;
             for (const VarDecl* v : pred.dead_aliases) {
                 if (dead_aliases.insert(v).second) changed = true;
             }
@@ -3992,9 +4002,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     static bool is_invalidation_method(llvm::StringRef name) {
         return name == "release" || name == "release_written" ||
                name == "release_after_overwrite" || name == "release_ownership" ||
-               name == "release_ownership_as" || name == "take" || name == "transfer" ||
-               name == "store" || name == "store_into_empty" || name == "reset" ||
-               name == "unpin" || name == "set_borrowed";
+               name == "release_ownership_as" || name == "release_handle" || name == "detach_raw" ||
+               name == "take" || name == "transfer" || name == "store" ||
+               name == "store_into_empty" || name == "reset" || name == "unpin" ||
+               name == "set_borrowed";
     }
 
     static bool is_conn_destroy_method(llvm::StringRef name) {
@@ -4238,6 +4249,93 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return {};
     }
 
+    static std::set<const VarDecl*> derive_conn_subobjects_from_expr(const Expr* expr,
+                                                                     const CfgState& state,
+                                                                     bool require_address,
+                                                                     bool seen_subobject = false,
+                                                                     unsigned depth = 0) {
+        if (!expr || depth > 8) return {};
+        while (expr) {
+            if (const auto* paren = dyn_cast<ParenExpr>(expr)) {
+                expr = paren->getSubExpr();
+                continue;
+            }
+            if (const auto* clean = dyn_cast<ExprWithCleanups>(expr)) {
+                expr = clean->getSubExpr();
+                continue;
+            }
+            if (const auto* mat = dyn_cast<MaterializeTemporaryExpr>(expr)) {
+                expr = mat->getSubExpr();
+                continue;
+            }
+            if (const auto* bind = dyn_cast<CXXBindTemporaryExpr>(expr)) {
+                expr = bind->getSubExpr();
+                continue;
+            }
+            break;
+        }
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<CastExpr>(expr)) {
+            const bool next_require =
+                cast->getCastKind() == CK_ArrayToPointerDecay ? false : require_address;
+            return derive_conn_subobjects_from_expr(
+                cast->getSubExpr(), state, next_require, seen_subobject, depth + 1);
+        }
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (uop->getOpcode() == UO_AddrOf) {
+                return derive_conn_subobjects_from_expr(
+                    uop->getSubExpr(), state, false, seen_subobject, depth + 1);
+            }
+            if (uop->getOpcode() == UO_Deref) {
+                return derive_conn_subobjects_from_expr(
+                    uop->getSubExpr(), state, true, seen_subobject, depth + 1);
+            }
+            return {};
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Add || bop->getOpcode() == BO_Sub) {
+                std::set<const VarDecl*> targets = derive_conn_subobjects_from_expr(
+                    bop->getLHS(), state, require_address, seen_subobject, depth + 1);
+                std::set<const VarDecl*> rhs = derive_conn_subobjects_from_expr(
+                    bop->getRHS(), state, require_address, seen_subobject, depth + 1);
+                targets.insert(rhs.begin(), rhs.end());
+                return targets;
+            }
+            return {};
+        }
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<const VarDecl*> targets = derive_conn_subobjects_from_expr(
+                cond->getTrueExpr(), state, require_address, seen_subobject, depth + 1);
+            std::set<const VarDecl*> false_targets = derive_conn_subobjects_from_expr(
+                cond->getFalseExpr(), state, require_address, seen_subobject, depth + 1);
+            targets.insert(false_targets.begin(), false_targets.end());
+            return targets;
+        }
+        if (const auto* sub = dyn_cast<ArraySubscriptExpr>(expr)) {
+            if (require_address) return {};
+            return derive_conn_subobjects_from_expr(sub->getBase(), state, true, true, depth + 1);
+        }
+        if (const auto* mem = dyn_cast<MemberExpr>(expr)) {
+            if (require_address) return {};
+            return derive_conn_subobjects_from_expr(
+                mem->getBase(), state, mem->isArrow(), true, depth + 1);
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var) return {};
+            if (auto it = state.conn_subobject_aliases.find(var);
+                it != state.conn_subobject_aliases.end()) {
+                return it->second;
+            }
+            if (seen_subobject) {
+                if (auto it = state.conn_aliases.find(var); it != state.conn_aliases.end())
+                    return it->second;
+                if (is_tracked_conn_type(var->getType())) return {var};
+            }
+        }
+        return {};
+    }
+
     struct DeadFlags {
         bool alias = false;
         bool conn = false;
@@ -4352,6 +4450,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         for (const auto& [var, targets] : state.conn_aliases) {
             if (targets.count(root_var)) state.dead_conns.insert(var);
         }
+        for (const auto& [var, targets] : state.conn_subobject_aliases) {
+            if (targets.count(root_var)) state.dead_conns.insert(var);
+        }
         for (const auto& [var, owners] : state.owner_aliases) {
             for (const OwnerKey& owner : owners) {
                 if (owner.valid && owner.base == root_var) {
@@ -4378,6 +4479,14 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             return;
         }
         invalidate_conn(extract_direct_var(expr), state);
+    }
+
+    static bool is_consuming_method(const CXXMethodDecl* method) {
+        if (!method) return false;
+        if (const auto* set = method->getAttr<SetTypestateAttr>()) {
+            if (set->getNewState() == SetTypestateAttr::Consumed) return true;
+        }
+        return method->getIdentifier() && is_invalidation_method(method->getName());
     }
 
     static bool is_consuming_lease_param(const ParmVarDecl* param) {
@@ -4438,6 +4547,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         std::set<OwnerKey> owner_targets;
         std::set<OwnerKey> owners;
         std::set<const VarDecl*> conn_roots;
+        std::set<const VarDecl*> conn_subobjects;
         DeadFlags dead_deps;
         const bool is_ptr_or_ref =
             var->getType()->isPointerType() || var->getType()->isReferenceType();
@@ -4447,8 +4557,14 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 owner_targets = extract_owner_keys(init, state);
             } else {
                 owners = derive_owners_from_expr(init, state);
-                if (owners.empty() && is_tracked_conn_type(var->getType())) {
-                    conn_roots = derive_conns_from_expr(init, state);
+                if (owners.empty()) {
+                    if (is_tracked_conn_type(var->getType())) {
+                        conn_roots = derive_conns_from_expr(init, state);
+                    }
+                    if (conn_roots.empty()) {
+                        conn_subobjects = derive_conn_subobjects_from_expr(
+                            init, state, var->getType()->isPointerType());
+                    }
                 }
             }
         }
@@ -4456,6 +4572,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         state.dead_conns.erase(var);
         state.aliases.erase(var);
         state.conn_aliases.erase(var);
+        state.conn_subobject_aliases.erase(var);
         state.owner_aliases.erase(var);
         if (!owner_targets.empty()) {
             state.owner_aliases.emplace(var, std::move(owner_targets));
@@ -4463,9 +4580,12 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             state.aliases.emplace(var, std::move(owners));
         } else if (!conn_roots.empty()) {
             state.conn_aliases.emplace(var, std::move(conn_roots));
+        } else if (!conn_subobjects.empty()) {
+            state.conn_subobject_aliases.emplace(var, std::move(conn_subobjects));
         }
         if (is_ptr_or_ref) {
-            if (is_tracked_conn_type(var->getType()) || is_tracked_owner_type(var->getType())) {
+            if (is_tracked_conn_type(var->getType()) || is_tracked_owner_type(var->getType()) ||
+                !conn_subobjects.empty()) {
                 if (dead_deps.conn) state.dead_conns.insert(var);
             } else if (dead_deps.alias || dead_deps.conn) {
                 state.dead_aliases.insert(var);
@@ -4504,9 +4624,21 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             return;
         }
 
-        if (const auto* cast = dyn_cast<ExplicitCastExpr>(stmt)) {
-            // Explicit `(void)var;` discards do not dereference `var`.
-            if (cast->getType()->isVoidType()) return;
+        if (const auto* cast = dyn_cast<CastExpr>(stmt)) {
+            if (isa<ExplicitCastExpr>(cast) && cast->getType()->isVoidType()) {
+                // Explicit `(void)var;` discards do not dereference `var`.
+                return;
+            }
+            if (cast->getCastKind() == CK_PointerToBoolean) {
+                // Pointer-to-boolean conversion `if (p)` / `bool(p)` only inspects nullness.
+                const Expr* sub = strip_wrappers(cast->getSubExpr());
+                if (const auto* ref = dyn_cast_or_null<DeclRefExpr>(sub)) {
+                    if (const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+                        var && var->getType()->isPointerType()) {
+                        return;
+                    }
+                }
+            }
             eval_expr(cast->getSubExpr(), state, report_diagnostics, cfg_stmts);
             return;
         }
@@ -4558,18 +4690,16 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             for (const Expr* arg : mcall->arguments())
                 eval_expr(arg, state, report_diagnostics, cfg_stmts);
             const auto* method = mcall->getMethodDecl();
-            if (method && method->getIdentifier()) {
-                const llvm::StringRef name = method->getName();
-                if (obj && is_tracked_owner_type(obj->getType()) && is_invalidation_method(name)) {
+            if (method) {
+                if (obj && is_tracked_owner_type(obj->getType()) && is_consuming_method(method)) {
                     invalidate_owners(extract_owner_keys(obj, state), state);
-                } else if (is_conn_destroy_method(name) && mcall->getNumArgs() >= 1) {
+                } else if (method->getIdentifier() && is_conn_destroy_method(method->getName()) &&
+                           mcall->getNumArgs() >= 1) {
                     const Expr* arg0 = mcall->getArg(0);
                     if (is_tracked_conn_type(arg0->getType())) {
                         invalidate_conns_from_expr(arg0, state);
                     }
                 }
-            }
-            if (method) {
                 invalidate_consumed_lease_args(
                     method,
                     llvm::ArrayRef<const Expr*>(mcall->getArgs(), mcall->getNumArgs()),

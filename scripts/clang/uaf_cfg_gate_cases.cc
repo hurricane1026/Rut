@@ -7,7 +7,7 @@ struct RouteConfig {
     i64 version = 0;
 };
 
-struct SliceLease {
+struct [[clang::consumable(unknown)]] SliceLease {
     u8* ptr = nullptr;
     u8* data() const { return ptr; }
     template <typename T>
@@ -17,6 +17,7 @@ struct SliceLease {
     void release(SlicePool&) { ptr = nullptr; }
     void release_written(SlicePool&, i64) { ptr = nullptr; }
     SliceLease transfer() { return SliceLease{ptr}; }
+    [[clang::set_typestate(consumed)]] void consume_via_attr() { ptr = nullptr; }
 };
 
 struct SliceSlot {
@@ -44,7 +45,37 @@ struct PinnedConfigSlot {
 
 struct Connection {
     i64 fd = -1;
+    u8 inline_buf[16]{};
+    i64* ext_ptr = nullptr;
     SliceSlot recv_slice;
+};
+
+template <typename T>
+struct PoolHandle {
+    i64 index = 0;
+    i64 gen = 0;
+};
+
+template <typename T, typename Pool>
+struct SlabLease {
+    PoolHandle<T> slot_handle{0, 0};
+    T* obj_ptr = nullptr;
+    T* get() const { return obj_ptr; }
+    PoolHandle<T> release_handle() {
+        const PoolHandle<T> h = slot_handle;
+        obj_ptr = nullptr;
+        return h;
+    }
+};
+
+template <typename T>
+struct SlabPool {
+    SlabLease<T, SlabPool> alloc_lease() { return SlabLease<T, SlabPool>{}; }
+    void free(PoolHandle<T>) {}
+};
+
+struct SlabItem {
+    i64 value = 0;
 };
 
 struct FakeLoop {
@@ -63,6 +94,7 @@ struct FakeBoolLoop {
 };
 
 inline void consume_bytes(const u8*, i64) {}
+inline void consume_i64(i64) {}
 inline void observe_lease(const SliceLease&) {}
 
 // Legal: alias used before release, early return on release branch, and fresh alias after store.
@@ -404,6 +436,92 @@ inline void bad_lambda_call_operators(SlicePool& pool) {
         lease.release(pool);
     };
     safe_lambda();
+}
+
+// Bad: SlabLease::release_handle() and [[clang::set_typestate(consumed)]] methods invalidate
+// cached aliases.
+inline void bad_slab_lease_release_handle(SlabPool<SlabItem>& pool, SliceLease& custom) {
+    auto lease = pool.alloc_lease();
+    SlabItem* p = lease.get();
+    auto h = lease.release_handle();
+    pool.free(h);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p->value = 1;
+
+    u8* cp = custom.data();
+    custom.consume_via_attr();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    cp[0] = 2;
+}
+
+// Pointer-to-boolean nullness checks do not dereference, while actual dereferences and reference
+// checks still diagnose.
+inline void pointer_to_bool_nullness_checks(SlicePool& pool,
+                                            FakeLoop* loop,
+                                            Connection& c,
+                                            bool ok) {
+    SliceLease lease{nullptr};
+    u8* p = lease.data();
+    u8** pp = &p;
+    u8* const& p_ref = p;
+    lease.release(pool);
+
+    if (p) {
+    }
+    if (p && ok) {
+    }
+    const bool b1 = p ? true : false;
+    const bool b2 = bool(p);
+    const bool b3 = static_cast<bool>(p);
+    (void)b1;
+    (void)b2;
+    (void)b3;
+
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    if (p && p[0]) {
+    }
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    if (*pp) {
+    }
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    if (p_ref) {
+    }
+
+    loop->close_conn(c);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    if (c.ext_ptr) {
+    }
+}
+
+// Bad: pointers and references to Connection subobjects dangle across close_conn, while scalar
+// copies and external pointer field copies stay exempt.
+inline void bad_conn_subobject_aliases(
+    FakeLoop* loop, Connection& c1, Connection& c2, Connection& c3, Connection& c4) {
+    auto& fd = c1.fd;
+    loop->close_conn(c1);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    fd = 0;
+
+    u8* b = c2.inline_buf;
+    loop->close_conn(c2);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    b[0] = 1;
+
+    auto* p = &c3.fd;
+    auto& elem = c3.inline_buf[1];
+    loop->close_conn(c3);
+    if (p) {
+        // expected-warning@+1 {{use of connection or pooled object after close/free}}
+        *p = 2;
+    }
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    elem = 3;
+
+    i64 fd_copy = c4.fd;
+    i64* ext = c4.ext_ptr;
+    loop->close_conn(c4);
+    consume_i64(fd_copy);
+    *ext = 4;
 }
 
 }  // namespace rut
