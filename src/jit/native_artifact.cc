@@ -1,6 +1,7 @@
 #include "rut/native_artifact.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/jit/codegen.h"
 #include "rut/jit/runtime_helpers.h"
@@ -33,31 +34,85 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (!c.upstreams[i].failover_valid()) return false;
     // Route relocations are measured from config byte zero.
     if (reinterpret_cast<const void*>(&c) != static_cast<const void*>(c.routes)) return false;
-    u32 view_count = 0;
-    u64 string_bytes = 0;
+    checked_index_range<RouteConfig::kMaxRoutes> route_slots;
+    checked_index_range<RouteConfig::kMaxResponsePolicies> response_policy_slots;
+    range_int<0, RouteConfig::kMaxTimers + 1> timer_count;
+    if (!decltype(route_slots)::try_make(c.route_count, &route_slots) ||
+        !decltype(response_policy_slots)::try_make(c.response_policy_count,
+                                                   &response_policy_slots) ||
+        !timer_count.try_set(c.timer_count) ||
+        c.response_body_count > RouteConfig::kMaxResponseBodies ||
+        c.header_pool_used > RouteConfig::kMaxHeaderPoolEntries ||
+        c.failure_policy_count > kMaxForwardFailurePolicies ||
+        c.target_transform_count > kMaxForwardTargetTransforms ||
+        c.redirect_policy_count > RouteConfig::kMaxRedirectPolicies ||
+        c.strict_local_response_policy_count > RouteConfig::kMaxStrictLocalResponsePolicies ||
+        c.rs256_configuration_count > Rs256Policies::kMaxPolicies ||
+        c.es256_configuration_count > Es256Policies::kMaxPolicies)
+        return false;
+    for (const auto slot : response_policy_slots)
+        if (slot.at(c.response_policies).hide_header_count > kMaxResponsePolicyHideHeaders)
+            return false;
+
+    using ArtifactBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    ArtifactBytes views;
+    ArtifactBytes string_bytes;
     const uintptr_t begin = reinterpret_cast<uintptr_t>(&c);
     auto internal = [&](const char* ptr, u32 len) {
         auto addr = reinterpret_cast<uintptr_t>(ptr);
         return addr >= begin && addr - begin <= sizeof(c) && len <= sizeof(c) - (addr - begin);
     };
     if (!native::visit_views(c, [&](const char* ptr, i64 length) {
-            range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+            ArtifactBytes checked;
             if (!checked.try_set(length)) return false;
             const u32 len = checked.to<u32>();
-            if (ptr) {
-                view_count++;
-                if (!internal(ptr, len)) string_bytes += checked.to_u64() + 1;
-            }
-            return ptr || len == 0;
+            if (!ptr) return len == 0;
+            if (!views.try_set((views + range_constant<1>()).value())) return false;
+            return internal(ptr, len) ||
+                   string_bytes.try_set((string_bytes + checked + range_constant<1>()).value());
         }))
         return false;
+
+    constexpr auto kMaxSymbols = range_constant<RouteConfig::kMaxRoutes>().scaled_by<4>() +
+                                 range_constant<RouteConfig::kMaxTimers>();
+    range_int<0, kMaxSymbols.value() + 1> counted_symbols = timer_count;
+    for (const auto slot : route_slots) {
+        const auto& route = slot.at(c.routes);
+        const auto route_symbols = range_int{u8{route.fn != nullptr}} +
+                                   range_int{u8{route.ws_frame_handler != nullptr}} +
+                                   range_int{u8{route.ws_open_handler != nullptr}} +
+                                   range_int{u8{route.ws_close_handler != nullptr}};
+        if (!counted_symbols.try_set((counted_symbols + route_symbols).value())) return false;
+    }
+
     const u32 regex_count = p.engine.regex_slot_count;
+    if (regex_count > p.engine.regex_slot_cap || (regex_count != 0 && !p.engine.regex_slots))
+        return false;
+    checked_index_range<UINT32_MAX> regex_slots;
+    if (!decltype(regex_slots)::try_make(regex_count, &regex_slots)) return false;
+    const u32 kEbpfBytes =
+        p.has_ebpf_plan ? range_constant<sizeof(ebpf::Plan)>().to<u32>() : u32{0};
+    const u32 metadata_size = native::metadata_size(c);
+    const auto fixed_extent = range_int{kEbpfBytes} + range_constant<sizeof(native::Header)>() +
+                              route_slots.size().scaled_by<sizeof(RouteEntry)>() +
+                              align_up<8>(range_int{metadata_size}) +
+                              views.scaled_by<sizeof(native::Relocation)>() +
+                              counted_symbols.scaled_by<sizeof(native::Symbol)>() +
+                              regex_slots.size().scaled_by<sizeof(native::Regex)>() + string_bytes;
+    ArtifactBytes blob_size;
+    if (!blob_size.try_set(fixed_extent.value())) return false;
+    const auto regex_budget = range_constant<UINT32_MAX>() - blob_size;
+    for (const auto slot : regex_slots) {
+        const auto* regex = p.engine.regex_slots[slot.index()];
+        if (!regex || !regex->db) return false;
+    }
+
     struct Database {
         char* data;
         u64 size;
         void* handle;
     };
-    auto* databases = arena.alloc_array<Database>(regex_count);
+    auto* databases = arena.alloc_array<Database>(regex_slots.size());
     if (regex_count && !databases) return false;
     struct DatabaseCleanup {
         Database* databases;
@@ -68,29 +123,22 @@ bool write_native_program(LoadedProgram& p, const char* output) {
                     databases[i].handle, databases[i].data, databases[i].size);
         }
     } database_cleanup{databases, regex_count};
-    u64 regex_bytes = 0;
-    for (u32 i = 0; i < regex_count; i++) {
-        databases[i].handle = p.engine.regex_slots[i]->db;
-        if (!rut_helper_regex_serialize(
-                p.engine.regex_slots[i]->db, &databases[i].data, &databases[i].size))
+    ArtifactBytes regex_bytes;
+    for (const auto slot : regex_slots) {
+        auto& database = databases[slot.index()];
+        database.handle = p.engine.regex_slots[slot.index()]->db;
+        if (!rut_helper_regex_serialize(database.handle, &database.data, &database.size))
             return false;
-        if (databases[i].size > 0xffffffffu) return false;
-        regex_bytes += databases[i].size;
+        ArtifactBytes size;
+        if (!size.try_set(database.size) ||
+            !regex_bytes.try_set_at_most(regex_bytes + size, regex_budget))
+            return false;
     }
-    u32 symbol_count = c.timer_count;
-    for (u32 i = 0; i < c.route_count; i++) {
-        if (c.routes[i].fn) symbol_count++;
-        if (c.routes[i].ws_frame_handler) symbol_count++;
-        if (c.routes[i].ws_open_handler) symbol_count++;
-        if (c.routes[i].ws_close_handler) symbol_count++;
-    }
-    const u32 kEbpfBytes = p.has_ebpf_plan ? sizeof(ebpf::Plan) : 0;
-    u64 size = kEbpfBytes + sizeof(native::Header) + sizeof(RouteEntry) * c.route_count +
-               ((native::metadata_size(c) + 7u) & ~7u) + sizeof(native::Relocation) * view_count +
-               sizeof(native::Symbol) * symbol_count + sizeof(native::Regex) * regex_count +
-               string_bytes + regex_bytes;
-    if (size > 0xffffffffu) return false;
-    auto* bytes = static_cast<u8*>(arena.alloc(size));
+    if (!blob_size.try_set((blob_size + regex_bytes).value())) return false;
+    const u32 view_count = views.to<u32>();
+    const u32 symbol_count = counted_symbols.to<u32>();
+    const u64 size = blob_size.to_u64();
+    auto* bytes = reinterpret_cast<u8*>(arena.alloc(blob_size));
     if (!bytes) return false;
     memset(bytes, 0, size);
     auto* h = reinterpret_cast<native::Header*>(bytes);
@@ -98,7 +146,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
           native::kVersion,
           sizeof(c),
           size,
-          native::metadata_size(c),
+          metadata_size,
           c.route_count,
           view_count,
           symbol_count,
@@ -231,8 +279,8 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     }
     if (s != symbol_count || pos != size) return false;
     auto ctx = LLVMGetModuleContext(p.native_module);
-    auto data = LLVMConstStringInContext(
-        ctx, reinterpret_cast<const char*>(bytes), static_cast<u32>(size), 1);
+    auto data =
+        LLVMConstStringInContext(ctx, reinterpret_cast<const char*>(bytes), blob_size.to<u32>(), 1);
     auto global = LLVMAddGlobal(p.native_module, LLVMTypeOf(data), "rut_native_config");
     LLVMSetInitializer(global, data);
     LLVMSetGlobalConstant(global, 1);
