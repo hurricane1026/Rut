@@ -9621,6 +9621,10 @@ struct LexicalCallArguments {
 
     if (expr.kind == HirExprKind::ProtocolCall) {
         if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        checked_index_range<AstExpr::kMaxArgs - 1> explicit_args;
+        if (!decltype(explicit_args)::try_make(expr.args.len, &explicit_args))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        const auto call_arg_count = explicit_args.size() + range_constant<1>();
         auto recv = instantiate_function_expr(*expr.lhs,
                                               route,
                                               mod,
@@ -9665,10 +9669,9 @@ struct LexicalCallArguments {
                     lit_str("Response-mutating helpers are only callable from chain after"));
         }
         HirExpr call_args[AstExpr::kMaxArgs]{};
-        u32 call_arg_count = 0;
-        call_args[call_arg_count++] = recv.value();
-        for (u32 i = 0; i < expr.args.len; i++) {
-            auto arg = instantiate_function_expr(*expr.args[i],
+        range_constant<0>().at(call_args) = recv.value();
+        for (auto position : explicit_args) {
+            auto arg = instantiate_function_expr(*position.at(expr.args.data),
                                                  route,
                                                  mod,
                                                  args,
@@ -9677,7 +9680,7 @@ struct LexicalCallArguments {
                                                  generic_binding_count,
                                                  bindings);
             if (!arg) return core::make_unexpected(arg.error());
-            call_args[call_arg_count++] = arg.value();
+            (position + range_constant<1>()).at(call_args) = arg.value();
         }
         GenericBinding impl_bindings[HirFunction::kMaxTypeParams]{};
         u32 impl_binding_count = 0;
@@ -9713,7 +9716,7 @@ struct LexicalCallArguments {
                                    route,
                                    mod,
                                    call_args,
-                                   call_arg_count,
+                                   call_arg_count.to<u32>(),
                                    impl_bindings,
                                    impl_binding_count,
                                    expr.span,

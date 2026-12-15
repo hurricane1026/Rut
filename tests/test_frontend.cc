@@ -27725,6 +27725,40 @@ route GET "/users" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
 }
+TEST(frontend, source_generic_protocol_dispatch_with_seven_explicit_arguments) {
+    const auto src = R"rut(
+protocol Pick {
+    func value(first: i32, second: i32, third: i32, fourth: i32, fifth: i32, sixth: i32, last: i32) -> i32 => (first &* 10) &+ last
+}
+struct DefaultBox { offset: i32 }
+DefaultBox impl Pick {}
+struct OverrideBox { offset: i32 }
+OverrideBox impl Pick {
+    func value(self: OverrideBox, first: i32, second: i32, third: i32, fourth: i32, fifth: i32, sixth: i32, last: i32) -> i32 => self.offset &+ (first &* 10) &+ last
+}
+func run<T: Pick>(box: T) -> i32 => box | _.value(2, 3, 4, 5, 6, 7, 9)
+route GET "/default" {
+    if run(DefaultBox(offset: 101)) == 29 { return 204 } else { return 500 }
+}
+route GET "/override" {
+    if run(OverrideBox(offset: 150)) == 179 { return 204 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes.len, 2u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_EQ(rir.module.func_count, 2u);
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
 TEST(frontend, source_custom_protocol_default_method_supports_associated_type_param_and_return) {
     const auto src = R"rut(
 protocol Identity {
