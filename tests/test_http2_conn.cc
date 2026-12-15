@@ -1587,6 +1587,13 @@ TEST(h2_request, ignored_host_does_not_consume_request_header_capacity) {
     ParsedRequest req;
     REQUIRE(h2_headers_to_request(hs, n, &req));
     CHECK_EQ(req.header_count, kMaxHeaders);
+    constexpr auto kLast = range_constant<kMaxHeaders - 1>();
+    CHECK(kLast.at(req.headers).name.eq(lit_str("x")));
+
+    range_constant<kMaxHeaders + 3>().at(hs) = {lit_str("x-over"), lit_str("extra")};
+    CHECK_FALSE(h2_headers_to_request(hs, n, &req));
+    CHECK_EQ(req.header_count, kMaxHeaders);
+    CHECK(kLast.at(req.headers).name.eq(lit_str("x")));
 }
 
 TEST(h2_request, grpc_forwarding_does_not_buffer_for_target_rewrite) {
@@ -1668,10 +1675,45 @@ TEST(h2_request, wide_header_carriers_are_fully_validated) {
 #endif
 
 TEST(h2_request, canon_strips_query_and_trailing_slash) {
-    hpack::Header hs[] = {{{":method", 7}, {"GET", 3}}, {{":path", 5}, {"/api/users/?id=1", 16}}};
+    struct PathCase {
+        Str raw;
+        Str canonical;
+        bool strip_leading_slash;
+        bool fragment;
+    };
+    const PathCase paths[] = {
+        {lit_str("/api/users/?id=1"), lit_str("api/users"), true, false},
+        {lit_str("//api///?id=1#late"), lit_str("/api"), true, true},
+        {lit_str("/api///#first?query"), lit_str("api"), true, true},
+        {lit_str("////?id=1"), lit_str(""), true, false},
+        {lit_str("?query"), lit_str(""), false, false},
+    };
+    for (const auto& path : paths) {
+        const hpack::Header hs[] = {{lit_str(":method"), lit_str("GET")},
+                                    {lit_str(":path"), path.raw}};
+        ParsedRequest req;
+        REQUIRE(h2_headers_to_request(hs, 2, &req));
+        CHECK(req.path_canon.eq(path.canonical));
+        CHECK(req.path_canon.ptr == path.raw.ptr + (path.strip_leading_slash ? 1 : 0));
+        CHECK_EQ(req.target_has_fragment, path.fragment);
+    }
+}
+
+TEST(h2_request, fragment_witness_precedes_semantic_rejection) {
+    hpack::Header hs[] = {{lit_str(":method"), lit_str("GET")},
+                          {lit_str("X-Invalid"), lit_str("v")},
+                          {lit_str(":path"), {nullptr, 1}},
+                          {lit_str(":path"), lit_str("/ordinary?query#fragment")}};
     ParsedRequest req;
-    REQUIRE(h2_headers_to_request(hs, 2, &req));
-    CHECK(req.path_canon.eq(Str{"api/users", 9}));
+    CHECK_FALSE(h2_headers_to_request(hs, 4, &req));
+    CHECK(req.target_has_fragment);
+    CHECK(req.method == HttpMethod::GET);
+    CHECK(req.path.ptr == nullptr);
+    CHECK_EQ(req.header_count, 0u);
+
+    hs[3].value = lit_str("/ordinary?query");
+    CHECK_FALSE(h2_headers_to_request(hs, 4, &req));
+    CHECK_FALSE(req.target_has_fragment);
 }
 
 TEST(h2_request, content_length_parsed) {

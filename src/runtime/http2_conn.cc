@@ -525,6 +525,8 @@ template <typename Size>
 
 namespace {
 
+using RequestInputSlots = checked_index_range<INT64_MAX>;
+
 template <size_t N>
 [[nodiscard]] bool h2_str_eq(Str a, const char (&b)[N]) {
     return a.eq(lit_str(b));
@@ -546,18 +548,22 @@ template <size_t N>
 // Canonicalize a request path the way the HTTP/1 parser does: strip one leading
 // '/' and any trailing '/' run, exclude query (?) and fragment (#).
 [[nodiscard]] Str h2_canon_path(Str path) {
-    const char* p = path.ptr;
-    i64 end = 0;
-    while (end < path.len.value() && p[end] != '?' && p[end] != '#') end++;
-    i64 start = 0;
-    if (start < end && p[start] == '/') ++start;
-    auto stop = range_int{end}.max(range_constant<0>());
-    while (stop > start) {
+    RequestInputSlots bytes;
+    if (!path.ptr || !RequestInputSlots::try_make(path.len.value(), &bytes)) return {};
+    StrLength stop;
+    for (const auto offset : bytes) {
+        const char byte = path.ptr[offset.index()];
+        if (byte == '?' || byte == '#') break;
+        stop = offset + range_constant<1>();
+    }
+    range_int<0, 2> start;
+    if (stop != 0 && path.ptr[0] == '/') start = range_constant<1>();
+    while (stop > start.value()) {
         const auto previous = stop.max(range_constant<1>()) - range_constant<1>();
-        if (p[previous.index()] != '/') break;
+        if (path.ptr[previous.index()] != '/') break;
         stop = previous;
     }
-    return path.slice(start, stop.value());
+    return {path.ptr + start.index(), (stop - start).max(range_constant<0>())};
 }
 
 [[nodiscard]] bool h2_value_to_i64(Str v, i64* out) {
@@ -569,9 +575,10 @@ template <size_t N>
 // let a crafted h2 header inject extra headers / split the request once it is
 // serialized back into HTTP/1 syntax to prime the handler's parse cache.
 [[nodiscard]] bool h2_value_ok(Str v) {
-    if ((v.len.value() != 0 && v.ptr == nullptr)) return false;
-    for (i64 i = 0; i < v.len.value(); i++) {
-        const char kCh = v.ptr[i];
+    RequestInputSlots bytes;
+    if ((v.len != 0 && !v.ptr) || !RequestInputSlots::try_make(v.len.value(), &bytes)) return false;
+    for (const auto byte : bytes) {
+        const char kCh = v.ptr[byte.index()];
         if (kCh == '\0' || kCh == '\r' || kCh == '\n') return false;
     }
     return true;
@@ -581,9 +588,10 @@ template <size_t N>
 // uppercase, no control chars / space / DEL, and no ':' (which would split the
 // HTTP/1 line). Pseudo-headers (leading ':') are validated separately.
 [[nodiscard]] bool h2_name_ok(Str n) {
-    if (n.len.value() <= 0 || n.ptr == nullptr) return false;
-    for (i64 i = 0; i < n.len.value(); i++) {
-        const auto kCh = byte_value(n.ptr[i]);
+    RequestInputSlots bytes;
+    if (n.len == 0 || !n.ptr || !RequestInputSlots::try_make(n.len.value(), &bytes)) return false;
+    for (const auto byte : bytes) {
+        const auto kCh = byte_value(n.ptr[byte.index()]);
         if ((kCh >= 'a' && kCh <= 'z') || (kCh >= '0' && kCh <= '9')) continue;
         switch (kCh) {
             case '!':
@@ -627,13 +635,16 @@ template <size_t N>
     req->version = HttpVersion::Http11;  // h2 maps to HTTP/1.1 semantics
     req->keep_alive = true;              // h2 connections persist
     req->transfer_encoding = RequestTransferEncoding::None;
-    if (n < 0 || (n != 0 && hs == nullptr)) return false;
+    RequestInputSlots headers;
+    if (!RequestInputSlots::try_make(n, &headers) || (n != 0 && hs == nullptr)) return false;
 
-    range_int<0, __int128_t{kMaxHeaders} + 1> count;
+    using StoredHeaderSlots = checked_index_range<kMaxHeaders>;
+    StoredHeaderSlots::count_type count;
     auto append = [&] [[nodiscard]] (Str name, Str value) {
-        const auto slot = count;
-        if (!count.try_set((slot + range_constant<1>()).value())) return false;
-        req->headers[slot.index()] = {name, value, {}};
+        StoredHeaderSlots::index_type slot;
+        if (!slot.try_set(count.value())) return false;
+        slot.at(req->headers) = {name, value, {}};
+        count = slot + range_constant<1>();
         req->header_count = count.to<decltype(req->header_count)>();
         return true;
     };
@@ -651,18 +662,21 @@ template <size_t N>
     // when a later validation error makes the block malformed, exact routing
     // must still see a fragment in any supplied :path value before a 400 can be
     // staged. The values are HPACK-decoded bounded views owned by this block.
-    for (i64 i = 0; i < n; i++) {
-        if (hs[i].name.ptr == nullptr || hs[i].name.len.value() <= 0 ||
-            !h2_str_eq(hs[i].name, ":path"))
+    for (const auto slot : headers) {
+        const auto& header = hs[slot.index()];
+        if (header.name.ptr == nullptr || header.name.len == 0 || !h2_str_eq(header.name, ":path"))
             continue;
-        const Str value = hs[i].value;
-        if ((value.len.value() != 0 && value.ptr == nullptr)) continue;
-        for (i64 byte = 0; byte < value.len.value(); byte++)
-            req->target_has_fragment |= value.ptr[byte] == '#';
+        const Str value = header.value;
+        RequestInputSlots bytes;
+        if ((value.len != 0 && !value.ptr) ||
+            !RequestInputSlots::try_make(value.len.value(), &bytes))
+            continue;
+        for (const auto byte : bytes) req->target_has_fragment |= value.ptr[byte.index()] == '#';
     }
-    for (i64 i = 0; i < n; i++) {
-        const Str kName = hs[i].name;
-        const Str kValue = hs[i].value;
+    for (const auto slot : headers) {
+        const auto& header = hs[slot.index()];
+        const Str kName = header.name;
+        const Str kValue = header.value;
         if (kName.len.value() <= 0 || kName.ptr == nullptr) return false;
         if (kName.ptr[0] == ':') {
             // Pseudo-header: MUST precede all regular headers (§8.1.2.1), must be
@@ -733,8 +747,10 @@ template <size_t N>
             (!scheme.eq({"http", 4}) && !scheme.eq({"https", 5})) || req->path.len.value() == 0 ||
             req->path.ptr[0] != '/' || req->target_has_fragment)
             return false;
-        for (u32 i = 0; i < req->header_count; i++) {
-            const Str kName = req->headers[i].name;
+        StoredHeaderSlots stored;
+        if (!StoredHeaderSlots::try_make(count.value(), &stored)) return false;
+        for (const auto slot : stored) {
+            const Str kName = slot.at(req->headers).name;
             if (h2_str_eq(kName, "content-length") || h2_str_eq(kName, "te") ||
                 h2_str_eq(kName, "expect") || h2_str_eq(kName, "sec-websocket-key") ||
                 h2_str_eq(kName, "sec-websocket-accept"))
