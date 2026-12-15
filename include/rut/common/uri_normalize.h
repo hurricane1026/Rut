@@ -20,6 +20,7 @@ namespace rut {
     using Count = range_int<0, kMaxForwardTargetBytes + 1>;
     using Length = range_int<1, kMaxForwardTargetBytes + 1>;
     using Nibble = range_int<0, 16>;
+    using Index = range_int<0, kMaxForwardTargetBytes>;
     Length input_length;
     if (!input_length.try_set(input.len.value())) return false;
     auto hex = [](u8 value) -> Nibble {
@@ -90,18 +91,29 @@ namespace rut {
     Count write = range_constant<1>();
     Count read = range_constant<1>();
     while (read < decoded_size.value()) {
-        while (read < decoded_size.value() && output[read.index()] == '/') {
-            if (!read.try_set((read + range_constant<1>()).value())) return false;
+        while (read < decoded_size.value()) {
+            Index cursor;
+            if (!cursor.try_set(read.value())) return false;
+            if (output[cursor.index()] != '/') break;
+            read = cursor + range_constant<1>();
         }
-        const auto begin = read;
-        while (read < decoded_size.value() && output[read.index()] != '/') {
-            if (!read.try_set((read + range_constant<1>()).value())) return false;
+        if (read == decoded_size.value()) break;
+        Index begin;
+        if (!begin.try_set(read.value())) return false;
+        while (read < decoded_size.value()) {
+            Index cursor;
+            if (!cursor.try_set(read.value())) return false;
+            if (output[cursor.index()] == '/') break;
+            read = cursor + range_constant<1>();
         }
         const auto segment_size = (read - begin).max(range_constant<0>());
-        if (segment_size == 0) break;
         const bool dot = segment_size == 1 && output[begin.index()] == '.';
-        const bool parent = segment_size == 2 && output[begin.index()] == '.' &&
-                            output[(begin + range_constant<1>()).index()] == '.';
+        bool parent = false;
+        if (segment_size == 2 && output[begin.index()] == '.') {
+            Index second;
+            if (!second.try_set((begin + range_constant<1>()).value())) return false;
+            parent = output[second.index()] == '.';
+        }
         if (dot || parent) {
             if (read == decoded_size.value()) trailing_slash = true;
             if (parent && write > 1) {
