@@ -467,7 +467,8 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
         shutdown();
         return core::make_unexpected(Error::make(EINVAL, Error::Source::IoUring));
     }
-    const u64 windows_sz = static_cast<u64>(cq_ring_entries) * sizeof(DownstreamRecvTerminalWindow);
+    const u64 windows_sz =
+        range_int{cq_ring_entries}.scaled_by<sizeof(DownstreamRecvTerminalWindow)>().to_u64();
     void* windows_mem =
         mmap(nullptr, windows_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (windows_mem == MAP_FAILED) {
@@ -478,7 +479,8 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     }
     downstream_recv_terminal_windows = static_cast<DownstreamRecvTerminalWindow*>(windows_mem);
     downstream_recv_terminal_window_capacity = cq_ring_entries;
-    const u64 slots_sz = static_cast<u64>(connection_capacity) * sizeof(DownstreamRecvTerminalSlot);
+    const u64 slots_sz =
+        range_int{connection_capacity}.scaled_by<sizeof(DownstreamRecvTerminalSlot)>().to_u64();
     void* slots_mem =
         mmap(nullptr, slots_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (slots_mem == MAP_FAILED) {
@@ -2618,16 +2620,18 @@ void IoUringBackend::shutdown() {
         large_buf_ring = nullptr;
     }
     if (downstream_recv_terminal_windows != nullptr) {
-        munmap(downstream_recv_terminal_windows,
-               static_cast<u64>(downstream_recv_terminal_window_capacity) *
-                   sizeof(DownstreamRecvTerminalWindow));
+        const u64 windows_sz = range_int{downstream_recv_terminal_window_capacity}
+                                   .scaled_by<sizeof(DownstreamRecvTerminalWindow)>()
+                                   .to_u64();
+        munmap(downstream_recv_terminal_windows, windows_sz);
         downstream_recv_terminal_windows = nullptr;
         downstream_recv_terminal_window_capacity = 0;
     }
     if (downstream_recv_terminal_slots != nullptr) {
-        munmap(downstream_recv_terminal_slots,
-               static_cast<u64>(downstream_recv_terminal_slot_capacity) *
-                   sizeof(DownstreamRecvTerminalSlot));
+        const u64 slots_sz = range_int{downstream_recv_terminal_slot_capacity}
+                                 .scaled_by<sizeof(DownstreamRecvTerminalSlot)>()
+                                 .to_u64();
+        munmap(downstream_recv_terminal_slots, slots_sz);
         downstream_recv_terminal_slots = nullptr;
         downstream_recv_terminal_slot_capacity = 0;
     }
