@@ -1075,30 +1075,35 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
         ByteOffset key, value;
     };
     HeaderOffsets offsets[kMaxHeadersPerSet];
-    for (i64 i = 0; i < pair_count.value(); ++i) {
-        const auto key_len = range_int{key_lens[i]};
-        const auto value_len = range_int{value_lens[i]};
-        auto& dst = offsets[i];
+    const auto last = pair_count - range_constant<1>();
+    range_int<0, kMaxHeadersPerSet> field;
+    do {
+        const auto key_len = range_int{key_lens[field.index()]};
+        const auto value_len = range_int{value_lens[field.index()]};
+        auto& dst = field.at(offsets);
         dst.key = bytes_used;
         if (!dst.value.try_set((dst.key + key_len).value()) ||
             !bytes_used.try_set((dst.value + value_len).value()) ||
-            (key_len > 0 && keys[i] == nullptr) || (value_len > 0 && values[i] == nullptr) ||
-            validate_response_header(keys[i], key_len, values[i], value_len) !=
+            (key_len > 0 && keys[field.index()] == nullptr) ||
+            (value_len > 0 && values[field.index()] == nullptr) ||
+            validate_response_header(
+                keys[field.index()], key_len, values[field.index()], value_len) !=
                 HttpHeaderValidation::Ok)
             return 0;
-    }
+    } while (field.try_set_at_most(field + range_constant<1>(), last));
     auto* key_entry = header_keys + first_entry.index();
     auto* value_entry = header_values + first_entry.index();
-    for (i64 i = 0; i < pair_count.value(); ++i) {
-        char* key_dst = header_bytes_pool + offsets[i].key.index();
-        char* value_dst = header_bytes_pool + offsets[i].value.index();
-        const i64 key_len = key_lens[i];
-        const i64 value_len = value_lens[i];
-        for (i64 j = 0; j < key_len; ++j) key_dst[j] = keys[i][j];
-        for (i64 j = 0; j < value_len; ++j) value_dst[j] = values[i][j];
-        key_entry[i] = {key_dst, key_lens[i]};
-        value_entry[i] = {value_dst, value_lens[i]};
-    }
+    field = range_constant<0>();
+    do {
+        char* key_dst = header_bytes_pool + field.at(offsets).key.index();
+        char* value_dst = header_bytes_pool + field.at(offsets).value.index();
+        const i64 key_len = key_lens[field.index()];
+        const i64 value_len = value_lens[field.index()];
+        for (i64 j = 0; j < key_len; ++j) key_dst[j] = keys[field.index()][j];
+        for (i64 j = 0; j < value_len; ++j) value_dst[j] = values[field.index()][j];
+        key_entry[field.index()] = {key_dst, key_lens[field.index()]};
+        value_entry[field.index()] = {value_dst, value_lens[field.index()]};
+    } while (field.try_set_at_most(field + range_constant<1>(), last));
     header_pool_used = end_entry.to<NativeMetadataSize>();
     header_bytes_pool_used = bytes_used.to<NativeMetadataSize>();
     set_index.at(response_header_sets) = {first_entry.to<u16>(), pair_count.to<u16>()};
