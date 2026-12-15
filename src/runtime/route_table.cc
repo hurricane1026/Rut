@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/byte_span.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_policy_head_mode.h"
 #include "rut/common/forward_preflight.h"
@@ -1291,9 +1292,16 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
 }
 
 bool RouteConfig::forward_policy_tables_valid() const {
-    if (response_policy_count > kMaxResponsePolicies ||
-        failure_policy_count > kMaxForwardFailurePolicies ||
-        policy_bundle_count > kMaxForwardPolicyBundles ||
+    using Responses = checked_index_range<kMaxResponsePolicies>;
+    using Failures = checked_index_range<kMaxForwardFailurePolicies>;
+    using Bundles = checked_index_range<kMaxForwardPolicyBundles>;
+    using HiddenHeaders = checked_index_range<kMaxResponsePolicyHideHeaders>;
+    Responses responses;
+    Failures failures;
+    Bundles bundles;
+    if (!Responses::try_make(response_policy_count, &responses) ||
+        !Failures::try_make(failure_policy_count, &failures) ||
+        !Bundles::try_make(policy_bundle_count, &bundles) ||
         response_policy_bytes_used > kResponsePolicyBytesPoolBytes ||
         failure_policy_bytes_used > kFailurePolicyBytesPoolBytes)
         return false;
@@ -1305,16 +1313,18 @@ bool RouteConfig::forward_policy_tables_valid() const {
     };
     // Ownership first: a hand-built config may carry dangling or unmapped
     // views, and the byte-level validators below dereference them.
-    for (u32 i = 0; i < response_policy_count; i++) {
-        const auto& p = response_policies[i];
-        if (p.hide_header_count > kMaxResponsePolicyHideHeaders || !response_owned(p.server))
+    for (const auto index : responses) {
+        const auto& p = index.at(response_policies);
+        HiddenHeaders hidden;
+        if (!HiddenHeaders::try_make(p.hide_header_count, &hidden) || !response_owned(p.server))
             return false;
-        for (u32 h = 0; h < p.hide_header_count; h++)
-            if (!response_owned(p.hide_headers[h])) return false;
+        for (const auto header : hidden) {
+            if (!response_owned(header.at(p.hide_headers))) return false;
+        }
         if (!response_policy_spec_valid(p)) return false;
     }
-    for (u32 i = 0; i < failure_policy_count; i++) {
-        const auto& p = failure_policies[i];
+    for (const auto index : failures) {
+        const auto& p = index.at(failure_policies);
         if (!failure_owned(p.reason) || !failure_owned(p.content_type) ||
             !failure_owned(p.server) || !failure_owned(p.body) ||
             !forward_failure_policy_table_spec_valid(p))
@@ -1322,11 +1332,8 @@ bool RouteConfig::forward_policy_tables_valid() const {
     }
     // Every referenced spec is now fully valid, so the admitted checks in
     // policy_bundle_id_is_valid() decide exactly what the full ones would.
-    for (i64 i = 0; i < policy_bundle_count; i++) {
-        range_int<0, UINT16_MAX> index;
-        if (!index.try_set(i) ||
-            !policy_bundle_id_is_valid((index + range_constant<1>()).to<u16>()))
-            return false;
+    for (const auto index : bundles) {
+        if (!policy_bundle_id_is_valid((index + range_constant<1>()).to<u16>())) return false;
     }
     return true;
 }
