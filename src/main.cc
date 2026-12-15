@@ -1385,8 +1385,15 @@ int main(int argc, char** argv) {
             const char* colon = strrchr(value, ':');
             char address[16]{};
             range_int<1, sizeof(address)> len;
-            const i64 diff = colon ? colon - value : 0;
-            if (!colon || !len.try_set(diff) || !parse_cli_port(colon + 1, upstream_dns_port) ||
+            const auto admit_host_length = [&] [[nodiscard]] {
+                uintptr_t distance;
+                return colon &&
+                       !sub_overflow(reinterpret_cast<uintptr_t>(colon),
+                                     reinterpret_cast<uintptr_t>(value),
+                                     &distance) &&
+                       len.try_set(distance);
+            };
+            if (!admit_host_length() || !parse_cli_port(colon + 1, upstream_dns_port) ||
                 upstream_dns_port == 0) {
                 write_str("invalid --upstream-dns-resolver IPv4:port\n");
                 return 1;
@@ -1575,9 +1582,7 @@ int main(int argc, char** argv) {
                 using Capacity = range_int<0, range_int{UpstreamPool::kMaxConns}.to<i64>() + 1>;
                 Capacity parsed;
                 for (const char* p = value; *p; ++p) {
-                    range_int<0, 10> digit;
-                    if (!digit.try_set(*p - '0') ||
-                        !parsed.try_set((parsed.scaled_by<10>() + digit).value())) {
+                    if (!append_cli_digit(parsed, *p)) {
                         write_str("--upstream-keepalive-pool-size must be between 0 and 4096\n");
                         return 1;
                     }
