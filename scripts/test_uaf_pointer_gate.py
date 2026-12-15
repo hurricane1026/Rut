@@ -350,6 +350,140 @@ def test_kqueue_uaf_gate(plugin, clang):
             raise RuntimeError('changed origin alias passed when field owner was allowlisted:\n' +
                                origin_changed_fail.stdout + origin_changed_fail.stderr)
 
+        # Shared non-kqueue runtime headers transitively included by kqueue sources must be tracked
+        # in UAF coverage and retain field diagnostics without altering 3/3 kqueue parameter count.
+        shared_uaf_h = root / 'include' / 'rut' / 'runtime' / 'shared_uaf.h'
+        shared_mid_h = root / 'include' / 'rut' / 'runtime' / 'shared_mid.h'
+        shared_uaf_clean = (
+            '#pragma once\n'
+            '#include "rut/common/types.h"\n'
+            'namespace rut {\n'
+            'struct Connection;\n'
+            'struct SharedState {\n'
+            '    i64 generation = 0;\n'
+            '};\n'
+            '}  // namespace rut\n'
+        )
+        shared_uaf_h.write_text(shared_uaf_clean)
+        shared_mid_h.write_text('#pragma once\n#include "rut/runtime/shared_uaf.h"\n')
+        backend_h_with_shared = (
+            backend_h_baseline
+            .replace('#include "rut/common/types.h"\n',
+                     '#include "rut/common/types.h"\n#include "rut/runtime/shared_mid.h"\n')
+            .replace('struct KqueueBackend {\n    void* legacy_ctx = nullptr;\n};\n',
+                     'struct KqueueBackend {\n    SharedState shared{};\n};\n')
+        )
+        backend_h.write_text(backend_h_with_shared)
+        for command in (
+            ['git', 'add', 'include/rut/runtime/shared_uaf.h',
+             'include/rut/runtime/shared_mid.h', 'include/rut/runtime/kqueue_backend.h'],
+            ['git', '-c', 'user.name=Gate Probe', '-c', 'user.email=gate@invalid',
+             'commit', '-qm', 'clean transitively included shared runtime header'],
+        ):
+            result = run(command, cwd=root)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+
+        shared_clean_strict = run(
+            [*driver, '--strict-uaf-pointers-in', 'include/rut/runtime/shared_uaf.h'],
+            cwd=root,
+        )
+        if (shared_clean_strict.returncode != 0 or
+                '3/3 native kqueue sources covered' not in shared_clean_strict.stdout or
+                '0 changed sites rejected' not in shared_clean_strict.stdout):
+            raise RuntimeError('clean included shared UAF header failed strict kqueue audit:\n' +
+                               shared_clean_strict.stdout + shared_clean_strict.stderr)
+
+        shared_clean_stale = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/shared_uaf.h'],
+            cwd=root,
+        )
+        if (shared_clean_stale.returncode != 1 or
+                'include/rut/runtime/shared_uaf.h: unused --allow-uaf-pointer-in entry'
+                not in shared_clean_stale.stdout):
+            raise RuntimeError('stale allowlist entry on clean included shared header did not fail:\n' +
+                               shared_clean_stale.stdout + shared_clean_stale.stderr)
+
+        shared_uaf_legacy = shared_uaf_clean.replace(
+            '    i64 generation = 0;\n',
+            '    void* shared_ctx = nullptr;\n',
+        )
+        shared_uaf_h.write_text(shared_uaf_legacy)
+        result = run(
+            ['git', '-c', 'user.name=Gate Probe', '-c', 'user.email=gate@invalid',
+             'commit', '-qam', 'unchanged legacy field in shared runtime header'],
+            cwd=root,
+        )
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+
+        shared_legacy_strict = run(
+            [*driver, '--strict-uaf-pointers-in', 'include/rut/runtime/shared_uaf.h'],
+            cwd=root,
+        )
+        shared_legacy_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (shared_legacy_strict.returncode != 1 or
+                '1 strict UAF pointer sites rejected' not in shared_legacy_strict.stdout or
+                not any(line.startswith('include/rut/runtime/shared_uaf.h:') and
+                        line.endswith(VOID_MESSAGE)
+                        for line in shared_legacy_strict.stdout.splitlines()) or
+                len(shared_legacy_rows) != 1 or
+                shared_legacy_rows[0]['path'] != 'include/rut/runtime/shared_uaf.h' or
+                shared_legacy_rows[0]['rejected'] is not True):
+            raise RuntimeError('unchanged unsafe field in included shared header was not rejected:\n' +
+                               shared_legacy_strict.stdout + shared_legacy_strict.stderr)
+
+        shared_legacy_allowed = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/shared_uaf.h'],
+            cwd=root,
+        )
+        shared_allowed_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (shared_legacy_allowed.returncode != 0 or
+                '3/3 native kqueue sources covered' not in shared_legacy_allowed.stdout or
+                '0 changed sites rejected' not in shared_legacy_allowed.stdout or
+                len(shared_allowed_rows) != 1 or
+                shared_allowed_rows[0]['path'] != 'include/rut/runtime/shared_uaf.h' or
+                shared_allowed_rows[0]['rejected'] is not False):
+            raise RuntimeError('allowlisted included shared header failed under --strict-uaf-pointers:\n' +
+                               shared_legacy_allowed.stdout + shared_legacy_allowed.stderr)
+
+        shared_uaf_h.write_text(
+            shared_uaf_legacy.replace(
+                '    void* shared_ctx = nullptr;\n',
+                '    void* shared_ctx = nullptr;\n    Connection* added_shared_conn = nullptr;\n',
+            )
+        )
+        shared_allow_added = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/shared_uaf.h'],
+            cwd=root,
+        )
+        shared_added_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (shared_allow_added.returncode != 1 or
+                POOLED_MESSAGE not in shared_allow_added.stdout or
+                not any(row['path'] == 'include/rut/runtime/shared_uaf.h' and
+                        row['message'] == POOLED_MESSAGE and row['rejected']
+                        for row in shared_added_rows) or
+                not any(row['path'] == 'include/rut/runtime/shared_uaf.h' and
+                        row['message'] == VOID_MESSAGE and not row['rejected']
+                        for row in shared_added_rows)):
+            raise RuntimeError('allowlisted included shared header exempted changed pointer field:\n' +
+                               shared_allow_added.stdout + shared_allow_added.stderr)
+
+        still_uncovered = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/shared_uaf.h',
+             '--strict-uaf-pointers-in', 'include/rut/runtime/uncovered.h'],
+            cwd=root,
+        )
+        if (still_uncovered.returncode != 1 or
+                'include/rut/runtime/uncovered.h: missing native kqueue compile coverage '
+                'for strict UAF pointer checks' not in still_uncovered.stdout):
+            raise RuntimeError('truly uncovered header was not rejected alongside included shared header:\n' +
+                               still_uncovered.stdout + still_uncovered.stderr)
+
 
 def main():
     parser = argparse.ArgumentParser()

@@ -276,6 +276,8 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
                                       'include/rut/runtime/kqueue_event_loop.h')}
     names = {path.name for path in paths}
     sources = {ROOT / 'src/runtime/kqueue_backend.cc', ROOT / 'src/runtime/callbacks.cc'}
+    uaf_tracked_files = paths | sources | strict_uaf_files | allowed_uaf_files
+    uaf_tracked_names = {path.name for path in uaf_tracked_files}
     changes = changed_source_lines(args.u32_parameter_base)
     field_changes = changed_source_lines(args.integer_field_base) if args.integer_field_base else {}
     uaf_changes = changed_source_lines(args.uaf_pointer_base or args.u32_parameter_base)
@@ -292,6 +294,7 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
         return True
 
     covered = set()
+    uaf_covered = set()
     findings = set()
     kqueue_messages = (*PARAMETER_MESSAGES, *FIELD_MESSAGES, *UAF_POINTER_MESSAGES)
     for cwd, path, flags in sorted(commands):
@@ -302,6 +305,9 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
         if run.returncode:
             raise RuntimeError(f'native kqueue parameter audit failed\n{run.stderr}')
         covered.update(included_parameter_files(cwd, path, run.stderr, paths, names))
+        uaf_covered.update(included_parameter_files(
+            cwd, path, run.stderr, uaf_tracked_files, uaf_tracked_names
+        ))
         diagnostics = [item for item in DIAGNOSTIC.findall(run.stderr)
                        if item[-2] in kqueue_messages]
         if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
@@ -310,7 +316,7 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             reported = (cwd / filename).resolve()
             if (reported in paths or
-                    (message in UAF_FIELD_MESSAGES and reported in sources) or
+                    (message in UAF_FIELD_MESSAGES and reported in uaf_tracked_files) or
                     (message == UAF_ORIGIN_MESSAGE and first_party(reported))):
                 span = tuple(map(int, (first, start, last, end))) if first else ()
                 findings.add((reported, int(line), int(column), span, message, identity))
@@ -318,7 +324,6 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     uncovered = paths - covered
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing native kqueue parameter coverage')
-    uaf_covered = covered | sources
     uncovered_uaf = (strict_uaf_files | allowed_uaf_files) - uaf_covered
     for path in sorted(uncovered_uaf):
         print(f'{path.relative_to(ROOT)}: missing native kqueue compile coverage '
