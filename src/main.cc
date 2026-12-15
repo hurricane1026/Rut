@@ -743,22 +743,25 @@ template <typename EventLoopType>
     SourceLiveAccessLogHostRingBinding source_live_host_bindings[kMaxShards]{};
     const bool source_live_host_profile =
         source_live_format == AccessLogFormatProfile::DownstreamHost;
-    u32 source_live_ring_count = 0u;
+    range_int<0, kMaxShards + 1> source_live_ring_count;
     bool source_live_started = false;
     auto release_source_live_rings = [&]() {
+        checked_index_range<kMaxShards> rings;
+        if (!decltype(rings)::try_make(source_live_ring_count.value(), &rings))
+            RUT_TRAP("SourceLive ring count outside shard capacity");
         bool success = true;
-        for (u32 i = 0; i < source_live_ring_count; i++) {
-            auto released = shards[i].release_live_access_log();
+        for (const auto i : rings) {
+            auto released = i.at(shards).release_live_access_log();
             if (!released) {
                 write_str("Failed to release SourceLive access log ring for shard ");
-                write_u32(i);
+                write_u32(i.to<u32>());
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(released.error()));
                 write_str(")\n");
                 success = false;
             }
         }
-        source_live_ring_count = 0u;
+        source_live_ring_count = range_constant<0>();
         return success;
     };
     const auto fail_source_live_startup = [&]() -> RunShardsOutcome {
@@ -768,30 +771,36 @@ template <typename EventLoopType>
         return {RunShardsOutcomeKind::Failure};
     };
     if (source_live_fd != nullptr) {
-        for (u32 i = 0; i < shard_count; i++) {
-            auto ring = shards[i].init_live_access_log_ring();
+        checked_index_range<kMaxShards> rings;
+        if (!decltype(rings)::try_make(shard_count, &rings))
+            RUT_TRAP("SourceLive shard count outside capacity");
+        for (const auto i : rings) {
+            const auto next_count = i + range_constant<1>();
+            auto& shard = i.at(shards);
+            auto ring = shard.init_live_access_log_ring();
             if (!ring) {
                 write_str("Failed to init SourceLive access log ring for shard ");
-                write_u32(i);
+                write_u32(i.to<u32>());
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(ring.error()));
                 write_str(")\n");
                 return fail_source_live_startup();
             }
-            source_live_ring_count++;
+            // Rollback owns the base ring even if the Host sidecar allocation fails.
+            source_live_ring_count = next_count;
             if (source_live_host_profile) {
-                auto host_ring = shards[i].init_live_access_log_host_ring();
+                auto host_ring = shard.init_live_access_log_host_ring();
                 if (!host_ring) {
                     write_str("Failed to init SourceLive Host sidecar for shard ");
-                    write_u32(i);
+                    write_u32(i.to<u32>());
                     write_str(" (reason=");
                     write_u32(static_cast<u32>(host_ring.error()));
                     write_str(")\n");
                     return fail_source_live_startup();
                 }
-                source_live_host_bindings[i] = shards[i].live_access_log_host_binding();
+                i.at(source_live_host_bindings) = shard.live_access_log_host_binding();
             } else {
-                source_live_bindings[i] = shards[i].live_access_log_binding();
+                i.at(source_live_bindings) = shard.live_access_log_binding();
             }
         }
     }
@@ -806,14 +815,15 @@ template <typename EventLoopType>
     pthread_sigmask(SIG_BLOCK, &wait_set, nullptr);
 
     if (source_live_fd != nullptr) {
+        const u32 ring_count = source_live_ring_count.to<u32>();
         auto started =
             source_live_host_profile
                 ? source_live_session.start_host(static_cast<SourceAccessLogFd&&>(*source_live_fd),
                                                  source_live_host_bindings,
-                                                 source_live_ring_count)
+                                                 ring_count)
                 : source_live_session.start(static_cast<SourceAccessLogFd&&>(*source_live_fd),
                                             source_live_bindings,
-                                            source_live_ring_count);
+                                            ring_count);
         if (!started) {
             report_source_live_start_error(started.error());
             return fail_source_live_startup();
