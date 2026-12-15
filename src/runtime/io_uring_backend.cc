@@ -1529,17 +1529,29 @@ u32 IoUringBackend::wait(IoEvent* events,
     // Only an aux-0 downstream Recv token can own a window, so every other CQE
     // skips the table.  A window whose tail equals head has reached its
     // boundary and no longer quarantines anything.
+    range_int<0, __int128_t{UINT32_MAX} + 1> window_capacity;
+    if (!window_capacity.try_set(downstream_recv_terminal_window_capacity)) {
+        protocol_failure();
+        return 0;
+    }
     const u32 ring_mask =
-        downstream_recv_terminal_window_capacity == 0
-            ? 0
-            : wrapping_sub(range_int{downstream_recv_terminal_window_capacity}.template to<u32>(),
-                           u32{1});
+        window_capacity.value() == 0 ? 0 : wrapping_sub(window_capacity.to<u32>(), u32{1});
     auto terminal_window_lookup = [&](CompletionUserData user_data, u32& window_tail) -> i32 {
         // Steady state: no live window, so never touch the side table.
         if (downstream_recv_terminal_window_count == 0) return -1;
-        if (downstream_recv_terminal_window_count != 0 &&
-            head.distance_to(downstream_recv_terminal_windows[downstream_recv_terminal_window_start]
-                                 .tail_exclusive) > cq_ring_entries)
+        range_int<0, __int128_t{UINT32_MAX} + 1> window_count;
+        range_int<0, UINT32_MAX> window_start;
+        range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
+        if (!window_count.try_set(downstream_recv_terminal_window_count) ||
+            !window_start.try_set(downstream_recv_terminal_window_start) ||
+            !out_count.try_set(downstream_recv_terminal_out_of_range_windows) ||
+            window_count.value() > window_capacity.value() ||
+            window_start.value() >= window_capacity.value() ||
+            out_count.value() > window_count.value())
+            return -2;
+        if (head.distance_to(
+                downstream_recv_terminal_windows[window_start.index()].tail_exclusive) >
+            cq_ring_entries)
             return -2;
         u32 token_conn = 0;
         IoEventType token_type = IoEventType::Count;
@@ -1552,38 +1564,79 @@ u32 IoUringBackend::wait(IoEvent* events,
             window_tail = slot.tail_exclusive;
             return 0;
         }
-        if (downstream_recv_terminal_out_of_range_windows == 0) return -1;
-        for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
-            const auto& window =
-                downstream_recv_terminal_windows[(range_int{downstream_recv_terminal_window_start}
-                                                      .template to<i64>() +
-                                                  range_int{i}.template to<i64>()) &
-                                                 ring_mask];
+        if (out_count.value() == 0) return -1;
+        range_int<0, UINT32_MAX> offset;
+        while (offset.value() < window_count.value()) {
+            const u32 masked_slot =
+                wrapping_add(window_start.to<u32>(), offset.to<u32>()) & ring_mask;
+            range_int<0, UINT32_MAX> slot;
+            if (!slot.try_set(masked_slot) || slot.value() >= window_capacity.value()) return -2;
+            const auto& window = downstream_recv_terminal_windows[slot.index()];
             if (window.user_data == user_data && window.tail_exclusive != head.value) {
                 window_tail = window.tail_exclusive;
                 return 0;
             }
+            const auto next_offset = offset + range_constant<1>();
+            if (next_offset.value() == window_count.value()) break;
+            if (!offset.try_set(next_offset.value())) return -2;
         }
         return -1;
     };
     auto expire_terminal_windows = [&]() {
         bool expired = false;
-        while (downstream_recv_terminal_window_count != 0) {
-            auto& window = downstream_recv_terminal_windows[downstream_recv_terminal_window_start];
+        if (downstream_recv_terminal_window_count == 0) return true;
+        range_int<0, __int128_t{UINT32_MAX} + 1> window_count;
+        range_int<0, UINT32_MAX> window_start;
+        range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
+        if (!window_count.try_set(downstream_recv_terminal_window_count) ||
+            !window_start.try_set(downstream_recv_terminal_window_start) ||
+            !out_count.try_set(downstream_recv_terminal_out_of_range_windows) ||
+            window_capacity.value() == 0 || window_count.value() > window_capacity.value() ||
+            window_start.value() >= window_capacity.value() ||
+            out_count.value() > window_count.value()) {
+            protocol_failure();
+            return false;
+        }
+        while (window_count.value() != 0) {
+            auto& window = downstream_recv_terminal_windows[window_start.index()];
             if (head.distance_to(window.tail_exclusive) > cq_ring_entries) {
                 protocol_failure();
                 return false;
             }
             if (window.tail_exclusive != head.value) break;
             const u32 conn_id = terminal_window_conn_id(window.user_data);
+            range_int<0, __int128_t{UINT32_MAX} + 1> next_window_count;
+            range_int<1, __int128_t{UINT32_MAX} + 1> live_count;
+            if (!live_count.try_set(window_count.value())) {
+                protocol_failure();
+                return false;
+            }
+            next_window_count = live_count - range_constant<1>();
+            range_int<0, UINT32_MAX> next_start;
+            const u32 next_start_value = wrapping_add(window_start.to<u32>(), u32{1}) & ring_mask;
+            if (!next_start.try_set(next_start_value) ||
+                next_start.value() >= window_capacity.value()) {
+                protocol_failure();
+                return false;
+            }
+            range_int<0, __int128_t{UINT32_MAX} + 1> next_out_count = out_count;
             if (conn_id < downstream_recv_terminal_slot_capacity)
                 downstream_recv_terminal_slots[conn_id] = {};
-            else if (downstream_recv_terminal_out_of_range_windows != 0)
-                downstream_recv_terminal_out_of_range_windows--;
+            else if (out_count.value() != 0) {
+                range_int<1, __int128_t{UINT32_MAX} + 1> live_out_count;
+                if (!live_out_count.try_set(out_count.value())) {
+                    protocol_failure();
+                    return false;
+                }
+                next_out_count = live_out_count - range_constant<1>();
+            }
             window = {};
-            downstream_recv_terminal_window_start =
-                wrapping_add(downstream_recv_terminal_window_start, u32{1}) & ring_mask;
-            downstream_recv_terminal_window_count--;
+            window_start = next_start;
+            window_count = next_window_count;
+            out_count = next_out_count;
+            downstream_recv_terminal_window_start = window_start.to<u32>();
+            downstream_recv_terminal_window_count = window_count.to<u32>();
+            downstream_recv_terminal_out_of_range_windows = out_count.to<u32>();
             expired = true;
         }
         // Reaching a frozen tail is an event-loop boundary.  Never classify a
@@ -1597,11 +1650,34 @@ u32 IoUringBackend::wait(IoEvent* events,
         return buf_id < kProvidedBufCount;
     };
     auto add_terminal_window = [&](CompletionUserData user_data, u32 tail_exclusive) {
-        if (head.distance_to(tail_exclusive) > cq_ring_entries ||
-            downstream_recv_terminal_window_count >= downstream_recv_terminal_window_capacity) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> window_count;
+        range_int<0, UINT32_MAX> window_start;
+        range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
+        if (!window_count.try_set(downstream_recv_terminal_window_count) ||
+            !window_start.try_set(downstream_recv_terminal_window_start) ||
+            !out_count.try_set(downstream_recv_terminal_out_of_range_windows) ||
+            window_capacity.value() == 0 || window_count.value() >= window_capacity.value() ||
+            window_start.value() >= window_capacity.value() ||
+            out_count.value() > window_count.value() ||
+            head.distance_to(tail_exclusive) > cq_ring_entries) {
             protocol_failure();
             return false;
         }
+        range_int<0, UINT32_MAX> current_count;
+        if (!current_count.try_set(window_count.value())) {
+            protocol_failure();
+            return false;
+        }
+        const u32 raw_window_index =
+            wrapping_add(window_start.to<u32>(), current_count.to<u32>()) & ring_mask;
+        range_int<0, UINT32_MAX> window_slot;
+        if (!window_slot.try_set(raw_window_index) ||
+            window_slot.value() >= window_capacity.value()) {
+            protocol_failure();
+            return false;
+        }
+        const auto next_count = current_count + range_constant<1>();
+        range_int<0, __int128_t{UINT32_MAX} + 1> next_out_count = out_count;
         const u32 conn_id = terminal_window_conn_id(user_data);
         if (conn_id < downstream_recv_terminal_slot_capacity) {
             auto& slot = downstream_recv_terminal_slots[conn_id];
@@ -1613,12 +1689,16 @@ u32 IoUringBackend::wait(IoEvent* events,
             }
             slot = {tail_exclusive, 1};
         } else {
-            downstream_recv_terminal_out_of_range_windows++;
+            range_int<0, UINT32_MAX> current_out_count;
+            if (!current_out_count.try_set(out_count.value())) {
+                protocol_failure();
+                return false;
+            }
+            next_out_count = current_out_count + range_constant<1>();
         }
-        const u32 window_index = wrapping_add(downstream_recv_terminal_window_start,
-                                              downstream_recv_terminal_window_count++) &
-                                 ring_mask;
-        downstream_recv_terminal_windows[window_index] = {user_data, tail_exclusive};
+        downstream_recv_terminal_windows[window_slot.index()] = {user_data, tail_exclusive};
+        downstream_recv_terminal_window_count = next_count.to<u32>();
+        downstream_recv_terminal_out_of_range_windows = next_out_count.to<u32>();
         return true;
     };
 

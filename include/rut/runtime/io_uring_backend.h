@@ -623,19 +623,35 @@ private:
         // table right after).  It exists so a future caller that resets without
         // unmapping stays correct.  Walks only the live windows, never the table.
         if (downstream_recv_terminal_windows != nullptr) {
-            const u32 ring_mask = wrapping_sub(
-                range_int{downstream_recv_terminal_window_capacity}.template to<u32>(), u32{1});
-            for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
-                auto& window = downstream_recv_terminal_windows
-                    [wrapping_add(
-                         range_int{downstream_recv_terminal_window_start}.template to<u32>(),
-                         range_int{i}.template to<u32>()) &
-                     ring_mask];
-                const u32 conn_id = terminal_window_conn_id(window.user_data);
-                if (downstream_recv_terminal_slots != nullptr &&
-                    conn_id < downstream_recv_terminal_slot_capacity)
-                    downstream_recv_terminal_slots[conn_id] = {};
-                window = {};
+            range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
+            range_int<0, UINT32_MAX> start;
+            range_int<0, __int128_t{UINT32_MAX} + 1> count;
+            range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
+            const bool valid = capacity.try_set(downstream_recv_terminal_window_capacity) &&
+                               start.try_set(downstream_recv_terminal_window_start) &&
+                               count.try_set(downstream_recv_terminal_window_count) &&
+                               out_count.try_set(downstream_recv_terminal_out_of_range_windows) &&
+                               start.value() < capacity.value() &&
+                               count.value() <= capacity.value() &&
+                               out_count.value() <= count.value();
+            if (valid) {
+                const u32 ring_mask = wrapping_sub(capacity.to<u32>(), u32{1});
+                range_int<0, UINT32_MAX> offset;
+                while (offset.value() < count.value()) {
+                    const u32 masked_slot =
+                        wrapping_add(start.to<u32>(), offset.to<u32>()) & ring_mask;
+                    range_int<0, UINT32_MAX> slot;
+                    if (!slot.try_set(masked_slot) || slot.value() >= capacity.value()) break;
+                    auto& window = downstream_recv_terminal_windows[slot.index()];
+                    const u32 conn_id = terminal_window_conn_id(window.user_data);
+                    if (downstream_recv_terminal_slots != nullptr &&
+                        conn_id < downstream_recv_terminal_slot_capacity)
+                        downstream_recv_terminal_slots[conn_id] = {};
+                    window = {};
+                    const auto next_offset = offset + range_constant<1>();
+                    if (next_offset.value() == count.value()) break;
+                    if (!offset.try_set(next_offset.value())) break;
+                }
             }
         }
         downstream_recv_terminal_window_start = 0;
