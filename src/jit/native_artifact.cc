@@ -29,19 +29,21 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         ~Cleanup() { a.destroy(); }
     } cleanup{arena};
     auto& c = p.config;
-    if (c.upstream_count > RouteConfig::kMaxUpstreams) return false;
-    for (u32 i = 0; i < c.upstream_count; ++i)
-        if (!c.upstreams[i].failover_valid()) return false;
+    checked_index_range<RouteConfig::kMaxUpstreams> upstream_slots;
+    if (!decltype(upstream_slots)::try_make(c.upstream_count, &upstream_slots)) return false;
+    for (const auto slot : upstream_slots)
+        if (!slot.at(c.upstreams).failover_valid()) return false;
     // Route relocations are measured from config byte zero.
     if (reinterpret_cast<const void*>(&c) != static_cast<const void*>(c.routes)) return false;
     checked_index_range<RouteConfig::kMaxRoutes> route_slots;
     checked_index_range<RouteConfig::kMaxResponsePolicies> response_policy_slots;
-    range_int<0, RouteConfig::kMaxTimers + 1> timer_count;
+    checked_index_range<RouteConfig::kMaxTimers> timer_slots;
+    checked_index_range<RouteConfig::kMaxResponseBodies> response_body_slots;
     if (!decltype(route_slots)::try_make(c.route_count, &route_slots) ||
         !decltype(response_policy_slots)::try_make(c.response_policy_count,
                                                    &response_policy_slots) ||
-        !timer_count.try_set(c.timer_count) ||
-        c.response_body_count > RouteConfig::kMaxResponseBodies ||
+        !decltype(timer_slots)::try_make(c.timer_count, &timer_slots) ||
+        !decltype(response_body_slots)::try_make(c.response_body_count, &response_body_slots) ||
         c.header_pool_used > RouteConfig::kMaxHeaderPoolEntries ||
         c.failure_policy_count > kMaxForwardFailurePolicies ||
         c.target_transform_count > kMaxForwardTargetTransforms ||
@@ -75,7 +77,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
 
     constexpr auto kMaxSymbols = range_constant<RouteConfig::kMaxRoutes>().scaled_by<4>() +
                                  range_constant<RouteConfig::kMaxTimers>();
-    range_int<0, kMaxSymbols.value() + 1> counted_symbols = timer_count;
+    range_int<0, kMaxSymbols.value() + 1> counted_symbols = timer_slots.size();
     for (const auto slot : route_slots) {
         const auto& route = slot.at(c.routes);
         const auto route_symbols = range_int{u8{route.fn != nullptr}} +
@@ -120,13 +122,15 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     if (regex_count && !databases) return false;
     struct DatabaseCleanup {
         Database* databases;
-        u32 count;
+        decltype(regex_slots) slots;
         ~DatabaseCleanup() {
-            for (u32 i = 0; i < count; i++)
-                rut_helper_regex_serialized_free(
-                    databases[i].handle, databases[i].data, databases[i].size);
+            // A failed serializer can still leave bytes in its slot.
+            for (const auto slot : slots) {
+                const auto& database = databases[slot.index()];
+                rut_helper_regex_serialized_free(database.handle, database.data, database.size);
+            }
         }
-    } database_cleanup{databases, regex_count};
+    } database_cleanup{databases, regex_slots};
     ArtifactBytes regex_bytes;
     for (const auto slot : regex_slots) {
         auto& database = databases[slot.index()];
@@ -254,8 +258,9 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         snprintf(sym.name, sizeof(sym.name), "%s", name);
         return clear_field(sym.field);
     };
-    for (u32 i = 0; i < c.route_count; i++) {
-        auto& route = c.routes[i];
+    decltype(route_slots)::count_type ws_ordinal;
+    for (const auto slot : route_slots) {
+        const auto& route = slot.at(c.routes);
         if (route.fn) {
             bool found = false;
             for (u32 j = 0; j < p.rir.module.func_count; j++) {
@@ -272,9 +277,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (route.ws_frame_handler) {
             char name[64];
             // WS handlers are emitted in dense HIR order and attached to routes in that order.
-            u32 id = 0;
-            for (u32 j = 0; j < i; j++)
-                if (c.routes[j].ws_frame_handler) id++;
+            const auto id = ws_ordinal.to<u32>();
             jit::format_ws_handler_symbol(id, name, sizeof(name));
             if (!add_symbol(reinterpret_cast<const void*>(&route.ws_frame_handler), name))
                 return false;
@@ -288,15 +291,18 @@ bool write_native_program(LoadedProgram& p, const char* output) {
                 if (!add_symbol(reinterpret_cast<const void*>(&route.ws_close_handler), name))
                     return false;
             }
+            if (!ws_ordinal.try_set_at_most(ws_ordinal + range_constant<1>(), route_slots.size()))
+                return false;
         }
     }
-    for (u32 i = 0; i < c.timer_count; i++) {
+    for (const auto slot : timer_slots) {
+        const auto& timer = slot.at(c.timers);
         bool found = false;
         for (u32 j = 0; j < p.rir.module.func_count; j++) {
             char name[256];
             jit::format_handler_symbol(p.rir.module.functions[j].name, name, sizeof(name));
-            if (p.engine.lookup(name) == reinterpret_cast<void*>(c.timers[i].fn)) {
-                if (!add_symbol(reinterpret_cast<const void*>(&c.timers[i].fn), name)) return false;
+            if (p.engine.lookup(name) == reinterpret_cast<void*>(timer.fn)) {
+                if (!add_symbol(reinterpret_cast<const void*>(&timer.fn), name)) return false;
                 found = true;
                 break;
             }
@@ -304,11 +310,11 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (!found) return false;
     }
     // File descriptors are process local; the serving loader recreates them.
-    for (u32 i = 0; i < c.response_body_count; i++) {
+    for (const auto slot : response_body_slots) {
         const u32 zero = 0;
         constexpr auto width = range_constant<sizeof(zero)>();
-        auto* destination =
-            field_address(field(&c.response_bodies[i].file_ref), width, /*metadata_only=*/true);
+        auto* destination = field_address(
+            field(&slot.at(c.response_bodies).file_ref), width, /*metadata_only=*/true);
         if (!destination) return false;
         memcpy(destination, &zero, width.to_u64());
     }
