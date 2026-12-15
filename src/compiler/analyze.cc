@@ -25744,7 +25744,9 @@ static FrontendResult<void> load_imported_modules(
             ast_owned.reset(ast.value());
         }
         auto kept_path = stash_owned_string(owned_strings, normalized);
-        g_import_analysis_counter++;
+        g_import_analysis_counter = (range_int{g_import_analysis_counter} + range_constant<1>())
+                                        .min(range_constant<UINT32_MAX>())
+                                        .to<u32>();
         std::vector<Str> imported_decorator_names =
             collect_imported_decorator_names(item.import_decl, normalized);
         auto imported = analyze_file_internal(*ast_owned,
