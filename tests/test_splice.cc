@@ -736,6 +736,101 @@ TEST(iouring_splice, close_drains_real_read_poll_before_reclaim) {
     close(downstream[1]);
 }
 
+TEST(iouring_splice, sq_full_close_retries_or_drains_real_relay_polls) {
+    struct SocketPair {
+        i32 fds[2] = {-1, -1};
+
+        ~SocketPair() {
+            for (i32 fd : fds) {
+                if (fd >= 0) close(fd);
+            }
+        }
+    };
+
+    for (bool write_poll : {false, true}) {
+        for (bool target_first : {false, true}) {
+            ScopedIoUringLoop guard;
+            if (!guard.init()) SKIP("io_uring unavailable");
+            auto& loop = *guard.loop;
+            const u32 free_before = loop.free_top;
+            SocketPair upstream;
+            SocketPair downstream;
+            REQUIRE_EQ(test::stream_socketpair(upstream.fds), 0);
+            REQUIRE_EQ(test::stream_socketpair(downstream.fds), 0);
+            Connection* c = make_eligible(loop, upstream.fds[0], downstream.fds[0], 64 * 1024);
+            REQUIRE(c != nullptr);
+            upstream.fds[0] = downstream.fds[0] = -1;
+
+            u8 data[4096]{};
+            if (write_poll) {
+                // Fill the downstream send buffer so the splice arms POLLOUT.
+                ssize_t sent = 0;
+                while ((sent = ::send(c->fd, data, sizeof(data), MSG_NOSIGNAL)) > 0) {
+                }
+                REQUIRE(sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+                REQUIRE(send_all(upstream.fds[1], data, sizeof(data)));
+            }
+            REQUIRE(loop.test_start_response_splice(*c));
+            REQUIRE_EQ(c->relay_owner.read_armed, !write_poll);
+            REQUIRE_EQ(c->relay_owner.write_armed, write_poll);
+            REQUIRE_EQ(c->pending_ops, 1u);
+            REQUIRE(loop.backend.flush_pending_nonblocking());
+            REQUIRE_EQ(loop.backend.pending, 0u);
+
+            if (target_first) {
+                // Make the kernel poll ready without dispatching its CQE yet.
+                if (write_poll) {
+                    REQUIRE(set_fd_nonblocking(downstream.fds[1]));
+                    ssize_t received = 0;
+                    while ((received = ::recv(downstream.fds[1], data, sizeof(data), 0)) > 0) {
+                    }
+                    REQUIRE(received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+                } else {
+                    REQUIRE(send_all(upstream.fds[1], data, 1));
+                }
+            }
+
+            const u32 sq_entries = loop.backend.sq_ring_entries;
+            const bool flush_disabled = loop.backend.disable_full_sq_flush;
+            loop.backend.sq_ring_entries = 0;
+            loop.backend.disable_full_sq_flush = true;
+            loop.close_conn(*c);
+            loop.retry_response_splice_cancels();
+            loop.backend.sq_ring_entries = sq_entries;
+            loop.backend.disable_full_sq_flush = flush_disabled;
+
+            REQUIRE_EQ(loop.backend.failure_code(), 0);
+            CHECK_EQ(loop.backend.pending, 0u);
+            CHECK(c->relay_owner.close_pending);
+            CHECK_EQ(c->relay_owner.read_cancel_retry, !write_poll);
+            CHECK_EQ(c->relay_owner.write_cancel_retry, write_poll);
+            CHECK_FALSE(c->relay_owner.read_cancel_owned);
+            CHECK_FALSE(c->relay_owner.write_cancel_owned);
+            CHECK_EQ(loop.relay_cancel_retry_count, 1u);
+            CHECK_EQ(c->pending_ops, 1u);
+            CHECK_EQ(loop.pending_free_count, 1u);
+
+            if (!target_first) {
+                loop.retry_response_splice_cancels();
+                CHECK_FALSE(c->relay_owner.read_cancel_retry);
+                CHECK_FALSE(c->relay_owner.write_cancel_retry);
+                CHECK_EQ(c->relay_owner.read_cancel_owned, !write_poll);
+                CHECK_EQ(c->relay_owner.write_cancel_owned, write_poll);
+                CHECK_EQ(loop.relay_cancel_retry_count, 0u);
+                CHECK_EQ(c->pending_ops, 2u);
+            }
+
+            REQUIRE(pump_until(loop, [&] { return loop.pending_free_count == 0; }));
+            CHECK_EQ(loop.relay_cancel_retry_count, 0u);
+            CHECK_EQ(c->pending_ops, 0u);
+            CHECK_FALSE(c->relay_owner.active());
+            CHECK_EQ(c->relay_owner.pipe_read, -1);
+            CHECK_EQ(c->relay_owner.pipe_write, -1);
+            CHECK_EQ(loop.free_top, free_before);
+        }
+    }
+}
+
 TEST(iouring_splice, stale_episode_and_cancel_target_orders_preserve_owner) {
     for (u32 order = 0; order < 2; ++order) {
         ScopedIoUringLoop guard;

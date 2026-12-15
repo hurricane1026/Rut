@@ -320,6 +320,9 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     }
 
 private:
+    // Each initialized slot can own a read and a write relay cancel retry.
+    using RelayCancelRetryCount = range_int<0, __int128_t{2} * kMaxConnectionCapacity + 1>;
+
     // Each initialized slot can own one retry for each of connect, send, and recv.
     using UpstreamRetirementRetryCount = range_int<0, __int128_t{3} * kMaxConnectionCapacity + 1>;
 
@@ -869,34 +872,38 @@ public:
             RelayOwner& r = c.relay_owner;
             if (!r.close_pending || !r.active()) continue;
             if (r.read_cancel_retry && r.read_armed && !r.read_cancel_owned) {
+                RelayCancelRetryCount remaining_retries;
+                if (!remaining_retries.try_set(relay_cancel_retry_count) ||
+                    !remaining_retries.try_decrement()) {
+                    c.upstream_episode = kInvalidUpstreamEventEpisode;
+                    c.upstream_episode_quarantined = true;
+                    backend.fatal_error.store(EPROTO, std::memory_order_release);
+                    running_.store(false, std::memory_order_release);
+                    return;
+                }
                 if (backend.cancel_retiring_upstream(
                         c.id, IoEventType::RelayRead, r.upstream_episode)) {
                     r.read_cancel_owned = true;
                     r.read_cancel_retry = false;
-                    if (relay_cancel_retry_count == 0) {
-                        c.upstream_episode = kInvalidUpstreamEventEpisode;
-                        c.upstream_episode_quarantined = true;
-                        backend.fatal_error.store(EPROTO, std::memory_order_release);
-                        running_.store(false, std::memory_order_release);
-                        continue;
-                    }
-                    --relay_cancel_retry_count;
+                    relay_cancel_retry_count = remaining_retries.to<u32>();
                     record_submitted_op(c);
                 }
             }
             if (r.write_cancel_retry && r.write_armed && !r.write_cancel_owned) {
+                RelayCancelRetryCount remaining_retries;
+                if (!remaining_retries.try_set(relay_cancel_retry_count) ||
+                    !remaining_retries.try_decrement()) {
+                    c.upstream_episode = kInvalidUpstreamEventEpisode;
+                    c.upstream_episode_quarantined = true;
+                    backend.fatal_error.store(EPROTO, std::memory_order_release);
+                    running_.store(false, std::memory_order_release);
+                    return;
+                }
                 if (backend.cancel_retiring_upstream(
                         c.id, IoEventType::RelayWrite, r.upstream_episode)) {
                     r.write_cancel_owned = true;
                     r.write_cancel_retry = false;
-                    if (relay_cancel_retry_count == 0) {
-                        c.upstream_episode = kInvalidUpstreamEventEpisode;
-                        c.upstream_episode_quarantined = true;
-                        backend.fatal_error.store(EPROTO, std::memory_order_release);
-                        running_.store(false, std::memory_order_release);
-                        continue;
-                    }
-                    --relay_cancel_retry_count;
+                    relay_cancel_retry_count = remaining_retries.to<u32>();
                     record_submitted_op(c);
                 }
             }
@@ -8045,8 +8052,12 @@ public:
                 record_submitted_op(c);
             } else if (c.relay_owner.read_armed && !c.relay_owner.read_cancel_owned) {
                 if (!c.relay_owner.read_cancel_retry) {
+                    RelayCancelRetryCount next_retry_count;
+                    if (!next_retry_count.try_set(relay_cancel_retry_count) ||
+                        !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
+                        RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
                     c.relay_owner.read_cancel_retry = true;
-                    ++relay_cancel_retry_count;
+                    relay_cancel_retry_count = next_retry_count.to<u32>();
                 }
             }
             if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned &&
@@ -8056,8 +8067,12 @@ public:
                 record_submitted_op(c);
             } else if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned) {
                 if (!c.relay_owner.write_cancel_retry) {
+                    RelayCancelRetryCount next_retry_count;
+                    if (!next_retry_count.try_set(relay_cancel_retry_count) ||
+                        !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
+                        RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
                     c.relay_owner.write_cancel_retry = true;
-                    ++relay_cancel_retry_count;
+                    relay_cancel_retry_count = next_retry_count.to<u32>();
                 }
             }
             // A synchronous relay failure can leave the logical owner active
@@ -9530,14 +9545,16 @@ public:
                             relay.read_armed = false;
                             if (relay.read_cancel_retry) {
                                 relay.read_cancel_retry = false;
-                                if (relay_cancel_retry_count == 0) {
+                                RelayCancelRetryCount remaining_retries;
+                                if (!remaining_retries.try_set(relay_cancel_retry_count) ||
+                                    !remaining_retries.try_decrement()) {
                                     conn.upstream_episode = kInvalidUpstreamEventEpisode;
                                     conn.upstream_episode_quarantined = true;
                                     backend.fatal_error.store(EPROTO, std::memory_order_release);
                                     running_.store(false, std::memory_order_release);
                                     break;
                                 }
-                                --relay_cancel_retry_count;
+                                relay_cancel_retry_count = remaining_retries.to<u32>();
                             }
                         }
                     } else {
@@ -9547,14 +9564,16 @@ public:
                             relay.write_armed = false;
                             if (relay.write_cancel_retry) {
                                 relay.write_cancel_retry = false;
-                                if (relay_cancel_retry_count == 0) {
+                                RelayCancelRetryCount remaining_retries;
+                                if (!remaining_retries.try_set(relay_cancel_retry_count) ||
+                                    !remaining_retries.try_decrement()) {
                                     conn.upstream_episode = kInvalidUpstreamEventEpisode;
                                     conn.upstream_episode_quarantined = true;
                                     backend.fatal_error.store(EPROTO, std::memory_order_release);
                                     running_.store(false, std::memory_order_release);
                                     break;
                                 }
-                                --relay_cancel_retry_count;
+                                relay_cancel_retry_count = remaining_retries.to<u32>();
                             }
                         }
                     }
