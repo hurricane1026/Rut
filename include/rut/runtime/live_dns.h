@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/cross_shard.h"
 #include "rut/runtime/dns.h"
@@ -101,40 +102,39 @@ public:
 
     u32 shard_count() const { return shard_count_; }
     void attach(u32 shard, ShardWakeChannel& wake) {
-        if (shard >= kMaxShards) return;
-        targets_[shard].wake = &wake;
+        range_int<0, kMaxShards> index;
+        if (!index.try_set(shard)) return;
+        index.at(targets_).wake = &wake;
     }
 
     bool publish(const LiveDnsMessage& message) {
-        range_int<0, kMaxShards + 1> shard;
-        while (shard < shard_count_) {
-            auto& target = targets_[shard.index()];
+        checked_index_range<kMaxShards> shards;
+        if (!decltype(shards)::try_make(shard_count_, &shards)) return false;
+        for (const auto shard : shards) {
+            auto& target = shard.at(targets_);
             if (!target.wake || !target.ring.has_stage_capacity()) return false;
-            if (!shard.try_set((shard + range_constant<1>()).value())) break;
         }
-        shard = {};
-        while (shard < shard_count_) {
-            if (!targets_[shard.index()].ring.stage(message)) return false;
-            if (!shard.try_set((shard + range_constant<1>()).value())) break;
+        for (const auto shard : shards) {
+            if (!shard.at(targets_).ring.stage(message)) return false;
         }
-        shard = {};
-        while (shard < shard_count_) {
-            auto& target = targets_[shard.index()];
+        for (const auto shard : shards) {
+            auto& target = shard.at(targets_);
             if (!target.ring.publish()) return false;
             target.wake->notify_published();
-            if (!shard.try_set((shard + range_constant<1>()).value())) break;
         }
         return true;
     }
 
     bool has_incoming(u32 shard) const {
-        if (shard >= kMaxShards || shard >= shard_count_) return false;
-        return targets_[shard].ring.has_incoming();
+        range_int<0, kMaxShards> index;
+        if (!index.try_set(shard) || shard >= shard_count_) return false;
+        return index.at(targets_).ring.has_incoming();
     }
 
     bool consume(u32 shard, LiveDnsMessage& message) {
-        if (shard >= kMaxShards || shard >= shard_count_) return false;
-        auto& ring = targets_[shard].ring;
+        range_int<0, kMaxShards> index;
+        if (!index.try_set(shard) || shard >= shard_count_) return false;
+        auto& ring = index.at(targets_).ring;
         if (!ring.peek(message)) return false;
         ring.consume_one();
         return true;
