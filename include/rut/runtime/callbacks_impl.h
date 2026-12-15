@@ -1908,15 +1908,16 @@ inline bool response_read_deadline_fixed_upload_route_stable(const Connection& c
         conn.pipeline_depth != 0 || conn.pipeline_stash_len != 0 ||
         conn.request_body_fully_buffered || conn.req_body_streamed)
         return false;
-    if (conn.recv_buf.len() < proof.raw_header_end) return false;
-    const u32 buffered_body = wrapping_sub(range_int{conn.recv_buf.len()}.template to<u32>(),
-                                           range_int{proof.raw_header_end}.template to<u32>());
-    if (buffered_body > proof.raw_content_length ||
-        conn.req_body_remaining != range_int{proof.raw_content_length}.template to<i64>() -
-                                       range_int{buffered_body}.template to<i64>())
-        return false;
+    const Http1BufferExtent received = range_int{conn.recv_buf.len()};
+    const Http1BufferExtent header = range_int{proof.raw_header_end};
+    const Http1BufferExtent content = range_int{proof.raw_content_length};
+    if (header > received.value()) return false;
+    const auto buffered_body = (received - header).max(range_constant<0>());
+    if (buffered_body > content.value()) return false;
+    const auto remaining = content - buffered_body;
+    if (remaining != conn.req_body_remaining) return false;
     return !require_complete ||
-           (conn.recv_buf.len() == proof.raw_total_length && conn.req_body_remaining == 0);
+           (received == proof.raw_total_length && conn.req_body_remaining == 0);
 }
 
 template <typename Loop>
@@ -7582,28 +7583,30 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         HttpResponseParser parser;
         ParsedResponse response;
         const u8* probe_data = conn.upstream_recv_buf.data();
-        u32 probe_len = conn.upstream_recv_buf.len();
+        Http1BufferExtent probe_len = range_int{conn.upstream_recv_buf.len()};
         for (; probe_len != 0;) {
             parser.reset();
             response.reset();
-            if (parser.parse(probe_data, probe_len, &response) != ParseStatus::Complete) break;
+            if (parser.parse(probe_data, probe_len.value(), &response) != ParseStatus::Complete)
+                break;
+            const auto header = range_int{parser.header_end};
+            if (header > probe_len.value()) break;
+            const auto remaining = (probe_len - header).max(range_constant<0>());
             const bool response_bodyless =
                 conn.req_method == static_cast<u8>(LogHttpMethod::Head) ||
                 response.status_code == 204 || response.status_code == 205 ||
                 response.status_code == 304;
             if (response.status_code >= 200 && response.has_content_length && !response_bodyless &&
-                response.content_length >
-                    (range_int{probe_len} - range_int{parser.header_end}).value())
+                remaining < response.content_length)
                 break;
             if (response.status_code == 101 || response.status_code >= 200) {
                 complete_early_response = true;
                 upgrade_response_101 = response.status_code == 101;
                 break;
             }
-            if (parser.header_end == 0 || parser.header_end >= probe_len) break;
-            probe_data += range_int{parser.header_end}.template to<i64>();
-            probe_len = wrapping_sub(range_int{probe_len}.template to<u32>(),
-                                     range_int{parser.header_end}.template to<u32>());
+            if (header == 0 || remaining == 0) break;
+            probe_data += header.index();
+            probe_len = remaining;
         }
     }
     // A 101 commits the Upgrade tunnel, so a lossy successor cannot be
@@ -9103,8 +9106,15 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     // fails closed immediately rather than waiting for the rest of the
     // body; the check here is retained too, as defense in depth.
     if (req.target_has_fragment) return false;
-    const u32 body_len = req.has_content_length ? req.content_length : 0;
-    const u8* end = data + range_int{parser.header_end}.template to<i64>();
+    const auto total = range_int{len};
+    const auto body_start = range_int{parser.header_end};
+    Http1BufferExtent body, request_end;
+    if (!body.try_set(req.has_content_length ? req.content_length : 0) ||
+        !request_end.try_set_at_most(body_start + body, total))
+        return false;
+    const u32 body_len = body.to<u32>();
+    const auto suffix = (total - request_end).max(range_constant<0>());
+    const u8* end = data + body_start.index();
     const u8* line_end = data;
     while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
     const u8* path_ptr = reinterpret_cast<const u8*>(req.path.ptr);
@@ -9589,15 +9599,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
         if (!append_lit("\r\n", 2)) return false;
 
         new_header_len = measuring ? measured_len : conn.send_buf.len();
-        const u32 body_start = parser.header_end;
-        const i64 request_end_wide =
-            range_int{body_start}.template to<i64>() + range_int{body_len}.template to<i64>();
-        if (request_end_wide > range_int{len}.template to<i64>()) return false;
-        const u32 request_end = static_cast<u32>(request_end_wide);
-        if (!append(data + range_int{body_start}.template to<i64>(), body_len) ||
-            !append(data + range_int{request_end}.template to<i64>(),
-                    wrapping_sub(range_int{len}.template to<u32>(),
-                                 range_int{request_end}.template to<u32>())))
+        if (!append(data + body_start.index(), body.value()) ||
+            !append(data + request_end.index(), suffix.value()))
             return false;
 
         if (measuring &&
@@ -10980,6 +10983,8 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     http_cache_observe_status(conn, resp.status_code);
     // Headers complete.
     const u32 kHdrEnd = parser.header_end;
+    const auto header = range_int{kHdrEnd};
+    const auto received = range_int{conn.upstream_recv_buf.len()};
 
     // 101 Switching Protocols means the backend upgraded — no final HTTP response
     // follows, and the h2 proxy can't tunnel an upgrade. Fail now (502) instead of
@@ -10994,19 +10999,14 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     // would be reframed as the body of a :status 1xx (or stall waiting on it).
     // (101 is handled above; this range covers 100/102/103/...)
     if (resp.status_code >= 100 && resp.status_code < 200) {
-        if (kHdrEnd > conn.upstream_recv_buf.len()) {
+        if (header > received.value()) {
             h2_proxy_fail(loop, conn, 502);
             return;
         }
-        range_int<0> remaining;
-        if (!remaining.try_set(range_int{conn.upstream_recv_buf.len()}.value() -
-                               range_int{kHdrEnd}.value())) {
-            h2_proxy_fail(loop, conn, 502);
-            return;
-        }
+        const auto remaining = (received - header).max(range_constant<0>());
         if (remaining.value() > 0 && conn.upstream_recv_slice)
             __builtin_memmove(conn.upstream_recv_slice.data(),
-                              conn.upstream_recv_slice.data() + range_int{kHdrEnd}.index(),
+                              conn.upstream_recv_slice.data() + header.index(),
                               remaining.to_u64());
         conn.upstream_recv_buf.reset();
         if (remaining.value() > 0) {
@@ -11044,12 +11044,11 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
 
     // Is the body fully buffered?
-    if (kHdrEnd > conn.upstream_recv_buf.len()) {
+    if (header > received.value()) {
         h2_proxy_fail(loop, conn, 502);
         return;
     }
-    const u32 kHaveBody = wrapping_sub(range_int{conn.upstream_recv_buf.len()}.template to<u32>(),
-                                       range_int{kHdrEnd}.template to<u32>());
+    const auto have_body = (received - header).max(range_constant<0>());
     u32 body_len = 0;
     bool complete = false;
     if (resp.chunked) {
@@ -11057,7 +11056,7 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     if (resp.has_content_length) {
-        if (kHaveBody >= resp.content_length) {
+        if (have_body >= resp.content_length) {
             body_len = resp.content_length;
             complete = true;
         } else if (ev.result <= 0) {
@@ -11065,7 +11064,7 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
     } else if (ev.result == 0) {
-        body_len = kHaveBody;  // close-delimited body, clean EOF
+        body_len = have_body.to<u32>();  // close-delimited body, clean EOF
         complete = true;
     } else if (ev.result < 0) {
         // A reset / -ENOBUFS overflow must not be reframed as a successful partial
