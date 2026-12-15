@@ -266,6 +266,20 @@ TEST(serve_loader, ordinary_byte_body_rejection_publishes_no_partial_config) {
     }
 }
 
+TEST(serve_loader, response_body_file_ref_decodes_only_the_descriptor_domain) {
+    RouteConfig::ResponseBody body{};
+    CHECK_EQ(body.file_fd(), -1);
+    body.file_ref = 1;
+    CHECK_EQ(body.file_fd(), 0);
+    constexpr auto kMaxEncoded = range_constant<INT32_MAX>() + range_constant<1>();
+    body.file_ref = kMaxEncoded.to<u32>();
+    CHECK_EQ(body.file_fd(), INT32_MAX);
+    body.file_ref = (kMaxEncoded + range_constant<1>()).to<u32>();
+    CHECK_EQ(body.file_fd(), -1);
+    body.file_ref = UINT32_MAX;
+    CHECK_EQ(body.file_fd(), -1);
+}
+
 TEST(serve_loader, large_response_body_gets_a_sealed_file_closed_on_destroy) {
     const std::string big(RouteConfig::kFileBodyMinLen, 'q');
     const std::string small(RouteConfig::kFileBodyMinLen - 1u, 's');

@@ -751,7 +751,11 @@ struct RouteConfig {
         // zeroed configs never name fd 0). Set by the loader for large bodies
         // so plaintext responses can sendfile() them instead of copying.
         u32 file_ref = 0;
-        [[nodiscard]] i32 file_fd() const { return static_cast<i32>(file_ref) - 1; }
+        [[nodiscard]] i32 file_fd() const {
+            range_int<1, __int128_t{INT32_MAX} + 2> encoded;
+            if (!encoded.try_set(file_ref)) return -1;
+            return (encoded - range_constant<1>()).to<i32>();
+        }
     };
     ResponseBody response_bodies[kMaxResponseBodies];
     using NativeResponseBodyCount = u32;  // RUT_32BIT: ABI Native route metadata layout.
