@@ -48024,20 +48024,47 @@ TEST(frontend, upstream_http2_rejects_http1_health_probe) {
 }
 
 TEST(frontend, string_literals_decode_expression_escapes) {
-    auto valid = lex(lit("route GET \"/x\" { let s = \"a\\n\\u{41}\" return 200 }"));
+    auto valid = lex(lit(R"rut(route GET "/x" {
+        let s = "a\n\u{41}\u{00000041}\u{D7fF}\u{E000}\u{10FFFF}"
+        return 200
+    })rut"));
     REQUIRE(valid);
     auto valid_ast = parse_file_heap(valid.value());
     REQUIRE(valid_ast);
     auto hir = analyze_file_heap(valid_ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 1u);
-    CHECK(hir->routes[0].locals[0].init.str_value.eq(lit_str("a\nA")));
+    CHECK(hir->routes[0].locals[0].init.str_value.eq(
+        lit_str("a\nAA\xed\x9f\xbf\xee\x80\x80\xf4\x8f\xbf\xbf")));
 
-    auto invalid = lex(lit("route GET \"/x\" { let s = \"a\\q\" return 200 }"));
-    REQUIRE(invalid);
-    auto invalid_ast = parse_file_heap(invalid.value());
-    REQUIRE(invalid_ast);
-    CHECK(!analyze_file_heap(invalid_ast.value()));
+    const struct {
+        const char* escape;
+        Str diagnostic;
+    } invalid_cases[] = {
+        {R"(\q)", lit_str("unsupported string escape")},
+        {R"(\u41)", lit_str("Swift Unicode escapes use \\u{hex}")},
+        {R"(\u{})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{41)", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{G})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{D800})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{DFFF})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{110000})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{FFFFFFFF})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{000000041})", lit_str("invalid Unicode scalar escape")},
+    };
+    for (const auto& tc : invalid_cases) {
+        char source[80];
+        snprintf(
+            source, sizeof(source), "route GET \"/x\" { let s = \"%s\" return 200 }", tc.escape);
+        auto invalid = lex(lit(source));
+        REQUIRE(invalid);
+        auto invalid_ast = parse_file_heap(invalid.value());
+        REQUIRE(invalid_ast);
+        auto rejected = analyze_file_heap(invalid_ast.value());
+        REQUIRE(!rejected);
+        CHECK_EQ(rejected.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(rejected.error().detail.eq(tc.diagnostic));
+    }
 }
 
 TEST(frontend, user_declared_i64_type_supports_wide_ws_helpers) {

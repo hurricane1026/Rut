@@ -14781,31 +14781,32 @@ static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& m
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span,
                                           lit_str("Swift Unicode escapes use \\u{hex}"));
-                u32 cp = 0, digits = 0;
+                range_int<0, UINT32_MAX + 1LL> cp;
+                range_int<0, 9> digits;
                 for (;;) {
                     ++i;
                     if (i >= raw.len.value() || raw.ptr[i] == '}') break;
                     const char digit = raw.ptr[i];
-                    u32 value;
+                    range_int<0, 16> nibble;
                     const auto digit_value = range_int{digit};
                     range_int<'0', '9' + 1> decimal_digit;
                     range_int<'a', 'f' + 1> lower_hex;
                     range_int<'A', 'F' + 1> upper_hex;
                     if (decimal_digit.try_set(digit_value.value()))
-                        value = (decimal_digit - range_constant<'0'>()).to<u8>();
+                        nibble = decimal_digit - range_constant<'0'>();
                     else if (lower_hex.try_set(digit_value.value()))
-                        value = (lower_hex - range_constant<'a'>() + range_constant<10>()).to<u8>();
+                        nibble = lower_hex - range_constant<'a'>() + range_constant<10>();
                     else if (upper_hex.try_set(digit_value.value()))
-                        value = (upper_hex - range_constant<'A'>() + range_constant<10>()).to<u8>();
+                        nibble = upper_hex - range_constant<'A'>() + range_constant<10>();
                     else
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               span,
                                               lit_str("invalid Unicode scalar escape"));
-                    if (++digits > 8)
+                    if (!digits.try_set((digits + range_constant<1>()).value()) ||
+                        !cp.try_set((cp.scaled_by<16>() + nibble).value()))
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               span,
                                               lit_str("invalid Unicode scalar escape"));
-                    cp = (cp << 4) | value;
                 }
                 if (i == raw.len.value() || digits == 0 || cp > 0x10ffff ||
                     (cp >= 0xd800 && cp <= 0xdfff))
@@ -14814,7 +14815,7 @@ static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& m
                                           lit_str("invalid Unicode scalar escape"));
                 char bytes[4];
                 json::Writer out{bytes};
-                out.utf8(cp);
+                out.utf8(cp.to<u32>());
                 range_int<0, 5> physical_length;
                 if (!physical_length.try_set(out.len))
                     return frontend_error(FrontendError::UnsupportedSyntax,
