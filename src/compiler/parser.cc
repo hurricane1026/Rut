@@ -2058,9 +2058,11 @@ struct Parser {
             while (true) {
                 auto elem = expect(TokenType::Ident);
                 if (!elem) return core::make_unexpected(elem.error());
-                if (stmt.tuple_let_count >= AstStatement::kMaxTupleLetNames)
+                range_int<0, AstStatement::kMaxTupleLetNames> slot;
+                if (!slot.try_set(stmt.tuple_let_count))
                     return frontend_error(FrontendError::TooManyItems, span_from(*elem.value()));
-                stmt.tuple_let_names[stmt.tuple_let_count++] = elem.value()->text;
+                slot.at(stmt.tuple_let_names) = elem.value()->text;
+                stmt.tuple_let_count = (slot + range_constant<1>()).to<u32>();
                 if (take(TokenType::RParen)) break;
                 auto comma = expect(TokenType::Comma);
                 if (!comma) return core::make_unexpected(comma.error());
@@ -2935,8 +2937,8 @@ struct Parser {
                                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                                   span_from(*item.value()),
                                                                   name);
-                                        if (policy.hide_header_count >=
-                                            kMaxResponsePolicyHideHeaders)
+                                        range_int<0, kMaxResponsePolicyHideHeaders> slot;
+                                        if (!slot.try_set(policy.hide_header_count))
                                             return frontend_error(FrontendError::TooManyItems,
                                                                   span_from(*item.value()),
                                                                   name);
@@ -2951,7 +2953,9 @@ struct Parser {
                                                     span_from(*item.value()),
                                                     name);
                                         }
-                                        policy.hide_headers[policy.hide_header_count++] = name;
+                                        slot.at(policy.hide_headers) = name;
+                                        policy.hide_header_count =
+                                            (slot + range_constant<1>()).to<u32>();
                                         if (!take(TokenType::Comma)) break;
                                         if (cur().type == TokenType::RBracket) break;
                                     }
@@ -4261,11 +4265,13 @@ struct Parser {
                     while (true) {
                         auto endpoint = expect(TokenType::StringLit);
                         if (!endpoint) return core::make_unexpected(endpoint.error());
-                        if (item.upstream.failover_count >= file->limits.max_upstream_backends)
+                        range_int<0, AstUpstreamDecl::kMaxBackendsCap> slot;
+                        if (!slot.try_set(item.upstream.failover_count) ||
+                            slot.value() >= file->limits.max_upstream_backends)
                             return frontend_error(FrontendError::TooManyItems,
                                                   span_from(*endpoint.value()));
-                        item.upstream.failover_lits[item.upstream.failover_count++] =
-                            endpoint.value()->text;
+                        slot.at(item.upstream.failover_lits) = endpoint.value()->text;
+                        item.upstream.failover_count = (slot + range_constant<1>()).to<u32>();
                         if (!take(TokenType::Comma) || cur().type == TokenType::RBracket) break;
                     }
                     auto close = expect(TokenType::RBracket);
@@ -4284,18 +4290,20 @@ struct Parser {
                     while (true) {
                         auto endpoint = expect(TokenType::StringLit);
                         if (!endpoint) return core::make_unexpected(endpoint.error());
-                        const u32 index = item.upstream.backend_count;
-                        if (index >= file->limits.max_upstream_backends)
+                        range_int<0, AstUpstreamDecl::kMaxBackendsCap> slot;
+                        if (!slot.try_set(item.upstream.backend_count) ||
+                            slot.value() >= file->limits.max_upstream_backends)
                             return frontend_error(FrontendError::TooManyItems,
                                                   span_from(*endpoint.value()));
+                        const auto next_count = slot + range_constant<1>();
                         const bool has_weight = take(TokenType::Colon);
-                        if (index == 0) dictionary = has_weight;
+                        if (slot == 0) dictionary = has_weight;
                         if (has_weight != dictionary)
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   span_from(*endpoint.value()),
                                                   field_name);
                         if (dictionary) {
-                            for (u32 n = 0; n < index; ++n) {
+                            for (u32 n = 0; n < slot.to<u32>(); ++n) {
                                 if (item.upstream.backend_lits[n].eq(endpoint.value()->text))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*endpoint.value()),
@@ -4306,11 +4314,12 @@ struct Parser {
                             auto parsed_weight = parse_integer_literal<65535>(*lit.value());
                             if (!parsed_weight) return core::make_unexpected(parsed_weight.error());
 
-                            item.upstream.backend_weights[index] = parsed_weight.value().to<u16>();
-                            ++item.upstream.weight_count;
+                            slot.at(item.upstream.backend_weights) =
+                                parsed_weight.value().to<u16>();
+                            item.upstream.weight_count = next_count.to<u32>();
                         }
-                        item.upstream.backend_lits[item.upstream.backend_count++] =
-                            endpoint.value()->text;
+                        slot.at(item.upstream.backend_lits) = endpoint.value()->text;
+                        item.upstream.backend_count = next_count.to<u32>();
                         if (!take(TokenType::Comma) || cur().type == TokenType::RBracket) break;
                     }
                     auto rbrk = expect(TokenType::RBracket);
@@ -4458,12 +4467,14 @@ struct Parser {
                                 if (!colon) return core::make_unexpected(colon.error());
                                 auto value = expect(TokenType::StringLit);
                                 if (!value) return core::make_unexpected(value.error());
-                                if (headers.count == ActiveHealthHeaders::kMaxCount ||
+                                range_int<0, ActiveHealthHeaders::kMaxCount> slot;
+                                if (!slot.try_set(headers.count) ||
                                     name.value()->text.len.value() > ActiveHealthHeaders::kMaxName)
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*name.value()),
                                                           hc_key);
-                                auto& entry = headers.entries[headers.count++];
+                                auto& entry = slot.at(headers.entries);
+                                headers.count = (slot + range_constant<1>()).to<u32>();
                                 if (!name.value()->text.len.to(&entry.name_len))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*name.value()),
@@ -4475,9 +4486,8 @@ struct Parser {
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*name.value()),
                                                           hc_key);
-                                const u32 index = headers.count - 1;
-                                item.upstream.hc_header_names[index] = name.value()->text;
-                                item.upstream.hc_header_values[index] = value.value()->text;
+                                slot.at(item.upstream.hc_header_names) = name.value()->text;
+                                slot.at(item.upstream.hc_header_values) = value.value()->text;
                                 item.upstream.hc_header_count = headers.count;
                                 if (!take(TokenType::Comma)) break;
                             }

@@ -42280,7 +42280,7 @@ route GET "/" {
         connection: .keepAlive,
         server: "nginx",
         date: .current,
-        hide_headers: ["Date", "Server", "X-Pad"]
+        hide_headers: ["Date", "Server", "X-Pad", "X-4", "X-5", "X-6", "X-7", "X-8"]
     })
 }
 )rut";
@@ -42304,6 +42304,10 @@ route GET "/" {
     REQUIRE_EQ(rir.module.response_policy_count, 1u);
     CHECK(rir.module.response_policies[0].server.eq(lit("nginx")));
     CHECK(rir.module.response_policies[0].head_mode == ResponsePolicyHeadMode::Reject);
+    const auto& policy = rir.module.response_policies[0];
+    REQUIRE_EQ(policy.hide_header_count, 8u);
+    CHECK(policy.hide_headers[0].eq(lit("Date")));
+    CHECK(policy.hide_headers[7].eq(lit("X-8")));
     const auto& block = rir.module.functions[0].blocks[0];
     const auto& ret = block.insts[block.inst_count - 1];
     CHECK_EQ(static_cast<u8>(ret.op), static_cast<u8>(rir::Opcode::RetForward));
@@ -42661,6 +42665,34 @@ route GET "/" {
         REQUIRE(populate_route_config(cfg, mod));
     }
     rir.destroy();
+}
+
+TEST(frontend, response_policy_hide_header_limit_preserves_validation_order) {
+    const char* prefix =
+        "upstream backend at \"127.0.0.1:9000\"\n"
+        "route GET \"/\" { return forward(backend, load_balance: .roundRobin, response_policy: { "
+        "version: .http11, framing: .contentLength, connection: .keepAlive, server: \"s\", "
+        "date: .current, hide_headers: [\"X-1\", \"X-2\", \"X-3\", \"X-4\", \"X-5\", \"X-6\", "
+        "\"X-7\", ";
+    const struct {
+        const char* suffix;
+        const char* offending_name;
+        FrontendError code;
+    } cases[] = {
+        {"\"x-1\"", "x-1", FrontendError::UnexpectedToken},
+        {"\"X-8\", \"X-9\"", "X-9", FrontendError::TooManyItems},
+        {"\"X-8\", \"x-1\"", "x-1", FrontendError::TooManyItems},
+        {"\"X-8\", \"bad name\"", "bad name", FrontendError::UnsupportedSyntax},
+    };
+    for (const auto& test : cases) {
+        const std::string source = std::string(prefix) + test.suffix + "] }) }\n";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto parsed = parse_file_heap(tokens.value());
+        REQUIRE_FALSE(parsed);
+        CHECK_EQ(parsed.error().code, test.code);
+        CHECK(parsed.error().detail.eq(lit(test.offending_name)));
+    }
 }
 
 TEST(frontend, response_policy_rejects_invalid_values_duplicates_and_missing_fields) {
@@ -53959,6 +53991,37 @@ TEST(frontend, parse_tuple_destructuring_let) {
     CHECK_FALSE(parse_file_heap(annotated.value()).has_value());
 }
 
+TEST(frontend, parse_tuple_destructuring_let_limit_preserves_last_name) {
+    const char* source =
+        "route GET \"/\" { let (a, b, c, d) = (1, 2, 3, 4) "
+        "guard a == 1 else { return 400 } guard d == 4 else { return 401 } return 204 }\n";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    const auto& stmt = *ast->items[0].route.statements[0];
+    REQUIRE_EQ(stmt.tuple_let_count, 4u);
+    CHECK(stmt.tuple_let_names[0].eq(lit("a")));
+    CHECK(stmt.tuple_let_names[3].eq(lit("d")));
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+
+    const std::string over_source =
+        "route GET \"/\" { let (a, b, c, d, fifth) = (1, 2, 3, 4, 5) return 204 }";
+    auto over = lex(lit(over_source.c_str()));
+    REQUIRE(over);
+    auto rejected = parse_file_heap(over.value());
+    REQUIRE_FALSE(rejected);
+    CHECK_EQ(rejected.error().code, FrontendError::TooManyItems);
+    CHECK_EQ(rejected.error().span.start, over_source.find("fifth"));
+}
+
 TEST(frontend, parse_tuple_destructuring_in_for_loop) {
     const auto source =
         lit("route GET \"/x\" { for pair in [(200, 1)] { let (code, n) = pair "
@@ -55293,6 +55356,44 @@ TEST(frontend, active_probe_headers_validation) {
     CHECK_FALSE(headers.valid());
 }
 
+TEST(frontend, active_probe_headers_fill_last_slot) {
+    const std::string prefix =
+        "upstream api { host: \"127.0.0.1\", port: 80, health_check: { path: \"/\", interval: 1s, "
+        "headers: { \"X-A\": \"first\", \"X-B\": \"b\", \"X-C\": \"c\", \"X-D\": \"d\", "
+        "\"X-E\": \"e\", \"X-F\": \"f\", \"X-G\": \"g\", \"X-H\": \"last\"";
+    const auto source = prefix + " } } }";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    const auto& upstream = ast->items[0].upstream;
+    REQUIRE_EQ(upstream.hc_header_count, 8u);
+    CHECK(upstream.hc_header_names[0].eq(lit("X-A")));
+    CHECK(upstream.hc_header_values[0].eq(lit("first")));
+    CHECK(upstream.hc_header_names[7].eq(lit("X-H")));
+    CHECK(upstream.hc_header_values[7].eq(lit("last")));
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    const auto& headers = rir.module.upstreams[0].hc_headers;
+    REQUIRE_EQ(headers.count, 8u);
+    CHECK((Str{headers.entries[7].name, headers.entries[7].name_len}.eq(lit("X-H"))));
+    CHECK((Str{headers.entries[7].value, headers.entries[7].value_len}.eq(lit("last"))));
+    rir.destroy();
+
+    const auto over = prefix + ", \"X-I\": \"ninth\" } } }";
+    auto over_tokens = lex(lit(over.c_str()));
+    REQUIRE(over_tokens);
+    auto rejected = parse_file_heap(over_tokens.value());
+    REQUIRE_FALSE(rejected);
+    CHECK_EQ(rejected.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(rejected.error().detail.eq(lit("headers")));
+    CHECK_EQ(rejected.error().span.start, over.find("X-I"));
+}
+
 TEST(frontend, active_probe_header_decodes_and_validates_values) {
     for (const char* value : {R"rut(a\nb)rut", R"rut(a\rb)rut", R"rut(a\0b)rut"}) {
         char source[512];
@@ -55457,6 +55558,106 @@ TEST(frontend, range_loop_http_call_preserves_loop_carrier) {
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
+}
+
+TEST(frontend, upstream_backend_and_failover_append_limits) {
+    const auto endpoints = [](u32 first, u32 last, bool weighted) {
+        std::string result;
+        for (u32 port = first; port <= last; ++port) {
+            if (!result.empty()) result += ", ";
+            result += "\"127.0.0.1:" + std::to_string(port) + "\"";
+            if (weighted) result += ": " + std::to_string(port - 9000);
+        }
+        return result;
+    };
+    const auto source = "upstream api { backends: [" + endpoints(9001, 9008, true) +
+                        "], failover: [" + endpoints(9002, 9008, false) +
+                        "] }\nroute GET \"/\" { return forward(api, load_balance: .roundRobin) }\n";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    const auto& upstream = ast->items[0].upstream;
+    REQUIRE_EQ(upstream.backend_count, 8u);
+    REQUIRE_EQ(upstream.weight_count, 8u);
+    CHECK(upstream.backend_lits[7].eq(lit("127.0.0.1:9008")));
+    CHECK_EQ(upstream.backend_weights[7], 8u);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_EQ(rir.module.upstreams[0].failover_mask, 0xfeu);
+    rir.destroy();
+
+    // Parsing permits filling all eight failover slots. Analysis separately
+    // requires keeping a primary backend.
+    const auto exact = "upstream api { backends: [" + endpoints(9001, 9008, false) +
+                       "], failover: [" + endpoints(9001, 9008, false) + "] }";
+    auto exact_tokens = lex(lit(exact.c_str()));
+    REQUIRE(exact_tokens);
+    auto exact_ast = parse_file_heap(exact_tokens.value());
+    REQUIRE(exact_ast);
+    const auto& unweighted = exact_ast->items[0].upstream;
+    REQUIRE_EQ(unweighted.backend_count, 8u);
+    REQUIRE_EQ(unweighted.failover_count, 8u);
+    CHECK_EQ(unweighted.weight_count, 0u);
+    CHECK(unweighted.failover_lits[7].eq(lit("127.0.0.1:9008")));
+
+    AstLimits limits{};
+    limits.max_upstream_backends = 2;
+    auto two_tokens = lex(lit(
+        R"rut(upstream api { backends: ["127.0.0.1:9001": 1, "127.0.0.1:9002": 2], failover: ["127.0.0.1:9002"] })rut"));
+    REQUIRE(two_tokens);
+    HeapFrontendResult<AstFile> two{parse_file(two_tokens.value(), limits)};
+    REQUIRE(two);
+    CHECK_EQ(two->items[0].upstream.backend_count, 2u);
+    CHECK_EQ(two->items[0].upstream.weight_count, 2u);
+
+    const struct {
+        std::string source;
+        const char* offending_endpoint;
+        i64 limit;
+        FrontendError code;
+    } rejected[] = {
+        {"upstream api { backends: [" + endpoints(9001, 9009, false) + "] }",
+         "127.0.0.1:9009",
+         8,
+         FrontendError::TooManyItems},
+        {"upstream api { backends: [" + endpoints(9001, 9008, false) + "], failover: [" +
+             endpoints(9001, 9009, false) + "] }",
+         "127.0.0.1:9009",
+         8,
+         FrontendError::TooManyItems},
+        {"upstream api { backends: [" + endpoints(9001, 9002, true) +
+             ", \"127.0.0.1:9003\": bad] }",
+         "127.0.0.1:9003",
+         2,
+         FrontendError::TooManyItems},
+        {"upstream api { backends: [" + endpoints(9001, 9002, false) + "], failover: [" +
+             endpoints(9001, 9003, false) + "] }",
+         "127.0.0.1:9003",
+         2,
+         FrontendError::TooManyItems},
+        {R"rut(upstream api { backends: ["127.0.0.1:9001": 1, "127.0.0.1:9002"] })rut",
+         "127.0.0.1:9002",
+         8,
+         FrontendError::UnsupportedSyntax},
+        {R"rut(upstream api { backends: ["127.0.0.1:9001": 1, "127.0.0.1:9001": bad] })rut",
+         "127.0.0.1:9001",
+         8,
+         FrontendError::UnsupportedSyntax},
+    };
+    for (const auto& test : rejected) {
+        auto bad_tokens = lex(lit(test.source.c_str()));
+        REQUIRE(bad_tokens);
+        limits.max_upstream_backends = test.limit;
+        HeapFrontendResult<AstFile> bad{parse_file(bad_tokens.value(), limits)};
+        REQUIRE_FALSE(bad);
+        CHECK_EQ(bad.error().code, test.code);
+        CHECK_EQ(bad.error().span.start, test.source.rfind(test.offending_endpoint));
+    }
 }
 
 TEST(frontend, configured_upstream_backend_limit_cannot_exceed_ast_storage) {
