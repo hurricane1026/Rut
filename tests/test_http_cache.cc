@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/http_cache.h"
 #include "test.h"
 #include <cstdio>
@@ -284,6 +285,79 @@ TEST(http_cache, alternative_storage_uses_the_same_http_freshness_and_serializat
     CHECK(lookup(cache, key("Cache-Control: max-age=1\r\n"), 3000000) == HttpCache::Result::Bypass);
     CHECK(lookup(cache, key("Cache-Control: only-if-cached\r\n"), 6000000) ==
           HttpCache::Result::OnlyCachedMiss);
+}
+TEST(http_cache, max_age_age_text_and_exact_output_capacity) {
+    static constexpr u8 kWire[] = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+    const auto request = key();
+    const HttpCacheStorage::Record record{
+        kWire, sizeof(kWire) - 1, 123, 124, u64{UINT32_MAX} * 1'000'000ull};
+    u8 probe[HttpCacheStorage::kMaxResponse]{};
+    i64 exact = -1;
+    REQUIRE(HttpCachePolicy::read_response(
+        request, record, record.stored_us, true, probe, sizeof(probe), &exact));
+    REQUIRE(exact > 0);
+    const std::string wire(reinterpret_cast<const char*>(probe), exact);
+    CHECK(wire.find("Age: 4294967295\r\n") != std::string::npos);
+
+    struct Output {
+        u8 before;
+        u8 bytes[HttpCacheStorage::kMaxResponse];
+        u8 after;
+    } output{'L', {}, 'R'};
+    std::memset(output.bytes, 0xa5, sizeof(output.bytes));
+    i64 written = -1;
+    REQUIRE(HttpCachePolicy::read_response(
+        request, record, record.stored_us, true, output.bytes, exact, &written));
+    CHECK_EQ(written, exact);
+    CHECK_EQ(output.before, static_cast<u8>('L'));
+    CHECK_EQ(output.after, static_cast<u8>('R'));
+    CHECK_EQ(output.bytes[exact], static_cast<u8>(0xa5));
+
+    std::memset(output.bytes, 0xa5, sizeof(output.bytes));
+    written = -1;
+    CHECK_FALSE(HttpCachePolicy::read_response(
+        request, record, record.stored_us, true, output.bytes, exact - 1, &written));
+    CHECK_EQ(written, 0);
+    CHECK_EQ(output.before, static_cast<u8>('L'));
+    CHECK_EQ(output.after, static_cast<u8>('R'));
+    CHECK_EQ(output.bytes[exact - 1], static_cast<u8>(0xa5));
+    CHECK_EQ(output.bytes[exact], static_cast<u8>(0xa5));
+}
+TEST(http_cache, header_range_reaches_last_slot_and_rejects_truncation) {
+    const auto make_wire = [](u32 custom_headers) {
+        std::string wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n";
+        checked_index_range<64> indices;
+        if (!checked_index_range<64>::try_make(custom_headers, &indices)) return std::string{};
+        for (const auto index : indices)
+            wire += "X-Cache-" + std::to_string(index.index()) + ": v\r\n";
+        wire += "\r\nhello";
+        return wire;
+    };
+    const auto request = key();
+    const auto exact_wire = make_wire(63);
+    const HttpCacheStorage::Record exact_record{reinterpret_cast<const u8*>(exact_wire.data()),
+                                                static_cast<u32>(exact_wire.size()),
+                                                100,
+                                                200,
+                                                0};
+    u8 output[HttpCacheStorage::kMaxResponse]{};
+    i64 written = -1;
+    REQUIRE(HttpCachePolicy::read_response(
+        request, exact_record, 100, true, output, sizeof(output), &written));
+    const std::string exact_text(reinterpret_cast<const char*>(output), written);
+    CHECK(exact_text.find("X-Cache-62: v\r\n") != std::string::npos);
+
+    const auto truncated_wire = make_wire(64);
+    const HttpCacheStorage::Record truncated_record{
+        reinterpret_cast<const u8*>(truncated_wire.data()),
+        static_cast<u32>(truncated_wire.size()),
+        100,
+        200,
+        0};
+    written = -1;
+    CHECK_FALSE(HttpCachePolicy::read_response(
+        request, truncated_record, 100, true, output, sizeof(output), &written));
+    CHECK_EQ(written, 0);
 }
 TEST(http_cache, invalid_storage_records_cannot_read_past_the_payload) {
     const u8 truncated[] = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhello";

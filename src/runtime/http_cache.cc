@@ -1,6 +1,7 @@
 #include "rut/runtime/http_cache.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/format_integer.h"
@@ -334,16 +335,28 @@ struct ResponseInfo {
         range_int{parser.header_end}.value() > response_len.value() ||
         response.content_length != (response_len - range_int(parser.header_end)).value())
         return false;
-    i64 used = 0;
+    using ResponseSize = range_int<0, kI64ExclusiveEnd>;
+    ResponseSize capacity_size;
+    if (!capacity_size.try_set(capacity)) return false;
+    ResponseSize remaining = capacity_size;
     auto add = [&] [[nodiscard]] (const void* p, i64 n) {
-        if (n < 0 || n > capacity - used || (n != 0 && !p)) return false;
-        if (n != 0) __builtin_memcpy(out + used, p, n);
-        used += n;
+        ResponseSize count;
+        if (!count.try_set(n) || count.value() > remaining.value() || (n != 0 && !p)) return false;
+        const auto next_remaining_wide = remaining - count;
+        ResponseSize next_remaining;
+        if (!next_remaining.try_set(next_remaining_wide.value())) return false;
+        const auto offset_wide = capacity_size - remaining;
+        ResponseSize offset;
+        if (!offset.try_set(offset_wide.value())) return false;
+        if (n != 0) __builtin_memcpy(out + offset.index(), p, count.to_u64());
+        remaining = next_remaining;
         return true;
     };
     if (!add(http10 ? "HTTP/1.0 200 OK\r\n" : "HTTP/1.1 200 OK\r\n", 17)) return false;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& header = response.headers[i];
+    checked_index_range<kMaxHeaders> headers;
+    if (!checked_index_range<kMaxHeaders>::try_make(response.header_count, &headers)) return false;
+    for (const auto header_index : headers) {
+        const auto& header = response.headers[header_index.index()];
         if (hop_header(header.name) || eq(header.name, "age", 3)) continue;
         if (!add(header.name.ptr, header.name.len.value()) || !add(": ", 2) ||
             !add(header.value.ptr, header.value.len.value()) || !add("\r\n", 2))
@@ -353,25 +366,18 @@ struct ResponseInfo {
     if (now >= entry.stored_us && sub_overflow(now, entry.stored_us, &elapsed)) return false;
     u64 age_total = 0;
     if (add_overflow(entry.initial_age_us, elapsed, &age_total)) return false;
-    const u64 kAge = age_total / 1000000;
+    const u64 kAge = bounded_quotient<1'000'000>(age_total).to_u64();
     char digits[20];
-    i64 count = 0;
-    u64 value = kAge;
-    do {
-        digits[count++] = last_decimal_digit(value);
-        value /= 10;
-    } while (value);
-    if (!add("Age: ", 5)) return false;
-    while (count > 0) {
-        --count;
-        if (!add(digits + count, 1)) return false;
-    }
+    const Str age = format_unsigned_integer(kAge, digits);
+    if (!add("Age: ", 5) || !add(age.ptr, age.len.value())) return false;
     const Str connection = keep_alive ? lit_str("\r\nConnection: keep-alive\r\n\r\n")
                                       : lit_str("\r\nConnection: close\r\n\r\n");
     if (!add(connection.ptr, connection.len.value()) ||
         !add(entry.response.data() + range_int(parser.header_end).index(), response.content_length))
         return false;
-    *written = used;
+    range_int<1, kI64ExclusiveEnd> written_size;
+    if (!written_size.try_set((capacity_size - remaining).value())) return false;
+    *written = written_size.to<i64>();
     return true;
 }
 }  // namespace
