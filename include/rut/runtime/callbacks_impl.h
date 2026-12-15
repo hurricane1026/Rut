@@ -13433,7 +13433,10 @@ void on_ws_client_to_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
         // ws_try_send re-sets it via ws_pause_client_recv if it does send.
         conn.recv_paused_for_send = false;
         if (conn.recv_buf.len() > 0) {
-            if (!ws_try_send_client_to_upstream(loop, conn)) close_conn_if_live(loop, conn);
+            if (!ws_try_send_client_to_upstream(loop, conn)) {
+                close_conn_if_live(loop, conn);
+                return;
+            }
             if constexpr (requires(Loop* candidate, Connection& c) {
                               candidate->process_buffered_tls_input(c);
                           }) {

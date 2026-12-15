@@ -105,6 +105,16 @@ inline void consume_bytes(const u8*, i64) {}
 inline void consume_i64(i64) {}
 inline void observe_lease(const SliceLease&) {}
 
+template <typename Loop>
+inline void close_conn_if_live(Loop* loop, Connection& conn) {
+    if (conn.fd >= 0) loop->close_conn(conn);
+}
+
+template <typename Loop>
+inline void close_conn_after_complete_response(Loop* loop, Connection& conn) {
+    loop->close_conn(conn);
+}
+
 // Legal: alias used before release, early return on release branch, and fresh alias after store.
 inline void legal_patterns(FakeLoop* loop, Connection& c, bool early_exit) {
     SliceLease lease{nullptr};
@@ -678,6 +688,75 @@ inline void pointer_inc_dec_preserves_provenance(SlicePool& pool, Connection& c)
     s[0] = 3;
     // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     t[0] = 4;
+}
+
+// Chained assignments and comma expressions preserve pointer provenance.
+inline void chained_assign_and_comma_preserve_provenance(FakeLoop* loop,
+                                                         Connection& c,
+                                                         Connection& c2,
+                                                         Connection& c3) {
+    u8* p = nullptr;
+    u8* q = (p = c.recv_slice.data());
+    c.recv_slice.release(loop->pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    q[0] = 1;
+
+    SliceLease lease{nullptr};
+    u8& byte = *lease.data();
+    u8* qb = &(byte = 1);
+    lease.release(loop->pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    *qb = 2;
+
+    u8* qc = (consume_i64(1), c2.recv_slice.data());
+    c2.recv_slice.release(loop->pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    qc[0] = 3;
+
+    Connection* cp1 = nullptr;
+    Connection* cp2 = (cp1 = &c3);
+    loop->close_conn(*cp1);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    cp2->fd = 1;
+}
+
+// Runtime close_conn_if_live and close_conn_after_complete_response wrappers invalidate aliases.
+inline void close_conn_wrappers_invalidate(FakeLoop* loop, Connection& c1, Connection& c2) {
+    close_conn_if_live(loop, c1);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    c1.fd = 0;
+
+    close_conn_after_complete_response(loop, c2);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    c2.fd = 0;
+}
+
+struct SlabHolder {
+    SliceSlot slice;
+};
+
+// Releasing an enclosing slab invalidates embedded owner references and their cached aliases,
+// whereas releasing only the embedded SliceSlot keeps the reference itself live.
+inline void nested_owner_ref_invalidated_by_enclosing_slab(SlabPool<SlabHolder>& slab_pool,
+                                                           SlicePool& slice_pool,
+                                                           SlabSlot<SlabHolder>& outer1,
+                                                           SlabSlot<SlabHolder>& outer2) {
+    SlabHolder* holder1 = outer1.resolve(slab_pool);
+    SliceSlot& slice1 = holder1->slice;
+    u8* cached1 = slice1.data();
+    outer1.release(slab_pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    (void)slice1.empty();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    cached1[0] = 1;
+
+    SlabHolder* holder2 = outer2.resolve(slab_pool);
+    SliceSlot& slice2 = holder2->slice;
+    u8* cached2 = slice2.data();
+    slice2.release(slice_pool);
+    (void)slice2.empty();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    cached2[0] = 2;
 }
 
 }  // namespace rut

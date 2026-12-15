@@ -4023,7 +4023,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     }
 
     static bool is_conn_destroy_method(llvm::StringRef name) {
-        return name == "free_conn" || name == "free_conn_impl" || name == "close_conn";
+        return name == "free_conn" || name == "free_conn_impl" || name == "close_conn" ||
+               name == "close_conn_if_live" || name == "close_conn_after_complete_response";
     }
 
     bool path_has_prefix(llvm::StringRef path, llvm::StringRef sub) const {
@@ -4113,6 +4114,17 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
                 if (uop->getOpcode() == UO_Deref || uop->getOpcode() == UO_AddrOf) {
                     expr = strip_wrappers(uop->getSubExpr());
+                    continue;
+                }
+            }
+            if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+                if (bop->getOpcode() == BO_Assign) {
+                    expr = strip_wrappers(
+                        bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS());
+                    continue;
+                }
+                if (bop->getOpcode() == BO_Comma) {
+                    expr = strip_wrappers(bop->getRHS());
                     continue;
                 }
             }
@@ -4230,6 +4242,14 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             }
             if (is_pointer_step_assign(bop))
                 return derive_owners_from_expr(bop->getLHS(), state, depth + 1);
+            if (bop->getOpcode() == BO_Assign) {
+                return derive_owners_from_expr(
+                    bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS(),
+                    state,
+                    depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma)
+                return derive_owners_from_expr(bop->getRHS(), state, depth + 1);
         }
         if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
             std::set<OwnerKey> owners =
@@ -4248,7 +4268,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (method && method->getIdentifier() && is_alias_getter_method(method->getName())) {
                 const Expr* obj = mcall->getImplicitObjectArgument();
                 if (obj && is_tracked_owner_type(obj->getType())) {
-                    return extract_owner_keys(obj, state);
+                    std::set<OwnerKey> keys = extract_owner_keys(obj, state);
+                    std::set<OwnerKey> enclosing = derive_owners_from_expr(obj, state, depth + 1);
+                    keys.insert(enclosing.begin(), enclosing.end());
+                    return keys;
                 }
             }
             return {};
@@ -4256,7 +4279,11 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(expr)) {
             if ((ocall->getOperator() == OO_Star || ocall->getOperator() == OO_Arrow) &&
                 ocall->getNumArgs() >= 1 && is_tracked_owner_type(ocall->getArg(0)->getType())) {
-                return extract_owner_keys(ocall->getArg(0), state);
+                const Expr* obj = ocall->getArg(0);
+                std::set<OwnerKey> keys = extract_owner_keys(obj, state);
+                std::set<OwnerKey> enclosing = derive_owners_from_expr(obj, state, depth + 1);
+                keys.insert(enclosing.begin(), enclosing.end());
+                return keys;
             }
             return {};
         }
@@ -4286,6 +4313,13 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
             if (is_pointer_step_assign(bop))
                 return derive_conns_from_expr(bop->getLHS(), state, depth + 1);
+            if (bop->getOpcode() == BO_Assign) {
+                std::set<ConnKey> targets = derive_conns_from_expr(bop->getRHS(), state, depth + 1);
+                if (!targets.empty()) return targets;
+                return derive_conns_from_expr(bop->getLHS(), state, depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma)
+                return derive_conns_from_expr(bop->getRHS(), state, depth + 1);
         }
         if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
             std::set<ConnKey> targets =
@@ -4369,6 +4403,18 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 return derive_conn_subobjects_from_expr(
                     bop->getLHS(), state, require_address, seen_subobject, depth + 1);
             }
+            if (bop->getOpcode() == BO_Assign) {
+                return derive_conn_subobjects_from_expr(
+                    bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS(),
+                    state,
+                    require_address,
+                    seen_subobject,
+                    depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma) {
+                return derive_conn_subobjects_from_expr(
+                    bop->getRHS(), state, require_address, seen_subobject, depth + 1);
+            }
             return {};
         }
         if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
@@ -4434,6 +4480,15 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 return {lhs.alias || rhs.alias, lhs.conn || rhs.conn};
             }
             if (is_pointer_step_assign(bop)) return expr_dead_deps(bop->getLHS(), state, depth + 1);
+            if (bop->getOpcode() == BO_Assign) {
+                return expr_dead_deps(
+                    bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS(),
+                    state,
+                    depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma) {
+                return expr_dead_deps(bop->getRHS(), state, depth + 1);
+            }
             return flags;
         }
         if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
@@ -4482,6 +4537,13 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
 
     static bool is_null_ptr_expr(const Expr* expr) {
         expr = strip_wrappers(expr);
+        while (const auto* bop = dyn_cast_or_null<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Assign || bop->getOpcode() == BO_Comma) {
+                expr = strip_wrappers(bop->getRHS());
+                continue;
+            }
+            break;
+        }
         if (!expr) return false;
         if (isa<CXXNullPtrLiteralExpr>(expr) || isa<GNUNullExpr>(expr)) return true;
         if (const auto* il = dyn_cast<IntegerLiteral>(expr)) return il->getValue() == 0;
@@ -4662,20 +4724,19 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             var->getType()->isPointerType() || var->getType()->isReferenceType();
         if (init && is_ptr_or_ref) {
             dead_deps = expr_dead_deps(init, state);
+            owners = derive_owners_from_expr(init, state);
             if (is_tracked_owner_type(var->getType())) {
                 owner_targets = extract_owner_keys(init, state);
-            } else {
-                owners = derive_owners_from_expr(init, state);
-                if (is_tracked_conn_type(var->getType())) {
-                    conn_roots = derive_conns_from_expr(init, state);
-                    if (conn_roots.empty() && !is_null_ptr_expr(init)) {
-                        conn_roots.insert(
-                            ConnKey{var, var->getType()->isPointerType() ? origin : nullptr});
-                    }
-                } else {
-                    conn_subobjects = derive_conn_subobjects_from_expr(
-                        init, state, var->getType()->isPointerType());
+                for (const OwnerKey& target : owner_targets) owners.erase(target);
+            } else if (is_tracked_conn_type(var->getType())) {
+                conn_roots = derive_conns_from_expr(init, state);
+                if (conn_roots.empty() && !is_null_ptr_expr(init)) {
+                    conn_roots.insert(
+                        ConnKey{var, var->getType()->isPointerType() ? origin : nullptr});
                 }
+            } else {
+                conn_subobjects =
+                    derive_conn_subobjects_from_expr(init, state, var->getType()->isPointerType());
             }
         }
         state.dead_aliases.erase(var);
@@ -4684,14 +4745,11 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         state.conn_aliases.erase(var);
         state.conn_subobject_aliases.erase(var);
         state.owner_aliases.erase(var);
-        if (!owner_targets.empty()) {
-            state.owner_aliases.emplace(var, std::move(owner_targets));
-        } else {
-            if (!owners.empty()) state.aliases.emplace(var, std::move(owners));
-            if (!conn_roots.empty()) state.conn_aliases.emplace(var, std::move(conn_roots));
-            if (!conn_subobjects.empty()) {
-                state.conn_subobject_aliases.emplace(var, std::move(conn_subobjects));
-            }
+        if (!owner_targets.empty()) state.owner_aliases.emplace(var, std::move(owner_targets));
+        if (!owners.empty()) state.aliases.emplace(var, std::move(owners));
+        if (!conn_roots.empty()) state.conn_aliases.emplace(var, std::move(conn_roots));
+        if (!conn_subobjects.empty()) {
+            state.conn_subobject_aliases.emplace(var, std::move(conn_subobjects));
         }
         if (is_ptr_or_ref) {
             if (is_tracked_conn_type(var->getType()) || is_tracked_owner_type(var->getType()) ||
@@ -4700,6 +4758,20 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 if (dead_deps.alias) state.dead_aliases.insert(var);
             } else if (dead_deps.alias || dead_deps.conn) {
                 state.dead_aliases.insert(var);
+            }
+        }
+    }
+
+    void invalidate_conn_destroy_call(const FunctionDecl* callee,
+                                      llvm::ArrayRef<const Expr*> args,
+                                      CfgState& state) {
+        if (!callee || !callee->getIdentifier() || !is_conn_destroy_method(callee->getName())) {
+            return;
+        }
+        for (const Expr* arg : args) {
+            if (arg && is_tracked_conn_type(arg->getType())) {
+                invalidate_conns_from_expr(arg, state);
+                break;
             }
         }
     }
@@ -4796,20 +4868,13 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 eval_expr(arg, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
             const auto* method = mcall->getMethodDecl();
             if (method) {
+                const llvm::ArrayRef<const Expr*> args(mcall->getArgs(), mcall->getNumArgs());
                 if (obj && is_tracked_owner_type(obj->getType()) && is_consuming_method(method)) {
                     invalidate_owners(extract_owner_keys(obj, state), state);
-                } else if (method->getIdentifier() && is_conn_destroy_method(method->getName()) &&
-                           mcall->getNumArgs() >= 1) {
-                    const Expr* arg0 = mcall->getArg(0);
-                    if (is_tracked_conn_type(arg0->getType())) {
-                        invalidate_conns_from_expr(arg0, state);
-                    }
+                } else {
+                    invalidate_conn_destroy_call(method, args, state);
                 }
-                invalidate_consumed_lease_args(
-                    method,
-                    llvm::ArrayRef<const Expr*>(mcall->getArgs(), mcall->getNumArgs()),
-                    0,
-                    state);
+                invalidate_consumed_lease_args(method, args, 0, state);
             }
             return;
         }
@@ -4831,20 +4896,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 }
             }
             if (callee) {
-                invalidate_consumed_lease_args(
-                    callee,
-                    llvm::ArrayRef<const Expr*>(call->getArgs(), call->getNumArgs()),
-                    arg_offset,
-                    state);
-                if (callee->getIdentifier() && is_conn_destroy_method(callee->getName()) &&
-                    call->getNumArgs() >= 1) {
-                    for (const Expr* arg : call->arguments()) {
-                        if (is_tracked_conn_type(arg->getType())) {
-                            invalidate_conns_from_expr(arg, state);
-                            break;
-                        }
-                    }
-                }
+                const llvm::ArrayRef<const Expr*> args(call->getArgs(), call->getNumArgs());
+                invalidate_consumed_lease_args(callee, args, arg_offset, state);
+                invalidate_conn_destroy_call(callee, args, state);
             }
             return;
         }
