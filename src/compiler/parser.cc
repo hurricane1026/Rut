@@ -202,15 +202,23 @@ struct Parser {
         if (!take(TokenType::Dot))
             return frontend_error(FrontendError::UnsupportedSyntax, span_from(cur()), cases);
         const Token& member = cur();
-        if (member.type == TokenType::Ident || member.type == TokenType::KwUpstream) {
-            for (i64 begin = 0; begin < cases.len.value();) {
-                i64 end = begin;
-                while (end < cases.len.value() && cases.ptr[end] != ' ') ++end;
-                if (end > begin + 1 && member.text.eq({cases.ptr + begin + 1, end - begin - 1})) {
+        if (cases.len > 0 &&
+            (member.type == TokenType::Ident || member.type == TokenType::KwUpstream)) {
+            auto* cursor = cases.ptr;
+            const auto* limit = cursor + cases.len.index();
+            while (cursor != limit) {
+                const auto* begin = cursor;
+                while (cursor != limit && *cursor != ' ') ++cursor;
+                StrLength span;
+                if (!span.try_set(cursor - begin)) break;
+                if (span > 1 &&
+                    member.text.eq(
+                        {begin + 1, span.max(range_constant<1>()) - range_constant<1>()})) {
                     advance();
                     return &member;
                 }
-                begin = end + 1;
+                if (cursor == limit) break;
+                ++cursor;
             }
         }
         return frontend_error(FrontendError::UnsupportedSyntax, span_from(member), cases);
