@@ -3060,12 +3060,15 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                    auto guard_index,
                                                    auto guard_fail_index,
                                                    const auto* body_index) -> FrontendResult<void> {
+            using GuardIndex = range_int<0, HirMatchArm::kMaxPreludeGuards>;
             range_int<0, HirMatchArm::kMaxPreludeGuards + 1> cursor;
             if (!arm.has_arm_guard) cursor = range_constant<1>();
             while (cursor < arm.guards.len) {
-                const auto gi = cursor.index();
-                if (!cursor.try_set((cursor + range_constant<1>()).value()))
+                GuardIndex guard;
+                if (!guard.try_set(cursor.value()))
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                const auto gi = guard.index();
+                cursor = guard + range_constant<1>();
                 MirBlock guard_block{};
                 guard_block.label = cont_label();
                 auto cond = mir_value(arm.guards[gi].cond, module, &fn);
@@ -3073,8 +3076,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 guard_block.term.kind = MirTerminatorKind::Branch;
                 guard_block.term.span = arm.guards[gi].span;
                 guard_block.term.cond = cond.value();
-                guard_block.term.then_block =
-                    cursor < arm.guards.len ? guard_index[ai][cursor.index()] : body_index[ai];
+                guard_block.term.then_block = body_index[ai];
+                if (cursor < arm.guards.len) {
+                    GuardIndex next_guard;
+                    if (!next_guard.try_set(cursor.value()))
+                        return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
+                    guard_block.term.then_block = guard_index[ai][next_guard.index()];
+                }
                 guard_block.term.else_block = guard_fail_index[ai][gi];
                 if (gi != 0 || arm.has_arm_guard) {
                     auto binding = append_phase_binds(guard_block, arm, gi);
@@ -3759,10 +3767,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             for (i64 phase = 0; phase <= child.guards.len; ++phase) {
                                 range_int<0, HirMatchArm::kMaxScopedBinds + 1> bind_cursor;
                                 while (bind_cursor < child.scoped_binds.len) {
-                                    const auto bi = bind_cursor.index();
-                                    if (!bind_cursor.try_set(
-                                            (bind_cursor + range_constant<1>()).value()))
-                                        return false;
+                                    range_int<0, HirMatchArm::kMaxScopedBinds> bind_index;
+                                    if (!bind_index.try_set(bind_cursor.value())) return false;
+                                    const auto bi = bind_index.index();
+                                    bind_cursor = bind_index + range_constant<1>();
                                     const auto& bind = child.scoped_binds[bi];
                                     if (bind.expr_index < 0 ||
                                         bind.expr_index >=
@@ -4466,9 +4474,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
 
                         range_int<0, HirControl::kMaxMatchArms + 1> arm_cursor;
                         while (arm_cursor < match_arm_count) {
-                            const auto ai = arm_cursor.index();
-                            if (!arm_cursor.try_set((arm_cursor + range_constant<1>()).value()))
+                            range_int<0, HirControl::kMaxMatchArms> arm_slot_index;
+                            if (!arm_slot_index.try_set(arm_cursor.value()))
                                 return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+                            const auto ai = arm_slot_index.index();
+                            arm_cursor = arm_slot_index + range_constant<1>();
                             MirBlock case_block{};
                             const auto& arm = source_route.control.match_arms[ai];
                             case_block.label =
@@ -5753,9 +5763,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     const ForLoopCtx* ctx) -> FrontendResult<void> {
                 range_int<0, HirForLoopMatch::kMaxMatchArms + 1> arm_cursor;
                 while (arm_cursor < body_match.arms.len) {
-                    const auto ai = arm_cursor.index();
-                    if (!arm_cursor.try_set((arm_cursor + range_constant<1>()).value()))
+                    range_int<0, HirForLoopMatch::kMaxMatchArms> arm_slot_index;
+                    if (!arm_slot_index.try_set(arm_cursor.value()))
                         return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+                    const auto ai = arm_slot_index.index();
+                    arm_cursor = arm_slot_index + range_constant<1>();
                     const auto& arm = body_match.arms[ai];
                     auto& scoped_ctx = body_match_arm_contexts[ai];
                     if (ctx != nullptr) scoped_ctx = *ctx;
@@ -6304,9 +6316,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         }
                         range_int<0, HirControl::kMaxMatchArms + 1> arm_cursor;
                         while (arm_cursor < match_arm_count) {
-                            const auto ai = arm_cursor.index();
-                            if (!arm_cursor.try_set((arm_cursor + range_constant<1>()).value()))
+                            range_int<0, HirControl::kMaxMatchArms> arm_slot_index;
+                            if (!arm_slot_index.try_set(arm_cursor.value()))
                                 return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+                            const auto ai = arm_slot_index.index();
+                            arm_cursor = arm_slot_index + range_constant<1>();
                             MirBlock case_block{};
                             const auto& arm = source_route.control.match_arms[ai];
                             case_block.label =
@@ -6691,9 +6705,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
 
                 range_int<0, HirControl::kMaxMatchArms + 1> arm_cursor;
                 while (arm_cursor < kArmCount) {
-                    const auto ai = arm_cursor.index();
-                    if (!arm_cursor.try_set((arm_cursor + range_constant<1>()).value()))
+                    range_int<0, HirControl::kMaxMatchArms> arm_slot_index;
+                    if (!arm_slot_index.try_set(arm_cursor.value()))
                         return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+                    const auto ai = arm_slot_index.index();
+                    arm_cursor = arm_slot_index + range_constant<1>();
                     MirBlock case_block{};
                     const auto& arm = source_route.control.match_arms[ai];
                     case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
@@ -6941,9 +6957,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
 
                 range_int<0, HirControl::kMaxMatchArms + 1> arm_cursor;
                 while (arm_cursor < kArmCount) {
-                    const auto ai = arm_cursor.index();
-                    if (!arm_cursor.try_set((arm_cursor + range_constant<1>()).value()))
+                    range_int<0, HirControl::kMaxMatchArms> arm_slot_index;
+                    if (!arm_slot_index.try_set(arm_cursor.value()))
                         return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+                    const auto ai = arm_slot_index.index();
+                    arm_cursor = arm_slot_index + range_constant<1>();
                     MirBlock case_block{};
                     const auto& arm = source_route.control.match_arms[ai];
                     case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
