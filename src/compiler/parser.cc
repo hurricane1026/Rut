@@ -1,6 +1,7 @@
 #include "rut/compiler/parser.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/load_balance.h"
 #include "rut/common/range_int.h"
@@ -2942,12 +2943,17 @@ struct Parser {
                                             return frontend_error(FrontendError::TooManyItems,
                                                                   span_from(*item.value()),
                                                                   name);
-                                        for (u32 i = 0; i < policy.hide_header_count; i++) {
-                                            if (http_header_name_eq_ci(
-                                                    name.ptr,
-                                                    name.len.value(),
-                                                    policy.hide_headers[i].ptr,
-                                                    policy.hide_headers[i].len.value()))
+                                        checked_index_range<kMaxResponsePolicyHideHeaders> prior;
+                                        if (!decltype(prior)::try_make(slot.value(), &prior))
+                                            return frontend_error(FrontendError::TooManyItems,
+                                                                  span_from(*item.value()),
+                                                                  name);
+                                        for (const auto index : prior) {
+                                            const Str previous = index.at(policy.hide_headers);
+                                            if (http_header_name_eq_ci(name.ptr,
+                                                                       name.len.value(),
+                                                                       previous.ptr,
+                                                                       previous.len.value()))
                                                 return frontend_error(
                                                     FrontendError::UnexpectedToken,
                                                     span_from(*item.value()),
@@ -4303,8 +4309,12 @@ struct Parser {
                                                   span_from(*endpoint.value()),
                                                   field_name);
                         if (dictionary) {
-                            for (u32 n = 0; n < slot.to<u32>(); ++n) {
-                                if (item.upstream.backend_lits[n].eq(endpoint.value()->text))
+                            checked_index_range<AstUpstreamDecl::kMaxBackendsCap> prior;
+                            if (!decltype(prior)::try_make(slot.value(), &prior))
+                                return frontend_error(FrontendError::TooManyItems,
+                                                      span_from(*endpoint.value()));
+                            for (const auto index : prior) {
+                                if (index.at(item.upstream.backend_lits).eq(endpoint.value()->text))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*endpoint.value()),
                                                           field_name);

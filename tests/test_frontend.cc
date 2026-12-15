@@ -42680,8 +42680,10 @@ TEST(frontend, response_policy_hide_header_limit_preserves_validation_order) {
         FrontendError code;
     } cases[] = {
         {"\"x-1\"", "x-1", FrontendError::UnexpectedToken},
+        {"\"x-7\"", "x-7", FrontendError::UnexpectedToken},
         {"\"X-8\", \"X-9\"", "X-9", FrontendError::TooManyItems},
         {"\"X-8\", \"x-1\"", "x-1", FrontendError::TooManyItems},
+        {"\"X-8\", \"x-8\"", "x-8", FrontendError::TooManyItems},
         {"\"X-8\", \"bad name\"", "bad name", FrontendError::UnsupportedSyntax},
     };
     for (const auto& test : cases) {
@@ -42692,6 +42694,7 @@ TEST(frontend, response_policy_hide_header_limit_preserves_validation_order) {
         REQUIRE_FALSE(parsed);
         CHECK_EQ(parsed.error().code, test.code);
         CHECK(parsed.error().detail.eq(lit(test.offending_name)));
+        CHECK_EQ(parsed.error().span.start, source.rfind(test.offending_name));
     }
 }
 
@@ -55648,6 +55651,11 @@ TEST(frontend, upstream_backend_and_failover_append_limits) {
          "127.0.0.1:9001",
          8,
          FrontendError::UnsupportedSyntax},
+        {"upstream api { backends: [" + endpoints(9001, 9007, true) +
+             ", \"127.0.0.1:9007\": bad] }",
+         "127.0.0.1:9007",
+         8,
+         FrontendError::UnsupportedSyntax},
     };
     for (const auto& test : rejected) {
         auto bad_tokens = lex(lit(test.source.c_str()));
@@ -55657,6 +55665,8 @@ TEST(frontend, upstream_backend_and_failover_append_limits) {
         REQUIRE_FALSE(bad);
         CHECK_EQ(bad.error().code, test.code);
         CHECK_EQ(bad.error().span.start, test.source.rfind(test.offending_endpoint));
+        if (test.code == FrontendError::UnsupportedSyntax)
+            CHECK(bad.error().detail.eq(lit("backends")));
     }
 }
 
