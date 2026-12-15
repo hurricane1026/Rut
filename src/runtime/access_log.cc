@@ -121,13 +121,20 @@ struct AccessLogText {
     void decimal(u64 value) {
         char digits[20];
         range_int<0, sizeof(digits) + 1> remaining = range_constant<sizeof(digits)>();
-        do {
+        auto write_digit = [&](u64 number) {
             if (remaining == 0) RUT_TRAP("u64 decimal exceeds twenty digits");
             const auto slot = remaining.max(range_constant<1>()) - range_constant<1>();
-            slot.at(digits) = last_decimal_digit(value);
+            slot.at(digits) = last_decimal_digit(number);
             remaining = slot;
-            value /= 10;
-        } while (value != 0);
+        };
+        write_digit(value);
+        auto quotient = bounded_quotient<10>(value);
+        while (quotient != 0) {
+            write_digit(quotient.to_u64());
+            const auto next = quotient.divided_by<10>();
+            if (!quotient.try_set(next.value()))
+                RUT_TRAP("u64 decimal quotient escaped its proven range");
+        }
         const auto count = range_constant<sizeof(digits)>() - remaining;
         append(digits + remaining.index(), count.value());
     }
