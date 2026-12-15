@@ -275,6 +275,7 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
                 if (!doc.node_cursor(doc.nodes[previous.index()].next, previous_next)) return false;
                 previous_node = previous_next;
             }
+            if (!previous_node.has_value) return false;
             json::detail::NodeCursor group_next;
             if (!doc.node_cursor(doc.nodes[group_index.index()].next, group_next)) return false;
             group_node = group_next;
@@ -385,6 +386,7 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
                         return false;
                     previous_node = previous_next;
                 }
+                if (!previous_node.has_value) return false;
                 json::detail::NodeCursor group_next;
                 if (!doc.node_cursor(doc.nodes[group_index.index()].next, group_next)) return false;
                 group_node = group_next;
