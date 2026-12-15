@@ -145,7 +145,9 @@ private:
     void close_dns();
     [[nodiscard]] bool begin_http(u64 now);
     [[nodiscard]] bool start_http(HttpsFetch& fetch, u64 now);
-    bool can_try_next_address(const HttpsFetch& fetch) const;
+    using AddressCount = range_int<0, __int128_t{RemoteJwks::kMaxDnsAddresses} + 1>;
+    using AddressSlot = range_int<0, RemoteJwks::kMaxDnsAddresses>;
+    [[nodiscard]] bool next_address(const HttpsFetch& fetch, AddressSlot* next) const;
     Str selected_address() const;
     Str discovery_selected_address() const;
     bool accept_discovery(u64 now);

@@ -889,7 +889,7 @@ bool JwksFetch::fail() {
 bool JwksFetch::begin_http(u64 now) {
     discovering_ = configuration_.discovery_path[0] != 0;
     if (addresses_.count) {
-        const Str kAddress = ctext(addresses_.values[address_index_]);
+        const Str kAddress = selected_address();
         if (!keys_.set_address(kAddress) || (discovering_ && !configuration_.discovery_separate &&
                                              !discovery_.set_address(kAddress)))
             return fail();
@@ -901,14 +901,22 @@ bool JwksFetch::begin_http(u64 now) {
     auto& fetch = discovering_ ? discovery_ : keys_;
     return start_http(fetch, now);
 }
-bool JwksFetch::can_try_next_address(const HttpsFetch& fetch) const {
-    if (&fetch == &discovery_ && configuration_.discovery_separate) return false;
-    const auto next = range_int{address_index_} + range_int<1, 2>{};
-    return fetch.connect_failed() && next.value() < addresses_.count;
+bool JwksFetch::next_address(const HttpsFetch& fetch, AddressSlot* next) const {
+    if ((&fetch == &discovery_ && configuration_.discovery_separate) || !fetch.connect_failed())
+        return false;
+    AddressCount count;
+    AddressSlot current;
+    if (!count.try_set(addresses_.count) || !current.try_set(address_index_)) return false;
+    const auto candidate = current + range_constant<1>();
+    return candidate < count.value() && next->try_set(candidate.value());
 }
 Str JwksFetch::selected_address() const {
-    return addresses_.count ? ctext(addresses_.values[address_index_])
-                            : ctext(configuration_.endpoint.address);
+    if (!addresses_.count) return ctext(configuration_.endpoint.address);
+    AddressCount count;
+    AddressSlot slot;
+    if (!count.try_set(addresses_.count) || !slot.try_set(address_index_) || slot >= count.value())
+        return {};
+    return ctext(slot.at(addresses_.values));
 }
 Str JwksFetch::discovery_selected_address() const {
     return configuration_.discovery_separate ? ctext(configuration_.discovery_endpoint.address)
@@ -943,7 +951,8 @@ bool JwksFetch::start_http(HttpsFetch& fetch, u64 now) {
     if (&fetch == &discovery_ && kDiscoveryTimeout && kDiscoveryTimeout < stage_timeout)
         stage_timeout = kDiscoveryTimeout;
     // A synchronous connect error uses the same next-address path as SO_ERROR.
-    if (fetch.start(now, stage_timeout) || can_try_next_address(fetch)) return true;
+    AddressSlot next;
+    if (fetch.start(now, stage_timeout) || next_address(fetch, &next)) return true;
     if (fetch.connect_failed()) clear_dns_cache();
     return fail();
 }
@@ -1291,8 +1300,9 @@ void JwksFetch::advance(u64 now) {
     fetch.advance(now);
     if (fetch.state() == State::Busy) return;
     if (fetch.state() != State::Done) {
-        if (can_try_next_address(fetch)) {
-            ++address_index_;
+        AddressSlot next;
+        if (next_address(fetch, &next)) {
+            address_index_ = next.to<u32>();
             if (!begin_http(now)) return;
         } else {
             if (fetch.connect_failed()) clear_dns_cache();
