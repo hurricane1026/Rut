@@ -17813,35 +17813,40 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         constexpr Str kDetail = lit_str(
             "jwtIssueHs256 expects subject, issuer, audience, key as unwrapped str values and "
             "ttl as i32");
-        if (pipe_lhs != nullptr || expr.args.len != 5)
+        checked_index_range<5> argument_slots;
+        if (pipe_lhs != nullptr || expr.args.len != 5 ||
+            !decltype(argument_slots)::try_make(expr.args.len, &argument_slots))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr values[5]{};
         HirGuardCount guard_begin[5]{};
         HirGuardCount guard_end[5]{};
-        for (u32 i = 0; i < expr.args.len; ++i) {
-            if (expr.args[i] == nullptr)
+        for (const auto slot : argument_slots) {
+            const auto* argument = slot.at(expr.args.data);
+            if (argument == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            guard_begin[i] = checked_guard_count(route->guards.len);
-            auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
+            slot.at(guard_begin) = checked_guard_count(route->guards.len);
+            auto value = analyze_expr(*argument, route, mod, locals, local_count, binding);
             if (!value) return value;
-            guard_end[i] = checked_guard_count(route->guards.len);
-            if (i == 4 && value->type == HirTypeKind::Int) {
+            slot.at(guard_end) = checked_guard_count(route->guards.len);
+            const bool is_ttl = slot == 4;
+            if (is_ttl && value->type == HirTypeKind::Int) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
             }
-            const HirTypeKind kExpected = i == 4 ? HirTypeKind::I32 : HirTypeKind::Str;
+            const HirTypeKind kExpected = is_ttl ? HirTypeKind::I32 : HirTypeKind::Str;
             if (value->type != kExpected || value->may_nil || value->may_error)
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
-            values[i] = value.value();
+                return frontend_error(FrontendError::UnsupportedSyntax, argument->span, kDetail);
+            slot.at(values) = value.value();
         }
-        for (i64 i = 0; i < 5; ++i)
-            if (guard_end[i] != guard_begin[i].value()) {
-                auto wrapped =
-                    embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
-                if (!wrapped) return core::make_unexpected(wrapped.error());
-                values[i] = wrapped.value();
-            }
+        for (const auto slot : argument_slots) {
+            const auto begin = slot.at(guard_begin);
+            const auto end = slot.at(guard_end);
+            if (end == begin.value()) continue;
+            auto& value = slot.at(values);
+            auto wrapped = embed_operand_guards(value, *route, mod, begin, end);
+            if (!wrapped) return core::make_unexpected(wrapped.error());
+            value = wrapped.value();
+        }
         rollback_guard_prefix(*route, guard_begin[0]);
         HirExpr out{};
         out.kind = HirExprKind::JsonOp;
@@ -17862,35 +17867,40 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         constexpr Str kDetail = lit_str(
             "jwtIssueHs256WithId expects subject, issuer, audience, token ID and key as "
             "unwrapped str values and ttl as i32");
-        if (pipe_lhs != nullptr || expr.args.len != 6)
+        checked_index_range<6> argument_slots;
+        if (pipe_lhs != nullptr || expr.args.len != 6 ||
+            !decltype(argument_slots)::try_make(expr.args.len, &argument_slots))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr values[6]{};
         HirGuardCount guard_begin[6]{};
         HirGuardCount guard_end[6]{};
-        for (u32 i = 0; i < expr.args.len; ++i) {
-            if (expr.args[i] == nullptr)
+        for (const auto slot : argument_slots) {
+            const auto* argument = slot.at(expr.args.data);
+            if (argument == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            guard_begin[i] = checked_guard_count(route->guards.len);
-            auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
+            slot.at(guard_begin) = checked_guard_count(route->guards.len);
+            auto value = analyze_expr(*argument, route, mod, locals, local_count, binding);
             if (!value) return value;
-            guard_end[i] = checked_guard_count(route->guards.len);
-            if (i == 5 && value->type == HirTypeKind::Int) {
+            slot.at(guard_end) = checked_guard_count(route->guards.len);
+            const bool is_ttl = slot == 5;
+            if (is_ttl && value->type == HirTypeKind::Int) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
             }
-            const HirTypeKind kExpected = i == 5 ? HirTypeKind::I32 : HirTypeKind::Str;
+            const HirTypeKind kExpected = is_ttl ? HirTypeKind::I32 : HirTypeKind::Str;
             if (value->type != kExpected || value->may_nil || value->may_error)
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
-            values[i] = value.value();
+                return frontend_error(FrontendError::UnsupportedSyntax, argument->span, kDetail);
+            slot.at(values) = value.value();
         }
-        for (i64 i = 0; i < 6; ++i)
-            if (guard_end[i] != guard_begin[i].value()) {
-                auto wrapped =
-                    embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
-                if (!wrapped) return core::make_unexpected(wrapped.error());
-                values[i] = wrapped.value();
-            }
+        for (const auto slot : argument_slots) {
+            const auto begin = slot.at(guard_begin);
+            const auto end = slot.at(guard_end);
+            if (end == begin.value()) continue;
+            auto& value = slot.at(values);
+            auto wrapped = embed_operand_guards(value, *route, mod, begin, end);
+            if (!wrapped) return core::make_unexpected(wrapped.error());
+            value = wrapped.value();
+        }
         rollback_guard_prefix(*route, guard_begin[0]);
         HirExpr out{};
         out.kind = HirExprKind::JsonOp;
@@ -17912,35 +17922,40 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         constexpr Str kDetail = lit_str(
             "jwtIssueHs256WithIdAndScope expects subject, issuer, audience, token ID, scope and "
             "key as unwrapped str values and ttl as i32");
-        if (pipe_lhs != nullptr || expr.args.len != 7)
+        checked_index_range<7> argument_slots;
+        if (pipe_lhs != nullptr || expr.args.len != 7 ||
+            !decltype(argument_slots)::try_make(expr.args.len, &argument_slots))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         HirExpr values[7]{};
         HirGuardCount guard_begin[7]{};
         HirGuardCount guard_end[7]{};
-        for (u32 i = 0; i < expr.args.len; ++i) {
-            if (expr.args[i] == nullptr)
+        for (const auto slot : argument_slots) {
+            const auto* argument = slot.at(expr.args.data);
+            if (argument == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            guard_begin[i] = checked_guard_count(route->guards.len);
-            auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
+            slot.at(guard_begin) = checked_guard_count(route->guards.len);
+            auto value = analyze_expr(*argument, route, mod, locals, local_count, binding);
             if (!value) return value;
-            guard_end[i] = checked_guard_count(route->guards.len);
-            if (i == 6 && value->type == HirTypeKind::Int) {
+            slot.at(guard_end) = checked_guard_count(route->guards.len);
+            const bool is_ttl = slot == 6;
+            if (is_ttl && value->type == HirTypeKind::Int) {
                 auto converted = convert_integer(value.value(), HirTypeKind::I32, *route);
                 if (!converted) return core::make_unexpected(converted.error());
             }
-            const HirTypeKind kExpected = i == 6 ? HirTypeKind::I32 : HirTypeKind::Str;
+            const HirTypeKind kExpected = is_ttl ? HirTypeKind::I32 : HirTypeKind::Str;
             if (value->type != kExpected || value->may_nil || value->may_error)
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax, expr.args[i]->span, kDetail);
-            values[i] = value.value();
+                return frontend_error(FrontendError::UnsupportedSyntax, argument->span, kDetail);
+            slot.at(values) = value.value();
         }
-        for (i64 i = 0; i < 7; ++i)
-            if (guard_end[i] != guard_begin[i].value()) {
-                auto wrapped =
-                    embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
-                if (!wrapped) return core::make_unexpected(wrapped.error());
-                values[i] = wrapped.value();
-            }
+        for (const auto slot : argument_slots) {
+            const auto begin = slot.at(guard_begin);
+            const auto end = slot.at(guard_end);
+            if (end == begin.value()) continue;
+            auto& value = slot.at(values);
+            auto wrapped = embed_operand_guards(value, *route, mod, begin, end);
+            if (!wrapped) return core::make_unexpected(wrapped.error());
+            value = wrapped.value();
+        }
         rollback_guard_prefix(*route, guard_begin[0]);
         HirExpr out{};
         out.kind = HirExprKind::JsonOp;
