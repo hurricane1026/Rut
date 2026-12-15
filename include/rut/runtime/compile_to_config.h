@@ -149,16 +149,18 @@ inline bool configure_route_dispatch(RouteConfig& cfg, const rir::Module& mod) {
     // paths[] when func_count exceeds kMaxRoutes (routes + timers can reach
     // kMaxRoutes + kMaxTimers), and (b) let a timer name influence trie selection.
     Str paths[RouteConfig::kMaxRoutes];
-    u32 route_count = 0;
+    range_int<0, RouteConfig::kMaxRoutes + 1> route_count;
     for (u32 i = 0; i < mod.func_count; i++) {
         if (mod.functions[i].is_timer) continue;
-        if (route_count >= RouteConfig::kMaxRoutes) return false;
-        paths[route_count] = mod.functions[i].route_pattern;
-        if (paths[route_count].len.value() > 0 && paths[route_count].ptr == nullptr) return false;
-        route_count++;
+        range_int<0, RouteConfig::kMaxRoutes> index;
+        if (!index.try_set(route_count.value())) return false;
+        auto& path = index.at(paths);
+        path = mod.functions[i].route_pattern;
+        if (path.len.value() > 0 && path.ptr == nullptr) return false;
+        route_count = index + range_constant<1>();
     }
 
-    if (needs_segment_aware(paths, route_count)) return cfg.use_segment_trie();
+    if (needs_segment_aware(paths, route_count.value())) return cfg.use_segment_trie();
     return cfg.use_art();
 }
 
