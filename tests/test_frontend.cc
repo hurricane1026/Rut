@@ -47743,12 +47743,21 @@ TEST(frontend, workload_payload_routes_preserve_binary_bytes) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     ast.reset();
-    const auto& small = hir->routes[0].control.direct_term;
-    REQUIRE_EQ(small.response_body.len.value(), 4097u);
-    CHECK_EQ(static_cast<u8>(small.response_body.ptr[4]), 0u);
-    CHECK_EQ(static_cast<u8>(small.response_body.ptr[5]), 29u);
-    CHECK_EQ(static_cast<u8>(small.response_body.ptr[4096]), 1u);
-    REQUIRE_EQ(hir->routes[1].control.direct_term.response_body.len.value(), 1048576u);
+    const Str small = hir->routes[0].control.direct_term.response_body;
+    REQUIRE_EQ(small.len.value(), 4097u);
+    CHECK_EQ(byte_value(small.ptr[4]), 0u);
+    CHECK_EQ(byte_value(small.ptr[5]), 29u);
+    CHECK_EQ(byte_value(small.ptr[4095]), 111u);
+    CHECK_EQ(byte_value(small.ptr[4096]), 1u);
+    const Str large = hir->routes[1].control.direct_term.response_body;
+    REQUIRE_EQ(large.len.value(), 1048576u);
+    CHECK(large.slice(4096, 4100).eq(lit_str("\x01\0\0\0")));
+    CHECK_EQ(byte_value(large.ptr[4100]), 17u);
+    CHECK_EQ(byte_value(large.ptr[4101]), 46u);
+    constexpr i64 kLastBlock = 1048576 - 4096;
+    CHECK(large.slice(kLastBlock, kLastBlock + 4).eq(lit_str("\xff\0\0\0")));
+    CHECK_EQ(byte_value(large.ptr[kLastBlock + 4]), 239u);
+    CHECK_EQ(byte_value(large.ptr[1048575]), 94u);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};
@@ -47769,6 +47778,46 @@ TEST(frontend, workload_rejects_invalid_sizes_and_labels) {
         REQUIRE(tokens);
         CHECK(!parse_file_heap(tokens.value()));
     }
+}
+
+TEST(frontend, workload_aggregate_budget_accepts_exact_limit_and_rejects_next_body) {
+    constexpr i64 kSourceCapacity = 1024;
+    char source[kSourceCapacity]{};
+    range_int<0, kSourceCapacity> used;
+    const auto append_route = [&](u32 route) {
+        const auto remaining = range_constant<kSourceCapacity>() - used;
+        range_int<1, kSourceCapacity> written;
+        return written.try_set(
+                   snprintf(source + used.index(),
+                            remaining.to_u64(),
+                            "route GET \"/body%u\" { return workload(bytes: 1048576) }\n",
+                            route)) &&
+               used.try_set((used + written).value());
+    };
+    checked_index_range<16> routes;
+    REQUIRE(decltype(routes)::try_make(16, &routes));
+    for (const auto route : routes) REQUIRE(append_route(route.to<u32>()));
+    {
+        auto tokens = lex(Str{source, used.value()});
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir->routes.len, 16u);
+        REQUIRE(hir->generated_names != nullptr);
+        CHECK_EQ(hir->generated_names->workload_bytes, 16777216u);
+    }
+
+    REQUIRE(append_route(16));
+    auto tokens = lex(Str{source, used.value()});
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(!hir);
+    CHECK_EQ(hir.error().code, FrontendError::TooManyItems);
+    CHECK_EQ(hir.error().span.line, 17u);
 }
 
 TEST(frontend, upstream_http2_protocol_reaches_runtime_config) {

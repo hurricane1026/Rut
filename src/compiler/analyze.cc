@@ -20552,25 +20552,40 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
         // bytes into the root owned-strings store so a byte-literal body in an
         // imported file does not outlive that file's temporary AstFile pool.
         if (stmt.workload_body_bytes != 0) {
-            const u32 kCount = stmt.workload_body_bytes;
-            if (kCount > 1048576 || g_analyze_owned_buffers == nullptr ||
-                (*g_analyze_owned_buffers != nullptr &&
-                 (*g_analyze_owned_buffers)->workload_bytes > 16777216 - kCount))
+            constexpr i64 kMaxBodyBytes = 1048576;
+            constexpr i64 kMaxTotalBytes = 16777216;
+            constexpr i64 kBlockBytes = 4096;
+            constexpr auto kIndexBytes = range_constant<4>();
+            HirGeneratedNames** const owner = g_analyze_owned_buffers;
+            range_int<1, kMaxBodyBytes + 1> count;
+            range_int<0, kMaxTotalBytes + 1> total;
+            checked_index_range<kMaxBodyBytes> indices;
+            if (!count.try_set(stmt.workload_body_bytes) || owner == nullptr ||
+                !total.try_set(*owner ? (*owner)->workload_bytes : 0u) ||
+                !total.try_set((total + count).value()) ||
+                !decltype(indices)::try_make(count.value(), &indices))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
             MappedArray<u8> payload;
-            if (!payload.init(kCount))
+            if (!payload.init(count.to<u32>()))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
-            for (u32 i = 0; i < kCount; ++i) {
-                const u32 kBlock = i / 4096;
-                const u32 kOffset = i % 4096;
-                payload[i] =
-                    static_cast<u8>(kOffset < 4 ? (kBlock >> (kOffset * 8)) & 255
-                                                : (kBlock * 17 + (kOffset - 4) * 29) & 255);
+            for (const auto i : indices) {
+                const auto block = i.divided_by<kBlockBytes>();
+                const auto offset = bounded_remainder<kBlockBytes>(i.to_u64());
+                auto& byte = payload.data()[i.index()];
+                if (offset < kIndexBytes.value()) {
+                    const auto prefix_offset = offset.min(kIndexBytes - range_constant<1>());
+                    const auto shift = prefix_offset.scaled_by<8>();
+                    byte = bounded_remainder<256>(block.to_u64() >> shift.value()).to<u8>();
+                } else {
+                    const auto payload_offset = offset.max(kIndexBytes) - kIndexBytes;
+                    const auto mixed = block.scaled_by<17>() + payload_offset.scaled_by<29>();
+                    byte = bounded_remainder<256>(mixed.to_u64()).to<u8>();
+                }
             }
-            auto body =
-                intern_owned_response_body({reinterpret_cast<const char*>(payload.data()), kCount});
+            auto body = intern_owned_response_body(
+                {reinterpret_cast<const char*>(payload.data()), count.value()});
             if (!body) return core::make_unexpected(body.error());
-            (*g_analyze_owned_buffers)->workload_bytes += kCount;
+            (*owner)->workload_bytes = total.to<u32>();
             term.response_body = body.value();
         } else if (stmt.has_response_body) {
             auto body = intern_owned_response_body(stmt.response_body);
