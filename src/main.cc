@@ -151,14 +151,14 @@ static void write_str(const char* s) {
 }
 
 static void write_u64(u64 val) {
-    char buf[21];
-    char* cursor = buf + sizeof(buf);
-    *--cursor = '\0';
-    do {
-        *--cursor = last_decimal_digit(val);
-        val /= 10;
-    } while (val);
-    write_str(cursor);
+    char digits[kFormatIntegerBufferSize];
+    const Str formatted = format_unsigned_integer(val, digits);
+    range_int<1, kFormatIntegerBufferSize + 1> length;
+    if (!length.try_set(formatted.len.value())) return;
+    char buf[kFormatIntegerBufferSize + 1];
+    __builtin_memcpy(buf, formatted.ptr, length.index());
+    buf[length.index()] = '\0';
+    write_str(buf);
 }
 
 static void write_u32(u32 val) {

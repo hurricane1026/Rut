@@ -1,5 +1,6 @@
 #include "rut/sim/simulate_engine.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/types.h"
@@ -13,6 +14,7 @@
 #include "rut/runtime/arena.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_base.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/route_method.h"
 #include "rut/runtime/sim_engine.h"
@@ -453,18 +455,30 @@ static void put_str(char* buf, i64 buf_size, i64* pos, const char* s) {
 }
 
 static void put_u64(char* buf, i64 buf_size, i64* pos, u64 value) {
-    char tmp[21];
-    i64 n = 0;
-    if (value == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (value > 0) {
-            tmp[n++] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
-            value /= 10;
-        }
+    if (buf_size <= 0) return;
+    char scratch[kFormatIntegerBufferSize];
+    const Str digits = format_unsigned_integer(value, scratch);
+    range_int<1, kFormatIntegerBufferSize + 1> length;
+    if (!length.try_set(digits.len.value())) return;
+    range_int<0, kI64ExclusiveEnd> position;
+    if (!position.try_set(*pos)) return;
+    range_int<1, kI64ExclusiveEnd> size;
+    if (!size.try_set(buf_size)) return;
+    const auto limit_wide = size - range_constant<1>();
+    range_int<0, kI64ExclusiveEnd> limit;
+    if (!limit.try_set(limit_wide.value())) return;
+    range_int<0, kFormatIntegerBufferSize> digit_index;
+    while (digit_index.value() < length.value() && position.value() < limit.value()) {
+        range_int<0, INT64_MAX> body_position;
+        if (!body_position.try_set(position.value())) return;
+        const auto next_position = body_position + range_constant<1>();
+        buf[body_position.index()] = digits.ptr[digit_index.index()];
+        if (!position.try_set(next_position.value())) return;
+        const auto next_digit = digit_index + range_constant<1>();
+        if (next_digit.value() == length.value()) break;
+        if (!digit_index.try_set(next_digit.value())) return;
     }
-    const i64 kLimit = buf_size > 0 ? buf_size - 1 : 0;
-    while (n > 0 && *pos < kLimit) buf[(*pos)++] = tmp[--n];
+    *pos = position.value();
 }
 
 static void put_name(char* buf, i64 buf_size, i64* pos, const char* s) {
@@ -657,7 +671,9 @@ bool load_manifest(const char* path, Manifest& out) {
 }
 
 bool build_module_from_manifest(const Manifest& manifest, ModuleContext& ctx) {
-    if (manifest.route_count > Manifest::kMaxRoutes) return false;
+    checked_index_range<Manifest::kMaxRoutes> routes;
+    if (!checked_index_range<Manifest::kMaxRoutes>::try_make(manifest.route_count, &routes))
+        return false;
     if (!ctx.init(manifest.route_count == 0 ? 1 : manifest.route_count)) return false;
     const auto kFail = [&ctx]() {
         ctx.destroy();
@@ -667,49 +683,40 @@ bool build_module_from_manifest(const Manifest& manifest, ModuleContext& ctx) {
     rir::Builder b;
     b.init(&ctx.module);
 
-    for (u32 i = 0; i < manifest.route_count; i++) {
+    for (const auto route_index : routes) {
+        const u32 i = route_index.index();
         char name_buf[32];
-        name_buf[0] = 'r';
-        name_buf[1] = 'o';
-        name_buf[2] = 'u';
-        name_buf[3] = 't';
-        name_buf[4] = 'e';
-        name_buf[5] = '_';
-        i64 pos = 6;
-        u32 v = i;
-        char tmp[10];
-        i64 tn = 0;
-        if (v == 0) {
-            tmp[tn++] = '0';
-        } else {
-            while (v > 0) {
-                tmp[tn++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
-                v /= 10;
-            }
-        }
-        constexpr i64 kNameBufCap = sizeof(name_buf);
-        while (tn > 0 && pos + 1 < kNameBufCap) name_buf[pos++] = tmp[--tn];
-        name_buf[pos] = '\0';
+        __builtin_memcpy(name_buf, "route_", 6);
+        char digits[kFormatIntegerBufferSize];
+        const Str route_number = format_unsigned_integer(i, digits);
+        range_int<1, kFormatIntegerBufferSize + 1> number_length;
+        if (!number_length.try_set(route_number.len.value())) return kFail();
+        const auto name_length_wide = range_constant<6>() + number_length;
+        range_int<0, sizeof(name_buf)> name_length;
+        if (!name_length.try_set(name_length_wide.value())) return kFail();
+        __builtin_memcpy(name_buf + 6, route_number.ptr, number_length.index());
+        name_buf[name_length.index()] = '\0';
 
         Str name;
-        if (!copy_str_into_arena(ctx.arena, name_buf, cstr_len(name_buf), &name)) return kFail();
+        if (!copy_str_into_arena(ctx.arena, name_buf, name_length.index(), &name)) return kFail();
         Str pattern;
         if (!copy_str_into_arena(ctx.arena,
-                                 manifest.routes[i].pattern,
-                                 cstr_len(manifest.routes[i].pattern),
+                                 manifest.routes[route_index.index()].pattern,
+                                 cstr_len(manifest.routes[route_index.index()].pattern),
                                  &pattern))
             return kFail();
 
-        auto fn = b.create_function(name, pattern, manifest.routes[i].method);
+        auto fn = b.create_function(name, pattern, manifest.routes[route_index.index()].method);
         if (!fn) return kFail();
         auto entry = b.create_block(fn.value(), {"entry", 5});
         if (!entry) return kFail();
         b.set_insert_point(fn.value(), entry.value());
 
-        if (manifest.routes[i].action == ManifestAction::ReturnStatus) {
-            if (!b.emit_ret_status(manifest.routes[i].status_code)) return kFail();
+        if (manifest.routes[route_index.index()].action == ManifestAction::ReturnStatus) {
+            if (!b.emit_ret_status(manifest.routes[route_index.index()].status_code))
+                return kFail();
         } else {
-            auto upstream = b.emit_const_i32(manifest.routes[i].upstream_id);
+            auto upstream = b.emit_const_i32(manifest.routes[route_index.index()].upstream_id);
             if (!upstream) return kFail();
             if (!b.emit_ret_forward(upstream.value())) return kFail();
         }

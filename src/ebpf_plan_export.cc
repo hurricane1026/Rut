@@ -3,6 +3,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/native_program.h"
+#include "rut/runtime/format_integer.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -34,19 +35,14 @@ struct Writer {
     }
     void text(const char* data) { bytes(data, strlen(data)); }
     void number(u64 value) {
-        char data[20];
-        i64 position = sizeof(data);
-        do {
-            data[--position] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
-            value /= 10;
-        } while (value);
-        const i64 kCapacity = sizeof(data);
-        range_int<0, sizeof(data) + 1> length;
-        if (!length.try_set(kCapacity - position)) {
+        char data[kFormatIntegerBufferSize];
+        const Str formatted = format_unsigned_integer(value, data);
+        range_int<1, kFormatIntegerBufferSize + 1> length;
+        if (!length.try_set(formatted.len.value())) {
             ok = false;
             return;
         }
-        bytes(data + position, length.to_u64());
+        bytes(formatted.ptr, length.to_u64());
     }
     void string(const char* data, i64 length) {
         text("\"");
