@@ -1900,6 +1900,77 @@ u32 put_frame(u8* out, Http2FrameType type, u8 flags, u32 stream_id, const u8* p
 }
 }  // namespace
 
+TEST(http2_conn, continued_header_block_at_capacity_and_one_over) {
+    constexpr auto kCapacity = range_constant<Http2Conn::kHeaderBlockCap>();
+    constexpr auto kFirstLength = kCapacity - range_constant<1>();
+    constexpr auto kValueLength = kCapacity - range_constant<8>();
+    u8 block[(kCapacity + range_constant<1>()).value()];
+    // Indexed :method GET and :path / followed by a non-Huffman literal x header.
+    block[0] = 0x82;
+    block[1] = 0x84;
+    block[2] = 0;
+    block[3] = 1;
+    block[4] = 'x';
+    REQUIRE_EQ(hpack::encode_integer(block + 5, kValueLength.value(), 7, 0), 3);
+    memset(block + 8, 'a', kValueLength.to_u64());
+    block[kFirstLength.index()] = 'z';
+    block[kCapacity.index()] = 'b';
+
+    constexpr u32 kFinalLengths[] = {1, 2};
+    for (const u32 final_length : kFinalLengths) {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 out[256];
+        i64 written = 0;
+        REQUIRE_FALSE(
+            c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &written).close);
+
+        u8 frame[(range_constant<kFrameHeaderSize>() + kFirstLength).value()];
+        const i64 first = put_frame(frame,
+                                    Http2FrameType::Headers,
+                                    http2_flag::kEndStream,
+                                    1,
+                                    block,
+                                    kFirstLength.to<u32>());
+        REQUIRE_EQ(first, i64{sizeof(frame)});
+        const auto pending = c.process(frame, first, out, sizeof(out), &written);
+        REQUIRE_FALSE(pending.close);
+        CHECK_EQ(pending.consumed, first);
+        CHECK_EQ(c.hdr_block_len, kFirstLength.value());
+        CHECK_EQ(c.cont_stream, 1u);
+        CHECK_EQ(cap.headers_calls, 0u);
+        c.hdr_block[kFirstLength.index()] = 0;
+
+        const i64 last = put_frame(frame,
+                                   Http2FrameType::Continuation,
+                                   http2_flag::kEndHeaders,
+                                   1,
+                                   block + kFirstLength.index(),
+                                   final_length);
+        const auto complete = c.process(frame, last, out, sizeof(out), &written);
+        CHECK_EQ(complete.consumed, last);
+        if (final_length == 1) {
+            CHECK_FALSE(complete.close);
+            CHECK_EQ(cap.headers_calls, 1u);
+            CHECK_EQ(cap.nh, 3);
+            CHECK(name_is(cap, 2, "x"));
+            CHECK_EQ(cap.vlen[2], kValueLength.value());
+            CHECK_EQ(c.hdr_block[kFirstLength.index()], 'z');
+            CHECK_EQ(c.hdr_block_len, 0u);
+            CHECK_EQ(c.cont_stream, 0u);
+        } else {
+            CHECK(complete.close);
+            u8 expected[kFrameHeaderSize + 8];
+            REQUIRE_EQ(written, write_goaway(expected, 1, Http2Error::CompressionError));
+            CHECK_EQ(memcmp(out, expected, sizeof(expected)), 0);
+            CHECK_EQ(cap.headers_calls, 0u);
+            CHECK_EQ(c.hdr_block_len, kFirstLength.value());
+            CHECK_EQ(c.hdr_block[kFirstLength.index()], 0);
+        }
+    }
+}
+
 TEST(http2_conn, padded_data_frame) {
     Http2Conn c;
     Capture cap;
@@ -4490,6 +4561,60 @@ TEST(http2_client, response_data_and_fragmented_trailers) {
     CHECK_EQ(cap.headers_calls, 2u);
     CHECK(name_is(cap, 0, "grpc-status"));
     CHECK(cap.end_stream);
+}
+
+TEST(http2_client, decoded_header_capacity_for_response_and_trailers) {
+    constexpr i64 kLimit = Http2Conn::kMaxHeadersPerReq;
+    constexpr i64 kCounts[] = {kLimit, kLimit + 1};
+    constexpr bool kTrailerCases[] = {false, true};
+    const hpack::Header status = {{":status", 7}, {"200", 3}};
+    hpack::Header fields[kLimit + 1];
+    for (auto& field : fields) field = {{"x-test", 6}, {"value", 5}};
+
+    for (const bool trailers : kTrailerCases) {
+        fields[0] = trailers ? hpack::Header{{"grpc-status", 11}, {"0", 1}} : status;
+        for (const i64 count : kCounts) {
+            Http2Conn c;
+            Capture cap;
+            setup(c, cap);
+            c.init_client();
+            c.on_trailers = on_headers;
+            REQUIRE(c.open_stream(1));
+            u8 in[1024], out[128];
+            i64 written = 0;
+            Http2Settings settings;
+            settings.set_defaults();
+            const auto initial = write_settings_frame(in, settings);
+            REQUIRE_FALSE(c.process(in, initial.value(), out, sizeof(out), &written).close);
+            if (trailers) {
+                const i64 opening = http2_write_headers(in, sizeof(in), 1, &status, 1, false);
+                REQUIRE_GT(opening, 0);
+                REQUIRE_FALSE(c.process(in, opening, out, sizeof(out), &written).close);
+                REQUIRE_EQ(cap.headers_calls, 1u);
+                cap.clear();
+            }
+
+            const i64 length = http2_write_headers(in, sizeof(in), 1, fields, count, true);
+            REQUIRE_GT(length, 0);
+            const auto result = c.process(in, length, out, sizeof(out), &written);
+            CHECK_EQ(result.consumed, length);
+            if (count == kLimit) {
+                CHECK_FALSE(result.close);
+                CHECK_EQ(cap.headers_calls, 1u);
+                CHECK_EQ(cap.nh, kLimit);
+                CHECK(cap.end_stream);
+                CHECK(name_is(cap, 0, trailers ? "grpc-status" : ":status"));
+                CHECK_EQ(c.hdr_block_len, 0u);
+                CHECK_EQ(c.cont_stream, 0u);
+            } else {
+                CHECK(result.close);
+                CHECK_EQ(cap.headers_calls, 0u);
+                u8 expected[kFrameHeaderSize + 8];
+                REQUIRE_EQ(written, write_goaway(expected, 1, Http2Error::CompressionError));
+                CHECK_EQ(memcmp(out, expected, sizeof(expected)), 0);
+            }
+        }
+    }
 }
 
 TEST(http2_client, manual_credit_and_closed_stream_custody) {
