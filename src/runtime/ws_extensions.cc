@@ -20,30 +20,39 @@ struct Value {
 struct Cursor {
     Str value;
     range_int<0> offset{};
+    [[nodiscard]] char peek() const {
+        range_int<0, INT64_MAX> index;
+        if (!index.try_set(offset.value()))
+            RUT_TRAP("WebSocket extension cursor is not a readable index");
+        return value.ptr[index.index()];
+    }
     [[nodiscard]] bool advance() {
         if (offset >= value.len.value()) return false;
         offset = offset.min(value.len - range_constant<1>()) + range_constant<1>();
         return true;
     }
     void whitespace() {
-        while (offset < value.len.value() &&
-               (value.ptr[offset.index()] == ' ' || value.ptr[offset.index()] == '\t'))
-            if (!advance()) return;
+        if (offset >= value.len.value()) return;
+        const auto* end = value.ptr + value.len.index();
+        auto* cursor = value.ptr + offset.index();
+        while (cursor != end && (*cursor == ' ' || *cursor == '\t')) ++cursor;
+        if (!offset.try_set(cursor - value.ptr))
+            RUT_TRAP("WebSocket extension whitespace length is invalid");
     }
     [[nodiscard]] Str token() {
         const auto start = offset;
-        while (offset < value.len.value() && is_http_tchar(byte_value(value.ptr[offset.index()])))
+        while (offset < value.len.value() && is_http_tchar(byte_value(peek())))
             if (!advance()) return {};
         return value.slice(start.value(), offset.value());
     }
     [[nodiscard]] bool parameter_value(Value& result) {
         result.present = true;
         if (offset >= value.len.value()) return false;
-        const bool kQuoted = value.ptr[offset.index()] == '"';
+        const bool kQuoted = peek() == '"';
         if (kQuoted && !advance()) return false;
         bool closed = !kQuoted;
         while (offset < value.len.value()) {
-            u8 byte = byte_value(value.ptr[offset.index()]);
+            u8 byte = byte_value(peek());
             if (kQuoted && byte == '"') {
                 if (!advance()) return false;
                 closed = true;
@@ -51,7 +60,7 @@ struct Cursor {
             }
             if (kQuoted && byte == '\\') {
                 if (!advance() || offset == value.len.value()) return false;
-                byte = byte_value(value.ptr[offset.index()]);
+                byte = byte_value(peek());
             } else if (!kQuoted && !is_http_tchar(byte)) {
                 break;
             }
@@ -108,16 +117,14 @@ struct Cursor {
             bool supported = kDeflate;
             WsDeflateAgreement candidate{};
             cursor.whitespace();
-            while (cursor.offset < cursor.value.len.value() &&
-                   cursor.value.ptr[cursor.offset.index()] == ';') {
+            while (cursor.offset < cursor.value.len.value() && cursor.peek() == ';') {
                 if (!cursor.advance()) return false;
                 cursor.whitespace();
                 const Str kParameter = cursor.token();
                 if (!kParameter.len.value()) return false;
                 cursor.whitespace();
                 Value value{};
-                if (cursor.offset < cursor.value.len.value() &&
-                    cursor.value.ptr[cursor.offset.index()] == '=') {
+                if (cursor.offset < cursor.value.len.value() && cursor.peek() == '=') {
                     if (!cursor.advance()) return false;
                     cursor.whitespace();
                     if (!cursor.parameter_value(value)) return false;
@@ -155,7 +162,7 @@ struct Cursor {
                 selected = candidate;
             }
             if (cursor.offset == cursor.value.len.value()) break;
-            if (cursor.value.ptr[cursor.offset.index()] != ',') return false;
+            if (cursor.peek() != ',') return false;
             if (!cursor.advance()) return false;
             cursor.whitespace();
             if (cursor.offset == cursor.value.len.value()) return false;
@@ -226,8 +233,9 @@ struct Line {
             __builtin_memchr(buffer + start.index(), '\r', remaining.to_u64()));
         range_int<0, INT64_MAX - 1> position;
         if (!cr || !position.try_set(cr - buffer)) return false;
-        start = position + range_constant<1>();
-        if (buffer[start.index()] == '\n') {
+        const auto line_feed = position + range_constant<1>();
+        start = line_feed;
+        if (buffer[line_feed.index()] == '\n') {
             *line = {position, position + range_constant<2>()};
             return true;
         }
@@ -237,14 +245,17 @@ struct Line {
 
 [[nodiscard]] bool field_is(
     const u8* buffer, StrLength start, StrLength end, Str name, StrLength* value_start = nullptr) {
-    if (end - start <= name.len.value()) return false;
+    range_int<0, INT64_MAX> colon;
+    if (end - start <= name.len.value() || !colon.try_set(name.len.value())) return false;
     // The name and colon fit before the line ending.
     const auto* field = buffer + start.index();
-    if (field[name.len.index()] != ':' ||
+    if (field[colon.index()] != ':' ||
         !http_header_name_eq_ci(
             reinterpret_cast<const char*>(field), name.len.value(), name.ptr, name.len.value()))
         return false;
-    if (value_start && !value_start->try_set((field + name.len.index() + 1) - buffer)) return false;
+    if (value_start &&
+        !value_start->try_set((field + (colon + range_constant<1>()).index()) - buffer))
+        return false;
     return true;
 }
 }  // namespace
@@ -287,7 +298,7 @@ i64 ws_rewrite_extensions(
     }
     Cursor bytes{extension_value};
     while (bytes.offset < extension_value.len.value()) {
-        const u8 byte = byte_value(extension_value.ptr[bytes.offset.index()]);
+        const u8 byte = byte_value(bytes.peek());
         if (byte < 0x20 || byte >= 0x7f || !bytes.advance()) return 0;
     }
     HeaderLength new_header;
