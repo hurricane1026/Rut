@@ -8992,7 +8992,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         REQUIRE(conn->upstream_send_armed);
         const auto& send = loop->backend.upstream_send_state[conn->id];
         REQUIRE_EQ(send.remaining, expected_head_len + body_len);
-        CHECK_EQ(__builtin_memcmp(send.src, conn->recv_buf.data(), send.remaining), 0);
+        CHECK_EQ(__builtin_memcmp(send.src.data(), conn->recv_buf.data(), send.remaining), 0);
         loop->backend.upstream_send_state[conn->id].offset = send.remaining;
         loop->backend.upstream_send_state[conn->id].remaining = 0;
         restore_ring();
@@ -9160,8 +9160,8 @@ TEST(serve_loader, verified_get_framing_selection_owns_complete_buffering_after_
         REQUIRE(conn->upstream_send_armed);
         auto& send = loop->backend.upstream_send_state[conn->id];
         REQUIRE_EQ(send.remaining, expected_wire_len);
-        REQUIRE_EQ(send.src, conn->recv_buf.data());
-        CHECK_EQ(__builtin_memcmp(send.src, expected_wire, expected_wire_len), 0);
+        REQUIRE_EQ(send.src.data(), conn->recv_buf.data());
+        CHECK_EQ(__builtin_memcmp(send.src.data(), expected_wire, expected_wire_len), 0);
         send.offset = send.remaining;
         send.remaining = 0;
         restore_ring();
@@ -9467,7 +9467,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             const auto& send = loop->backend.upstream_send_state[conn->id];
             REQUIRE_EQ(send.remaining, proof.expected_upload_length);
             REQUIRE_EQ(send.upstream_episode, episode);
-            CHECK_EQ(__builtin_memcmp(send.src, conn->recv_buf.data(), send.remaining), 0);
+            CHECK_EQ(__builtin_memcmp(send.src.data(), conn->recv_buf.data(), send.remaining), 0);
             loop->backend.upstream_send_state[conn->id].offset = send.remaining;
             loop->backend.upstream_send_state[conn->id].remaining = 0;
             REQUIRE_EQ(loop->backend.pending, backend_pending_before + 1u);

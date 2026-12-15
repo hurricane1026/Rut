@@ -54,6 +54,38 @@ public:
         return {};
     }
 
+    // Maps the region with MAP_POPULATE (when supported) without running
+    // element constructors — used for kernel-registered I/O buffer rings.
+    [[nodiscard]] core::Expected<void, Error> init_populated(i64 count) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> elements;
+        if (!elements.try_set(count) || elements.to_u64() > SIZE_MAX / sizeof(T))
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
+        const auto kCount = elements.template to<decltype(count_)>();
+        if (ptr_) {
+            if (kCount == count_) return {};
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
+        }
+
+        const size_t bytes = elements.to_u64() * sizeof(T);
+#ifdef MAP_POPULATE
+        void* region = mmap(nullptr,
+                            bytes,
+                            PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE,
+                            -1,
+                            0);
+#else
+        void* region =
+            mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
+        if (region == MAP_FAILED)
+            return core::make_unexpected(Error::from_errno(Error::Source::Mmap));
+
+        ptr_ = reinterpret_cast<T*>(region);
+        count_ = kCount;
+        return {};
+    }
+
     // Value-initialize elements [constructed, n) so default member initializers
     // and object lifetimes are honored; zero-filled mmap memory alone is
     // insufficient. Constructs in index order, so the prefix is contiguous.

@@ -59,6 +59,24 @@ struct BasicView {
     [[nodiscard]] Size len() const noexcept { return len_.template to<Size>(); }
     bool valid() const noexcept { return ptr_ != nullptr; }
 
+    // Trivially copyable non-owning view over [ptr, ptr + len), for fixed-size
+    // runtime state tables (such as backend SendState) that must remain
+    // trivially copyable and aggregate-initializable without an owner_ pointer.
+    struct Borrowed {
+        const u8* ptr = nullptr;
+        BufferLength<Size> length{};
+
+        [[nodiscard]] static constexpr Borrowed from(const u8* data, i64 len) noexcept {
+            BufferLength<Size> checked_len;
+            if (data == nullptr || !checked_len.try_set(len)) return Borrowed{};
+            return Borrowed{data, checked_len};
+        }
+
+        [[nodiscard]] constexpr const u8* data() const noexcept { return ptr; }
+        [[nodiscard]] constexpr Size len() const noexcept { return length.template to<Size>(); }
+        [[nodiscard]] constexpr bool valid() const noexcept { return ptr != nullptr; }
+    };
+
     // Construct a non-owning borrowed view over [ptr, ptr + len). No owning
     // BasicBuffer is locked or restored on destruction; caller guarantees the
     // backing storage outlives this view.
@@ -305,5 +323,10 @@ inline void BasicView<Size>::restore_owner() noexcept {
 using Buffer = BasicBuffer<i64>;
 using View = BasicView<i64>;
 using SliceBuffer = BasicBuffer<u32>;
+
+static_assert(__is_trivially_copyable(View::Borrowed),
+              "View::Borrowed must remain trivially copyable");
+static_assert(__is_trivially_destructible(View::Borrowed),
+              "View::Borrowed must remain trivially destructible");
 
 }  // namespace rut

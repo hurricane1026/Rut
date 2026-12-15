@@ -315,7 +315,7 @@ TEST(kqueue, send_backpressure_preserves_independent_read_filter) {
     CHECK_EQ(received, sizeof(bytes));
     b.cancel(pair.fd[0], 0);
     b.clear_send_state(0);
-    CHECK_EQ(b.send_state[0].src, nullptr);
+    CHECK_EQ(b.send_state[0].src.data(), nullptr);
 }
 
 TEST(kqueue, upstream_episode_detach_and_reuse) {

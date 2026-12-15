@@ -5713,7 +5713,7 @@ TEST(tls_state_machine, send_rejects_out_of_range_conn_id) {
     CHECK_FALSE(backend.add_send_tls(conn, kPayload, sizeof(kPayload)));
     CHECK_EQ(tls_state.write_calls, 0);
     CHECK_EQ(backend.pending_count, 0u);
-    CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].src, nullptr);
+    CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].src.data(), nullptr);
     CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].fd, -1);
     CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].offset, 0u);
     CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].remaining, 0u);
@@ -6016,7 +6016,13 @@ TEST(epoll_wait_boundary, ready_send_precedes_read_then_read_is_visible) {
     static const u8 payload[] = {'o', 'k'};
     static const u8 input[] = {'r'};
     REQUIRE(backend.add_recv(fds[0], 0));
-    backend.send_state[0] = {payload, fds[0], 0, sizeof(payload), IoEventType::Send, false, 0};
+    backend.send_state[0] = {View::Borrowed::from(payload, sizeof(payload)),
+                             fds[0],
+                             0,
+                             sizeof(payload),
+                             IoEventType::Send,
+                             false,
+                             0};
     REQUIRE(backend.add_recv(fds[0], 0));
     REQUIRE_EQ(send(fds[1], input, sizeof(input), MSG_NOSIGNAL), 1);
 
@@ -6051,7 +6057,13 @@ TEST(epoll_wait_boundary, ordinary_send_waits_for_epollout_when_read_is_only_rea
     tc.init(0, fds[0]);
     static const u8 payload[] = {'s', 'e', 'n', 'd'};
     REQUIRE(backend.add_recv(fds[0], 0));
-    backend.send_state[0] = {payload, fds[0], 0, sizeof(payload), IoEventType::Send, false, 0};
+    backend.send_state[0] = {View::Borrowed::from(payload, sizeof(payload)),
+                             fds[0],
+                             0,
+                             sizeof(payload),
+                             IoEventType::Send,
+                             false,
+                             0};
     struct epoll_event ev{};
     ev.events = EPOLLIN;
     ev.data.u64 = static_cast<u64>(IoEventType::Recv);
@@ -6102,12 +6114,12 @@ TEST(epoll_pending_capacity, full_ring_defers_nonempty_sends_but_rejects_other_p
 
     static const u8 payload[] = {'n', 'o'};
     CHECK(backend.add_send(fds[0][0], 7, payload, sizeof(payload)));
-    CHECK_EQ(backend.send_state[7].src, payload);
+    CHECK_EQ(backend.send_state[7].src.data(), payload);
     CHECK_EQ(backend.send_state[7].fd, fds[0][0]);
     CHECK_EQ(backend.send_state[7].offset, 0u);
     CHECK_EQ(backend.send_state[7].remaining, sizeof(payload));
     CHECK(backend.add_send_upstream(fds[1][0], 8, payload, sizeof(payload), 1));
-    CHECK_EQ(backend.upstream_send_state[8].src, payload);
+    CHECK_EQ(backend.upstream_send_state[8].src.data(), payload);
     CHECK_EQ(backend.upstream_send_state[8].upstream_episode, 1u);
     CHECK_FALSE(backend.add_connect(fds[0][0], 7, nullptr, 0, 1));
     CHECK_FALSE(backend.add_recv_upstream(fds[0][0], 7, 1));
@@ -6131,7 +6143,7 @@ TEST(epoll_pending_capacity, full_ring_defers_nonempty_sends_but_rejects_other_p
     ScopedTlsHooks hooks(tls_state);
     CHECK(backend.add_send_tls(conn, payload, sizeof(payload)));
     CHECK_EQ(tls_state.write_calls, 0);
-    CHECK_EQ(backend.send_state[9].src, payload);
+    CHECK_EQ(backend.send_state[9].src.data(), payload);
     CHECK_EQ(backend.send_state[9].tls, true);
     CHECK_EQ(backend.pending_count, EpollBackend::kPendingCap);
     CHECK_EQ(backend.pending_completions[63].conn_id, 263u);
@@ -6272,9 +6284,9 @@ TEST(epoll_pending_capacity, full_ring_send_registration_failure_rolls_back_stat
     CHECK_EQ(backend.pending_count, EpollBackend::kPendingCap);
     CHECK_EQ(backend.downstream_fd_map[7], 123);
     CHECK_EQ(backend.upstream_fd_map[8], 456);
-    CHECK_EQ(backend.send_state[7].src, nullptr);
+    CHECK_EQ(backend.send_state[7].src.data(), nullptr);
     CHECK_EQ(backend.send_state[7].fd, -1);
-    CHECK_EQ(backend.upstream_send_state[8].src, nullptr);
+    CHECK_EQ(backend.upstream_send_state[8].src.data(), nullptr);
     CHECK_EQ(backend.upstream_send_state[8].fd, -1);
     backend.shutdown();
 }
@@ -6290,10 +6302,10 @@ TEST(epoll_pending_capacity, full_ring_deferred_send_cancellation_clears_owned_b
     backend.pending_count = EpollBackend::kPendingCap;
     static const u8 payload[] = {'c', 'a', 'n', 'c', 'e', 'l'};
     REQUIRE(backend.add_send(sockets[0], 7, payload, sizeof(payload)));
-    CHECK_EQ(backend.send_state[7].src, payload);
+    CHECK_EQ(backend.send_state[7].src.data(), payload);
     backend.cancel(sockets[0], 7, false, true, false, false, false);
     backend.clear_send_state(7);
-    CHECK_EQ(backend.send_state[7].src, nullptr);
+    CHECK_EQ(backend.send_state[7].src.data(), nullptr);
     CHECK_EQ(backend.send_state[7].fd, -1);
     backend.pending_count = 0;
     u8 received[sizeof(payload)]{};
@@ -6357,14 +6369,14 @@ TEST(epoll_pending_capacity, scoped_producers_reject_invalid_conn_ids_before_sid
 
     CHECK_EQ(backend.pending_count, 0u);
     CHECK_EQ(backend.upstream_fd_map[valid_id], 1234);
-    CHECK_EQ(backend.send_state[valid_id].src, saved_send.src);
+    CHECK_EQ(backend.send_state[valid_id].src.data(), saved_send.src.data());
     CHECK_EQ(backend.send_state[valid_id].fd, saved_send.fd);
     CHECK_EQ(backend.send_state[valid_id].offset, saved_send.offset);
     CHECK_EQ(backend.send_state[valid_id].remaining, saved_send.remaining);
     CHECK_EQ(backend.send_state[valid_id].type, saved_send.type);
     CHECK_EQ(backend.send_state[valid_id].tls, saved_send.tls);
     CHECK_EQ(backend.send_state[valid_id].tls_wait_events, saved_send.tls_wait_events);
-    CHECK_EQ(backend.upstream_send_state[valid_id].src, saved_upstream_send.src);
+    CHECK_EQ(backend.upstream_send_state[valid_id].src.data(), saved_upstream_send.src.data());
     CHECK_EQ(backend.upstream_send_state[valid_id].fd, saved_upstream_send.fd);
     CHECK_EQ(backend.upstream_send_state[valid_id].offset, saved_upstream_send.offset);
     CHECK_EQ(backend.upstream_send_state[valid_id].remaining, saved_upstream_send.remaining);
@@ -6411,7 +6423,7 @@ TEST(epoll_pending_capacity, upstream_partial_send_registration_failure_queues_t
     REQUIRE(backend.begin_upstream_episode(0, 1));
     CHECK(backend.add_send_upstream(fds[0], 0, payload, sizeof(payload), 1));
     CHECK_EQ(backend.pending_count, 1u);
-    CHECK_EQ(backend.upstream_send_state[0].src, nullptr);
+    CHECK_EQ(backend.upstream_send_state[0].src.data(), nullptr);
     CHECK_EQ(backend.upstream_send_state[0].fd, -1);
     CHECK_EQ(backend.upstream_send_state[0].offset, 0u);
     CHECK_EQ(backend.upstream_send_state[0].remaining, 0u);
@@ -6748,7 +6760,7 @@ TEST(uring, malformed_response_read_timer_flags_fail_before_buffer_handling) {
         } buf_ring_storage{};
         static_assert(__builtin_offsetof(UserSpaceBufferRing, entries) ==
                       sizeof(io_uring_buf_ring));
-        u8 buffer_storage[(kBufId + 1u) * kProvidedBufSize]{};
+        REQUIRE(backend.buf_base.init_lazy((kBufId + 1u) * kProvidedBufSize));
 
         backend.ring_fd = -1;
         backend.timer_fd = -1;
@@ -6767,7 +6779,6 @@ TEST(uring, malformed_response_read_timer_flags_fail_before_buffer_handling) {
         backend.cq_entries = cqes;
         backend.cq_ring_entries = 4;
         backend.buf_ring = &buf_ring_storage.ring;
-        backend.buf_base = buffer_storage;
         backend.buf_ring->tail = 23;
 
         TestConn tc;
@@ -8215,8 +8226,13 @@ TEST(uring, lossy_pause_survives_plain_and_tls_send_dispatch) {
     plain.tls_out_inflight_fd = plain.fd;
     plain.tls_out_inflight_src = plain.tls_out_buf.data();
     plain.on_send = &tls_on_out_drain<IoUringEventLoop>;
-    loop->backend.send_state[plain.id] = {
-        plain.tls_out_inflight_src, plain.fd, 3, 0, IoEventType::Send, 0, raw_generation};
+    loop->backend.send_state[plain.id] = {View::Borrowed::from(plain.tls_out_inflight_src, 3),
+                                          plain.fd,
+                                          3,
+                                          0,
+                                          IoEventType::Send,
+                                          0,
+                                          raw_generation};
     const u32 sq_tail_before = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     IoEvent raw_send = make_ev(plain.id, IoEventType::Send, 3);
     raw_send.non_upstream_generation = raw_generation;
@@ -30303,7 +30319,7 @@ struct ScopedIoUringProxyRequestCompletionBarrier {
             // record is the backend fd identity: remaining==0 is owner-neutral,
             // while fd/src/offset retain the exact completed warm Send.
             const bool downstream_backend_neutral =
-                send.fd == conn.fd && send.src == conn.send_buf.data() && send.offset > 0 &&
+                send.fd == conn.fd && send.src.data() == conn.send_buf.data() && send.offset > 0 &&
                 send.remaining == 0 && send.type == IoEventType::Send &&
                 send.upstream_episode == 0 && send.generation == 0;
             const bool upstream_neutral =
@@ -30317,7 +30333,7 @@ struct ScopedIoUringProxyRequestCompletionBarrier {
                 !conn.upstream_close_pause_cancel_owned && !conn.upstream_slot_held &&
                 conn.idle_return_fd < 0 && conn.upstream_recv_buf.len() == 0 &&
                 conn.on_upstream_recv == nullptr && conn.on_upstream_send == nullptr &&
-                upstream_send.src == nullptr && upstream_send.fd == -1 &&
+                upstream_send.src.data() == nullptr && upstream_send.fd == -1 &&
                 upstream_send.offset == 0 && upstream_send.remaining == 0 &&
                 upstream_send.type == IoEventType::UpstreamSend &&
                 upstream_send.upstream_episode == 0 && upstream_send.generation == 0;
@@ -43550,7 +43566,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                     self->staged_send_conn_id = static_cast<u32>((user_data >> 8) & 0xFFFFFFu);
                     self->staged_send_generation = static_cast<u32>(user_data >> 32);
                     const auto& send = loop->backend.send_state[self->conn_id];
-                    self->staged_response = send.src;
+                    self->staged_response = send.src.data();
                     self->staged_response_len = send.remaining;
                     const Connection& conn = loop->conns[self->conn_id];
                     self->request_one_owner_live =
@@ -43672,7 +43688,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                shard.loop->conns[runner.conn_id].response_header_buf.len());
     REQUIRE_EQ(runner.staged_response,
                shard.loop->conns[runner.conn_id].response_header_buf.data());
-    REQUIRE_EQ(runner.staged_response, shard.loop->backend.send_state[runner.conn_id].src);
+    REQUIRE_EQ(runner.staged_response, shard.loop->backend.send_state[runner.conn_id].src.data());
     REQUIRE_EQ(runner.staged_response_len, sizeof(kExpectedOne) - 1u);
     char staged_response_copy[sizeof(kExpectedOne)]{};
     memcpy(staged_response_copy, runner.staged_response, runner.staged_response_len);
@@ -44190,7 +44206,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                     self->staged_send_conn_id = static_cast<u32>((user_data >> 8) & 0xFFFFFFu);
                     self->staged_send_generation = static_cast<u32>(user_data >> 32);
                     const auto& send = loop->backend.send_state[self->conn_id];
-                    self->staged_response = send.src;
+                    self->staged_response = send.src.data();
                     self->staged_response_len = send.remaining;
                     const Connection& conn = loop->conns[self->conn_id];
                     self->request_one_owner_live =
@@ -44327,7 +44343,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                shard.loop->conns[runner.conn_id].response_header_buf.len());
     REQUIRE_EQ(runner.staged_response,
                shard.loop->conns[runner.conn_id].response_header_buf.data());
-    REQUIRE_EQ(runner.staged_response, shard.loop->backend.send_state[runner.conn_id].src);
+    REQUIRE_EQ(runner.staged_response, shard.loop->backend.send_state[runner.conn_id].src.data());
     REQUIRE_EQ(runner.staged_response_len, sizeof(kExpectedOne) - 1u);
     char staged_response_copy[sizeof(kExpectedOne)]{};
     memcpy(staged_response_copy, runner.staged_response, runner.staged_response_len);
@@ -45285,9 +45301,9 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                             !conn.upstream_episode_quarantined &&
                             http1_pipeline_successor_tombstone_is_safe(conn) &&
                             conn.retry_req_send_len == 0 && conn.on_upstream_recv == nullptr &&
-                            conn.on_upstream_send == nullptr && upstream_send.src == nullptr &&
-                            upstream_send.fd == -1 && upstream_send.offset == 0 &&
-                            upstream_send.remaining == 0 &&
+                            conn.on_upstream_send == nullptr &&
+                            upstream_send.src.data() == nullptr && upstream_send.fd == -1 &&
+                            upstream_send.offset == 0 && upstream_send.remaining == 0 &&
                             upstream_send.type == IoEventType::UpstreamSend &&
                             upstream_send.upstream_episode == 0 && upstream_send.generation == 0;
 
@@ -45297,7 +45313,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                         const auto& send = loop->backend.send_state[self->conn_id];
                         self->exact_only_send_armed =
                             armed_sends == 1 && send.fd == conn.fd &&
-                            send.src == conn.send_buf.data() && send.offset == 0 &&
+                            send.src.data() == conn.send_buf.data() && send.offset == 0 &&
                             send.remaining == conn.send_buf.len() &&
                             send.type == IoEventType::Send && send.upstream_episode == 0 &&
                             send.generation == 0;
@@ -45326,7 +45342,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                                 // bytes already written, under the same identity.
                                 const bool kernel_send =
                                     sqe.opcode == IORING_OP_SEND && sqe.fd == conn.fd &&
-                                    sqe.addr == reinterpret_cast<u64>(send.src);
+                                    sqe.addr == reinterpret_cast<u64>(send.src.data());
                                 const bool direct_write_completion =
                                     sqe.opcode == IORING_OP_NOP &&
                                     static_cast<u32>(sqe.rw_flags) == (1u << 0);

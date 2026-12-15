@@ -271,8 +271,8 @@ core::Expected<void, Error> IoUringBackend::init_send_state_storage(u32 capacity
         return core::make_unexpected(upstream.error());
     }
     for (u32 i = 0; i < capacity; i++) {
-        send_state[i] = {nullptr, -1, 0, 0, IoEventType::Send, 0, 0};
-        upstream_send_state[i] = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
+        send_state[i] = {{}, -1, 0, 0, IoEventType::Send, 0, 0};
+        upstream_send_state[i] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
     }
     connection_capacity = capacity;
     return {};
@@ -361,20 +361,21 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
     }
-    sq_ring_ptr = mmap(nullptr,
-                       sq_ring_sz,
-                       PROT_READ | PROT_WRITE,
-                       MAP_SHARED | MAP_POPULATE,
-                       ring_fd,
-                       IORING_OFF_SQ_RING);
-    if (sq_ring_ptr == MAP_FAILED) {
-        i32 err = errno;
+    void* sq_mem = mmap(nullptr,
+                        sq_ring_sz,
+                        PROT_READ | PROT_WRITE,
+                        MAP_SHARED | MAP_POPULATE,
+                        ring_fd,
+                        IORING_OFF_SQ_RING);
+    if (sq_mem == MAP_FAILED) {
+        const auto err = errno;
         last_init_failure_detail = IoUringInitFailureDetail::SqRingMapping;
         shutdown();
         return core::make_unexpected(Error::make(err, Error::Source::Mmap));
     }
+    sq_ring_ptr = reinterpret_cast<char*>(sq_mem);
 
-    auto* sq_base = static_cast<u8*>(sq_ring_ptr);
+    auto* sq_base = reinterpret_cast<u8*>(sq_ring_ptr);
     sq_head = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.head}.template to<i64>());
     sq_tail = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.tail}.template to<i64>());
     sq_flags = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.flags}.template to<i64>());
@@ -388,19 +389,20 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
     }
-    sqes_ptr = mmap(nullptr,
-                    sqes_sz,
-                    PROT_READ | PROT_WRITE,
-                    MAP_SHARED | MAP_POPULATE,
-                    ring_fd,
-                    IORING_OFF_SQES);
-    if (sqes_ptr == MAP_FAILED) {
-        i32 err = errno;
+    void* sqes_mem = mmap(nullptr,
+                          sqes_sz,
+                          PROT_READ | PROT_WRITE,
+                          MAP_SHARED | MAP_POPULATE,
+                          ring_fd,
+                          IORING_OFF_SQES);
+    if (sqes_mem == MAP_FAILED) {
+        const auto err = errno;
         last_init_failure_detail = IoUringInitFailureDetail::SqeMapping;
         shutdown();
         return core::make_unexpected(Error::make(err, Error::Source::Mmap));
     }
-    sq_entries = static_cast<io_uring_sqe*>(sqes_ptr);
+    sqes_ptr = reinterpret_cast<io_uring_sqe*>(sqes_mem);
+    sq_entries = sqes_ptr;
 
     // Map CQ ring
     cq_ring_sz = (range_int(params.cq_off.cqes) +
@@ -410,20 +412,21 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
     }
-    cq_ring_ptr = mmap(nullptr,
-                       cq_ring_sz,
-                       PROT_READ | PROT_WRITE,
-                       MAP_SHARED | MAP_POPULATE,
-                       ring_fd,
-                       IORING_OFF_CQ_RING);
-    if (cq_ring_ptr == MAP_FAILED) {
-        i32 err = errno;
+    void* cq_mem = mmap(nullptr,
+                        cq_ring_sz,
+                        PROT_READ | PROT_WRITE,
+                        MAP_SHARED | MAP_POPULATE,
+                        ring_fd,
+                        IORING_OFF_CQ_RING);
+    if (cq_mem == MAP_FAILED) {
+        const auto err = errno;
         last_init_failure_detail = IoUringInitFailureDetail::CqRingMapping;
         shutdown();
         return core::make_unexpected(Error::make(err, Error::Source::Mmap));
     }
+    cq_ring_ptr = reinterpret_cast<char*>(cq_mem);
 
-    auto* cq_base = static_cast<u8*>(cq_ring_ptr);
+    auto* cq_base = reinterpret_cast<u8*>(cq_ring_ptr);
     cq_head = reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.head}.template to<i64>());
     cq_tail = reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.tail}.template to<i64>());
     cq_ring_mask =
@@ -497,18 +500,12 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
 
 core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     // Allocate buffer memory: kProvidedBufCount * kProvidedBufSize
-    u64 total_buf_sz = static_cast<u64>(kProvidedBufCount) * kProvidedBufSize;
-    buf_base = static_cast<u8*>(mmap(nullptr,
-                                     total_buf_sz,
-                                     PROT_READ | PROT_WRITE,
-                                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE,
-                                     -1,
-                                     0));
-    if (buf_base == MAP_FAILED) {
-        i32 err = errno;
+    const i64 total_buf_sz = range_int{kProvidedBufCount}.scaled_by<kProvidedBufSize>().value();
+    auto mapped_bufs = buf_base.init_populated(total_buf_sz);
+    if (!mapped_bufs) {
         last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferMapping;
         shutdown();
-        return core::make_unexpected(Error::make(err, Error::Source::Mmap));
+        return core::make_unexpected(mapped_bufs.error());
     }
 
     // Allocate the buf_ring structure itself
@@ -554,9 +551,9 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     // Fill the ring with buffer entries
     for (u32 i = 0; i < kProvidedBufCount; i++) {
         io_uring_buf* buf = &buf_ring->bufs[i];
-        buf->addr =
-            reinterpret_cast<u64>(buf_base + range_int{i}.template to<i64>() *
-                                                 range_int{kProvidedBufSize}.template to<i64>());
+        buf->addr = reinterpret_cast<u64>(buf_base.data() +
+                                          range_int{i}.template to<i64>() *
+                                              range_int{kProvidedBufSize}.template to<i64>());
         buf->len = kProvidedBufSize;
         buf->bid = static_cast<u16>(i);
     }
@@ -567,7 +564,7 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
                          kLargeProvidedBufSize,
                          kLargeBufGroupId,
                          kLargeProvidedBufIdBase,
-                         large_buf_ring,
+                         &large_buf_ring,
                          large_buf_base);
     // Bulk-sized recvs use a direct one-shot IORING_OP_RECV straight into the
     // caller's bulk buffer (add_recv_upstream_direct) instead of a third
@@ -575,15 +572,26 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     return {};
 }
 
-void IoUringBackend::setup_extra_buf_ring(
-    u32 count, u32 size, u16 group, u32 id_base, io_uring_buf_ring*& ring_out, u8*& base_out) {
-    if (range_int{id_base}.template to<i64>() + range_int{count}.template to<i64>() > 65536) return;
+void IoUringBackend::setup_extra_buf_ring(i64 count,
+                                          i64 size,
+                                          u16 group,
+                                          i64 id_base,
+                                          io_uring_buf_ring** ring_out,
+                                          MappedArray<u8>& base_out) {
+    if (ring_out == nullptr) return;
+    range_int<1, 65536> bounded_count;
+    range_int<1, __int128_t{INT32_MAX} + 1> bounded_size;
+    range_int<0, 65536> bounded_id_base;
+    if (!bounded_count.try_set(count) || !bounded_size.try_set(size) ||
+        !bounded_id_base.try_set(id_base) || (bounded_id_base + bounded_count).value() > 65536)
+        return;
+    const auto total_buf_sz = bounded_count * bounded_size;
+    decltype(SendState::remaining) total_bytes = 0;
+    if (!total_buf_sz.to(&total_bytes)) return;
     // Buffer memory is faulted in on first use: idle shards keep it unresident.
-    const u64 total_buf_sz = static_cast<u64>(count) * size;
-    void* base =
-        mmap(nullptr, total_buf_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED) return;
-    const u64 kRingSize = provided_buffer_ring_size(count);
+    if (!base_out.init_lazy(total_bytes)) return;
+    const auto ring_entries = bounded_count.to<decltype(io_uring_buf_reg::ring_entries)>();
+    const u64 kRingSize = provided_buffer_ring_size(ring_entries);
     void* ring_mem = mmap(nullptr,
                           kRingSize,
                           PROT_READ | PROT_WRITE,
@@ -591,36 +599,37 @@ void IoUringBackend::setup_extra_buf_ring(
                           -1,
                           0);
     if (ring_mem == MAP_FAILED) {
-        munmap(base, total_buf_sz);
+        base_out.destroy();
         return;
     }
-    auto* ring = static_cast<io_uring_buf_ring*>(ring_mem);
+    auto* ring = reinterpret_cast<io_uring_buf_ring*>(ring_mem);
 
     struct io_uring_buf_reg reg;
     memset(&reg, 0, sizeof(reg));
     reg.ring_addr = reinterpret_cast<u64>(ring);
-    reg.ring_entries = count;
+    reg.ring_entries = ring_entries;
     reg.bgid = group;
-    auto* data = static_cast<u8*>(base);
-    for (u32 i = 0; i < count; i++) {
+    u8* const data = base_out.data();
+    const auto buf_len = bounded_size.to<decltype(io_uring_buf::len)>();
+    for (i64 i = 0; i < bounded_count.value(); i++) {
         io_uring_buf* buf = &ring->bufs[i];
-        buf->addr = reinterpret_cast<u64>(data + range_int{i}.template to<i64>() *
-                                                     range_int{size}.template to<i64>());
-        buf->len = size;
-        if (!(range_int{id_base} + range_int{i}).to(&buf->bid)) {
+        range_int<0, 65536> bounded_index;
+        if (!bounded_index.try_set(i) || !(bounded_id_base + bounded_index).to(&buf->bid)) {
             munmap(ring_mem, kRingSize);
-            munmap(base, total_buf_sz);
+            base_out.destroy();
             return;
         }
+        buf->addr = reinterpret_cast<u64>(data + (bounded_index * bounded_size).index());
+        buf->len = buf_len;
     }
     if (io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1) < 0) {
         munmap(ring_mem, kRingSize);
-        munmap(base, total_buf_sz);
+        base_out.destroy();
         return;
     }
-    __atomic_store_n(&ring->tail, static_cast<u16>(count), __ATOMIC_RELEASE);
-    base_out = data;
-    ring_out = ring;
+    __atomic_store_n(
+        &ring->tail, bounded_count.to<decltype(io_uring_buf_ring::tail)>(), __ATOMIC_RELEASE);
+    *ring_out = ring;
 }
 
 void IoUringBackend::return_buffer(u16 buf_id) {
@@ -645,8 +654,8 @@ void IoUringBackend::return_buffer(u16 buf_id) {
 
     io_uring_buf* buf = &buf_ring->bufs[tail & mask];
     buf->addr =
-        reinterpret_cast<u64>(buf_base + range_int{buf_id}.template to<i64>() *
-                                             range_int{kProvidedBufSize}.template to<i64>());
+        reinterpret_cast<u64>(buf_base.data() + range_int{buf_id}.template to<i64>() *
+                                                    range_int{kProvidedBufSize}.template to<i64>());
     buf->len = kProvidedBufSize;
     buf->bid = buf_id;
 
@@ -920,7 +929,14 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
     // Record send state only after acquiring SQE — if kernel returns partial,
     // wait() re-submits the remainder.
     if (conn_id < connection_capacity) {
-        send_state[conn_id] = {buf, fd, 0, len, IoEventType::Send, 0, generation, extra_flags};
+        send_state[conn_id] = {View::Borrowed::from(buf, len),
+                               fd,
+                               0,
+                               len,
+                               IoEventType::Send,
+                               0,
+                               generation,
+                               extra_flags};
         send_state[conn_id].vector = vector;
     }
 
@@ -984,13 +1000,13 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
     memset(sqe, 0, sizeof(*sqe));
     if (written == len && nop_inject_result) {
         // Complete through the ordinary proactor path, like a direct write.
-        send_state[conn_id] = {nullptr, fd, 0, len, IoEventType::Send, 0, generation};
+        send_state[conn_id] = {{}, fd, 0, len, IoEventType::Send, 0, generation};
         sqe->opcode = IORING_OP_NOP;
         sqe->rw_flags = static_cast<decltype(sqe->rw_flags)>(IORING_NOP_INJECT_RESULT);
         sqe->len = len;
     } else {
         send_state[conn_id] = {
-            nullptr,
+            {},
             fd,
             written,
             wrapping_sub(range_int{len}.template to<u32>(), range_int{written}.template to<u32>()),
@@ -1072,7 +1088,7 @@ void IoUringBackend::probe_nop_inject_result() {
     // Same send state as add_send, advanced past the bytes the caller already
     // wrote directly; the Send completion still reports the whole length.
     send_state[conn_id] = {
-        buf,
+        View::Borrowed::from(buf, len),
         fd,
         written,
         wrapping_sub(range_int{len}.template to<u32>(), range_int{written}.template to<u32>()),
@@ -1125,8 +1141,13 @@ bool IoUringBackend::flush_pending_nonblocking() {
     if (!sqe) return false;
 
     if (conn_id < connection_capacity) {
-        upstream_send_state[conn_id] = {
-            buf, fd, 0, len, IoEventType::UpstreamSend, upstream_episode, 0};
+        upstream_send_state[conn_id] = {View::Borrowed::from(buf, len),
+                                        fd,
+                                        0,
+                                        len,
+                                        IoEventType::UpstreamSend,
+                                        upstream_episode,
+                                        0};
     }
 
     memset(sqe, 0, sizeof(*sqe));
@@ -2353,7 +2374,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                     if ((c.upstream_write_idle_armed || c.upstream_write_idle_expiry_pending) &&
                         c.upstream_write_idle_episode == upstream_episode &&
                         c.upstream_episode == upstream_episode && c.upstream_fd == ss.fd &&
-                        c.recv_buf.data() == ss.src)
+                        c.recv_buf.data() == ss.src.data())
                         c.upstream_write_idle_progress_us = monotonic_us_i64();
                 }
                 if (ss.remaining > 0) {
@@ -2364,10 +2385,11 @@ u32 IoUringBackend::wait(IoEvent* events,
                         sqe->opcode = ss.vector ? IORING_OP_SENDMSG : IORING_OP_SEND;
                         sqe->msg_flags = MSG_NOSIGNAL | ss.msg_flags;
                         sqe->fd = ss.fd;
-                        sqe->addr = ss.vector
-                                        ? reinterpret_cast<u64>(&ss.vector->message)
-                                        : reinterpret_cast<u64>(
-                                              ss.src + range_int{ss.offset}.template to<i64>());
+                        sqe->addr =
+                            ss.vector
+                                ? reinterpret_cast<u64>(&ss.vector->message)
+                                : reinterpret_cast<u64>(ss.src.data() +
+                                                        range_int{ss.offset}.template to<i64>());
                         sqe->len = ss.vector ? 1u : ss.remaining;
                         sqe->user_data =
                             type == IoEventType::UpstreamSend
@@ -2482,19 +2504,13 @@ void IoUringBackend::shutdown() {
         close(timer_fd);
         timer_fd = -1;
     }
-    if (buf_base != nullptr) {
-        munmap(buf_base, static_cast<u64>(kProvidedBufCount) * kProvidedBufSize);
-        buf_base = nullptr;
-    }
+    buf_base.destroy();
     if (buf_ring != nullptr) {
         const u64 kRingSize = provided_buffer_ring_size(kProvidedBufCount);
         munmap(buf_ring, kRingSize);
         buf_ring = nullptr;
     }
-    if (large_buf_base != nullptr) {
-        munmap(large_buf_base, static_cast<u64>(kLargeProvidedBufCount) * kLargeProvidedBufSize);
-        large_buf_base = nullptr;
-    }
+    large_buf_base.destroy();
     if (large_buf_ring != nullptr) {
         const u64 kRingSize = provided_buffer_ring_size(kLargeProvidedBufCount);
         munmap(large_buf_ring, kRingSize);

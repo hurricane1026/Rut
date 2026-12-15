@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/buffer.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/types.h"
 #include "rut/runtime/buffered_send_vector.h"
@@ -108,11 +109,11 @@ struct IoUringBackend {
     bool disable_full_sq_flush = false;
 
     // Mapped regions (for cleanup)
-    void* sq_ring_ptr = nullptr;
+    char* sq_ring_ptr = nullptr;
     u64 sq_ring_sz = 0;
-    void* cq_ring_ptr = nullptr;
+    char* cq_ring_ptr = nullptr;
     u64 cq_ring_sz = 0;
-    void* sqes_ptr = nullptr;
+    io_uring_sqe* sqes_ptr = nullptr;
     u64 sqes_sz = 0;
 
     // Kernel supports IORING_NOP_INJECT_RESULT (probed at init); required to
@@ -121,12 +122,12 @@ struct IoUringBackend {
 
     // Provided buffer ring
     io_uring_buf_ring* buf_ring = nullptr;
-    u8* buf_base = nullptr;  // kProvidedBufCount * kProvidedBufSize bytes
+    MappedArray<u8> buf_base;  // kProvidedBufCount * kProvidedBufSize bytes
 
     // Dedicated ring for bounded one-shot upstream recvs (kLargeBufGroupId).
     // Optional: when registration fails those recvs use the ordinary ring.
     io_uring_buf_ring* large_buf_ring = nullptr;
-    u8* large_buf_base = nullptr;  // kLargeProvidedBufCount * kLargeProvidedBufSize bytes
+    MappedArray<u8> large_buf_base;  // kLargeProvidedBufCount * kLargeProvidedBufSize bytes
 
     // Listen socket
     i32 listen_fd = -1;
@@ -144,7 +145,7 @@ struct IoUringBackend {
     // Only emits Send completion when all bytes are sent (or error).
     static constexpr u32 kMaxSendState = kDefaultConnectionCapacity;
     struct SendState {
-        const u8* src;
+        View::Borrowed src;
         i32 fd;
         u32 offset;
         u32 remaining;
@@ -511,10 +512,10 @@ struct IoUringBackend {
     }
     const u8* provided_buffer_data(u16 buf_id) const {
         if (buf_id < kProvidedBufCount)
-            return buf_base + range_int{buf_id}.template to<i64>() * kProvidedBufSize;
-        return large_buf_base + (range_int{buf_id}.template to<i64>() -
-                                 range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
-                                    kLargeProvidedBufSize;
+            return buf_base.data() + range_int{buf_id}.template to<i64>() * kProvidedBufSize;
+        return large_buf_base.data() + (range_int{buf_id}.template to<i64>() -
+                                        range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
+                                           kLargeProvidedBufSize;
     }
     // Largest length a bounded one-shot *provided-buffer* upstream recv may
     // request. A bulk-sized target instead uses add_recv_upstream_direct,
@@ -577,8 +578,12 @@ private:
     // Setup the optional dedicated large ring; failure leaves it unset.
     // Register an optional extra provided-buffer ring; on any failure the ring
     // stays absent (ring/base untouched) and callers fall back.
-    void setup_extra_buf_ring(
-        u32 count, u32 size, u16 group, u32 id_base, io_uring_buf_ring*& ring_out, u8*& base_out);
+    void setup_extra_buf_ring(i64 count,
+                              i64 size,
+                              u16 group,
+                              i64 id_base,
+                              io_uring_buf_ring** ring_out,
+                              MappedArray<u8>& base_out);
     // Detect IORING_NOP_INJECT_RESULT support (Linux 6.10+).
     void probe_nop_inject_result();
 

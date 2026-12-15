@@ -371,8 +371,8 @@ private:
         const auto attempt_left_no_owner = [&]() {
             const auto& send = backend.send_state[c.id];
             return c.pending_ops == pending_ops_before && !c.send_armed &&
-                   send.src == send_state_before.src && send.fd == send_state_before.fd &&
-                   send.offset == send_state_before.offset &&
+                   send.src.data() == send_state_before.src.data() &&
+                   send.fd == send_state_before.fd && send.offset == send_state_before.offset &&
                    send.remaining == send_state_before.remaining &&
                    send.type == send_state_before.type &&
                    send.upstream_episode == send_state_before.upstream_episode &&
@@ -1633,7 +1633,7 @@ private:
         const auto& send = backend.upstream_send_state[c.id];
         auto exact_send_source = [&](const u8* expected, u32 total) {
             return !retiring_send ||
-                   (expected != nullptr && send.src == expected && send.offset <= total &&
+                   (expected != nullptr && send.src.data() == expected && send.offset <= total &&
                     send.remaining == wrapping_sub(range_int{total}.template to<u32>(),
                                                    range_int{send.offset}.template to<u32>()) &&
                     send.fd == c.upstream_fd && send.type == IoEventType::UpstreamSend &&
@@ -1818,7 +1818,7 @@ private:
             return false;
 
         if ((selected_targets & kUpstreamOpSend) != 0) {
-            if (upstream_send.src == nullptr || upstream_send.fd != c.upstream_fd ||
+            if (!upstream_send.src.valid() || upstream_send.fd != c.upstream_fd ||
                 upstream_send.remaining == 0 || upstream_send.type != IoEventType::UpstreamSend ||
                 upstream_send.upstream_episode != c.upstream_episode)
                 return false;
@@ -2313,7 +2313,7 @@ public:
                    !c.tls_out_inflight && c.tls_out_buf.len() == 0;
         }
         const auto& send = backend.send_state[c.id];
-        return send.src == c.response_header_buf.data() && send.fd == c.fd &&
+        return send.src.data() == c.response_header_buf.data() && send.fd == c.fd &&
                send.offset == c.response_header_buf.len() && send.remaining == 0 &&
                send.type == IoEventType::Send;
     }
@@ -2333,8 +2333,8 @@ public:
         const bool exact_owner = c.id < connection_capacity && c.state == ConnState::Sending &&
                                  c.send_armed && c.req_start_us != 0 && !c.epoch_held &&
                                  c.on_send == &on_prebuilt_http1_header_sent<IoUringEventLoop> &&
-                                 send.src == c.response_header_buf.data() && send.fd == c.fd &&
-                                 send.type == IoEventType::Send;
+                                 send.src.data() == c.response_header_buf.data() &&
+                                 send.fd == c.fd && send.type == IoEventType::Send;
         if (!exact_owner || ev.conn_id != c.id || ev.aux != 0 || ev.more) {
             close_conn(c);
             return true;
@@ -2605,7 +2605,7 @@ public:
                   ResponseReadDeadlinePostCommitPhase::CombinedSend &&
               c.on_send == &on_complete_response_sent<Self> &&
               response_read_deadline_combined_send_frame_is_stable(c))) &&
-            send.src == c.response_read_deadline_send_src && send.fd == c.fd &&
+            send.src.data() == c.response_read_deadline_send_src && send.fd == c.fd &&
             send.type == IoEventType::Send && send.generation == owner &&
             send.offset == c.response_read_deadline_send_len && send.remaining == 0;
         if (exact_shape) {
@@ -2697,7 +2697,7 @@ public:
                ev.non_upstream_generation == c.response_read_deadline_send_owner_generation &&
                ev.result > 0 && static_cast<u32>(ev.result) == c.response_read_deadline_send_len &&
                !c.send_armed && c.on_send == expected_callback &&
-               send.src == c.response_read_deadline_send_src && send.fd == c.fd &&
+               send.src.data() == c.response_read_deadline_send_src && send.fd == c.fd &&
                send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset == c.response_read_deadline_send_len && send.remaining == 0;
@@ -3451,8 +3451,8 @@ public:
         // sends can leave unsent bytes in the backend proactor even after the
         // connection's close ledger drains; those bytes belong to the old fd.
         // Clear both proactors before the new connection can validate or send.
-        backend.send_state[id] = {nullptr, -1, 0, 0, IoEventType::Send, 0, 0};
-        backend.upstream_send_state[id] = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
+        backend.send_state[id] = {{}, -1, 0, 0, IoEventType::Send, 0, 0};
+        backend.upstream_send_state[id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
         conns[id].reset();
         conns[id].id = id;
         conns[id].shard_id = static_cast<u8>(shard_id);
@@ -3752,7 +3752,7 @@ public:
             return false;
         const auto& send = backend.send_state[c.id];
         const i64 kRemaining = (range_int{c.tls_out_inflight_len} - range_int{send.offset}).value();
-        return send.src == c.tls_out_inflight_src && send.fd == c.tls_out_inflight_fd &&
+        return send.src.data() == c.tls_out_inflight_src && send.fd == c.tls_out_inflight_fd &&
                send.type == IoEventType::Send && send.generation == c.tls_out_inflight_generation &&
                range_int{send.remaining}.value() <= kRemaining;
     }
@@ -5310,7 +5310,7 @@ public:
                     : submitted >= completed && range_int{submitted}.template to<i64>() -
                                                         range_int{completed}.template to<i64>() ==
                                                     range_int{inflight}.template to<i64>()) &&
-               send.src == source && send.fd == c.fd && send.type == IoEventType::Send &&
+               send.src.data() == source && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset <= length && (bounded_length - range_int{send.offset}) == send.remaining;
     }
@@ -7856,9 +7856,9 @@ public:
         // must outlive the send, or LoadedProgram::destroy could close (and
         // the kernel recycle) the memfd under a pending continuation.
         const bool memory_send =
-            send.src == c.local_body_cursor + range_int{c.send_progress}.template to<i64>();
+            send.src.data() == c.local_body_cursor + range_int{c.send_progress}.template to<i64>();
         const bool file_send =
-            send.src == nullptr && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&
+            !send.src.valid() && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&
             c.local_body_base != nullptr && c.local_body_cursor >= c.local_body_base &&
             send.file_base == static_cast<i64>(c.local_body_cursor - c.local_body_base) +
                                   range_int{c.send_progress}.template to<i64>();

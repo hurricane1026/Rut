@@ -28,7 +28,7 @@ struct KqueueBackend {
     u32 active_upstream_episode[kMaxFdMap];
 
     struct SendState {
-        const u8* src = nullptr;
+        View::Borrowed src{};
         i32 fd = -1;
         u32 offset = 0;
         u32 remaining = 0;

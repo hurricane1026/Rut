@@ -210,7 +210,7 @@ public:
                           self().timer;
                       }) {
             const auto& send = self().backend.upstream_send_state[c.id];
-            if (send.src != src || send.fd != c.upstream_fd || send.remaining == 0 ||
+            if (send.src.data() != src || send.fd != c.upstream_fd || send.remaining == 0 ||
                 send.upstream_episode != c.upstream_episode)
                 return;
             c.upstream_write_idle_armed = true;
@@ -250,7 +250,7 @@ public:
                 const auto& send = self().backend.upstream_send_state[i];
                 if (c.fd < 0 || c.upstream_fd < 0 || c.req_start_us == 0 || c.epoch_held ||
                     c.upstream_episode != c.upstream_write_idle_episode ||
-                    send.fd != c.upstream_fd || send.src != c.recv_buf.data() ||
+                    send.fd != c.upstream_fd || send.src.data() != c.recv_buf.data() ||
                     send.upstream_episode != c.upstream_write_idle_episode || send.remaining == 0 ||
                     !c.request_config || c.upstream_idx >= c.request_config->upstream_count) {
                     disarm_upstream_write_idle(c);

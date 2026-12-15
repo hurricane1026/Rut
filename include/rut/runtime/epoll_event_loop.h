@@ -611,7 +611,7 @@ public:
     void discard_upstream_send(Connection& c) {
         if (c.id < connection_capacity)
             backend.upstream_send_state[c.id] = {
-                nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+                {}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
     }
 
     // Stop polling the upstream fd without closing it (close_conn still ::closes
