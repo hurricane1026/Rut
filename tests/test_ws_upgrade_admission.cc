@@ -83,6 +83,41 @@ TEST(websocket_upgrade_admission, request_requires_exact_comma_list_token) {
     }
 }
 
+TEST(websocket_upgrade_admission, response_value_token_scan_preserves_delimiters_and_suffixes) {
+    constexpr Str kToken = lit_str("websocket");
+    const auto matches = [&](Str value) {
+        return ws_value_has_token(value.ptr, value.len.value(), kToken.ptr, kToken.len.value());
+    };
+    CHECK(matches(lit_str(" \t, h2c,\tWebSocket/13 , spdy")));
+    CHECK(matches(lit_str("h2c \tWEBSOCKET")));
+    CHECK(matches(lit_str("websocket/")));
+    CHECK_FALSE(matches(lit_str("websocket-plus/13, webs")));
+    CHECK_FALSE(matches(lit_str("xwebsocket")));
+    CHECK_FALSE(matches(lit_str(" ,\t,")));
+
+    char value[SlicePool::kSliceSize];
+    constexpr auto token_offset =
+        range_constant<sizeof(value)>() - range_constant<kToken.len.value()>();
+    memset(value, ' ', sizeof(value));
+    CHECK_FALSE(matches({value, sizeof(value)}));
+    memcpy(value + token_offset.index(), kToken.ptr, kToken.len.to_u64());
+    CHECK(matches({value, sizeof(value)}));
+    CHECK_FALSE(matches({value, sizeof(value) - 1}));
+}
+
+TEST(websocket_upgrade_admission, response_value_token_scan_preserves_empty_and_invalid_lengths) {
+    CHECK_FALSE(ws_value_has_token(nullptr, 1, "a", 1));
+    CHECK_FALSE(ws_value_has_token("a", 1, nullptr, 1));
+    CHECK_FALSE(ws_value_has_token("a", -1, "a", 1));
+    CHECK_FALSE(ws_value_has_token("a", 1, "a", -1));
+    CHECK_FALSE(ws_value_has_token(nullptr, 0, "a", 1));
+    CHECK_FALSE(ws_value_has_token(nullptr, 0, nullptr, 0));
+    CHECK_FALSE(ws_value_has_token(" ,\t,", 4, "", 0));
+    CHECK_FALSE(ws_value_has_token("a/b", 3, "", 0));
+    CHECK(ws_value_has_token("/", 1, nullptr, 0));
+    CHECK(ws_value_has_token("a, /13", 6, "", 0));
+}
+
 TEST(websocket_upgrade_admission, opening_request_uses_rfc_accept_and_canonical_offers) {
     static constexpr char kRequest[] =
         "GET /ws HTTP/1.1\r\nHost: test\r\nConnection: keep-alive, Upgrade\r\n"

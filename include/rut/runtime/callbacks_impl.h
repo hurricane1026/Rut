@@ -13665,21 +13665,32 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
 // Case-insensitive scan of a comma/whitespace-separated header value for an exact token
 // (optionally carrying a "/version" suffix), e.g. "websocket" in "h2c, websocket".
 [[nodiscard]] inline bool ws_value_has_token(const char* v, i64 vlen, const char* tok, i64 tlen) {
-    if (vlen < 0 || tlen < 0 || (vlen != 0 && !v) || (tlen != 0 && !tok)) return false;
-    StrLength token;
-    if (!token.try_set(tlen)) return false;
-    i64 i = 0;
-    while (i < vlen) {
-        while (i < vlen && (v[i] == ' ' || v[i] == '\t' || v[i] == ',')) i++;
-        if (i == vlen) break;
-        StrLength start, end;
-        if (!start.try_set(i)) return false;
-        while (i < vlen && v[i] != ',' && v[i] != ' ' && v[i] != '\t') i++;
-        if (!end.try_set(i)) return false;
+    StrLength length, token;
+    if (!length.try_set(vlen) || !token.try_set(tlen) || (length != 0 && !v) ||
+        (token != 0 && !tok))
+        return false;
+    const auto is_separator = [](char byte) { return byte == ' ' || byte == '\t' || byte == ','; };
+    StrLength cursor;
+    const auto scan = [&](bool separators) {
+        while (cursor < length.value()) {
+            range_int<0, INT64_MAX> body;
+            if (!body.try_set(cursor.value())) return false;
+            if (is_separator(v[body.index()]) != separators) break;
+            if (!cursor.try_set_at_most(body + range_constant<1>(), length)) return false;
+        }
+        return true;
+    };
+    while (cursor < length.value()) {
+        if (!scan(/*separators=*/true)) return false;
+        if (cursor == length.value()) break;
+        range_int<0, INT64_MAX> start;
+        if (!start.try_set(cursor.value())) return false;
+        if (!scan(/*separators=*/false)) return false;
+        const auto end = cursor;
         const auto n = end - start;
         const char* candidate = v + start.index();
-        if (n >= tlen && (n == tlen || candidate[token.index()] == '/') &&
-            http_header_name_eq_ci(candidate, tlen, tok, tlen))
+        if (n >= token.value() && (n == token.value() || candidate[token.index()] == '/') &&
+            http_header_name_eq_ci(candidate, token.value(), tok, token.value()))
             return true;
     }
     return false;
