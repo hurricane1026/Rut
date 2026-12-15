@@ -13,11 +13,21 @@ inline constexpr u32 kStringArenaBudget = 262144;
 inline Str trim_ascii_string(Str text) {
     if (!text.ptr) return {};
     const auto space = [](u8 c) { return c == 32 || (c >= 9 && c <= 13); };
-    i64 begin = 0;
-    i64 end = range_int{text.len.value()}.template to<i64>();
-    while (begin < end && space(static_cast<u8>(text.ptr[begin]))) ++begin;
-    while (end > begin && space(static_cast<u8>(text.ptr[end - 1]))) --end;
-    return {text.ptr + begin, end - begin};
+    StrLength begin{}, end = text.len;
+    while (begin < end.value()) {
+        range_int<0, INT64_MAX> index;
+        if (!index.try_set(begin.value())) return {};
+        if (!space(byte_value(text.ptr[index.index()]))) break;
+        begin = index + range_constant<1>();
+    }
+    while (end > begin.value()) {
+        const auto last = end.max(range_constant<1>()) - range_constant<1>();
+        if (!space(byte_value(text.ptr[last.index()]))) break;
+        end = last;
+    }
+    StrLength length;
+    if (!length.try_set((end - begin).value())) return {};
+    return {text.ptr + begin.index(), length};
 }
 
 // Modes 0/1: ASCII upper/lower. Mode 2: all nonoverlapping literal matches.

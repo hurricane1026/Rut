@@ -35,7 +35,21 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
         memcpy(data + end, " x \t", 4);
         CHECK(trim_ascii_string({data + end, 4}).eq(lit_str("x")));
     }
-    CHECK_EQ(trim_ascii_string({data + page, 0}).len.value(), 0u);
+    const Str empty = trim_ascii_string({data + page, 0});
+    CHECK(empty.ptr == data + page);
+    CHECK_EQ(empty.len.value(), 0u);
+    memset(data, ' ', page);
+    const Str all_space = trim_ascii_string({data, page});
+    CHECK(all_space.ptr == data + page);
+    CHECK_EQ(all_space.len.value(), 0u);
+    const u32 boundary_bytes[] = {0u, page - 1};
+    for (const u32 index : boundary_bytes) {
+        data[index] = '\0';
+        const Str one_byte = trim_ascii_string({data, page});
+        CHECK(one_byte.ptr == data + index);
+        CHECK(one_byte.eq(lit_str("\0")));
+        data[index] = ' ';
+    }
     CHECK_EQ(munmap(raw, page * 3), 0);
 }
 
