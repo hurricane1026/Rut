@@ -505,10 +505,16 @@ constexpr StaticEntry kStatic[] = {
 constexpr i64 kStaticCount = sizeof(kStatic) / sizeof(kStatic[0]);  // 61
 
 [[nodiscard]] bool str_eq(Str a, const char* b, u16 blen) {
-    const i64 len = range_int{blen}.value();
-    if (a.len.value() != len) return false;
-    for (i64 i = 0; i < len; i++)
-        if (a.ptr[i] != b[i]) return false;
+    const auto length = range_int{blen};
+    if (a.len.value() != length.value()) return false;
+    for (auto cursor = range_int{u16{0}}; cursor < length.value();) {
+        range_int<0, UINT16_MAX> slot;
+        if (!slot.try_set(cursor.value()))
+            RUT_TRAP("HPACK static comparison cursor invariant violated");
+        if (a.ptr[slot.index()] != b[slot.index()]) return false;
+        if (!cursor.try_set_at_most(slot + range_constant<1>(), length))
+            RUT_TRAP("HPACK static comparison length invariant violated");
+    }
     return true;
 }
 
