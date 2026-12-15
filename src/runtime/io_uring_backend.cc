@@ -1000,7 +1000,10 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
     const ssize_t n = ::sendfile(fd, file_fd, &pos, len);
     // get_sqe() only reserves the slot; leaving it unsubmitted needs no undo.
     if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return false;
-    const u32 written = n > 0 ? static_cast<u32>(n) : 0;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_written;
+    if (!bounded_written.try_set_at_most(range_int{n}.max(range_constant<0>()), bounded_length))
+        return false;
+    const auto written = bounded_written.to<decltype(SendState::offset)>();
     if (written == len) {
         if (shutdown_when_done) (void)::shutdown(fd, SHUT_WR);
         if (wrote_all) *wrote_all = true;
@@ -1024,18 +1027,18 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
         sqe->rw_flags = static_cast<decltype(sqe->rw_flags)>(IORING_NOP_INJECT_RESULT);
         sqe->len = len;
     } else {
-        send_state[conn_id] = {
-            {},
-            fd,
-            written,
-            wrapping_sub(range_int{len}.template to<u32>(), range_int{written}.template to<u32>()),
-            IoEventType::Send,
-            0,
-            generation,
-            0,
-            file_fd,
-            file_off,
-            shutdown_when_done && written != len};
+        const auto remaining = (bounded_length - bounded_written).max(range_constant<0>());
+        send_state[conn_id] = {{},
+                               fd,
+                               written,
+                               remaining.to<decltype(SendState::remaining)>(),
+                               IoEventType::Send,
+                               0,
+                               generation,
+                               0,
+                               file_fd,
+                               file_off,
+                               shutdown_when_done && written != len};
         sqe->opcode = IORING_OP_POLL_ADD;
         sqe->fd = fd;
         sqe->poll32_events = POLLOUT;
@@ -1098,6 +1101,7 @@ void IoUringBackend::probe_nop_inject_result() {
     const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
     const auto len = bounded_length.to<decltype(SendState::remaining)>();
     const auto written = bounded_written.to<decltype(SendState::offset)>();
+    const auto remaining = (bounded_length - bounded_written).max(range_constant<0>());
     const auto generation = bounded_generation.to<decltype(SendState::generation)>();
     const auto extra_flags = bounded_flags.to<decltype(SendState::msg_flags)>();
     io_uring_sqe* sqe = get_sqe();
@@ -1105,15 +1109,14 @@ void IoUringBackend::probe_nop_inject_result() {
     if (vector && written != len && !vector->advance(written)) return false;
     // Same send state as add_send, advanced past the bytes the caller already
     // wrote directly; the Send completion still reports the whole length.
-    send_state[conn_id] = {
-        View::Borrowed::from(buf, len),
-        fd,
-        written,
-        wrapping_sub(range_int{len}.template to<u32>(), range_int{written}.template to<u32>()),
-        IoEventType::Send,
-        0,
-        generation,
-        extra_flags};
+    send_state[conn_id] = {View::Borrowed::from(buf, len),
+                           fd,
+                           written,
+                           remaining.to<decltype(SendState::remaining)>(),
+                           IoEventType::Send,
+                           0,
+                           generation,
+                           extra_flags};
     send_state[conn_id].vector = vector;
     memset(sqe, 0, sizeof(*sqe));
     if (written == len) {
@@ -1128,9 +1131,7 @@ void IoUringBackend::probe_nop_inject_result() {
         sqe->fd = fd;
         sqe->addr = vector ? reinterpret_cast<u64>(&vector->message)
                            : reinterpret_cast<u64>(buf + range_int{written}.template to<i64>());
-        sqe->len = vector ? 1u
-                          : wrapping_sub(range_int{len}.template to<u32>(),
-                                         range_int{written}.template to<u32>());
+        sqe->len = vector ? 1u : remaining.to<decltype(sqe->len)>();
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
     commit_sqe();
