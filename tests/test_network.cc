@@ -37920,6 +37920,46 @@ TEST(metadata, ordinary_head_formatters_keep_representation_length_without_body)
     }
 }
 
+TEST(metadata, custom_header_response_requires_exact_get_and_head_capacity) {
+    const std::string head =
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\nX-Test: yes\r\n"
+        "Connection: keep-alive\r\n\r\n";
+    const std::string get = head + "body";
+    const std::string fallback_head =
+        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\n"
+        "Connection: close\r\n\r\n";
+    const std::string fallback_get = fallback_head + "Internal Server Error";
+    const ResponseHeaderKV headers[] = {{"X-Test", 6, "yes", 3}};
+    for (const bool headers_only : {false, true}) {
+        const auto& response = headers_only ? head : get;
+        const auto& fallback = headers_only ? fallback_head : fallback_get;
+        for (const bool byte_short : {false, true}) {
+            const i64 capacity = response.size() - byte_short;
+            const auto& expected = byte_short ? fallback : response;
+            u8 storage[256];
+            memset(storage, 0xA5, sizeof(storage));
+            Connection conn;
+            conn.reset();
+            conn.send_buf.bind(storage, capacity);
+            conn.resp_status = 200;
+            conn.keep_alive = true;
+            const auto* body = headers_only ? nullptr : "body";
+            CHECK_EQ(
+                format_response_with_body_and_headers(
+                    conn, 200, body, 4, headers, 1, true, false, false, headers_only, headers_only),
+                !byte_short);
+            CHECK_EQ(std::string(reinterpret_cast<const char*>(conn.send_buf.data()),
+                                 conn.send_buf.len()),
+                     expected);
+            CHECK_EQ(conn.resp_status, byte_short ? 500u : 200u);
+            CHECK_EQ(conn.keep_alive, !byte_short);
+            CHECK_EQ(storage[expected.size()], 0xA5u);
+            CHECK_EQ(storage[capacity], 0xA5u);
+        }
+    }
+}
+
 TEST(metadata, response_header_signed_lengths_fail_closed) {
     for (const i64 invalid : {-1LL, (1LL << 32) + 1}) {
         Connection conn;

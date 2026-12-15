@@ -1127,15 +1127,16 @@ bool format_response_with_body_and_headers(Connection& conn,
         sizeof("Content-Type: text/plain; charset=utf-8\r\n") - 1;
     constexpr u32 kConnKeepAliveLine = 24;  // "Connection: keep-alive\r\n"
     constexpr u32 kConnCloseLine = 19;      // "Connection: close\r\n"
-    i64 remaining = conn.send_buf.capacity();
-    bool fits = true;
+    StrLength remaining;
+    bool fits = remaining.try_set(conn.send_buf.capacity());
     auto reserve = [&](i64 bytes) {
         if (!fits) return;
-        if (bytes < 0 || bytes > remaining) {
+        StrLength required;
+        if (!required.try_set(bytes) || required > remaining.value()) {
             fits = false;
             return;
         }
-        remaining -= bytes;
+        fits = remaining.try_set((remaining - required).value());
     };
     reserve(kStatusLineFixed);
     reserve(reason_len);
