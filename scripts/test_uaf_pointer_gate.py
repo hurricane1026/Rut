@@ -486,8 +486,83 @@ def main():
             raise RuntimeError('uncovered strict UAF header was not rejected:\n' +
                                missing_cov.stdout + missing_cov.stderr)
 
+        # Restore hardened.h so only legacy.h still holds a raw UAF-prone pointer field.
+        strict_hdr.write_text(
+            '#pragma once\n'
+            '#include "rut/common/types.h"\n'
+            'namespace rut {\n'
+            'struct HardenedSlot {\n'
+            '    i64 generation = 0;\n'
+            '};\n'
+            '}  // namespace rut\n'
+        )
+        for command in (
+            ['git', 'add', 'include/rut/runtime/hardened.h'],
+            ['git', '-c', 'user.name=Gate Probe', '-c', 'user.email=gate@invalid',
+             'commit', '-qm', 'restore hardened header'],
+        ):
+            result = run(command, cwd=root)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+
+        # Global --strict-uaf-pointers must reject src/runtime/probe.cc even when unchanged relative to base.
+        global_fail = run([*driver, '--strict-uaf-pointers'], cwd=root)
+        if (global_fail.returncode != 1 or
+                '1 rejected UAF-prone raw pointer fields and 0 changed type sources rejected '
+                '(1 fields in runtime, 0 type sources)' not in global_fail.stdout or
+                not any(line.startswith('src/runtime/probe.cc:') and
+                        line.endswith(POOLED_MESSAGE)
+                        for line in global_fail.stdout.splitlines())):
+            raise RuntimeError('global --strict-uaf-pointers did not reject legacy field:\n' +
+                               global_fail.stdout + global_fail.stderr)
+
+        # Explicit --allow-uaf-pointer-in exempts a compiled C-ABI/legacy runtime file.
+        global_allowed = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'src/runtime/probe.cc'],
+            cwd=root,
+        )
+        if (global_allowed.returncode != 0 or
+                '0 rejected UAF-prone raw pointer fields and 0 changed type sources rejected '
+                '(1 fields in runtime, 0 type sources)' not in global_allowed.stdout):
+            raise RuntimeError('allowlisted file failed under --strict-uaf-pointers:\n' +
+                               global_allowed.stdout + global_allowed.stderr)
+
+        # An allowlist entry with no UAF-prone fields must fail as stale.
+        stale_driver = [arg for arg in driver[:-2]]
+        stale_allow = run(
+            [*stale_driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'src/runtime/probe.cc',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/hardened.h'],
+            cwd=root,
+        )
+        if (stale_allow.returncode != 1 or
+                'include/rut/runtime/hardened.h: unused --allow-uaf-pointer-in entry'
+                not in stale_allow.stdout):
+            raise RuntimeError('stale --allow-uaf-pointer-in entry was not rejected:\n' +
+                               stale_allow.stdout + stale_allow.stderr)
+
+        # Conflicting --strict-uaf-pointers-in and --allow-uaf-pointer-in must fail CLI validation.
+        conflict = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/hardened.h'],
+            cwd=root,
+        )
+        if conflict.returncode == 0 or 'conflicting --strict-uaf-pointers-in' not in conflict.stderr:
+            raise RuntimeError('conflicting strict/allowlist flags were not rejected:\n' +
+                               conflict.stdout + conflict.stderr)
+
+        # --allow-uaf-pointer-in without --strict-uaf-pointers must fail CLI validation.
+        allow_only = run(
+            [*driver, '--allow-uaf-pointer-in', 'src/runtime/probe.cc'],
+            cwd=root,
+        )
+        if allow_only.returncode == 0 or '--allow-uaf-pointer-in requires --strict-uaf-pointers' not in allow_only.stderr:
+            raise RuntimeError('--allow-uaf-pointer-in without --strict-uaf-pointers was not rejected:\n' +
+                               allow_only.stdout + allow_only.stderr)
+
     test_kqueue_uaf_gate(plugin, args.clang)
-    print('Driver selftest passed: UAF raw pointer gate enforced on fields, origins, strict headers, and kqueue')
+    print('Driver selftest passed: UAF raw pointer gate enforced on fields, origins, strict/global modes, and kqueue')
 
 
 if __name__ == '__main__':

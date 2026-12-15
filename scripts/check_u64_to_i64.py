@@ -381,6 +381,10 @@ def main():
                         help='reject UAF-prone raw pointer fields in runtime structs changed since this commit')
     parser.add_argument('--uaf-pointer-inventory', type=Path,
                         help='write existing UAF-prone raw pointer fields in runtime structs as JSONL')
+    parser.add_argument('--strict-uaf-pointers', action='store_true',
+                        help='reject all UAF-prone raw pointer fields in runtime files outside --allow-uaf-pointer-in')
+    parser.add_argument('--allow-uaf-pointer-in', type=Path, action='append', default=[],
+                        help='allow legacy UAF-prone raw pointer fields in this runtime file under --strict-uaf-pointers')
     parser.add_argument('--strict-uaf-pointers-in', type=Path, action='append', default=[],
                         help='require production compile coverage and reject all UAF-prone raw pointer fields in this runtime file')
     parser.add_argument('--strict-signed-buffer-function', action='append', default=[],
@@ -453,6 +457,18 @@ def main():
     for path in strict_uaf_files:
         if not in_runtime_scope(path) or not path.is_file():
             parser.error(f'invalid strict uaf pointer file {path}')
+    if args.allow_uaf_pointer_in and not args.strict_uaf_pointers:
+        parser.error('--allow-uaf-pointer-in requires --strict-uaf-pointers')
+    allowed_uaf_files = {(ROOT / path).resolve() for path in args.allow_uaf_pointer_in}
+    for path in allowed_uaf_files:
+        if not in_runtime_scope(path) or not path.is_file():
+            parser.error(f'invalid allowlisted uaf pointer file {path}')
+    overlap_uaf = strict_uaf_files & allowed_uaf_files
+    if overlap_uaf:
+        parser.error(
+            f'conflicting --strict-uaf-pointers-in and --allow-uaf-pointer-in for '
+            f'{sorted(overlap_uaf)[0]}'
+        )
     tracked_parameter_files = set()
     if (args.u32_parameter_coverage or args.require_u32_parameter_baseline_coverage or
             args.require_u32_parameter_source_coverage):
@@ -473,7 +489,8 @@ def main():
             ROOT / identity.rpartition(':')[0]
             for identity in parameter_budget.keys() | previous_counts.keys()
         } & tracked_parameter_files
-    parameter_files = strict_parameter_files | strict_field_files | strict_uaf_files | tracked_parameter_files
+    parameter_files = (strict_parameter_files | strict_field_files | strict_uaf_files |
+                       allowed_uaf_files | tracked_parameter_files)
     parameter_file_names = {path.name for path in parameter_files}
     subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
                     '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
@@ -721,7 +738,7 @@ def main():
     uncovered = (strict_parameter_files | strict_field_files) - covered
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict width checks')
-    uncovered_uaf = strict_uaf_files - covered
+    uncovered_uaf = (strict_uaf_files | allowed_uaf_files) - covered
     for path in sorted(uncovered_uaf):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict UAF pointer checks')
     uncovered_legacy = legacy_parameter_files - covered
@@ -862,11 +879,20 @@ def main():
     print(f'{enforced} changed mixed signed/unsigned comparisons '
           f'({len(mixed_sign_compares)} in production)')
     uaf_pointers = [site for site in sites if site[-1] in UAF_POINTER_MESSAGES]
+    uaf_field_files = {path for path, _, _, _, message in uaf_pointers if message in UAF_FIELD_MESSAGES}
+    stale_uaf_allowlist = (allowed_uaf_files & covered) - uaf_field_files
+    for path in sorted(stale_uaf_allowlist):
+        print(f'{path.relative_to(ROOT)}: unused --allow-uaf-pointer-in entry '
+              '(file has no UAF-prone raw pointer fields)')
     uaf_rows = []
     for path, line, column, span, message in uaf_pointers:
         first, last = (span[0], span[2]) if span else (line, line)
         changed_map = uaf_origin_changed if message == UAF_ORIGIN_MESSAGE else uaf_pointer_changed
-        rejected = path in strict_uaf_files or (
+        global_strict = (
+            args.strict_uaf_pointers and message in UAF_FIELD_MESSAGES and
+            path not in allowed_uaf_files
+        )
+        rejected = path in strict_uaf_files or global_strict or (
             bool(args.uaf_pointer_base) and any(
                 interval and interval.start <= last and first < interval.stop
                 for interval in changed_map.get(path, ())
@@ -980,8 +1006,8 @@ def main():
     direct = check_builtin_locations()
     for location in direct:
         print(location)
-    return bool(failures or direct or uncovered or uncovered_uaf or uncovered_legacy or
-                uncovered_sources or missing_strict_functions)
+    return bool(failures or direct or uncovered or uncovered_uaf or stale_uaf_allowlist or
+                uncovered_legacy or uncovered_sources or missing_strict_functions)
 
 
 if __name__ == '__main__':
