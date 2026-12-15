@@ -320,6 +320,9 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     }
 
 private:
+    // Each initialized slot can own one retry for each of connect, send, and recv.
+    using UpstreamRetirementRetryCount = range_int<0, __int128_t{3} * kMaxConnectionCapacity + 1>;
+
     static void record_submitted_op(Connection& c) {
         const auto next = range_int{c.pending_ops} + range_constant<1>();
         if (!next.to(&c.pending_ops))
@@ -1903,8 +1906,12 @@ private:
                 c.upstream_retirement_cancel_owned |= op;
                 record_submitted_op(c);
             } else {
+                UpstreamRetirementRetryCount next_retry_count;
+                if (!next_retry_count.try_set(upstream_retirement_retry_count) ||
+                    !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
+                    RUT_TRAP("upstream retirement retry count overflow for connection %u", c.id);
                 c.upstream_retirement_cancel_retry |= op;
-                upstream_retirement_retry_count++;
+                upstream_retirement_retry_count = next_retry_count.to<u32>();
             }
         }
         return true;
@@ -2799,13 +2806,20 @@ public:
             constexpr u8 kRetirementOps[] = {kUpstreamOpConnect, kUpstreamOpSend, kUpstreamOpRecv};
             for (u8 op : kRetirementOps) {
                 if ((c.upstream_retirement_cancel_retry & op) == 0) continue;
+                UpstreamRetirementRetryCount remaining_retries;
+                if (!remaining_retries.try_set(upstream_retirement_retry_count) ||
+                    !remaining_retries.try_decrement()) {
+                    backend.fatal_error.store(EPROTO, std::memory_order_release);
+                    running_.store(false, std::memory_order_release);
+                    return;
+                }
                 if (!backend.cancel_retiring_upstream(
                         c.id, upstream_event_for_op(op), c.upstream_retiring_episode))
                     continue;
                 c.upstream_retirement_cancel_retry &= static_cast<u8>(~op);
                 c.upstream_retirement_cancel_owned |= op;
                 record_submitted_op(c);
-                upstream_retirement_retry_count--;
+                upstream_retirement_retry_count = remaining_retries.to<u32>();
             }
         }
     }
@@ -2849,7 +2863,9 @@ public:
                 // SQ could accept the cancel. No kernel recv remains to cancel,
                 // so retire the retry obligation synchronously and keep the
                 // loop-level scan count exact.
-                if (upstream_retirement_retry_count == 0) {
+                UpstreamRetirementRetryCount remaining_retries;
+                if (!remaining_retries.try_set(upstream_retirement_retry_count) ||
+                    !remaining_retries.try_decrement()) {
                     c.upstream_episode = kInvalidUpstreamEventEpisode;
                     c.upstream_episode_quarantined = true;
                     backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2857,7 +2873,7 @@ public:
                     return true;
                 }
                 c.upstream_retirement_cancel_retry &= static_cast<u8>(~retirement_op);
-                upstream_retirement_retry_count--;
+                upstream_retirement_retry_count = remaining_retries.to<u32>();
             }
             if (c.upstream_retirement_target_owned == 0 &&
                 c.upstream_retirement_cancel_owned == 0 &&
