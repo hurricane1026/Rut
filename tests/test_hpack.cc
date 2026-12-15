@@ -277,13 +277,39 @@ TEST(hpack_string, plain_roundtrip) {
 }
 
 TEST(hpack_string, length_prefix_sentinel_and_continuation_boundaries) {
-    u8 input[128] = {};
-    u8 enc[256];
-    CHECK_EQ(hpack::encode_string(enc, input, 126), 127);
-    CHECK_EQ(hpack::encode_string(enc, input, 127), 129);
-    CHECK_EQ(hpack::encode_string(enc, input, 128), 130);
-    CHECK_EQ(enc[0], 0x7f);
-    CHECK_EQ(enc[1], 0x01);
+    u8 input[128];
+    range_int<0, sizeof(input)> position;
+    do {
+        position.at(input) = (position + range_constant<128>()).to<u8>();
+    } while (position.try_set((position + range_constant<1>()).value()));
+
+    constexpr u8 kCanary = 0x5a;
+    const struct {
+        u32 length;
+        u32 encoded_length;
+        u32 prefix_length;
+        u8 prefix[2];
+    } cases[] = {
+        {126, 127, 1, {0x7e, 0}},
+        {127, 129, 2, {0x7f, 0}},
+        {128, 130, 2, {0x7f, 1}},
+    };
+    for (const auto& tc : cases) {
+        u8 buffer[132];
+        for (auto& byte : buffer) byte = kCanary;
+        auto* encoded = buffer + range_constant<1>().index();
+        REQUIRE_EQ(hpack::encode_string(encoded, input, tc.length), tc.encoded_length);
+        CHECK(bytes_eq(encoded, tc.prefix, tc.prefix_length));
+        CHECK(bytes_eq(encoded + range_int{tc.prefix_length}.index(), input, tc.length));
+        CHECK_EQ(buffer[0], kCanary);
+        CHECK_EQ(encoded[range_int{tc.encoded_length}.index()], kCanary);
+    }
+
+    u8 empty[] = {kCanary, kCanary, kCanary};
+    CHECK_EQ(hpack::encode_string(&empty[1], nullptr, 0), 1);
+    CHECK_EQ(empty[0], kCanary);
+    CHECK_EQ(empty[1], 0);
+    CHECK_EQ(empty[2], kCanary);
 }
 
 TEST(hpack_string, chooses_huffman_when_shorter) {
