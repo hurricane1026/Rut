@@ -12,6 +12,13 @@ inline constexpr u32 kDefaultConnectionCapacity = 16384;
 inline constexpr u32 kMaxConnectionCapacity = 0xFFFFFC;
 
 using ConnectionSlotIndex = range_int<0, kMaxConnectionCapacity>;
+using HandlerGeneration = range_int<0, UINT32_MAX + 1LL>;
+using LiveHandlerGeneration = range_int<1, UINT32_MAX + 1LL>;
+
+[[nodiscard]] constexpr bool try_next_handler_generation(HandlerGeneration current,
+                                                         LiveHandlerGeneration& next) {
+    return next.try_set_at_most(current + range_constant<1>(), range_constant<UINT32_MAX>());
+}
 
 // A free or deferred slot must belong to this initialized connection table.
 [[nodiscard]] inline ConnectionSlotIndex checked_connection_slot(i64 slot, i64 capacity) {
@@ -39,6 +46,15 @@ using ConnectionSlotCount = range_int<0, __int128_t{kMaxConnectionCapacity} + 1>
     return next;
 }
 
+[[nodiscard]] inline ConnectionSlotCount active_connection_count(ConnectionSlotCount capacity,
+                                                                 ConnectionSlotCount available,
+                                                                 ConnectionSlotCount retired) {
+    ConnectionSlotCount inactive;
+    if (!inactive.try_set_at_most(available + retired, capacity))
+        RUT_TRAP("free and handler-retired slots exceed connection capacity");
+    return (capacity - inactive).max(range_constant<0>());
+}
+
 // Stack storage retains its packed representation; arithmetic stays typed until
 // the final length-field write. The caller controls when ownership permits return.
 template <typename Slot, typename StoredCount>
@@ -55,6 +71,21 @@ inline void append_connection_slot(Slot* slots,
     else
         slots[position.index()] = admitted.template to<Slot>();
     *length = next.template to<StoredCount>();
+}
+
+// Call only after any backend-specific ownership and quarantine checks.
+template <typename Slot, typename StoredCount>
+inline void publish_reclaimed_connection_slot(Slot* slots,
+                                              StoredCount* length,
+                                              ConnectionSlotCount& handler_retired,
+                                              ConnectionSlotCount capacity,
+                                              ConnectionSlotIndex slot,
+                                              HandlerGeneration generation) {
+    if (generation == UINT32_MAX) {
+        handler_retired = advance_connection_count(handler_retired, capacity);
+        return;
+    }
+    append_connection_slot(slots, length, capacity, slot);
 }
 
 template <typename Slot, typename StoredCount>

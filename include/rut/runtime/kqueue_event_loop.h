@@ -169,6 +169,7 @@ public:
     ConnGenerationTable conn_generations;
     u32 free_stack[kMaxConns];
     u32 free_top;
+    ConnectionSlotCount handler_retired_count;
 
     u32 keepalive_timeout = kDefaultKeepaliveTimeout;
     u32 upstream_timeout = kDefaultUpstreamTimeout;
@@ -233,13 +234,21 @@ public:
         control = nullptr;
         epoch = nullptr;
         jit_code_ptr = nullptr;
-        free_top = kMaxConns;
+        free_top = 0;
+        handler_retired_count = {};
         timer.init();
+        constexpr auto kCapacity = ConnectionSlotCount::constant<kMaxConns>();
         for (u32 i = 0; i < kMaxConns; i++) {
             conns[i].reset();
             conns[i].id = i;
             conns[i].shard_id = static_cast<u8>(id);
-            free_stack[i] = i;
+            // The resident Connection retains its handler generation across reset().
+            publish_reclaimed_connection_slot(free_stack,
+                                              &free_top,
+                                              handler_retired_count,
+                                              kCapacity,
+                                              checked_connection_slot(i, kMaxConns),
+                                              range_int{conns[i].handler_gen});
         }
         // Reserve six ordinary slices and one complete bounded response chain
         // per admitted connection. Storage is lazy and VA-reserved.
@@ -417,7 +426,8 @@ public:
     decltype(free_top) active_count() const {
         const auto capacity = checked_connection_count(kMaxConns, kMaxConns);
         const auto available = checked_connection_count(free_top, capacity.value());
-        return (capacity - available).max(range_constant<0>()).template to<decltype(free_top)>();
+        return active_connection_count(capacity, available, handler_retired_count)
+            .template to<decltype(free_top)>();
     }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
@@ -631,8 +641,12 @@ public:
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
         if (!gen_exhausted)
-            append_connection_slot(
-                free_stack, &free_top, capacity, checked_connection_slot(cid, kMaxConns));
+            publish_reclaimed_connection_slot(free_stack,
+                                              &free_top,
+                                              handler_retired_count,
+                                              capacity,
+                                              checked_connection_slot(cid, kMaxConns),
+                                              range_int{c.handler_gen});
     }
 
     bool submit_recv_impl(Connection& c) {

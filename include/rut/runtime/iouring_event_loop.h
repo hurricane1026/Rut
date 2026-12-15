@@ -453,6 +453,7 @@ public:
     ConnGenerationTable conn_generations;
     MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
+    ConnectionSlotCount handler_retired_count;
     // Initialised-prefix watermark for `conns`. Slots [0, slots_initialized)
     // have each been constructed and reset() (id/shard_id set) and are valid to
     // read; slots at or above it are untouched anonymous zero pages (conns is
@@ -665,6 +666,7 @@ public:
             pending_free[i] = range_constant<0>();
         }
         free_top = capacity;
+        handler_retired_count = {};
         slots_initialized = 0;
         pending_free_count = 0;
         response_read_deadline_body_pump_pending = false;
@@ -678,6 +680,7 @@ public:
         pending_free_count = 0;
         deferred_relay_read_count = 0;
         free_top = 0;
+        handler_retired_count = {};
         response_read_deadline_body_pump_pending = false;
         conn_generations.destroy();
         body_pump_ready_words.destroy();
@@ -1054,7 +1057,8 @@ public:
     u32 active_count() const {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         const auto available = checked_connection_count(free_top, capacity.value());
-        return (capacity - available).max(range_constant<0>()).template to<decltype(free_top)>();
+        return active_connection_count(capacity, available, handler_retired_count)
+            .template to<decltype(free_top)>();
     }
     u32 free_conn_slots() const { return free_top; }
 
@@ -3407,7 +3411,12 @@ public:
         if (reset_slot) c.reset();
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (!c.upstream_episode_quarantined && !c.flight_accounting_quarantined && !gen_exhausted)
-            append_connection_slot(free_stack.data(), &free_top, capacity, slot);
+            publish_reclaimed_connection_slot(free_stack.data(),
+                                              &free_top,
+                                              handler_retired_count,
+                                              capacity,
+                                              slot,
+                                              range_int{c.handler_gen});
     }
 
     void reclaim_slot(u32 cid) {

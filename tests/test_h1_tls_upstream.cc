@@ -519,6 +519,58 @@ TEST(h1_tls_upstream, minimal_loop_without_handle_methods_fails_closed) {
     h1_tls_close_if_live(&loop, state.transport_handle);
 }
 
+TEST(h1_tls_upstream, exhausted_transport_retires_before_tls_setup) {
+    Mapped<EpollEventLoop> mapped;
+    REQUIRE(mapped.value != nullptr);
+    auto& loop = *mapped.value;
+    REQUIRE(loop.init(0, -1, 0, 3));
+    auto* owner = loop.alloc_conn();
+    REQUIRE(owner != nullptr);
+    RouteConfig config{};
+    REQUIRE(config.add_upstream("origin", 0x7f000001, 443));
+    auto& spec = config.upstreams[0].tls;
+    spec.enabled = true;
+    snprintf(spec.ca, sizeof(spec.ca), "%s", RUT_TLS_FIXTURES "/localhost_cert.pem");
+    snprintf(spec.server_name, sizeof(spec.server_name), "%s", "localhost");
+    owner->request_config = &config;
+    owner->upstream_idx = 0;
+
+    REQUIRE_EQ(loop.free_conn_slots(), 2u);
+    const auto transport_id = loop.free_stack[1];
+    auto& transport = loop.conns.data()[transport_id.index()];
+    transport.handler_gen = UINT32_MAX;
+    const u32 allocated_slices = loop.pool.in_use();
+    sockaddr_in destination{};
+    destination.sin_family = AF_INET;
+    destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK_FALSE(h1_tls_connect(&loop, *owner, &destination, sizeof(destination)));
+    CHECK_EQ(owner->h1_tls_upstream, nullptr);
+    CHECK_EQ(owner->upstream_fd, -1);
+    CHECK_EQ(transport.handler_gen, UINT32_MAX);
+    CHECK_EQ(transport.fd, -1);
+    CHECK_EQ(transport.h1_tls_transport, nullptr);
+    CHECK_EQ(transport.recv_slice, nullptr);
+    CHECK_EQ(loop.pool.in_use(), allocated_slices);
+    CHECK_EQ(loop.handler_retired_count.value(), 1);
+    CHECK_EQ(loop.active_count(), 1u);
+    CHECK_EQ(loop.free_conn_slots(), 1u);
+
+    auto* reused = loop.alloc_conn();
+    REQUIRE(reused != nullptr);
+    CHECK_NE(transport_id, reused->id);
+    const u32 available_id = reused->id;
+    loop.free_conn(*reused);
+    reused = loop.alloc_conn();
+    REQUIRE(reused != nullptr);
+    CHECK_EQ(reused->id, available_id);
+    loop.free_conn(*reused);
+    loop.free_conn(*owner);
+    CHECK_EQ(loop.handler_retired_count.value(), 1);
+    CHECK_EQ(loop.active_count(), 0u);
+    CHECK_EQ(loop.free_conn_slots(), 2u);
+    loop.shutdown();
+}
+
 TEST(h1_tls_upstream, close_preserves_tls_response_before_send_failure) {
     Mapped<EpollEventLoop> mapped;
     REQUIRE(mapped.value != nullptr);

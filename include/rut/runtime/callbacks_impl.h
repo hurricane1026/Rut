@@ -3504,6 +3504,11 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         if (conn.recv_buf.write_avail() == 0 || !loop->submit_recv(conn)) loop->close_conn(conn);
         return;
     }
+    LiveHandlerGeneration next_generation;
+    if (!try_next_handler_generation(range_int{conn.handler_gen}, next_generation)) {
+        loop->close_conn(conn);
+        return;
+    }
     complete_pipeline_request = conn.pipeline_depth > 0 && pre_status == ParseStatus::Complete;
     const bool reject_untrusted_request_framing =
         pre_status == ParseStatus::Error
@@ -3533,7 +3538,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // filter can reliably reject entries left by a close+reuse even if
     // the new request's req_start_us lands in the same microsecond.
     if (auto* passwords = request_password_gateway(loop)) passwords->cancel(conn.id);
-    conn.handler_gen++;
+    conn.handler_gen = next_generation.to<decltype(conn.handler_gen)>();
     // A depth-1 successor with no bytes behind it keeps the dedicated
     // generation-token path. A successor the token path cannot carry -- one
     // with its own pipelined suffix, or one past depth 1 -- is re-based once

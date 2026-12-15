@@ -1402,6 +1402,7 @@ public:
     ConnGenerationTable conn_generations;
     MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
+    ConnectionSlotCount handler_retired_count;
 
     // Pending-free list: slots closed during the current dispatch batch.
     // Moved to free_stack (and deferred slices returned to pool) after the
@@ -1468,6 +1469,7 @@ public:
             pending_free[i] = range_constant<0>();
         }
         free_top = capacity;
+        handler_retired_count = {};
         pending_free_count = 0;
         connection_capacity = capacity;
         return {};
@@ -1477,6 +1479,7 @@ public:
         connection_capacity = 0;
         pending_free_count = 0;
         free_top = 0;
+        handler_retired_count = {};
         conn_generations.destroy();
         pending_free.destroy();
         free_stack.destroy();
@@ -1704,7 +1707,12 @@ public:
         if (reset_slot) c.reset();
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (!c.flight_accounting_quarantined && !gen_exhausted)
-            append_connection_slot(free_stack.data(), &free_top, capacity, slot);
+            publish_reclaimed_connection_slot(free_stack.data(),
+                                              &free_top,
+                                              handler_retired_count,
+                                              capacity,
+                                              slot,
+                                              range_int{c.handler_gen});
     }
 
     // Reclaim a single slot from pending_free by conn_id. Frees slices,
@@ -1828,7 +1836,8 @@ public:
     u32 active_count() const {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         const auto available = checked_connection_count(free_top, capacity.value());
-        return (capacity - available).max(range_constant<0>()).template to<decltype(free_top)>();
+        return active_connection_count(capacity, available, handler_retired_count)
+            .template to<decltype(free_top)>();
     }
 
     // Allocatable Connection slots remaining (free_stack depth). Used by
@@ -1940,10 +1949,12 @@ public:
             c.response_header_slice.release(pool);
             c.reset();
             if (!gen_exhausted)
-                append_connection_slot(free_stack.data(),
-                                       &free_top,
-                                       capacity,
-                                       checked_connection_slot(cid, connection_capacity));
+                publish_reclaimed_connection_slot(free_stack.data(),
+                                                  &free_top,
+                                                  handler_retired_count,
+                                                  capacity,
+                                                  checked_connection_slot(cid, connection_capacity),
+                                                  range_int{c.handler_gen});
         }
     }
 

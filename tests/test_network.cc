@@ -30045,36 +30045,72 @@ TEST(pipeline, fragmented_depth_greater_than_one_clears_stale_request_generation
     CHECK_EQ(conn->state, ConnState::ReadingHeader);
 }
 
-TEST(pipeline, request_generation_token_rejects_handler_wrap_and_resets) {
-    SmallLoop loop;
-    loop.setup();
-    loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
-    auto* conn = loop.find_fd(42);
-    REQUIRE(conn != nullptr);
-    static constexpr char kRequest[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
-    conn->pipeline_depth = 1;
-    conn->handler_gen = 0xffffffffu;
-    conn->recv_buf.reset();
-    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1u),
-               sizeof(kRequest) - 1u);
-    on_header_received<SmallLoop>(
-        &loop,
-        *conn,
-        {conn->id, static_cast<i32>(sizeof(kRequest) - 1u), 0, 0, IoEventType::Recv, 0});
-    REQUIRE_EQ(conn->handler_gen, 0u);
-    CHECK_EQ(conn->http1_pipeline_request_generation, 0u);
+TEST(pipeline, exhausted_handler_closes_the_next_complete_request) {
+    static constexpr u8 kRequest[] = "GET /ledger HTTP/1.1\r\nHost: x\r\n\r\n";
+    constexpr u32 kLen = sizeof(kRequest) - 1;
+    for (const bool pipelined : {false, true}) {
+        PipelineCausalSmallLoop loop;
+        loop.setup();
+        ShardMetrics metrics{};
+        metrics.init();
+        loop.metrics = &metrics;
+        RouteConfig config{};
+        REQUIRE(
+            config.add_jit_handler("/ledger", kRouteMethodGet, &http1_header_admission_handler));
+        const RouteConfig* active = &config;
+        loop.config_ptr = &active;
+        loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+        auto* conn = loop.find_fd(42);
+        REQUIRE(conn != nullptr);
+        const u32 id = conn->id;
+        conn->handler_gen = UINT32_MAX - 1;
+        conn->pipeline_depth = pipelined ? 0 : 1;
+        http1_header_admission_handler_calls = 0;
+        REQUIRE_EQ(conn->recv_buf.write(kRequest, kLen), kLen);
+        if (pipelined) REQUIRE_EQ(conn->recv_buf.write(kRequest, kLen), kLen);
+        on_header_received<PipelineCausalSmallLoop>(
+            &loop, *conn, make_ev(id, IoEventType::Recv, conn->recv_buf.len()));
+        REQUIRE_EQ(conn->handler_gen, UINT32_MAX);
+        CHECK_EQ(conn->http1_pipeline_request_generation, pipelined ? 0u : UINT32_MAX);
+        CHECK_EQ(conn->resp_status, 204u);
+        CHECK_EQ(http1_header_admission_handler_calls, 1u);
+        REQUIRE_EQ(conn->req_metadata_episode, 1u);
 
-    conn->http1_pipeline_request_generation = 37;
-    conn->http1_pipeline_boundary_owners_settled = true;
-    conn->req_target_has_fragment = true;
-    conn->req_target_form_unsupported = true;
-    conn->req_target_form_reject_before_pre_route = true;
-    conn->reset();
-    CHECK_EQ(conn->http1_pipeline_request_generation, 0u);
-    CHECK_FALSE(conn->http1_pipeline_boundary_owners_settled);
-    CHECK_FALSE(conn->req_target_has_fragment);
-    CHECK_FALSE(conn->req_target_form_unsupported);
-    CHECK_FALSE(conn->req_target_form_reject_before_pre_route);
+        loop.backend.clear_ops();
+        on_response_sent<PipelineCausalSmallLoop>(
+            &loop, *conn, make_ev(id, IoEventType::Send, conn->send_buf.len()));
+        if (!pipelined) {
+            REQUIRE_EQ(loop.close_count, 0u);
+            REQUIRE_EQ(conn->recv_buf.write(kRequest, kLen), kLen);
+            on_header_received<PipelineCausalSmallLoop>(
+                &loop, *conn, make_ev(id, IoEventType::Recv, kLen));
+        }
+        CHECK_EQ(loop.close_count, 1u);
+        CHECK_EQ(loop.close_handler_gen, UINT32_MAX);
+        CHECK_EQ(loop.close_metadata_episode, 1u);
+        CHECK_EQ(loop.close_completed_requests, 1);
+        CHECK_EQ(conn->fd, -1);
+        CHECK_EQ(conn->http1_pipeline_request_generation, 0u);
+        CHECK_EQ(http1_header_admission_handler_calls, 1u);
+        CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
+        CHECK_EQ(metrics.requests_total, 1u);
+        CHECK_EQ(metrics.requests_active, 0u);
+    }
+}
+
+TEST(pipeline, reset_clears_request_generation_and_format_witnesses) {
+    Connection conn{};
+    conn.http1_pipeline_request_generation = 37;
+    conn.http1_pipeline_boundary_owners_settled = true;
+    conn.req_target_has_fragment = true;
+    conn.req_target_form_unsupported = true;
+    conn.req_target_form_reject_before_pre_route = true;
+    conn.reset();
+    CHECK_EQ(conn.http1_pipeline_request_generation, 0u);
+    CHECK_FALSE(conn.http1_pipeline_boundary_owners_settled);
+    CHECK_FALSE(conn.req_target_has_fragment);
+    CHECK_FALSE(conn.req_target_form_unsupported);
+    CHECK_FALSE(conn.req_target_form_reject_before_pre_route);
 }
 
 TEST(pipeline, simulation_state_copy_preserves_generation_boundary_and_fragment_witness) {
@@ -39859,6 +39895,63 @@ TEST(legacy_async_loop, immediate_free_releases_all_lazy_buffers) {
     loop->shutdown();
 }
 
+TEST(legacy_loop, sync_handler_exhaustion_drains_and_keeps_other_slots_reusable) {
+    EventLoop<MockBackend> loop;
+    REQUIRE(loop.init(0, -1, 0, 2));
+    auto* exhausted = loop.alloc_conn();
+    REQUIRE(exhausted != nullptr);
+    const auto retired_id = exhausted->id;
+    exhausted->handler_gen = UINT32_MAX;
+    loop.free_conn(*exhausted);
+    CHECK_EQ(loop.handler_retired_count.value(), 1);
+    CHECK_EQ(loop.active_count(), 0u);
+    CHECK_EQ(loop.free_conn_slots(), 1u);
+
+    auto* normal = loop.alloc_conn();
+    REQUIRE(normal != nullptr);
+    CHECK_NE(normal->id, retired_id);
+    const auto normal_id = normal->id;
+    loop.free_conn(*normal);
+    normal = loop.alloc_conn();
+    REQUIRE(normal != nullptr);
+    CHECK_EQ(normal->id, normal_id);
+    loop.free_conn(*normal);
+    CHECK_EQ(loop.handler_retired_count.value(), 1);
+    CHECK_EQ(loop.active_count(), 0u);
+    loop.shutdown();
+}
+
+TEST(legacy_async_loop, handler_exhaustion_waits_for_final_completion) {
+    EventLoop<AsyncMockBackend> loop;
+    REQUIRE(loop.init(0, -1, 0, 2));
+    auto* exhausted = loop.alloc_conn();
+    REQUIRE(exhausted != nullptr);
+    const auto id = exhausted->id;
+    exhausted->handler_gen = UINT32_MAX;
+    exhausted->fd = dup(STDERR_FILENO);
+    REQUIRE_GE(exhausted->fd, 0);
+    REQUIRE(loop.submit_recv(*exhausted));
+    loop.close_conn(*exhausted);
+    REQUIRE_EQ(loop.pending_free_count, 1u);
+    REQUIRE_EQ(loop.conns[id].pending_ops, 2u);
+    CHECK_EQ(loop.active_count(), 1u);
+    CHECK_EQ(loop.handler_retired_count.value(), 0);
+
+    loop.dispatch(make_ev(id, IoEventType::Recv, -ECANCELED));
+    CHECK_EQ(loop.active_count(), 1u);
+    CHECK_EQ(loop.handler_retired_count.value(), 0);
+    loop.dispatch(make_ev(id, IoEventType::Recv, 0));
+    CHECK_EQ(loop.pending_free_count, 0u);
+    CHECK_EQ(loop.active_count(), 0u);
+    CHECK_EQ(loop.free_conn_slots(), 1u);
+    CHECK_EQ(loop.handler_retired_count.value(), 1);
+    CHECK_EQ(loop.conns[id].recv_slice, nullptr);
+    loop.reclaim_pending();
+    loop.reclaim_slot(id);
+    CHECK_EQ(loop.handler_retired_count.value(), 1);
+    loop.shutdown();
+}
+
 TEST(legacy_async_loop, websocket_output_waits_for_pending_io) {
     auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
@@ -43882,6 +43975,61 @@ TEST(iouring_full_sq, submit_send_flushes_and_arms_instead_of_failing) {
     close(filler[0]);
     close(filler[1]);
     close(peer[1]);
+}
+
+TEST(iouring_handler_generation, retired_slot_counts_active_until_real_recv_cqes_drain) {
+    ScopedIoUringLoopForRetirement guard;
+    if (!guard.init(3)) SKIP("io_uring unavailable");
+    auto& loop = *guard.loop;
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    const u32 id = conn->id;
+    conn->handler_gen = UINT32_MAX;
+    i32 downstream[2] = {-1, -1};
+    REQUIRE_EQ(rut::test::stream_socketpair(downstream), 0);
+    conn->fd = downstream[0];
+    const bool armed = loop.submit_recv(*conn);
+    if (armed) {
+        IoEvent events[4]{};
+        const u32 count = loop.backend.wait(events, 4, loop.conns, loop.slots_initialized, false);
+        for (u32 i = 0; i < count; ++i) loop.dispatch(events[i]);
+    }
+    loop.close_conn(*conn);
+    close(downstream[1]);
+    REQUIRE(armed);
+    REQUIRE_EQ(loop.pending_free_count, 1u);
+    CHECK_EQ(loop.active_count(), 1u);
+    CHECK_EQ(loop.handler_retired_count.value(), 0);
+    CHECK_EQ(loop.free_conn_slots(), 2u);
+    REQUIRE(loop.conns[id].recv_slice != nullptr);
+
+    for (u32 attempts = 0; attempts < 100 && loop.pending_free_count != 0; ++attempts) {
+        IoEvent events[4]{};
+        const u32 count = loop.backend.wait(events, 1, loop.conns, loop.slots_initialized, false);
+        for (u32 i = 0; i < count; ++i) loop.dispatch(events[i]);
+        if (loop.pending_free_count != 0) {
+            CHECK_EQ(loop.active_count(), 1u);
+            CHECK_EQ(loop.handler_retired_count.value(), 0);
+        }
+        if (count == 0) usleep(1000);
+    }
+    CHECK_EQ(loop.pending_free_count, 0u);
+    CHECK_EQ(loop.active_count(), 0u);
+    CHECK_EQ(loop.handler_retired_count.value(), 1);
+    CHECK_EQ(loop.free_conn_slots(), 2u);
+    CHECK_EQ(loop.conns[id].recv_slice, nullptr);
+    loop.reclaim_slot(id);
+    loop.reclaim_pending();
+    CHECK_EQ(loop.handler_retired_count.value(), 1);
+
+    auto* immediate = loop.alloc_conn();
+    REQUIRE(immediate != nullptr);
+    CHECK_NE(immediate->id, id);
+    immediate->handler_gen = UINT32_MAX;
+    loop.free_conn(*immediate);
+    CHECK_EQ(loop.handler_retired_count.value(), 2);
+    CHECK_EQ(loop.active_count(), 0u);
+    CHECK_EQ(loop.free_conn_slots(), 1u);
 }
 
 TEST(iouring_local_body_epoch, close_defers_leave_until_send_slot_reclaims) {

@@ -222,6 +222,7 @@ public:
     ConnGenerationTable conn_generations;
     MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
+    ConnectionSlotCount handler_retired_count;
 
     u32 keepalive_timeout = kDefaultKeepaliveTimeout;
     u32 upstream_timeout = kDefaultUpstreamTimeout;
@@ -281,6 +282,7 @@ public:
             free_stack[i] = checked_connection_slot(i, capacity);
         }
         free_top = capacity;
+        handler_retired_count = {};
         connection_capacity = capacity;
         return {};
     }
@@ -288,6 +290,7 @@ public:
     void destroy_slot_storage() {
         connection_capacity = 0;
         free_top = 0;
+        handler_retired_count = {};
         conn_generations.destroy();
         backend.destroy_state_storage();
         yield_heap.destroy();
@@ -536,7 +539,8 @@ public:
     u32 active_count() const {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         const auto available = checked_connection_count(free_top, capacity.value());
-        return (capacity - available).max(range_constant<0>()).template to<decltype(free_top)>();
+        return active_connection_count(capacity, available, handler_retired_count)
+            .template to<decltype(free_top)>();
     }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
@@ -770,10 +774,12 @@ public:
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
         if (!gen_exhausted)
-            append_connection_slot(free_stack.data(),
-                                   &free_top,
-                                   capacity,
-                                   checked_connection_slot(cid, connection_capacity));
+            publish_reclaimed_connection_slot(free_stack.data(),
+                                              &free_top,
+                                              handler_retired_count,
+                                              capacity,
+                                              checked_connection_slot(cid, connection_capacity),
+                                              range_int{c.handler_gen});
     }
 
     static constexpr i64 kResponseSpliceMinimum = 65'536L;
