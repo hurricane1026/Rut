@@ -196,9 +196,12 @@ TEST(websocket, lifecycle_open_precedes_coalesced_message_and_close_precedes_ret
     conn->upstream_fd = 43;
     conn->is_ws_terminate_route = true;
     conn->ws_max_message_size = 128;
-    conn->ws_handshake_slice =
-        SliceSlot::from_raw(loop.alloc_ws_handshake_slice(), SlicePool::kSliceSize);
-    REQUIRE(conn->ws_handshake_slice.data());
+    SliceLease handshake_slice = loop.alloc_ws_handshake_slice();
+    if (!handshake_slice) {
+        REQUIRE(false);
+        return;
+    }
+    conn->ws_handshake_slice.store_into_empty(handshake_slice.transfer());
     conn->ws_handshake_phase = WsHandshakePhase::Validated;
     conn->req_wants_upgrade = true;
     conn->req_upgrade_is_websocket = true;
