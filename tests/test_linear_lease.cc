@@ -1,4 +1,5 @@
 #include "rut/runtime/epoch_pin.h"
+#include "rut/runtime/response_body_chain.h"
 #include "rut/runtime/slice_pool.h"
 #include "test.h"
 
@@ -242,6 +243,22 @@ TEST(linear_lease, epoch_lease_and_pinned_config_slot_lifecycle) {
     // Repeated release on an empty slot is strictly idempotent.
     conn.config_slot.release();
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 6u);
+}
+
+TEST(linear_lease, response_body_chain_bulk_lease_lifecycle) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 2, 2, 2));
+    ResponseBodyChain chain{};
+    u8 payload[256]{};
+    REQUIRE(chain.append(pool, payload, sizeof(payload), /*bulk_after=*/0));
+    REQUIRE(chain.tail != nullptr);
+    CHECK(pool.is_bulk(reinterpret_cast<u8*>(chain.tail)));
+    chain.release();
+    REQUIRE(chain.reserve_tail(pool, /*bulk_after=*/0));
+    REQUIRE(chain.tail != nullptr);
+    CHECK(pool.is_bulk(reinterpret_cast<u8*>(chain.tail)));
+    chain.release();
+    pool.destroy();
 }
 
 int main(int argc, char** argv) {

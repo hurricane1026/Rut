@@ -14,23 +14,26 @@ u8* SlicePoolBackend::acquire(i64 needed, i64* out_size) {
     if (needed > SlicePool::kSliceSize) {
         return nullptr;
     }
-    u8* slice = pool->alloc();
+    SliceLease slice = pool->alloc_lease();
     if (!slice) return nullptr;
-    *out_size = SlicePool::kSliceSize;
-    return slice;
+    *out_size = slice.capacity();
+    return slice.release_ownership();
 }
 
 u8* SlicePoolBackend::acquire_bulk(i64 needed, i64* out_size) {
     if (!pool || needed < 0 || needed > SlicePool::kBulkSliceSize) return nullptr;
     if (needed <= SlicePool::kSliceSize) return acquire(needed, out_size);
-    u8* bulk = pool->alloc_bulk();
+    SliceLease bulk = pool->alloc_bulk_lease();
     if (!bulk) return nullptr;
-    *out_size = SlicePool::kBulkSliceSize;
-    return bulk;
+    *out_size = bulk.capacity();
+    return bulk.release_ownership();
 }
 
 void SlicePoolBackend::release(u8* ptr, i64 size) {
-    if (pool && size >= 0) pool->free(ptr);
+    if (pool && ptr && size >= 0) {
+        SliceLease lease = SliceLease::adopt_raw(ptr, size);
+        if (lease) lease.release(*pool);
+    }
 }
 
 }  // namespace rut

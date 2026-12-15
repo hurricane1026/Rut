@@ -16,7 +16,7 @@ enum class WsDeflateStatus : u8 { Ok, Limit, Error };
 
 // A leg owns one existing bulk slice containing both codec states and all their
 // allocation storage. The opaque codec never allocates from the process heap.
-WsDeflateCodec* ws_deflate_create(SlicePool& pool, WsDeflateOptions options);
+[[nodiscard]] WsDeflateCodec* ws_deflate_create(SlicePool& pool, WsDeflateOptions options);
 void ws_deflate_destroy(SlicePool& pool, WsDeflateCodec* codec);
 [[nodiscard]] i64 ws_deflate_storage_used(const WsDeflateCodec& codec);
 bool ws_deflate_matches(const WsDeflateCodec& codec, WsDeflateOptions options);
