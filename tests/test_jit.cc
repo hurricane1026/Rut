@@ -598,9 +598,41 @@ TEST(helpers, random_bytes_enforces_bounds_arena_budget_and_csprng_output) {
     REQUIRE(pool.init(32));
     SliceArena arena;
     REQUIRE(arena.init(&pool));
-    for (i64 count : {i64{0}, i64{-1}, i64{4097}}) {
+    const auto expect_rejection = [&](i64 count) {
+        const auto before = arena.space_used();
+        has = 1;
+        ptr = "stale";
+        len = 99;
         rut_helper_random_bytes(nullptr, &arena, count, &has, &ptr, &len);
         CHECK_EQ(has, 0);
+        CHECK(ptr == nullptr);
+        CHECK_EQ(len, 0);
+        CHECK_EQ(arena.space_used(), before);
+    };
+    for (i64 count : {i64{0}, i64{-1}, i64{4097}, i64{INT64_MIN}, i64{INT64_MAX}})
+        expect_rejection(count);
+
+    const struct {
+        i64 count;
+        u64 charged;
+    } cases[] = {
+        {1, 8},
+        {7, 8},
+        {8, 8},
+        {9, 16},
+        {255, 256},
+        {256, 256},
+        {257, 264},
+        {4095, 4096},
+        {4096, 4096},
+    };
+    for (const auto& test : cases) {
+        const auto before = arena.space_used();
+        rut_helper_random_bytes(nullptr, &arena, test.count, &has, &ptr, &len);
+        REQUIRE_EQ(has, 1);
+        CHECK(ptr != nullptr);
+        CHECK_EQ(len, test.count);
+        CHECK_EQ(arena.space_used(), before + test.charged);
     }
     rut_helper_random_bytes(nullptr, &arena, 32, &has, &ptr, &len);
     REQUIRE_EQ(has, 1);
@@ -612,9 +644,31 @@ TEST(helpers, random_bytes_enforces_bounds_arena_budget_and_csprng_output) {
     REQUIRE_EQ(has, 1);
     REQUIRE_EQ(len, 32);
     CHECK(__builtin_memcmp(first, ptr, sizeof(first)) != 0);
-    rut_helper_random_bytes(nullptr, &arena, 4096, &has, &ptr, &len);
-    CHECK_EQ(has, 1);
-    CHECK_EQ(len, 4096);
+    arena.reset();
+    for (u32 i = 4096; i < kUuidRequestBudget; i += 4096)
+        REQUIRE(arena.alloc(range_constant<4096>()) != nullptr);
+    REQUIRE(arena.alloc(range_constant<4088>()) != nullptr);
+    REQUIRE_EQ(arena.space_used(), kUuidRequestBudget - 8);
+    expect_rejection(9);
+    rut_helper_random_bytes(nullptr, &arena, 8, &has, &ptr, &len);
+    REQUIRE_EQ(has, 1);
+    CHECK_EQ(len, 8);
+    CHECK_EQ(arena.space_used(), kUuidRequestBudget);
+    expect_rejection(1);
+
+    auto* block = arena.current;
+    const auto used = block->used;
+    block->used = block->size;
+    CHECK_EQ(arena.space_used(), SliceArena::kInvalidSpaceUsed);
+    expect_rejection(1);
+    block->used = used;
+
+    arena.destroy();
+    pool.destroy();
+    REQUIRE(pool.init(1));
+    REQUIRE(arena.init(&pool));
+    REQUIRE(arena.alloc(arena.current->remaining()) != nullptr);
+    expect_rejection(1);
     arena.destroy();
     pool.destroy();
 }

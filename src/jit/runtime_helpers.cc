@@ -2675,51 +2675,56 @@ extern "C" void rut_helper_random_bytes(
     *out_ptr = nullptr;
     *out_len = 0;
     constexpr i64 kMaxRandomBytes = 4096;
-    if (count < 1 || count > kMaxRandomBytes) return;
-    const i64 kLen = count;
+    using RandomLength = range_int<1, kMaxRandomBytes + 1>;
+    RandomLength length;
+    if (!length.try_set(count)) return;
     auto* storage = reinterpret_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
         storage = &reinterpret_cast<ConnectionBase*>(conn)->json_arena;
     if (storage == nullptr || storage->backend.pool == nullptr) return;
-    const i64 kStoredBytes = (kLen + 7) & ~7;
-    range_int<0, 4105> bounded_stored_bytes;
-    if (!bounded_stored_bytes.try_set(kStoredBytes)) return;
-    const u64 kRemainingBudget =
-        range_constant<kUuidRequestBudget>().to_u64() - bounded_stored_bytes.to_u64();
-    if (storage->space_used() > kRemainingBudget) return;
+    const auto stored_bytes = align_up<8>(length);
+    const auto remaining_budget = range_constant<kUuidRequestBudget>() - stored_bytes;
+    if (storage->space_used() > remaining_budget.to_u64()) return;
     u8 raw[kMaxRandomBytes];
     bool ok = true;
 #ifdef __linux__
-    const i64 n = getrandom(raw, kLen, GRND_NONBLOCK);
-    ok = n == count;
+    const i64 n = getrandom(raw, length.to_u64(), GRND_NONBLOCK);
+    ok = n == length.value();
 #else
-    i64 offset = 0;
-    while (offset < kLen) {
-        const i64 chunk = (kLen - offset) > 256 ? 256 : (kLen - offset);
-        if (getentropy(raw + offset, chunk) != 0) {
+    range_int<0, kMaxRandomBytes + 1> offset;
+    while (offset < length.value()) {
+        RandomLength remaining;
+        if (!remaining.try_set((length - offset).value())) {
             ok = false;
             break;
         }
-        offset += chunk;
+        const auto chunk = remaining.min(range_constant<256>());
+        decltype(offset) next;
+        if (!next.try_set_at_most(offset + chunk, length) ||
+            getentropy(raw + offset.index(), chunk.to_u64()) != 0) {
+            ok = false;
+            break;
+        }
+        offset = next;
     }
 #endif
     if (!ok) {
-        rut_crypto_clear_v1(raw, kLen);
+        rut_crypto_clear_v1(raw, length.to_u64());
         return;
     }
     if (storage->current == nullptr && !storage->init(storage->backend.pool)) {
-        rut_crypto_clear_v1(raw, kLen);
+        rut_crypto_clear_v1(raw, length.to_u64());
         return;
     }
-    auto* result = reinterpret_cast<char*>(storage->alloc(kLen));
+    auto* result = reinterpret_cast<char*>(storage->alloc(length));
     if (result == nullptr) {
-        rut_crypto_clear_v1(raw, kLen);
+        rut_crypto_clear_v1(raw, length.to_u64());
         return;
     }
-    __builtin_memcpy(result, raw, kLen);
-    rut_crypto_clear_v1(raw, kLen);
+    __builtin_memcpy(result, raw, length.to_u64());
+    rut_crypto_clear_v1(raw, length.to_u64());
     *out_ptr = result;
-    *out_len = kLen;
+    *out_len = length.value();
     *has_value = 1;
 }
 
