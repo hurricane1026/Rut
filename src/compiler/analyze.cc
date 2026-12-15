@@ -29027,17 +29027,20 @@ static FrontendResult<HirModule*> analyze_file_internal(
         const auto contains = [](Span outer, Span inner) {
             return outer.start <= inner.start && inner.start <= inner.end && inner.end <= outer.end;
         };
-        const bool spans_valid =
-            decl.path.ptr != nullptr && decl.path_span.start <= decl.path_span.end &&
-            decl.path_span.end - decl.path_span.start == decl.path.len.value() &&
-            decl.path_token_span.start + 1u == decl.path_span.start &&
-            decl.path_span.end + 1u == decl.path_token_span.end &&
-            contains(decl.span, decl.path_field_span) &&
-            contains(decl.path_field_span, decl.path_token_span) &&
-            contains(decl.span, decl.format_field_span) &&
-            contains(decl.format_field_span, decl.format_value_span) &&
-            contains(decl.span, decl.publication_field_span) &&
-            contains(decl.publication_field_span, decl.publication_value_span);
+        const auto path_start = range_int{decl.path_span.start};
+        const auto path_end = range_int{decl.path_span.end};
+        const auto token_start = range_int{decl.path_token_span.start};
+        const auto token_end = range_int{decl.path_token_span.end};
+        const bool spans_valid = decl.path.ptr != nullptr && path_start <= path_end.value() &&
+                                 path_end - path_start == decl.path.len.value() &&
+                                 token_start + range_constant<1>() == path_start.value() &&
+                                 path_end + range_constant<1>() == token_end.value() &&
+                                 contains(decl.span, decl.path_field_span) &&
+                                 contains(decl.path_field_span, decl.path_token_span) &&
+                                 contains(decl.span, decl.format_field_span) &&
+                                 contains(decl.format_field_span, decl.format_value_span) &&
+                                 contains(decl.span, decl.publication_field_span) &&
+                                 contains(decl.publication_field_span, decl.publication_value_span);
         if (!spans_valid) return frontend_error(FrontendError::UnsupportedSyntax, decl.span);
 
         mod.has_access_log = true;

@@ -2183,6 +2183,42 @@ TEST(frontend, access_log_exact_field_inventory_and_profiles_reject_mutations) {
     REQUIRE_FALSE(forged_hir);
     CHECK_EQ(forged_hir.error().span.start, item.access_log.format_value_span.start);
     CHECK_EQ(forged_hir.error().span.end, item.access_log.format_value_span.end);
+
+    auto& decl = forged->items[0].access_log;
+    decl.format = AccessLogFormatProfile::DownstreamRequestBytesLine;
+    decl.span.end = UINT32_MAX;
+    forged->items[0].span = decl.span;
+    decl.path_field_span = {UINT32_MAX - 8, UINT32_MAX, 1u, 13u};
+    const Span path{UINT32_MAX - 3, UINT32_MAX - 1, 1u, 20u};
+    const Span token{UINT32_MAX - 4, UINT32_MAX, 1u, 19u};
+    decl.path_span = path;
+    decl.path_token_span = token;
+    auto exact_hir = analyze_file_heap(*forged);
+    REQUIRE(exact_hir);
+    REQUIRE(exact_hir->has_access_log);
+    CHECK_EQ(exact_hir->access_log.path_span.start, path.start);
+    CHECK_EQ(exact_hir->access_log.path_span.end, path.end);
+    CHECK_EQ(exact_hir->access_log.path_token_span.start, token.start);
+    CHECK_EQ(exact_hir->access_log.path_token_span.end, token.end);
+
+    const auto rejects_span = [&](Span invalid_path, Span invalid_token) {
+        decl.path_span = invalid_path;
+        decl.path_token_span = invalid_token;
+        auto hir = analyze_file_heap(*forged);
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK_EQ(hir.error().span.start, decl.span.start);
+        CHECK_EQ(hir.error().span.end, decl.span.end);
+        CHECK_EQ(hir.error().span.line, decl.span.line);
+        CHECK_EQ(hir.error().span.col, decl.span.col);
+    };
+    rejects_span(path, {UINT32_MAX - 5, token.end, token.line, token.col});
+    rejects_span(path, {token.start, path.end, token.line, token.col});
+    rejects_span({UINT32_MAX - 2, UINT32_MAX, path.line, path.col},
+                 {UINT32_MAX - 3, UINT32_MAX, token.line, token.col});
+    rejects_span({path.end, path.start, path.line, path.col}, token);
+    rejects_span({UINT32_MAX - 4, path.end, path.line, path.col},
+                 {UINT32_MAX - 5, token.end, token.line, token.col});
 }
 
 TEST(frontend, imported_access_log_declaration_is_rejected_at_main_import) {
