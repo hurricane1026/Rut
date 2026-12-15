@@ -45,11 +45,23 @@ struct Explorer {
     using StateCount = range_int<0, kMaxStates + 1>;
     using StateIndex = range_int<0, kMaxStates>;
     using EdgeCount = range_int<0, kMaxEdges + 1>;
+    using EdgeIndex = range_int<0, kMaxEdges>;
     using ActionCount = range_int<0, kMaxActions + 1>;
+    using ActionIndex = range_int<0, kMaxActions>;
     using LocationCount = range_int<0, kMaxLocations + 1>;
     using StateId = decltype(Node::parent);
     using GraphId = range_int<0, __int128_t{UINT32_MAX} + 1>;
     using ActionId = decltype(Model::action_count);
+
+    template <typename Index>
+    struct Cursor {
+        Index index{};
+        bool has_value = false;
+    };
+
+    using StateCursor = Cursor<StateIndex>;
+    using EdgeCursor = Cursor<EdgeIndex>;
+    using ActionCursor = Cursor<ActionIndex>;
 
     // Loop types include the terminal endpoint. Call only under a loop bound
     // that leaves room for this step; a violation is an internal invariant bug.
@@ -80,6 +92,42 @@ struct Explorer {
     EdgeCount edge_limit{};
     ActionCount action_limit{};
     range_int<0, kMaxInvariants + 1> invariant_limit{};
+
+    [[nodiscard]] bool load_state(u32 raw, StateCursor* out) const {
+        if (raw == kNoIndex) {
+            out->has_value = false;
+            return true;
+        }
+        StateIndex checked;
+        if (!checked.try_set(raw) || checked >= result.state_count) return false;
+        out->index = checked;
+        out->has_value = true;
+        return true;
+    }
+
+    [[nodiscard]] bool load_edge(u32 raw, EdgeCursor* out) const {
+        if (raw == kNoIndex) {
+            out->has_value = false;
+            return true;
+        }
+        EdgeIndex checked;
+        if (!checked.try_set(raw) || checked >= result.edge_count) return false;
+        out->index = checked;
+        out->has_value = true;
+        return true;
+    }
+
+    [[nodiscard]] bool load_action(u32 raw, ActionCursor* out) const {
+        if (raw == kNoIndex) {
+            out->has_value = false;
+            return true;
+        }
+        ActionIndex checked;
+        if (!checked.try_set(raw) || checked >= action_limit.value()) return false;
+        out->index = checked;
+        out->has_value = true;
+        return true;
+    }
 
     template <typename T>
     [[nodiscard]] bool push(T* storage, StateCount* count, const T& value) {
@@ -124,25 +172,31 @@ struct Explorer {
         return false;
     }
 
-    void append(u32 action, u32 state) {
+    void append(u32 action, StateIndex state) {
         range_int<0, Result::kMaxTrace> slot;
         if (!slot.try_set(result.trace_count)) {
             result.trace_truncated = true;
             return;
         }
-        slot.at(result.trace) = {action, nodes[state].state};
+        slot.at(result.trace) = {action, nodes[state.index()].state};
         result.trace_count = (slot + range_constant<1>()).to<decltype(result.trace_count)>();
     }
 
     [[nodiscard]] bool prefix(GraphId state) {
         StateCount count;
-        for (auto at = state.to<StateId>(); at != kNoIndex; at = nodes[at].parent) {
-            if (at >= result.state_count || !push(scratch, &count, at)) return false;
+        StateCursor cursor;
+        if (!load_state(state.to<StateId>(), &cursor)) return false;
+        while (cursor.has_value) {
+            const StateIndex at = cursor.index;
+            if (!push(scratch, &count, at.to<StateId>())) return false;
+            if (!load_state(nodes[at.index()].parent, &cursor)) return false;
         }
         while (count != 0) {
             StateId at = 0;
             if (!pop(scratch, &count, &at)) return false;
-            append(nodes[at].parent_action, at);
+            StateCursor checked;
+            if (!load_state(at, &checked) || !checked.has_value) return false;
+            append(nodes[checked.index.index()].parent_action, checked.index);
         }
         return true;
     }
@@ -225,8 +279,8 @@ struct Explorer {
 
     u64 hash(const State& state) const {
         u64 value = state.bits ^ 0x9e3779b97f4a7c15ull;
-        for (u32 a = 0; a < model.actor_count; ++a)
-            value = (value ^ state.locations[a]) * 0x100000001b3ull;
+        for (range_int<0, kMaxActors + 1> actor; actor < actor_limit.value(); advance(&actor))
+            value = (value ^ state.locations[actor.index()]) * 0x100000001b3ull;
         value ^= value >> 33;
         value *= 0xff51afd7ed558ccdull;
         return value ^ (value >> 33);
@@ -234,8 +288,8 @@ struct Explorer {
 
     bool equal(const State& a, const State& b) const {
         if (a.bits != b.bits) return false;
-        for (u32 i = 0; i < model.actor_count; ++i)
-            if (a.locations[i] != b.locations[i]) return false;
+        for (range_int<0, kMaxActors + 1> actor; actor < actor_limit.value(); advance(&actor))
+            if (a.locations[actor.index()] != b.locations[actor.index()]) return false;
         return true;
     }
 
@@ -300,32 +354,41 @@ struct Explorer {
                         (range_int{bases[a.index()]} + range_int{node.state.locations[a.index()]})
                             .value()))
                     return fail(Issue::InvalidModel, id);
-                for (auto i = action_heads[location.index()]; i != kNoIndex; i = action_next[i]) {
-                    const Action& action = model.actions[i];
-                    if (!take_work()) return fail(Issue::WorkLimit, id, i);
+                ActionCursor action_cursor;
+                if (!load_action(action_heads[location.index()], &action_cursor))
+                    return fail(Issue::InvalidModel, id);
+                while (action_cursor.has_value) {
+                    const ActionIndex action_index = action_cursor.index;
+                    ActionCursor next_action;
+                    if (!load_action(action_next[action_index.index()], &next_action))
+                        return fail(Issue::InvalidModel, id);
+                    action_cursor = next_action;
+                    const Action& action = model.actions[action_index.index()];
+                    const auto action_id = action_index.to<ActionId>();
+                    if (!take_work()) return fail(Issue::WorkLimit, id, action_id);
                     if ((node.state.bits & action.guard_set) != action.guard_set ||
                         (node.state.bits & action.guard_clear))
                         continue;
                     if ((node.state.bits & action.assert_set) != action.assert_set ||
                         (node.state.bits & action.assert_clear))
-                        return fail(Issue::UnsafeAction, id, i);
+                        return fail(Issue::UnsafeAction, id, action_id);
                     range_int<0, kMaxEdges> edge_slot;
                     if (!edge_slot.try_set(result.edge_count) || edge_slot >= edge_limit.value())
-                        return fail(Issue::EdgeLimit, id, i);
+                        return fail(Issue::EdgeLimit, id, action_id);
                     State next = node.state;
                     next.locations[a.index()] = action.to;
                     next.bits = (next.bits & ~action.clear) | action.set;
-                    const auto kTarget = intern(next, id, i);
-                    if (kTarget == kNoIndex) return fail(Issue::StateLimit, id, i);
+                    const auto kTarget = intern(next, id, action_id);
+                    if (kTarget == kNoIndex) return fail(Issue::StateLimit, id, action_id);
                     Edge& edge = edges[edge_slot.index()];
                     result.edge_count =
                         (edge_slot + range_constant<1>()).to<decltype(result.edge_count)>();
-                    edge = {kTarget, i, node.head};
+                    edge = {kTarget, action_id, node.head};
                     node.head = edge_slot.to<decltype(node.head)>();
                     if (action.fairness != kNoFairness) {
                         range_int<0, 64> group;
                         if (!group.try_set(action.fairness))
-                            return fail(Issue::InvalidModel, id, i);
+                            return fail(Issue::InvalidModel, id, action_id);
                         node.enabled |= u64{1} << group.value();
                     }
                 }
@@ -337,43 +400,72 @@ struct Explorer {
 
     // Connect two vertices within an SCC, recording an actual executable path.
     [[nodiscard]] bool connect(GraphId from_id, GraphId to_id, GraphId component_id) {
-        const auto from = from_id.to<StateId>();
-        const auto to = to_id.to<StateId>();
+        StateCursor from_cursor;
+        StateCursor to_cursor;
+        if (!load_state(from_id.to<StateId>(), &from_cursor) ||
+            !load_state(to_id.to<StateId>(), &to_cursor) || !from_cursor.has_value ||
+            !to_cursor.has_value)
+            return false;
+        const StateIndex from = from_cursor.index;
+        const StateIndex to = to_cursor.index;
         const auto component = component_id.to<decltype(Node::component)>();
-        if (from == to) return true;
-        if (from >= result.state_count || to >= result.state_count) return false;
+        if (from.value() == to.value()) return true;
         for (StateCount i; i < result.state_count; advance(&i)) path_parent[i.index()] = kNoIndex;
         StateCount begin;
         StateCount end;
-        if (!push(scratch, &end, from)) return false;
-        path_parent[from] = from;
-        while (begin < end.value() && path_parent[to] == kNoIndex) {
-            const auto at = scratch[begin.index()];
+        if (!push(scratch, &end, from.to<StateId>())) return false;
+        path_parent[from.index()] = from.to<StateId>();
+        while (begin < end.value() && path_parent[to.index()] == kNoIndex) {
+            StateCursor at;
+            if (!load_state(scratch[begin.index()], &at) || !at.has_value) return false;
             advance(&begin);
-            for (auto e = nodes[at].head; e != kNoIndex; e = edges[e].next) {
-                const auto target = edges[e].target;
-                if (nodes[target].component != component || path_parent[target] != kNoIndex)
+            EdgeCursor edge_cursor;
+            if (!load_edge(nodes[at.index.index()].head, &edge_cursor)) return false;
+            while (edge_cursor.has_value) {
+                const EdgeIndex edge_index = edge_cursor.index;
+                const Edge& edge = edges[edge_index.index()];
+                EdgeCursor next_edge;
+                StateCursor target;
+                if (!load_edge(edge.next, &next_edge) || !load_state(edge.target, &target) ||
+                    !target.has_value)
+                    return false;
+                edge_cursor = next_edge;
+                if (nodes[target.index.index()].component != component ||
+                    path_parent[target.index.index()] != kNoIndex)
                     continue;
-                path_parent[target] = at;
-                path_action[target] = edges[e].action;
-                if (!push(scratch, &end, target)) return false;
+                ActionCursor action;
+                if (!load_action(edge.action, &action) || !action.has_value) return false;
+                path_parent[target.index.index()] = at.index.to<StateId>();
+                path_action[target.index.index()] = edge.action;
+                if (!push(scratch, &end, target.index.to<StateId>())) return false;
             }
         }
-        if (path_parent[to] == kNoIndex) return false;
+        if (path_parent[to.index()] == kNoIndex) return false;
         StateCount count;
-        for (auto at = to; at != from; at = path_parent[at]) {
-            if (at >= result.state_count || !push(scratch, &count, at)) return false;
+        StateCursor at;
+        if (!load_state(to.to<StateId>(), &at) || !at.has_value) return false;
+        while (at.index.value() != from.value()) {
+            if (!push(scratch, &count, at.index.to<StateId>())) return false;
+            if (!load_state(path_parent[at.index.index()], &at) || !at.has_value) return false;
         }
         while (count != 0) {
             StateId at = 0;
             if (!pop(scratch, &count, &at)) return false;
-            append(path_action[at], at);
+            StateCursor checked;
+            if (!load_state(at, &checked) || !checked.has_value) return false;
+            ActionCursor action;
+            if (!load_action(path_action[checked.index.index()], &action) || !action.has_value)
+                return false;
+            append(path_action[checked.index.index()], checked.index);
         }
         return true;
     }
 
     [[nodiscard]] bool cycle_trace(GraphId root_id, GraphId component_id) {
-        const auto root = root_id.to<StateId>();
+        StateCursor root_cursor;
+        if (!load_state(root_id.to<StateId>(), &root_cursor) || !root_cursor.has_value)
+            return false;
+        const StateIndex root = root_cursor.index;
         const auto component = component_id.to<decltype(Node::component)>();
         if (!prefix(root_id)) return false;
         range_int<1, Result::kMaxTrace + 1> nonempty;
@@ -381,7 +473,7 @@ struct Explorer {
             !result.trace_truncated && nonempty.try_set(result.trace_count)
                 ? (nonempty - range_constant<1>()).to<decltype(result.cycle_start)>()
                 : kNoIndex;
-        auto at = root;
+        StateIndex at = root;
         // Include a witness for every fairness group: an internal action or a
         // state where that group is disabled. Touring them yields a fair lasso.
         for (range_int<0, 65> position; position < 64; advance(&position)) {
@@ -394,27 +486,60 @@ struct Explorer {
                 if (nodes[id.index()].component != component) continue;
                 if (!(nodes[id.index()].enabled & (u64{1} << group.value())))
                     chosen_node = id.to<StateId>();
-                for (auto e = nodes[id.index()].head; e != kNoIndex; e = edges[e].next) {
-                    if (nodes[edges[e].target].component == component &&
-                        group == model.actions[edges[e].action].fairness) {
+                EdgeCursor edge_cursor;
+                if (!load_edge(nodes[id.index()].head, &edge_cursor)) return false;
+                while (edge_cursor.has_value) {
+                    const EdgeIndex edge_index = edge_cursor.index;
+                    const Edge& edge = edges[edge_index.index()];
+                    EdgeCursor next_edge;
+                    StateCursor target;
+                    ActionCursor action;
+                    if (!load_edge(edge.next, &next_edge) || !load_state(edge.target, &target) ||
+                        !target.has_value || !load_action(edge.action, &action) ||
+                        !action.has_value)
+                        return false;
+                    edge_cursor = next_edge;
+                    if (nodes[target.index.index()].component == component &&
+                        group == model.actions[action.index.index()].fairness) {
                         chosen_node = id.to<StateId>();
-                        chosen_edge = e;
+                        chosen_edge = edge_index.to<decltype(Edge::next)>();
                         break;
                     }
                 }
             }
             if (!connect(GraphId{at}, GraphId{chosen_node}, component_id)) return false;
-            at = chosen_node;
+            StateCursor chosen;
+            if (!load_state(chosen_node, &chosen) || !chosen.has_value) return false;
+            at = chosen.index;
             if (chosen_edge != kNoIndex) {
-                at = edges[chosen_edge].target;
-                append(edges[chosen_edge].action, at);
+                EdgeCursor edge;
+                if (!load_edge(chosen_edge, &edge) || !edge.has_value) return false;
+                const Edge& selected = edges[edge.index.index()];
+                StateCursor target;
+                ActionCursor action;
+                if (!load_state(selected.target, &target) || !target.has_value ||
+                    !load_action(selected.action, &action) || !action.has_value)
+                    return false;
+                at = target.index;
+                append(selected.action, target.index);
             }
         }
         // Even a cycle with no fairness obligations needs one non-empty step.
-        for (auto e = nodes[at].head; e != kNoIndex; e = edges[e].next) {
-            if (nodes[edges[e].target].component != component) continue;
-            append(edges[e].action, edges[e].target);
-            at = edges[e].target;
+        EdgeCursor edge_cursor;
+        if (!load_edge(nodes[at.index()].head, &edge_cursor)) return false;
+        while (edge_cursor.has_value) {
+            const EdgeIndex edge_index = edge_cursor.index;
+            const Edge& edge = edges[edge_index.index()];
+            EdgeCursor next_edge;
+            StateCursor target;
+            ActionCursor action;
+            if (!load_edge(edge.next, &next_edge) || !load_state(edge.target, &target) ||
+                !target.has_value || !load_action(edge.action, &action) || !action.has_value)
+                return false;
+            edge_cursor = next_edge;
+            if (nodes[target.index.index()].component != component) continue;
+            append(edge.action, target.index);
+            at = target.index;
             break;
         }
         return connect(GraphId{at}, root_id, component_id);
@@ -425,74 +550,121 @@ struct Explorer {
         StateCount stack_count;
         StateCount component;
         for (StateCount position; position < result.state_count; advance(&position)) {
-            const auto root = position.to<StateId>();
-            if (nodes[root].terminal || nodes[root].index != kNoIndex) continue;
+            StateIndex root;
+            if (!root.try_set(position.value())) return fail(Issue::InvalidModel);
+            if (nodes[root.index()].terminal || nodes[root.index()].index != kNoIndex) continue;
             StateCount depth;
-            nodes[root].index = nodes[root].low = sequence.to<decltype(Node::index)>();
+            nodes[root.index()].index = nodes[root.index()].low =
+                sequence.to<decltype(Node::index)>();
             advance(&sequence);
-            nodes[root].active = true;
-            if (!push(stack, &stack_count, root) ||
-                !push(frames, &depth, Frame{root, nodes[root].head}))
-                return fail(Issue::StateLimit, root);
+            nodes[root.index()].active = true;
+            if (!push(stack, &stack_count, root.to<StateId>()) ||
+                !push(frames, &depth, Frame{root.to<StateId>(), nodes[root.index()].head}))
+                return fail(Issue::StateLimit, root.to<StateId>());
             while (depth != 0) {
                 range_int<1, kMaxStates + 1> nonempty;
-                if (!nonempty.try_set(depth.value())) return fail(Issue::StateLimit, root);
+                if (!nonempty.try_set(depth.value()))
+                    return fail(Issue::StateLimit, root.to<StateId>());
                 const auto frame_index = nonempty - range_constant<1>();
                 Frame& frame = frames[frame_index.index()];
-                Node& node = nodes[frame.node];
-                if (frame.next != kNoIndex) {
-                    const auto target = edges[frame.next].target;
-                    frame.next = edges[frame.next].next;
-                    if (nodes[target].terminal) continue;
-                    if (nodes[target].index == kNoIndex) {
-                        nodes[target].index = nodes[target].low =
+                StateCursor frame_node;
+                if (!load_state(frame.node, &frame_node) || !frame_node.has_value)
+                    return fail(Issue::InvalidModel, root.to<StateId>());
+                Node& node = nodes[frame_node.index.index()];
+                EdgeCursor edge_cursor;
+                if (!load_edge(frame.next, &edge_cursor))
+                    return fail(Issue::InvalidModel, root.to<StateId>());
+                if (edge_cursor.has_value) {
+                    const Edge& edge = edges[edge_cursor.index.index()];
+                    EdgeCursor next_edge;
+                    StateCursor target;
+                    ActionCursor action;
+                    if (!load_edge(edge.next, &next_edge) || !load_state(edge.target, &target) ||
+                        !target.has_value || !load_action(edge.action, &action) ||
+                        !action.has_value)
+                        return fail(Issue::InvalidModel, root.to<StateId>());
+                    frame.next =
+                        next_edge.has_value ? next_edge.index.to<decltype(frame.next)>() : kNoIndex;
+                    if (nodes[target.index.index()].terminal) continue;
+                    if (nodes[target.index.index()].index == kNoIndex) {
+                        nodes[target.index.index()].index = nodes[target.index.index()].low =
                             sequence.to<decltype(Node::index)>();
                         advance(&sequence);
-                        nodes[target].active = true;
-                        if (!push(stack, &stack_count, target) ||
-                            !push(frames, &depth, Frame{target, nodes[target].head}))
-                            return fail(Issue::StateLimit, target);
-                    } else if (nodes[target].active && nodes[target].index < node.low) {
-                        node.low = nodes[target].index;
+                        nodes[target.index.index()].active = true;
+                        if (!push(stack, &stack_count, target.index.to<StateId>()) ||
+                            !push(frames,
+                                  &depth,
+                                  Frame{target.index.to<StateId>(),
+                                        nodes[target.index.index()].head}))
+                            return fail(Issue::StateLimit, target.index.to<StateId>());
+                    } else if (nodes[target.index.index()].active &&
+                               nodes[target.index.index()].index < node.low) {
+                        node.low = nodes[target.index.index()].index;
                     }
                     continue;
                 }
-                const auto id = frame.node;
+                const StateIndex id = frame_node.index;
                 depth = frame_index;
                 if (nonempty.try_set(depth.value())) {
                     const auto parent = nonempty - range_constant<1>();
-                    auto& parent_node = nodes[frames[parent.index()].node];
+                    StateCursor parent_state;
+                    if (!load_state(frames[parent.index()].node, &parent_state) ||
+                        !parent_state.has_value)
+                        return fail(Issue::InvalidModel, root.to<StateId>());
+                    auto& parent_node = nodes[parent_state.index.index()];
                     if (node.low < parent_node.low) parent_node.low = node.low;
                 }
                 if (node.low != node.index) continue;
                 const StateCount old_count = stack_count;
                 u64 always_enabled = model.weak_fairness;
-                StateId member = kNoIndex;
+                StateIndex member;
                 do {
-                    if (!pop(stack, &stack_count, &member)) return fail(Issue::StateLimit, id);
-                    nodes[member].active = false;
-                    nodes[member].component = component.to<decltype(Node::component)>();
-                    always_enabled &= nodes[member].enabled;
-                } while (member != id);
+                    StateId raw_member = kNoIndex;
+                    if (!pop(stack, &stack_count, &raw_member))
+                        return fail(Issue::StateLimit, id.to<StateId>());
+                    StateCursor member_state;
+                    if (!load_state(raw_member, &member_state) || !member_state.has_value)
+                        return fail(Issue::InvalidModel, id.to<StateId>());
+                    member = member_state.index;
+                    nodes[member.index()].active = false;
+                    nodes[member.index()].component = component.to<decltype(Node::component)>();
+                    always_enabled &= nodes[member.index()].enabled;
+                } while (member.value() != id.value());
                 u64 internal_groups = 0;
                 bool cyclic = (old_count - stack_count).value() > 1;
                 for (StateCount i = stack_count; i < old_count.value(); advance(&i)) {
-                    const auto current = stack[i.index()];
-                    for (auto e = nodes[current].head; e != kNoIndex; e = edges[e].next) {
-                        if (component != nodes[edges[e].target].component) continue;
-                        cyclic |= edges[e].target == current;
-                        const auto group = model.actions[edges[e].action].fairness;
+                    StateCursor current;
+                    if (!load_state(stack[i.index()], &current) || !current.has_value)
+                        return fail(Issue::InvalidModel, id.to<StateId>());
+                    EdgeCursor edge_cursor;
+                    if (!load_edge(nodes[current.index.index()].head, &edge_cursor))
+                        return fail(Issue::InvalidModel, id.to<StateId>());
+                    while (edge_cursor.has_value) {
+                        const Edge& edge = edges[edge_cursor.index.index()];
+                        EdgeCursor next_edge;
+                        StateCursor target;
+                        ActionCursor action;
+                        if (!load_edge(edge.next, &next_edge) ||
+                            !load_state(edge.target, &target) || !target.has_value ||
+                            !load_action(edge.action, &action) || !action.has_value)
+                            return fail(Issue::InvalidModel, id.to<StateId>());
+                        edge_cursor = next_edge;
+                        if (component != nodes[target.index.index()].component) continue;
+                        cyclic |= target.index.to<StateId>() == current.index.to<StateId>();
+                        const auto group = model.actions[action.index.index()].fairness;
                         if (group != kNoFairness) {
                             range_int<0, 64> bit;
-                            if (!bit.try_set(group)) return fail(Issue::InvalidModel, id);
+                            if (!bit.try_set(group))
+                                return fail(Issue::InvalidModel, id.to<StateId>());
                             internal_groups |= u64{1} << bit.value();
                         }
                     }
                 }
                 if (cyclic && !(always_enabled & ~internal_groups)) {
                     result.issue = Issue::Livelock;
-                    result.witness = nodes[id].state;
-                    if (!cycle_trace(GraphId{id}, component)) result.trace_truncated = true;
+                    result.witness = nodes[id.index()].state;
+                    if (!cycle_trace(GraphId{id.to<StateId>()}, component))
+                        result.trace_truncated = true;
                     return false;
                 }
                 advance(&component);
