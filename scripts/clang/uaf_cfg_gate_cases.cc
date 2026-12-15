@@ -108,7 +108,9 @@ struct SlabPool {
 template <typename T>
 struct SlabSlot {
     PoolHandle<T> slot_handle{0, 0};
+    bool empty() const { return slot_handle.index == 0; }
     T* resolve(SlabPool<T>& pool) const { return pool.resolve(slot_handle); }
+    void store(SlabPool<T>&, SlabLease<T, SlabPool<T>>&&) {}
     void release(SlabPool<T>&) { slot_handle = PoolHandle<T>{0, 0}; }
 };
 
@@ -1046,6 +1048,125 @@ inline void null_checks_through_live_vs_dangling_pointer_ref(SlicePool& pool,
         // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
         dangling = nullptr;
     }
+}
+
+// Repeated getters on an unchanged slot/lease share connection/record identity, while slot/lease
+// replacement assigns a fresh identity (conditional replacement retains the unreplaced path).
+inline void repeated_owner_getters_share_identity(FakeLoop& loop,
+                                                  SlabPool<Connection>& conn_pool,
+                                                  SlabPool<SlabHolder>& slab_pool,
+                                                  SlicePool& slice_pool,
+                                                  SlabSlot<Connection>& slot1,
+                                                  SlabSlot<Connection>& slot2,
+                                                  SlabSlot<Connection>& slot3,
+                                                  SlabSlot<Connection>& slot4,
+                                                  SlabSlot<Connection>& slot5,
+                                                  SlabSlot<Connection>& slot6,
+                                                  SlabSlot<Connection>& slot7,
+                                                  SlabSlot<SlabHolder>& outer,
+                                                  bool flag) {
+    Connection* p1 = slot1.resolve(conn_pool);
+    Connection* q1 = slot1.resolve(conn_pool);
+    loop.close_conn(*p1);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    q1->fd = 0;
+
+    Connection* p2 = slot2.resolve(conn_pool);
+    u8* s2 = slot2.resolve(conn_pool)->recv_slice.data();
+    const u8* b2 = slot2.resolve(conn_pool)->recv_buf.data();
+    loop.close_conn(*slot2.resolve(conn_pool));
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    p2->fd = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    s2[0] = 2;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(b2, 1);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    slot2.resolve(conn_pool)->fd = 3;
+
+    SlabLease<Connection, SlabPool<Connection>> lease = conn_pool.alloc_lease();
+    Connection* lp = lease.get();
+    Connection* lq = lease.get();
+    loop.close_conn(*lp);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    lq->fd = 4;
+
+    Connection* old_p = slot3.resolve(conn_pool);
+    loop.close_conn(*old_p);
+    slot3.release(conn_pool);
+    slot3.store(conn_pool, conn_pool.alloc_lease());
+    Connection* fresh_q = slot3.resolve(conn_pool);
+    fresh_q->fd = 5;
+
+    Connection* p4 = slot4.resolve(conn_pool);
+    loop.close_conn(*p4);
+    slot4 = slot5;
+    Connection* q4 = slot4.resolve(conn_pool);
+    q4->fd = 6;
+
+    Connection* p6 = slot6.resolve(conn_pool);
+    loop.close_conn(*p6);
+    if (flag) {
+        slot6.release(conn_pool);
+        slot6.store(conn_pool, conn_pool.alloc_lease());
+    }
+    Connection* q6 = slot6.resolve(conn_pool);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    q6->fd = 7;
+
+    Connection* p7 = slot7.resolve(conn_pool);
+    loop.close_conn(*p7);
+    if (!slot7.empty()) slot7.release(conn_pool);
+
+    SlabHolder* h1 = outer.resolve(slab_pool);
+    SlabHolder* h2 = outer.resolve(slab_pool);
+    u8* sp = h1->slice.data();
+    h2->slice.release(slice_pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    sp[0] = 8;
+}
+
+// Explicit `(void)` casts exempt only harmless non-volatile direct-variable discards; evaluated
+// pointee/member operands remain diagnosed.
+inline void explicit_void_cast_evaluates_operands(SlicePool& pool,
+                                                  SlabPool<SlabItem>& item_pool,
+                                                  FakeLoop& loop,
+                                                  SliceSlot& s1,
+                                                  SliceSlot& s2,
+                                                  SlabSlot<SlabItem>& s4,
+                                                  Connection& c) {
+    u8* p = s1.data();
+    u8*& ref = p;
+    i64 local_val = 42;
+    s1.release(pool);
+    (void)p;
+    (void)ref;
+    (void)local_val;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    (void)(p[0] + 1);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    (void)*p;
+
+    volatile u8* vp = s2.data();
+    s2.release(pool);
+    (void)vp;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    (void)*vp;
+
+    SliceLease lease3{nullptr};
+    u8*& dangling = *lease3.as<u8*>();
+    lease3.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    (void)dangling;
+
+    SlabItem* item = s4.resolve(item_pool);
+    s4.release(item_pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    (void)item->value;
+
+    loop.close_conn(c);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    (void)c.fd;
 }
 
 }  // namespace rut
