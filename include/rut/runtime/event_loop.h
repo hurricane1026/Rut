@@ -120,7 +120,7 @@ public:
     }
     // This option owns only the serialized plaintext HTTP/1 response pump.
     bool response_body_idle_configured(const Connection& c) const {
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         if (!cfg || c.upstream_idx >= cfg->upstream_count) return false;
         const auto& up = cfg->upstreams[c.upstream_idx];
         return up.response_body_idle_timeout_seconds != 0 && !up.tls.enabled && !up.http2 &&
@@ -155,8 +155,10 @@ public:
         c.response_body_idle_episode = c.upstream_episode;
         c.response_body_idle_armed = true;
         c.response_body_idle_expiry_pending = false;
-        self().timer.refresh(
-            &c, c.request_config->upstreams[c.upstream_idx].response_body_idle_timeout_seconds);
+        self().timer.refresh(&c,
+                             c.request_config.config_ptr()
+                                 ->upstreams[c.upstream_idx]
+                                 .response_body_idle_timeout_seconds);
     }
 
     void disarm_response_body_idle(Connection& c) {
@@ -197,7 +199,7 @@ public:
         if (c.on_upstream_send == &on_upstream_request_sent<Derived> &&
             (c.req_header_end == 0 || len <= c.req_header_end))
             return false;
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         if (!cfg || c.upstream_idx >= cfg->upstream_count) return false;
         const auto& up = cfg->upstreams[c.upstream_idx];
         return up.write_timeout_seconds != 0 && !up.tls.enabled && !up.http2;
@@ -217,8 +219,8 @@ public:
             c.upstream_write_idle_expiry_pending = false;
             c.upstream_write_idle_episode = c.upstream_episode;
             c.upstream_write_idle_progress_us = monotonic_us_i64();
-            self().timer.refresh(&c,
-                                 c.request_config->upstreams[c.upstream_idx].write_timeout_seconds);
+            self().timer.refresh(
+                &c, c.request_config.config_ptr()->upstreams[c.upstream_idx].write_timeout_seconds);
         }
     }
 
@@ -252,14 +254,16 @@ public:
                     c.upstream_episode != c.upstream_write_idle_episode ||
                     send.fd != c.upstream_fd || send.src.data() != c.recv_buf.data() ||
                     send.upstream_episode != c.upstream_write_idle_episode || send.remaining == 0 ||
-                    !c.request_config || c.upstream_idx >= c.request_config->upstream_count) {
+                    !c.request_config.pinned() ||
+                    c.upstream_idx >= c.request_config.config_ptr()->upstream_count) {
                     disarm_upstream_write_idle(c);
                     continue;
                 }
-                const i64 limit =
-                    range_int{c.request_config->upstreams[c.upstream_idx].write_timeout_seconds}
-                        .template to<i64>() *
-                    1'000'000;
+                const i64 limit = range_int{c.request_config.config_ptr()
+                                                ->upstreams[c.upstream_idx]
+                                                .write_timeout_seconds}
+                                      .template to<i64>() *
+                                  1'000'000;
                 const i64 now = monotonic_us_i64();
                 const i64 progress = c.upstream_write_idle_progress_us;
                 if (now <= 0 || progress <= 0) {
@@ -447,7 +451,7 @@ public:
         return self().submit_send_impl(c, buf, len);
     }
     bool submit_connect(Connection& c, const void* addr, u32 addr_len) {
-        if (live_dns_target(c.request_config, c.upstream_idx)) {
+        if (live_dns_target(c.request_config.config_ptr(), c.upstream_idx)) {
             if (!c.live_dns_pinned() || c.is_health_probe || c.protocol != ConnProtocol::Http11 ||
                 c.upstream_backend_idx != 0)
                 return false;
@@ -466,9 +470,9 @@ public:
                 self().pool.alloc();
                 self().backend.add_send_tls(c, c.send_buf.data(), 1u);
             }) {
-            if ((!c.is_health_probe || !c.health_probe_tcp) && c.request_config &&
-                c.upstream_idx < c.request_config->upstream_count) {
-                const auto& target = c.request_config->upstreams[c.upstream_idx];
+            if ((!c.is_health_probe || !c.health_probe_tcp) && c.request_config.pinned() &&
+                c.upstream_idx < c.request_config.config_ptr()->upstream_count) {
+                const auto& target = c.request_config.config_ptr()->upstreams[c.upstream_idx];
                 const Http2Conn* h2 = resolve_h2(c);
                 if (target.tls.enabled && !target.http2 && !c.h1_tls_transport &&
                     !(h2 && h2->grpc.upstream))
@@ -1467,7 +1471,7 @@ public:
         }
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = capture_region_[i].data;
+                conns[i].capture_buf = &capture_region_[i];
         }
         return true;
     }
@@ -1847,7 +1851,7 @@ public:
         u8* const send_ptr = ss.release_ownership();
         conns[id].send_slice = send_ptr;
         conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
+        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 

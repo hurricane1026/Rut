@@ -119,7 +119,7 @@ bool account_terminal_output(const HarnessSpec& spec,
     if (terminal.action != jit::HandlerAction::ReturnStatus) return true;
 
     connection.resp_status = terminal.status_code;
-    const RouteConfig* config = connection.request_config;
+    const RouteConfig* config = connection.request_config.config_ptr();
     const bool has_body = terminal.upstream_id != 0 && config != nullptr &&
                           terminal.upstream_id <= config->response_body_count;
     const bool has_header_set = terminal.next_state != 0 && config != nullptr &&
@@ -306,7 +306,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     connection.connection.downstream_req_size = scenario.request_len;
     connection.connection.req_size = scenario.request_len;
     connection.connection.keep_alive = scenario.request_len == 0 || parsed_request.keep_alive;
-    connection.connection.request_config = &scenario.target->program.config;
+    connection.connection.request_config.set_borrowed(&scenario.target->program.config);
 
     (void)connection.connection.capture_routing_host(parsed_request);
     RouteParam route_params[kMaxRouteParams]{};

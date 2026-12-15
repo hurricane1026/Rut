@@ -75,6 +75,15 @@ struct BasicView {
         [[nodiscard]] constexpr const u8* data() const noexcept { return ptr; }
         [[nodiscard]] constexpr Size len() const noexcept { return length.template to<Size>(); }
         [[nodiscard]] constexpr bool valid() const noexcept { return ptr != nullptr; }
+        [[nodiscard]] constexpr bool operator==(const Borrowed& other) const noexcept {
+            return ptr == other.ptr && length.value() == other.length.value();
+        }
+        [[nodiscard]] constexpr Borrowed advance(i64 n) const noexcept {
+            BufferLength<Size> step;
+            if (ptr == nullptr || n < 0 || !step.try_set(n)) return *this;
+            const auto remaining = (length - step).max(range_int<0, 1>{});
+            return Borrowed{ptr + step.index(), remaining};
+        }
     };
 
     // Construct a non-owning borrowed view over [ptr, ptr + len). No owning

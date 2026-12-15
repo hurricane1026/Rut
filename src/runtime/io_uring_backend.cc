@@ -82,7 +82,7 @@ static bool response_deadline_copy_owner(const Connection& conn, u32 upstream_ep
            conn.upstream_retirement_cancel_retry == 0 && conn.upstream_close_episode == 0 &&
            conn.upstream_close_target_owned == 0 && conn.upstream_close_cancel_owned == 0 &&
            !conn.upstream_close_pause_cancel_owned && conn.idle_return_fd < 0 &&
-           conn.idle_return_config == nullptr && !conn.close_after_idle_return &&
+           !conn.idle_return_config.pinned() && !conn.close_after_idle_return &&
            !conn.h2_proxy_recv_draining && !conn.h2_proxy_synth_quarantined;
 }
 
@@ -1996,9 +1996,9 @@ u32 IoUringBackend::wait(IoEvent* events,
             }
             if (cqe->res > 0) {
                 const i64 nbytes = cqe->res;
-                if (nbytes > target.len || response_pool == nullptr ||
+                if (nbytes > target.dst.len() || response_pool == nullptr ||
                     !conn.response_body_tail.record_direct_write(
-                        target.node, target.ptr, nbytes, *response_pool)) {
+                        target.node, target.dst.data(), nbytes, *response_pool)) {
                     protocol_failure();
                     break;
                 }
@@ -2019,7 +2019,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                 !stale_target &&
                 ResponseBodyChain::direct_receive_fits_body(received, declared, cqe->res) &&
                 target.node == conn.response_body_tail.tail && response_pool != nullptr &&
-                target.ptr == conn.response_body_tail.write_ptr(*response_pool);
+                target.dst.data() == conn.response_body_tail.write_ptr(*response_pool);
             const bool deadline_active =
                 (conn.response_read_deadline_state == ResponseReadDeadlineState::Armed ||
                  conn.response_read_deadline_state == ResponseReadDeadlineState::BodyComplete) &&

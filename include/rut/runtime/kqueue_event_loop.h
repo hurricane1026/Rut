@@ -196,7 +196,7 @@ public:
         }
         for (u32 i = 0; i < kMaxConns; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = capture_region_[i].data;
+                conns[i].capture_buf = &capture_region_[i];
         }
         return true;
     }
@@ -464,7 +464,8 @@ public:
     // Returns false (no live idle socket) → caller connects fresh. kqueue is
     // synchronous, so detach/reattach is a plain EV_DELETE/EV_ADD pair.
     bool reuse_idle_upstream(Connection& c, u16 upstream_id, u8 backend_idx) {
-        if (!upstream || (c.request_config && c.request_config->upstreams[upstream_id].tls.enabled))
+        if (!upstream || (c.request_config.pinned() &&
+                          c.request_config.config_ptr()->upstreams[upstream_id].tls.enabled))
             return false;
         i32 completed = 0;
         const i32 fd = upstream->take_idle(upstream_id, backend_idx, &completed);
@@ -588,7 +589,7 @@ public:
         u8* const send_ptr = ss.release_ownership();
         conns[id].send_slice = send_ptr;
         conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
+        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 

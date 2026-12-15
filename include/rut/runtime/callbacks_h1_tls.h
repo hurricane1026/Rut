@@ -385,7 +385,7 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     state->owner_handle = owner_handle;
     state->transport_handle = transport_handle;
     state->owner_upstream_episode = owner.upstream_episode;
-    const auto& upstream = owner.request_config->upstreams[owner.upstream_idx];
+    const auto& upstream = owner.request_config.config_ptr()->upstreams[owner.upstream_idx];
     state->tls_spec = upstream.tls;
     if (owner.is_health_probe && upstream.hc_https_sni_len) {
         for (i64 i = 0; i <= upstream.hc_https_sni_len; ++i)
@@ -406,7 +406,7 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     transport->set_metrics_client(false);
     transport->state = ConnState::Proxying;
     transport->proxy_resp_started = true;  // its timer closes the transport, not an HTTP response
-    transport->request_config = owner.is_health_probe ? nullptr : owner.request_config;
+    transport->request_config = owner.is_health_probe ? PinnedConfigSlot{} : owner.request_config;
     transport->upstream_idx = owner.upstream_idx;
     transport->upstream_fd = owner.upstream_fd;
     transport->on_upstream_send = &h1_tls_connected<Loop>;

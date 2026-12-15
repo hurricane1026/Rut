@@ -74,8 +74,8 @@ TEST(capture_stage, null_capture_buf) {
 TEST(capture_stage, null_recv_data) {
     Connection conn;
     conn.reset();
-    u8 buf[CaptureEntry::kMaxHeaderLen];
-    conn.capture_buf = buf;
+    CaptureSlice buf{};
+    conn.capture_buf = &buf;
     // recv_buf has nullptr data (not bound)
     CHECK(conn.recv_buf.data() == nullptr);
     capture_stage_headers(conn);
@@ -85,9 +85,9 @@ TEST(capture_stage, null_recv_data) {
 TEST(capture_stage, zero_length_recv) {
     Connection conn;
     conn.reset();
-    u8 capture_buf[CaptureEntry::kMaxHeaderLen];
+    CaptureSlice capture_buf{};
     u8 recv_storage[128];
-    conn.capture_buf = capture_buf;
+    conn.capture_buf = &capture_buf;
     conn.recv_buf.bind(recv_storage, 128);
     // recv_buf is bound but empty (len=0), header_end=0
     conn.req_header_end = 0;
@@ -99,9 +99,9 @@ TEST(capture_stage, zero_length_recv) {
 TEST(capture_stage, normal_copy) {
     Connection conn;
     conn.reset();
-    u8 capture_buf[CaptureEntry::kMaxHeaderLen];
+    CaptureSlice capture_buf{};
     u8 recv_storage[256];
-    conn.capture_buf = capture_buf;
+    conn.capture_buf = &capture_buf;
     conn.recv_buf.bind(recv_storage, 256);
 
     const char req[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -110,17 +110,17 @@ TEST(capture_stage, normal_copy) {
 
     capture_stage_headers(conn);
     CHECK_EQ(conn.capture_header_len, static_cast<u16>(sizeof(req) - 1));
-    CHECK_EQ(capture_buf[0], static_cast<u8>('G'));
-    CHECK_EQ(capture_buf[1], static_cast<u8>('E'));
-    CHECK_EQ(capture_buf[2], static_cast<u8>('T'));
+    CHECK_EQ(capture_buf.data[0], u8{'G'});
+    CHECK_EQ(capture_buf.data[1], u8{'E'});
+    CHECK_EQ(capture_buf.data[2], u8{'T'});
 }
 
 TEST(capture_stage, header_end_zero_falls_back_to_recv_len) {
     Connection conn;
     conn.reset();
-    u8 capture_buf[CaptureEntry::kMaxHeaderLen];
+    CaptureSlice capture_buf{};
     u8 recv_storage[256];
-    conn.capture_buf = capture_buf;
+    conn.capture_buf = &capture_buf;
     conn.recv_buf.bind(recv_storage, 256);
 
     const char data[] = "partial data";
@@ -829,7 +829,7 @@ TEST(capture_transition, production_capture_persisted_tail_zero) {
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
     REQUIRE(conn->capture_buf != nullptr);
-    for (u32 i = 0; i < CaptureEntry::kMaxHeaderLen; i++) conn->capture_buf[i] = 0xA5;
+    for (i64 i = 0; i < CaptureEntry::kMaxHeaderLen; i++) conn->capture_buf->data[i] = 0xA5;
 
     send_request(loop, *conn, "GET /tail-zero HTTP/1.1\r\nHost: x\r\n\r\n");
 
@@ -1854,7 +1854,7 @@ TEST(capture_e2e, set_capture_idempotent) {
     // First set_capture — backfills
     loop.set_capture(ring);
     CHECK(conn->capture_buf != nullptr);
-    u8* buf1 = conn->capture_buf;
+    CaptureSlice* buf1 = conn->capture_buf;
 
     // Second set_capture with same ring — should not change capture_buf
     loop.set_capture(ring);
@@ -2154,14 +2154,14 @@ TEST(capture_gap, truncation_flag_set) {
     Connection conn;
     conn.reset();
     // Allocate a large capture buf and recv buf
-    u8 capture_buf[CaptureEntry::kMaxHeaderLen];
+    CaptureSlice capture_buf{};
     // Use mmap for a recv buffer larger than 8KB
     u32 big_size = CaptureEntry::kMaxHeaderLen + 1024;
     u8* big_recv = static_cast<u8*>(
         mmap(nullptr, big_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     REQUIRE(big_recv != MAP_FAILED);
 
-    conn.capture_buf = capture_buf;
+    conn.capture_buf = &capture_buf;
     conn.recv_buf.bind(big_recv, big_size);
 
     // Fill with data larger than 8KB
@@ -2179,7 +2179,7 @@ TEST(capture_gap, truncation_flag_set) {
     cap.raw_header_len = conn.capture_header_len;
     cap.flags =
         (conn.capture_header_len == CaptureEntry::kMaxHeaderLen) ? kCaptureFlagTruncated : 0;
-    __builtin_memcpy(cap.raw_headers, conn.capture_buf, conn.capture_header_len);
+    __builtin_memcpy(cap.raw_headers, conn.capture_buf->data, conn.capture_header_len);
     ring.push(cap);
 
     CaptureEntry out{};
@@ -2343,7 +2343,7 @@ TEST(capture_gap, disable_preserves_capture_buf) {
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
     CHECK(conn->capture_buf != nullptr);
-    u8* saved_buf = conn->capture_buf;
+    CaptureSlice* saved_buf = conn->capture_buf;
 
     // Disable — capture_buf should remain (region not freed)
     loop.set_capture(nullptr);

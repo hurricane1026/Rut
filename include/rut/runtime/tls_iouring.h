@@ -141,7 +141,7 @@ bool tls_single_shot_send_owner_is_current(const Connection& c) {
     return c.tls_active && !c.tls_proxy_stream && c.tls_send_owner_generation != 0 &&
            (c.tls_send_owner_generation & kNonUpstreamSendCancelBit) == 0 && c.fd >= 0 &&
            c.tls_send_owner_fd == c.fd && c.tls_send_owner_handler_generation == c.handler_gen &&
-           c.tls_send_src != nullptr && c.tls_send_len != 0 && c.tls_send_off <= c.tls_send_len;
+           c.tls_send_src.valid() && c.tls_send_len != 0 && c.tls_send_off <= c.tls_send_len;
 }
 
 template <class Self>
@@ -173,11 +173,12 @@ bool tls_finish_single_shot_send(Self* loop, Connection& c) {
         return false;
     }
 
-    const TlsLogicalSendCompletionWitness witness{c.tls_send_owner_generation,
-                                                  c.tls_send_owner_fd,
-                                                  c.tls_send_owner_handler_generation,
-                                                  TlsSendSourceToken::from_ptr(c.tls_send_src),
-                                                  c.tls_send_len};
+    const TlsLogicalSendCompletionWitness witness{
+        c.tls_send_owner_generation,
+        c.tls_send_owner_fd,
+        c.tls_send_owner_handler_generation,
+        TlsSendSourceToken::from_ptr(c.tls_send_src.data()),
+        c.tls_send_len};
     const auto continuation = c.tls_pending_on_send;
     c.on_send = continuation;
     Connection::visit_tls_single_shot_send_owner_fields(
@@ -312,8 +313,8 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
     if (ev.type != IoEventType::Send || ev.more || ev.aux != 0 || !c.tls_out_inflight ||
         c.tls_out_inflight_generation == 0 ||
         ev.non_upstream_generation != c.tls_out_inflight_generation || ev.result <= 0 ||
-        static_cast<u32>(ev.result) != c.tls_out_inflight_len ||
-        c.tls_out_inflight_src == nullptr || c.tls_out_inflight_src != c.tls_out_buf.data() ||
+        range_int{ev.result}.value() != range_int{c.tls_out_inflight_len}.value() ||
+        !c.tls_out_inflight_src.valid() || c.tls_out_inflight_src.data() != c.tls_out_buf.data() ||
         c.tls_out_inflight_len == 0 || c.tls_out_inflight_len > c.tls_out_buf.len() ||
         c.tls_out_inflight_fd < 0) {
         if (ev.aux == kLocalSubmitFailureAux) h1_tls_mark_local_setup_failure(c);
@@ -321,7 +322,7 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
         return;
     }
     if ((c.tls_send_owner_generation != 0 && !tls_single_shot_send_owner_is_current<Self>(c)) ||
-        (c.tls_send_owner_generation == 0 && c.tls_send_src != nullptr && !c.tls_proxy_stream) ||
+        (c.tls_send_owner_generation == 0 && c.tls_send_src.valid() && !c.tls_proxy_stream) ||
         (c.tls_send_owner_generation == 0 && c.tls_pending_on_send != nullptr)) {
         loop->close_conn(c);
         return;
@@ -408,12 +409,12 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
 
     // (a) Finish a parked plaintext remainder (the buffer filled mid-chunk)
     // before any completion, so the chunk's tail is never lost.
-    if (c.tls_send_src && c.tls_send_off < c.tls_send_len) {
+    if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
         i64 consumed = 0;
         const TlsFill kSt = tls_fill_output<Self>(
             loop,
             c,
-            c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
+            c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
             (range_int{c.tls_send_len} - range_int{c.tls_send_off}).max(range_int<0, 1>{}).value(),
             &consumed);
         if (!tls_publish_consumed(c, consumed)) {
@@ -470,7 +471,7 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
         }
         return;
     } else {
-        if (c.tls_send_src != nullptr || c.tls_pending_on_send != nullptr) {
+        if (c.tls_send_src.valid() || c.tls_pending_on_send != nullptr) {
             loop->close_conn(c);
             return;
         }
@@ -734,12 +735,12 @@ void tls_process(Self* loop, Connection& c) {
                 return;
             }
             c.tls_pending_on_recv = nullptr;
-            if (c.tls_send_src && c.tls_send_off < c.tls_send_len) {
+            if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
                 i64 consumed = 0;
                 const TlsFill kFs = tls_fill_output<Self>(
                     loop,
                     c,
-                    c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
+                    c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
                     (range_int{c.tls_send_len} - range_int{c.tls_send_off})
                         .max(range_int<0, 1>{})
                         .value(),
@@ -1061,11 +1062,11 @@ void tls_resume_pending_send_recv(void* lp, Connection& c, IoEvent /*ev*/) {
     c.tls_pending_on_recv = nullptr;
     i64 consumed = 0;
     TlsFill kSt = TlsFill::Done;
-    if (c.tls_send_src && c.tls_send_off < c.tls_send_len) {
+    if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
         kSt = tls_fill_output<Self>(
             loop,
             c,
-            c.tls_send_src + range_int{c.tls_send_off}.template to<i64>(),
+            c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
             (range_int{c.tls_send_len} - range_int{c.tls_send_off}).max(range_int<0, 1>{}).value(),
             &consumed);
         if (!tls_publish_consumed(c, consumed)) {

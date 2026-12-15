@@ -416,7 +416,7 @@ void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc,
     c->fd = downstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active.config_ptr();
+    c->request_config.set_borrowed(rig.active.config_ptr());
     c->upstream_idx = 0;
     c->upstream_backend_idx = 0;
     c->upstream_attempts = 1;
@@ -511,7 +511,7 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     c->fd = downstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active.config_ptr();
+    c->request_config.set_borrowed(rig.active.config_ptr());
     c->upstream_idx = 0;
     c->upstream_backend_idx = 0;
     c->upstream_attempts = 1;
@@ -729,7 +729,7 @@ void tls_connect_deadline_ends_before_handshake(rut::test::TestCase* _tc) {
     c->fd = downstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active.config_ptr();
+    c->request_config.set_borrowed(rig.active.config_ptr());
     c->upstream_idx = 0;
     c->upstream_attempts = 1;
     c->upstream_fd = UpstreamPool::create_socket();
@@ -1699,7 +1699,7 @@ void write_idle_stalled_body(rut::test::TestCase* _tc,
     c->upstream_fd = upstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active.config_ptr();
+    c->request_config.set_borrowed(rig.active.config_ptr());
     c->upstream_idx = 0;
     c->upstream_attempts = 1;
     c->req_start_us = monotonic_us();
@@ -1817,7 +1817,7 @@ void write_idle_terminal_same_batch(rut::test::TestCase* _tc, bool timeout_first
     c->upstream_fd = upstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active.config_ptr();
+    c->request_config.set_borrowed(rig.active.config_ptr());
     c->upstream_idx = 0;
     c->upstream_attempts = 1;
     c->req_start_us = monotonic_us();
@@ -1954,7 +1954,7 @@ void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first)
     c->upstream_fd = upstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active.config_ptr();
+    c->request_config.set_borrowed(rig.active.config_ptr());
     c->upstream_idx = 0;
     c->upstream_attempts = 1;
     c->req_start_us = monotonic_us();

@@ -96,7 +96,7 @@ TEST(live_dns_connection, selection_and_pin_survive_refresh) {
     const u32 ips[] = {htonl(0x7f000002), htonl(0x7f000001)};
     REQUIRE(slot.snapshot.set(ips, 2, ~u64{0}));
     Connection connection{};
-    connection.request_config = &config;
+    connection.request_config.set_borrowed(&config);
     connection.upstream_idx = 0;
     connection.upstream_backend_idx = 0;
     connection.protocol = ConnProtocol::Http11;

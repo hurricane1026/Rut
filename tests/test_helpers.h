@@ -141,14 +141,14 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     alignas(64) u8 ws_terminate_storage[4][SlicePool::kSliceSize];
     bool ws_terminate_in_use = false;
     u32 ws_terminate_owner_id = 0;
-    u8 capture_storage[kMaxConns][CaptureEntry::kMaxHeaderLen];
+    CaptureSlice capture_storage[kMaxConns];
 
     bool set_capture(CaptureRing* ring) {
         capture_ring = ring;
         if (!ring) return true;
         for (u32 i = 0; i < kMaxConns; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = capture_storage[i];
+                conns[i].capture_buf = &capture_storage[i];
         }
         return true;
     }
@@ -308,7 +308,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         conns[id].send_buf.bind(send_storage[id], kBufSize);
         conns[id].response_header_slice = response_header_storage[id];
         conns[id].response_header_buf.bind(response_header_storage[id], kBufSize);
-        if (capture_ring) conns[id].capture_buf = capture_storage[id];
+        if (capture_ring) conns[id].capture_buf = &capture_storage[id];
         return &conns[id];
     }
     void free_conn_impl(Connection& c) {

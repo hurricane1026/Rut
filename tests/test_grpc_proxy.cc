@@ -2661,7 +2661,7 @@ TEST(grpc_proxy, direct_http2_proxy_rejects_missing_scheme_before_upstream) {
     h2.init_client();
     loop.bind_h2(downstream, &h2);
     REQUIRE(h2.open_stream(1) != nullptr);
-    downstream.request_config = &cfg;
+    downstream.request_config.set_borrowed(&cfg);
     u8 response[4096];
     H2Dispatch<GrpcDriveFixture> d{&loop, &downstream, response, sizeof(response), 0, false};
     const hpack::Header headers[] = {{{":method", 7}, {"POST", 4}},
@@ -2764,7 +2764,7 @@ TEST(grpc_proxy, pooled_session_respects_peer_stream_limit_while_exchange_retire
     RouteConfig cfg;
     REQUIRE(cfg.add_upstream("grpc", 0x7f000001, 1).has_value());
     cfg.upstreams[0].http2 = true;
-    upstream.request_config = &cfg;
+    upstream.request_config.set_borrowed(&cfg);
     upstream.upstream_idx = 0;
     upstream.upstream_backend_idx = 0;
 
@@ -2822,7 +2822,7 @@ TEST(grpc_proxy, timer_resume_forward_uses_http2_exchange_and_replays_buffered_d
     down_h2->init();
     down_h2->client = true;
     down->protocol = ConnProtocol::Http2;
-    down->request_config = &cfg;
+    down->request_config.set_borrowed(&cfg);
     REQUIRE(down_h2->open_stream(1) != nullptr);
     constexpr char synth[] =
         "POST /svc HTTP/1.1\r\nhost: x\r\ncontent-type: application/grpc\r\ncontent-length: "
@@ -2903,7 +2903,7 @@ TEST(grpc_proxy, resumed_forward_immediate_connect_failure_emits_without_client_
     down_h2->init();
     down_h2->client = true;
     down->protocol = ConnProtocol::Http2;
-    down->request_config = &cfg;
+    down->request_config.set_borrowed(&cfg);
     REQUIRE(down_h2->open_stream(1) != nullptr);
     constexpr char synth[] =
         "POST /svc HTTP/1.1\r\nhost: x\r\ncontent-type: application/grpc\r\n\r\n";
@@ -2957,7 +2957,7 @@ TEST(grpc_proxy, resumed_jit_forward_snapshots_response_mutations) {
     down_h2->init();
     down_h2->client = true;
     down->protocol = ConnProtocol::Http2;
-    down->request_config = &cfg;
+    down->request_config.set_borrowed(&cfg);
     REQUIRE(down_h2->open_stream(1) != nullptr);
     constexpr char synth[] =
         "POST /svc HTTP/1.1\r\nhost: x\r\ncontent-type: application/grpc\r\n\r\n";
@@ -3339,7 +3339,7 @@ TEST(grpc_proxy, rejected_tls_identity_ejects_backend_once) {
     loop.config_ptr = &active;
     Connection conn;
     conn.reset();
-    conn.request_config = &cfg;
+    conn.request_config.set_borrowed(&cfg);
     conn.upstream_idx = 0;
     conn.upstream_backend_idx = 0;
     Http2Conn h2;
@@ -3373,7 +3373,7 @@ TEST(grpc_proxy, rejected_tls_identity_ejects_backend_once) {
     active = PinnedConfigSlot::borrowed(&bad_tls_cfg);
     Connection setup_failure;
     setup_failure.reset();
-    setup_failure.request_config = &bad_tls_cfg;
+    setup_failure.request_config.set_borrowed(&bad_tls_cfg);
     setup_failure.upstream_idx = 0;
     setup_failure.upstream_backend_idx = 0;
     Http2Conn setup_h2;
@@ -3400,7 +3400,7 @@ TEST(grpc_proxy, timer_resume_expired_grpc_timeout_is_cancelled_before_forward) 
     down_h2->init();
     down_h2->client = true;
     down->protocol = ConnProtocol::Http2;
-    down->request_config = &cfg;
+    down->request_config.set_borrowed(&cfg);
     auto* stream = down_h2->open_stream(1);
     REQUIRE(stream != nullptr);
     stream->headers_received_us = monotonic_us() - 1000;
@@ -3929,7 +3929,7 @@ TEST(grpc_proxy, stale_handshake_result_does_not_touch_reloaded_backend) {
     h2.init_client();
     h2.grpc.upstream = true;
     loop.bind_h2(conn, &h2);
-    conn.request_config = &old_config;
+    conn.request_config.set_borrowed(&old_config);
     conn.upstream_idx = 0;
     conn.upstream_backend_idx = 0;
     grpc_record_handshake_result(&loop, conn, false, monotonic_us());
@@ -3958,7 +3958,7 @@ TEST(grpc_proxy, stale_connect_failure_does_not_touch_reloaded_backend) {
     h2.init_client();
     h2.grpc.upstream = true;
     loop.bind_h2(conn, &h2);
-    conn.request_config = &old_config;
+    conn.request_config.set_borrowed(&old_config);
     conn.upstream_idx = 0;
     conn.upstream_backend_idx = 0;
     grpc_connected<GrpcDriveFixture>(&loop, conn, {conn.id, -111, 0, 0, IoEventType::Recv, 0});
@@ -3986,7 +3986,7 @@ TEST(grpc_proxy, stale_idle_upstream_closes_but_active_old_config_drains) {
     h2.grpc.idle_since_us = monotonic_us();
     h2.grpc.connected_at_us = h2.grpc.idle_since_us;
     loop.bind_h2(conn, &h2);
-    conn.request_config = &old_config;
+    conn.request_config.set_borrowed(&old_config);
     grpc_tick(&loop, conn);
     CHECK(loop.closed);
 
@@ -4590,7 +4590,7 @@ TEST(grpc_proxy, session_failure_excludes_idle_goaway_and_stale_config) {
     idle_h2.grpc.upstream = true;
     idle_h2.peer_settings_seen = true;
     loop.bind_h2(idle, &idle_h2);
-    idle.request_config = &current_config;
+    idle.request_config.set_borrowed(&current_config);
     idle.upstream_idx = 0;
     idle.upstream_backend_idx = 0;
     grpc_record_session_failure(&loop, idle, monotonic_us());
@@ -4603,7 +4603,7 @@ TEST(grpc_proxy, session_failure_excludes_idle_goaway_and_stale_config) {
     rejected_h2.grpc.upstream = true;
     rejected_h2.peer_settings_seen = true;
     loop.bind_h2(rejected, &rejected_h2);
-    rejected.request_config = &current_config;
+    rejected.request_config.set_borrowed(&current_config);
     rejected.upstream_idx = 0;
     rejected.upstream_backend_idx = 0;
     REQUIRE(rejected_h2.open_stream(3) != nullptr);
@@ -4625,7 +4625,7 @@ TEST(grpc_proxy, session_failure_excludes_idle_goaway_and_stale_config) {
     stale_h2.grpc.upstream = true;
     stale_h2.peer_settings_seen = true;
     loop.bind_h2(stale, &stale_h2);
-    stale.request_config = &stale_config;
+    stale.request_config.set_borrowed(&stale_config);
     stale.upstream_idx = 0;
     stale.upstream_backend_idx = 0;
     REQUIRE(stale_h2.open_stream(1) != nullptr);
@@ -4651,7 +4651,7 @@ TEST(grpc_proxy, header_ended_positive_content_length_stays_local_failure) {
     REQUIRE(down_h2 != nullptr);
     down_h2->init_client();
     down_h2->open_stream(1);
-    down->request_config = &cfg;
+    down->request_config.set_borrowed(&cfg);
     ParsedRequest req;
     req.reset();
     req.method = HttpMethod::POST;
@@ -4742,7 +4742,7 @@ TEST(grpc_proxy, expired_headers_deadline_is_cancelled_before_upstream_headers) 
     Http2Conn* down_h2 = loop.resolve_h2(*down);
     REQUIRE(down_h2 != nullptr);
     down_h2->init_client();
-    down->request_config = &cfg;
+    down->request_config.set_borrowed(&cfg);
     auto* down_stream = down_h2->open_stream(1);
     REQUIRE(down_stream != nullptr);
     down_stream->headers_received_us = monotonic_us() - 1000;
@@ -5544,7 +5544,7 @@ TEST(load_balance, sites_shards_shared_load_and_config_lifetimes) {
     CHECK_EQ(select_forward_backend(cfg.get(), 1, b, 0, 2, 0), 0u);
     Connection conn;
     conn.reset();
-    conn.request_config = cfg.get();
+    conn.request_config.set_borrowed(cfg.get());
     conn.upstream_idx = 0;
     conn.upstream_backend_idx = 0;
     conn.shard_id = 0;
@@ -5561,7 +5561,7 @@ TEST(load_balance, sites_shards_shared_load_and_config_lifetimes) {
     CHECK_EQ(select_forward_backend(cfg.get(), 1, least, 0, 2, 0), 0u);
     CHECK_EQ(select_forward_backend(next.get(), 0, least, 0, 2, 0), 0u);
     // An old request retains its old config's gauge even after publication.
-    conn.request_config = next.get();
+    conn.request_config.set_borrowed(next.get());
     conn.release_backend_active();
     conn.release_backend_active();
     CHECK_EQ(cfg->backend_selection[0].active[0][0], 0u);
@@ -5610,7 +5610,7 @@ TEST(load_balance, grpc_dispatch_balances_independent_rpcs_and_releases_on_close
     Http2Conn* down_h2 = loop.resolve_h2(*down);
     REQUIRE(down_h2 != nullptr);
     down_h2->init_client();
-    down->request_config = cfg.get();
+    down->request_config.set_borrowed(cfg.get());
     ParsedRequest req;
     req.reset();
     req.method = HttpMethod::POST;
@@ -5691,7 +5691,7 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
     Http2Conn* down_h2 = loop.resolve_h2(*down);
     REQUIRE(down_h2 != nullptr);
     down_h2->init_client();
-    down->request_config = cfg.get();
+    down->request_config.set_borrowed(cfg.get());
     ParsedRequest req;
     req.reset();
     req.method = HttpMethod::POST;

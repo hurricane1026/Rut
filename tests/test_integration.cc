@@ -4098,7 +4098,7 @@ TEST(active_health, partial_probe_response_does_not_extend_probe_deadline) {
     c->upstream_fd = fds[0];
     c->upstream_idx = uid;
     c->upstream_backend_idx = 0;
-    c->request_config = &cfg;
+    c->request_config.set_borrowed(&cfg);
     c->health_probe_config_identity = cfg.http_cache_identity;
     c->set_slots(nullptr, nullptr, &on_probe_response<EpollEventLoop>, nullptr);
     REQUIRE_EQ(c->upstream_recv_buf.write(reinterpret_cast<const u8*>("H"), 1), 1u);
@@ -4253,7 +4253,7 @@ TEST(active_health, fragmented_probe_headers_rearm_until_timeout) {
     c->upstream_fd = fds[0];
     c->upstream_idx = uid;
     c->upstream_backend_idx = 0;
-    c->request_config = &cfg;
+    c->request_config.set_borrowed(&cfg);
     c->health_probe_config_identity = cfg.http_cache_identity;
     REQUIRE(loop->begin_upstream_episode(*c));
     set_probe_in_flight(uid, 0, true);
@@ -4387,7 +4387,7 @@ TEST(active_health, timeout_sweep_defers_until_batch_drains) {
     c->upstream_fd = fds[0];
     c->upstream_idx = uid;
     c->upstream_backend_idx = 0;
-    c->request_config = &cfg;
+    c->request_config.set_borrowed(&cfg);
     c->health_probe_config_identity = cfg.http_cache_identity;
     c->set_slots(nullptr, nullptr, nullptr, &on_probe_sent<EpollEventLoop>);
     REQUIRE(loop->begin_upstream_episode(*c));
@@ -4760,7 +4760,7 @@ TEST(active_health, send_registration_failure_defers_without_downing_backend) {
     c->upstream_fd = fds[0];
     c->upstream_idx = uid;
     c->upstream_backend_idx = 0;
-    c->request_config = &cfg;
+    c->request_config.set_borrowed(&cfg);
     c->health_probe_config_identity = cfg.http_cache_identity;
     REQUIRE_EQ(c->recv_buf.write(reinterpret_cast<const u8*>("GET / HTTP/1.1\r\n\r\n"), 18), 18u);
     REQUIRE(loop->begin_upstream_episode(*c));
@@ -4831,7 +4831,7 @@ TEST(active_health, real_negative_upstream_send_marks_backend_down) {
     c->upstream_fd = fds[0];
     c->upstream_idx = uid;
     c->upstream_backend_idx = 0;
-    c->request_config = &cfg;
+    c->request_config.set_borrowed(&cfg);
     c->health_probe_config_identity = cfg.http_cache_identity;
     REQUIRE(loop->begin_upstream_episode(*c));
     set_probe_in_flight(uid, 0, true);
@@ -4882,7 +4882,7 @@ TEST(active_health, recv_registration_failure_defers_without_downing_backend) {
     c->upstream_fd = fds[0];
     c->upstream_idx = uid;
     c->upstream_backend_idx = 0;
-    c->request_config = &cfg;
+    c->request_config.set_borrowed(&cfg);
     c->health_probe_config_identity = cfg.http_cache_identity;
     REQUIRE(loop->begin_upstream_episode(*c));
     set_probe_in_flight(uid, 0, true);
@@ -4940,7 +4940,7 @@ TEST(active_health, probe_sent_preserves_preread_response) {
     c->upstream_fd = fds[0];
     c->upstream_idx = uid;
     c->upstream_backend_idx = 0;
-    c->request_config = &cfg;
+    c->request_config.set_borrowed(&cfg);
     c->health_probe_config_identity = cfg.http_cache_identity;
     static const char kResp[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
     REQUIRE_EQ(c->upstream_recv_buf.write(reinterpret_cast<const u8*>(kResp), sizeof(kResp) - 1),
@@ -8224,15 +8224,16 @@ TEST(uring, lossy_pause_survives_plain_and_tls_send_dispatch) {
     plain.tls_out_inflight_len = 3;
     plain.tls_out_inflight_generation = raw_generation;
     plain.tls_out_inflight_fd = plain.fd;
-    plain.tls_out_inflight_src = plain.tls_out_buf.data();
+    plain.tls_out_inflight_src = View::Borrowed::from(plain.tls_out_buf.data(), 0);
     plain.on_send = &tls_on_out_drain<IoUringEventLoop>;
-    loop->backend.send_state[plain.id] = {View::Borrowed::from(plain.tls_out_inflight_src, 3),
-                                          plain.fd,
-                                          3,
-                                          0,
-                                          IoEventType::Send,
-                                          0,
-                                          raw_generation};
+    loop->backend.send_state[plain.id] = {
+        View::Borrowed::from(plain.tls_out_inflight_src.data(), 3),
+        plain.fd,
+        3,
+        0,
+        IoEventType::Send,
+        0,
+        raw_generation};
     const u32 sq_tail_before = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     IoEvent raw_send = make_ev(plain.id, IoEventType::Send, 3);
     raw_send.non_upstream_generation = raw_generation;
@@ -9524,7 +9525,7 @@ struct TlsIouringHarness : SmallLoop {
         conn.tls_out_inflight_len = len;
         conn.tls_out_inflight_generation = generation;
         conn.tls_out_inflight_fd = conn.fd;
-        conn.tls_out_inflight_src = buf;
+        conn.tls_out_inflight_src = View::Borrowed::from(buf, 0);
         conn.pending_ops++;
         conn.send_armed = true;
         conn.on_send = &tls_on_out_drain<TlsIouringHarness>;
@@ -9536,13 +9537,13 @@ struct TlsIouringHarness : SmallLoop {
     bool tls_ciphertext_send_is_current(const Connection& conn) const {
         if (conn.id >= connection_capacity || !conn.tls_out_inflight || !conn.send_armed ||
             conn.pending_ops == 0 || conn.tls_out_inflight_generation == 0 ||
-            conn.tls_out_inflight_fd != conn.fd || conn.tls_out_inflight_src == nullptr ||
-            conn.tls_out_inflight_src != conn.tls_out_buf.data() ||
+            conn.tls_out_inflight_fd != conn.fd || conn.tls_out_inflight_src.data() == nullptr ||
+            conn.tls_out_inflight_src.data() != conn.tls_out_buf.data() ||
             conn.tls_out_inflight_len == 0 || conn.tls_out_inflight_len > conn.tls_out_buf.len())
             return false;
         const auto& state = backend.send_state[conn.id];
-        return state.src == conn.tls_out_inflight_src && state.fd == conn.tls_out_inflight_fd &&
-               state.type == IoEventType::Send &&
+        return state.src == conn.tls_out_inflight_src.data() &&
+               state.fd == conn.tls_out_inflight_fd && state.type == IoEventType::Send &&
                state.generation == conn.tls_out_inflight_generation &&
                state.offset + state.remaining == conn.tls_out_inflight_len;
     }
@@ -10238,12 +10239,12 @@ void tls_key_update_plaintext_probe(void* lp, Connection& conn, IoEvent ev) {
     conn.tls_send_owner_fd = conn.fd;
     conn.tls_send_owner_handler_generation = conn.handler_gen;
     conn.tls_pending_on_send = conn.on_send;
-    conn.tls_send_src = reinterpret_cast<const u8*>(kTlsKeyUpdateResponse);
+    conn.tls_send_src = View::Borrowed::from(reinterpret_cast<const u8*>(kTlsKeyUpdateResponse), 0);
     conn.tls_send_len = sizeof(kTlsKeyUpdateResponse) - 1u;
     conn.tls_send_off = 0;
     i64 consumed = 0;
     diagnostic.response_fill = tls_fill_output<TlsIouringHarness>(
-        loop, conn, conn.tls_send_src, conn.tls_send_len, &consumed);
+        loop, conn, conn.tls_send_src.data(), conn.tls_send_len, &consumed);
     diagnostic.response_plaintext_consumed = consumed;
     if (!range_int{consumed}.to(&conn.tls_send_off)) {
         loop->close_conn(conn);
@@ -10537,7 +10538,7 @@ TEST(tls_iouring, want_read_resume_state_preserves_pipelined_plaintext_until_raw
     conn.tls_send_owner_generation = owner_generation;
     conn.tls_send_owner_fd = conn.fd;
     conn.tls_send_owner_handler_generation = conn.handler_gen;
-    conn.tls_send_src = kReplyTail;
+    conn.tls_send_src = View::Borrowed::from(kReplyTail, 0);
     conn.tls_send_len = sizeof(kReplyTail) - 1;
     conn.tls_send_off = 0;
     conn.tls_pending_on_send = &tls_iouring_logical_send_probe;
@@ -10661,7 +10662,7 @@ TEST(tls_iouring, abandoned_positive_want_read_discards_real_tls_plaintext) {
     conn.tls_send_owner_generation = owner_generation;
     conn.tls_send_owner_fd = conn.fd;
     conn.tls_send_owner_handler_generation = conn.handler_gen;
-    conn.tls_send_src = kResponse;
+    conn.tls_send_src = View::Borrowed::from(kResponse, 0);
     conn.tls_send_len = sizeof(kResponse) - 1;
     conn.tls_pending_on_send = &tls_iouring_logical_send_probe;
     conn.tls_pending_on_recv = &tls_resume_pending_send_recv<TlsIouringHarness>;
@@ -10781,7 +10782,7 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
     conn.tls_send_owner_generation = logical_generation;
     conn.tls_send_owner_fd = conn.fd;
     conn.tls_send_owner_handler_generation = conn.handler_gen;
-    conn.tls_send_src = kResponse;
+    conn.tls_send_src = View::Borrowed::from(kResponse, 0);
     conn.tls_send_len = sizeof(kResponse) - 1u;
     conn.tls_send_off = 0;
     conn.tls_pending_on_send = &tls_iouring_logical_send_probe;
@@ -11043,7 +11044,7 @@ TEST(tls_iouring, need_room_retry_drains_multiple_ciphertext_targets_before_one_
     conn.tls_send_owner_generation = logical_generation;
     conn.tls_send_owner_fd = conn.fd;
     conn.tls_send_owner_handler_generation = conn.handler_gen;
-    conn.tls_send_src = payload;
+    conn.tls_send_src = View::Borrowed::from(payload, 0);
     conn.tls_send_len = sizeof(payload);
     conn.tls_send_off = 0;
     conn.tls_pending_on_send = &tls_iouring_logical_send_probe;
@@ -18928,11 +18929,11 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
         c.idle_return_fd = sv[0];
         c.idle_return_uid = 5;
         c.idle_return_bidx = 0;
-        c.idle_return_config = &cfg_a;
+        c.idle_return_config.set_borrowed(&cfg_a);
         shard.loop->try_deferred_upstream_rearm(c);
-        CHECK_EQ(c.idle_return_fd, -1);            // parked fd consumed
-        CHECK(c.idle_return_config == nullptr);    // pin consumed with the fd
-        CHECK_EQ(shard.upstream->idle_count, 1u);  // pooled, not closed
+        CHECK_EQ(c.idle_return_fd, -1);                       // parked fd consumed
+        CHECK(c.idle_return_config.config_ptr() == nullptr);  // pin consumed with the fd
+        CHECK_EQ(shard.upstream->idle_count, 1u);             // pooled, not closed
         CHECK_EQ(shard.upstream->take_idle(5, 0), sv[0]);
         close(sv[0]);
         close(sv[1]);
@@ -18947,7 +18948,7 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
         c.idle_return_fd = sv[0];
         c.idle_return_uid = 6;
         c.idle_return_bidx = 0;
-        c.idle_return_config = &cfg_b;  // parked under a now-superseded config
+        c.idle_return_config.set_borrowed(&cfg_b);  // parked under a now-superseded config
         shard.loop->try_deferred_upstream_rearm(c);
         CHECK_EQ(c.idle_return_fd, -1);
         CHECK_EQ(shard.upstream->idle_count, 0u);  // refused: not pooled
@@ -18969,7 +18970,7 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
         c.idle_return_fd = sv[0];
         c.idle_return_uid = 7;
         c.idle_return_bidx = 0;
-        c.idle_return_config = &cfg_a;
+        c.idle_return_config.set_borrowed(&cfg_a);
         shard.loop->try_deferred_upstream_rearm(c);
         CHECK_EQ(c.idle_return_fd, -1);
         CHECK_EQ(shard.upstream->idle_count, 0u);  // refused: desynced socket
@@ -18991,7 +18992,7 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
         c.idle_return_fd = sv[0];
         c.idle_return_uid = 9;
         c.idle_return_bidx = 0;
-        c.idle_return_config = &cfg_a;
+        c.idle_return_config.set_borrowed(&cfg_a);
         shard.loop->try_deferred_upstream_rearm(c);
         CHECK_EQ(c.idle_return_fd, -1);
         CHECK(!c.upstream_recv_idle_stale_bytes);
@@ -19053,7 +19054,7 @@ TEST(proxy_reuse, force_close_all_closes_deferred_idle_fd_iouring) {
     live.idle_return_fd = up0[0];
     live.idle_return_uid = 9;
     live.idle_return_bidx = 0;
-    live.idle_return_config = &cfg;
+    live.idle_return_config.set_borrowed(&cfg);
 
     // Already-deferred-closed slot (client fd already gone).
     auto& deferred = shard.loop->conns[1];
@@ -19064,14 +19065,14 @@ TEST(proxy_reuse, force_close_all_closes_deferred_idle_fd_iouring) {
     deferred.idle_return_fd = up1[0];
     deferred.idle_return_uid = 11;
     deferred.idle_return_bidx = 0;
-    deferred.idle_return_config = &cfg;
+    deferred.idle_return_config.set_borrowed(&cfg);
 
     shard.loop->force_close_all();
 
     CHECK_EQ(live.idle_return_fd, -1);
     CHECK_EQ(deferred.idle_return_fd, -1);
-    CHECK(live.idle_return_config == nullptr);
-    CHECK(deferred.idle_return_config == nullptr);
+    CHECK(live.idle_return_config.config_ptr() == nullptr);
+    CHECK(deferred.idle_return_config.config_ptr() == nullptr);
     CHECK(::close(cli[0]) < 0);  // client fd closed by close_conn
     CHECK(::close(up0[0]) < 0);  // parked upstream fd closed (live-client case)
     CHECK(::close(up1[0]) < 0);  // parked upstream fd closed (deferred-close case)
@@ -19121,11 +19122,11 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
             c.idle_return_fd = sv[0];
             c.idle_return_uid = 5;
             c.idle_return_bidx = 0;
-            c.idle_return_config = &cfg_a;
+            c.idle_return_config.set_borrowed(&cfg_a);
             CHECK_FALSE(http1_pipeline_successor_upstream_owners_are_neutral(c));
             shard.loop->try_deferred_upstream_rearm(c);
             CHECK_EQ(c.idle_return_fd, -1);
-            CHECK(c.idle_return_config == nullptr);
+            CHECK(c.idle_return_config.config_ptr() == nullptr);
             CHECK(http1_pipeline_successor_upstream_owners_are_neutral(c));
             CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 1u);
             CHECK_EQ(shard.upstream->take_idle(5, 0), sv[0]);
@@ -19142,10 +19143,10 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
         c.idle_return_fd = sv[0];
         c.idle_return_uid = 6;
         c.idle_return_bidx = 0;
-        c.idle_return_config = &cfg_b;
+        c.idle_return_config.set_borrowed(&cfg_b);
         shard.loop->try_deferred_upstream_rearm(c);
         CHECK_EQ(c.idle_return_fd, -1);
-        CHECK(c.idle_return_config == nullptr);
+        CHECK(c.idle_return_config.config_ptr() == nullptr);
         CHECK(http1_pipeline_successor_upstream_owners_are_neutral(c));
         CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 0u);
         CHECK(::close(sv[0]) < 0);  // closed by the drain, not pooled
@@ -19161,10 +19162,10 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
         c.idle_return_fd = sv[0];
         c.idle_return_uid = 7;
         c.idle_return_bidx = 0;
-        c.idle_return_config = &cfg_a;
+        c.idle_return_config.set_borrowed(&cfg_a);
         shard.loop->try_deferred_upstream_rearm(c);
         CHECK_EQ(c.idle_return_fd, -1);
-        CHECK(c.idle_return_config == nullptr);
+        CHECK(c.idle_return_config.config_ptr() == nullptr);
         CHECK(http1_pipeline_successor_upstream_owners_are_neutral(c));
         CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 0u);
         CHECK(::close(sv[0]) < 0);
@@ -19186,14 +19187,14 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
         c.idle_return_fd = sv[0];
         c.idle_return_uid = 8;
         c.idle_return_bidx = 0;
-        c.idle_return_config = &cfg_a;
+        c.idle_return_config.set_borrowed(&cfg_a);
         c.upstream_recv_cancel_inflight = true;  // cancelled recv has not drained yet
         c.pending_ops = 1;
         const u32 free_before = shard.loop->free_top;
         shard.loop->close_conn_impl(c);
         CHECK(c.close_after_idle_return);
         CHECK_EQ(c.idle_return_fd, sv[0]);
-        CHECK(c.idle_return_config == &cfg_a);
+        CHECK(c.idle_return_config.config_ptr() == &cfg_a);
         CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 0u);
         CHECK_EQ(shard.loop->free_top, free_before);  // slot not freed yet
         // The recv terminal lands: drain pools the fd and performs the postponed free.
@@ -19201,7 +19202,7 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
         c.pending_ops = 0;
         CHECK(shard.loop->try_deferred_upstream_rearm(c));
         CHECK_EQ(c.idle_return_fd, -1);
-        CHECK(c.idle_return_config == nullptr);
+        CHECK(c.idle_return_config.config_ptr() == nullptr);
         CHECK_FALSE(c.close_after_idle_return);
         CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 1u);
         CHECK_EQ(shard.loop->free_top, free_before + 1u);  // freed exactly once
@@ -19225,11 +19226,11 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
         c.idle_return_fd = sv[0];
         c.idle_return_uid = 9;
         c.idle_return_bidx = 0;
-        c.idle_return_config = &cfg_a;
+        c.idle_return_config.set_borrowed(&cfg_a);
         const u32 free_before = shard.loop->free_top;
         shard.loop->close_conn_impl(c);
         CHECK_EQ(c.idle_return_fd, -1);
-        CHECK(c.idle_return_config == nullptr);
+        CHECK(c.idle_return_config.config_ptr() == nullptr);
         CHECK_FALSE(c.close_after_idle_return);
         CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 1u);
         CHECK_EQ(shard.loop->free_top, free_before + 1u);
@@ -19267,7 +19268,7 @@ TEST(proxy_reuse, boundary_parks_until_deferred_idle_return_drains_iouring) {
     c.idle_return_fd = sv[0];
     c.idle_return_uid = 4;
     c.idle_return_bidx = 0;
-    c.idle_return_config = &cfg;
+    c.idle_return_config.set_borrowed(&cfg);
     c.upstream_recv_pause_cancel_pending = true;  // cancel CQE outstanding
     c.upstream_recv_cancel_inflight = true;       // recv terminal outstanding
     const u32 episode = c.upstream_episode;
@@ -19295,7 +19296,7 @@ TEST(proxy_reuse, boundary_parks_until_deferred_idle_return_drains_iouring) {
     c.upstream_recv_cancel_inflight = false;
     CHECK(shard.loop->try_deferred_upstream_rearm(c));
     CHECK_EQ(c.idle_return_fd, -1);
-    CHECK(c.idle_return_config == nullptr);
+    CHECK(c.idle_return_config.config_ptr() == nullptr);
     CHECK(c.http1_boundary_deferred);
     CHECK(c.http1_boundary_ready);
     CHECK(shard.loop->http1_boundary_ready_pending);
@@ -19346,7 +19347,7 @@ TEST(proxy_reuse, parked_boundary_closed_before_idle_return_drains_iouring) {
     c.idle_return_fd = sv[0];
     c.idle_return_uid = 3;
     c.idle_return_bidx = 0;
-    c.idle_return_config = &cfg;
+    c.idle_return_config.set_borrowed(&cfg);
     c.upstream_recv_cancel_inflight = true;
     c.pending_ops = 1;
     REQUIRE(shard.loop->defer_http1_request_boundary(c));
@@ -19402,7 +19403,7 @@ TEST(proxy_reuse, parked_boundary_resolved_during_shard_drain_closes_iouring) {
     c.idle_return_fd = sv[0];
     c.idle_return_uid = 2;
     c.idle_return_bidx = 0;
-    c.idle_return_config = &cfg;
+    c.idle_return_config.set_borrowed(&cfg);
     c.upstream_recv_cancel_inflight = true;
     REQUIRE(shard.loop->defer_http1_request_boundary(c));
 
@@ -19720,7 +19721,7 @@ struct DeferredReturnRig {
     bool parked_state_left() const {
         for (u32 i = 0; i < shard.loop->slots_initialized; i++) {
             if (shard.loop->conns[i].idle_return_fd >= 0 ||
-                shard.loop->conns[i].idle_return_config != nullptr)
+                shard.loop->conns[i].idle_return_config.config_ptr() != nullptr)
                 return true;
         }
         return false;
@@ -32503,7 +32504,7 @@ route exact "/static" { return local_response({
             conn.fd == -1 && conn.on_recv == nullptr && conn.on_send == nullptr &&
             !conn.recv_armed && !conn.send_armed && !conn.recv_paused_for_send &&
             !conn.recv_pause_cancel_pending && !conn.recv_pause_rearm_pending &&
-            conn.pending_ops == 0 && conn.request_config == nullptr &&
+            conn.pending_ops == 0 && conn.request_config.config_ptr() == nullptr &&
             conn.upstream_attempts == 0 && conn.retry_req_send_len == 0 &&
             conn.upstream_retiring_episode == 0 &&
             http1_pipeline_successor_upstream_owners_are_neutral(conn) &&
@@ -32828,7 +32829,7 @@ route exact "/static" { return local_response({
             conn.fd == -1 && conn.on_recv == nullptr && conn.on_send == nullptr &&
             !conn.recv_armed && !conn.send_armed && !conn.recv_paused_for_send &&
             !conn.recv_pause_cancel_pending && !conn.recv_pause_rearm_pending &&
-            conn.pending_ops == 0 && conn.request_config == nullptr &&
+            conn.pending_ops == 0 && conn.request_config.config_ptr() == nullptr &&
             conn.downstream_completed_request_count == 0 && conn.upstream_attempts == 0 &&
             conn.retry_req_send_len == 0 && conn.upstream_retiring_episode == 0 &&
             http1_pipeline_successor_upstream_owners_are_neutral(conn) &&
@@ -33151,7 +33152,7 @@ route exact "/static" { return local_response({
             conn.fd == -1 && conn.on_recv == nullptr && conn.on_send == nullptr &&
             !conn.recv_armed && !conn.send_armed && !conn.recv_paused_for_send &&
             !conn.recv_pause_cancel_pending && !conn.recv_pause_rearm_pending &&
-            conn.pending_ops == 0 && conn.request_config == nullptr &&
+            conn.pending_ops == 0 && conn.request_config.config_ptr() == nullptr &&
             conn.downstream_completed_request_count == 0 && conn.upstream_attempts == 0 &&
             conn.retry_req_send_len == 0 && conn.upstream_retiring_episode == 0 &&
             http1_pipeline_successor_upstream_owners_are_neutral(conn) &&
@@ -33477,7 +33478,7 @@ route exact "/static" { return local_response({
             conn.fd == -1 && conn.on_recv == nullptr && conn.on_send == nullptr &&
             !conn.recv_armed && !conn.send_armed && !conn.recv_paused_for_send &&
             !conn.recv_pause_cancel_pending && !conn.recv_pause_rearm_pending &&
-            conn.pending_ops == 0 && conn.request_config == nullptr &&
+            conn.pending_ops == 0 && conn.request_config.config_ptr() == nullptr &&
             conn.downstream_completed_request_count == 0 && conn.upstream_attempts == 0 &&
             conn.retry_req_send_len == 0 && conn.upstream_retiring_episode == 0 &&
             http1_pipeline_successor_upstream_owners_are_neutral(conn) &&
@@ -33862,7 +33863,7 @@ route "/" {
             conn.fd == -1 && conn.on_recv == nullptr && conn.on_send == nullptr &&
             !conn.recv_armed && !conn.send_armed && !conn.recv_paused_for_send &&
             !conn.recv_pause_cancel_pending && !conn.recv_pause_rearm_pending &&
-            conn.pending_ops == 0 && conn.request_config == nullptr &&
+            conn.pending_ops == 0 && conn.request_config.config_ptr() == nullptr &&
             conn.downstream_completed_request_count == 0 && conn.upstream_attempts == 0 &&
             conn.retry_req_send_len == 0 && conn.upstream_retiring_episode == 0 &&
             http1_pipeline_successor_upstream_owners_are_neutral(conn) &&
@@ -34817,7 +34818,7 @@ route GET "/fixed" {
     for (u32 id = 0; id < shard.loop->slots_initialized; id++) {
         const Connection& conn = shard.loop->conns[id];
         all_connections_settled &=
-            conn.fd == -1 && conn.pending_ops == 0 && conn.request_config == nullptr &&
+            conn.fd == -1 && conn.pending_ops == 0 && conn.request_config.config_ptr() == nullptr &&
             conn.upstream_attempts == 0 && conn.retry_req_send_len == 0 &&
             http1_pipeline_successor_tombstone_is_safe(conn) && conn.pipeline_depth == 0 &&
             conn.pipeline_stash_len == 0 && conn.recv_buf.len() == 0 && conn.send_buf.len() == 0 &&
@@ -43494,7 +43495,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                     self->request_one_admitted =
                         conn.fd >= 0 && conn.upstream_connect_armed && conn.req_start_us != 0 &&
                         conn.recv_armed &&
-                        conn.request_config == self->shard.route_config.config_ptr();
+                        conn.request_config.config_ptr() == self->shard.route_config.config_ptr();
                     if (self->request_one_admitted) {
                         self->request_one_recv_generation = request_one_witness_generation;
                         self->request_one_recv_user_data = encode_non_upstream_user_data(
@@ -44134,7 +44135,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                     self->request_one_admitted =
                         conn.fd >= 0 && conn.upstream_connect_armed && conn.req_start_us != 0 &&
                         conn.recv_armed &&
-                        conn.request_config == self->shard.route_config.config_ptr();
+                        conn.request_config.config_ptr() == self->shard.route_config.config_ptr();
                     if (self->request_one_admitted) {
                         self->request_one_recv_generation = request_one_witness_generation;
                         self->request_one_recv_user_data = encode_non_upstream_user_data(
@@ -44761,7 +44762,7 @@ TEST(route, ordinary_source_coalesced_strict_get_successor_iouring) {
                         self->unadmitted_connection =
                             conn.fd >= 0 && conn.state == ConnState::ReadingHeader &&
                             conn.pipeline_depth == 0 && conn.pipeline_stash_len == 0 &&
-                            conn.req_start_us == 0 && conn.request_config == nullptr &&
+                            conn.req_start_us == 0 && conn.request_config.config_ptr() == nullptr &&
                             !conn.epoch_held;
                         self->unadmitted_request_metadata =
                             conn.req_size == 0 && conn.req_header_end == 0 &&
@@ -45174,7 +45175,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                         self->ingress_neutral =
                             conn.fd >= 0 && conn.state == ConnState::ReadingHeader &&
                             conn.pipeline_depth == 0 && conn.pipeline_stash_len == 0 &&
-                            conn.req_start_us == 0 && conn.request_config == nullptr &&
+                            conn.req_start_us == 0 && conn.request_config.config_ptr() == nullptr &&
                             conn.req_size == 0 && conn.req_header_end == 0 &&
                             conn.req_initial_send_len == 0 && conn.req_path[0] == '\0' &&
                             conn.req_path_canon.ptr == nullptr && conn.upstream_fd < 0 &&
@@ -45295,7 +45296,8 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                             conn.upstream_close_target_owned == 0 &&
                             conn.upstream_close_cancel_owned == 0 &&
                             !conn.upstream_close_pause_cancel_owned && !conn.upstream_slot_held &&
-                            conn.idle_return_fd < 0 && conn.idle_return_config == nullptr &&
+                            conn.idle_return_fd < 0 &&
+                            conn.idle_return_config.config_ptr() == nullptr &&
                             !conn.close_after_idle_return && conn.upstream_recv_buf.len() == 0 &&
                             !conn.h2_proxy_recv_draining && !conn.h2_proxy_synth_quarantined &&
                             !conn.upstream_episode_quarantined &&

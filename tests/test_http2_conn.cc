@@ -712,7 +712,7 @@ void on_coalesced_head_headers(
         outcome.kind = JitDispatchOutcome::Kind::ReturnStatus;
         outcome.status_code = 200;
         outcome.response_body_idx = 1;
-        h2_emit_outcome(*d, sid, outcome, d->conn()->request_config, true);
+        h2_emit_outcome(*d, sid, outcome, d->conn()->request_config.config_ptr(), true);
     } else {
         h2_emit_status(*d, sid, 204);
     }
@@ -893,7 +893,7 @@ TEST(http2_conn, coalesced_head_return_status_does_not_serialize_next_headers) {
     conn.reset();
     RouteConfig cfg;
     REQUIRE_EQ(cfg.add_response_body("representation", 14), 1u);
-    conn.request_config = &cfg;
+    conn.request_config.set_borrowed(&cfg);
 
     u8 responses[1024]{};
     CoalescedHeadLoop loop;
@@ -3716,7 +3716,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         h2.init();
         Connection conn;
         conn.reset();
-        conn.request_config = cfg;
+        conn.request_config.set_borrowed(cfg);
         FakeH2Loop loop;
         loop.bind_h2(conn, &h2);
         u8 response[256]{};
@@ -3839,7 +3839,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         h2.init();
         Connection conn;
         conn.reset();
-        conn.request_config = cfg;
+        conn.request_config.set_borrowed(cfg);
         FakeH2Loop loop;
         loop.bind_h2(conn, &h2);
         u8 response[256]{};
@@ -3896,7 +3896,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
 
         Connection conn;
         conn.reset();
-        conn.request_config = pre_route.get();
+        conn.request_config.set_borrowed(pre_route.get());
         conn.req_path_overridden = true;
         conn.req_path_override = {"/owned", 6};
         conn.target_transform_id = 9;
@@ -3963,7 +3963,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     malformed_h2.init();
     Connection malformed_conn;
     malformed_conn.reset();
-    malformed_conn.request_config = exact.get();
+    malformed_conn.request_config.set_borrowed(exact.get());
     FakeH2Loop malformed_loop;
     malformed_loop.bind_h2(malformed_conn, &malformed_h2);
     u8 malformed_response[256]{};

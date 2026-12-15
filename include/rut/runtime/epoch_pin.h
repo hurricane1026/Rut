@@ -162,6 +162,10 @@ struct PinnedConfigSlot {
 
     [[nodiscard]] bool pinned() const { return route_config != nullptr; }
 
+    [[nodiscard]] constexpr bool operator==(const PinnedConfigSlot& other) const {
+        return epoch_slot == other.epoch_slot && route_config == other.route_config;
+    }
+
     [[nodiscard]] const RouteConfig* config_ptr() const RUT_LIFETIMEBOUND { return route_config; }
 
     [[nodiscard]] EpochLease take() {

@@ -564,17 +564,17 @@ NetReply net_call_for_request(void* connection,
         current_net_error = -4;
         return {};
     }
-    auto reply =
-        current_gateway->net_clients.call(static_cast<ConnectionBase*>(connection)->id,
-                                          generation,
-                                          operation,
-                                          handle,
-                                          endpoint,
-                                          bytes,
-                                          amount,
-                                          monotonic_us() / 1000,
-                                          timeout_ms,
-                                          static_cast<ConnectionBase*>(connection)->request_config);
+    auto* const conn = reinterpret_cast<ConnectionBase*>(connection);
+    auto reply = current_gateway->net_clients.call(conn->id,
+                                                   generation,
+                                                   operation,
+                                                   handle,
+                                                   endpoint,
+                                                   bytes,
+                                                   amount,
+                                                   monotonic_us() / 1000,
+                                                   timeout_ms,
+                                                   conn->request_config.config_ptr());
     if (reply.status == NetReply::kPending)
         current_pending = true;
     else

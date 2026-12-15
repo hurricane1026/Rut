@@ -1923,7 +1923,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     Http2Conn* h2_ptr = conn ? resolve_h2(d.loop, *conn) : nullptr;
     if (!conn || !h2_ptr) return;
     if (auto* stream = h2_ptr->find_stream(stream_id)) stream->headers_received_us = monotonic_us();
-    const RouteConfig* config = conn->request_config;
+    const RouteConfig* config = conn->request_config.config_ptr();
     const bool has_exact_inventory =
         config != nullptr && config->has_exact_strict_local_response_inventory();
     const bool has_strict_inventory =
@@ -2680,7 +2680,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     // Released at the bottom of this batch when nothing stays parked; held across
     // batches otherwise (and dropped on resume or close_conn).
     h2_async_epoch_enter(loop, conn);
-    conn.request_config = pinned_config_ptr(loop->config_ptr);
+    conn.request_config.set_borrowed(pinned_config_ptr(loop->config_ptr));
 
     i64 ctrl_len = 0;
     if constexpr (requires { loop->is_draining(); }) {

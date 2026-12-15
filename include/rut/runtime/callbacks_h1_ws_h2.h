@@ -339,7 +339,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                   }))
         return false;
     else {
-        const RouteConfig* cfg = c.request_config;
+        const RouteConfig* cfg = c.request_config.config_ptr();
         if (!RUT_ENABLE_WEBSOCKET || !c.req_wants_upgrade || !cfg || uid >= cfg->upstream_count ||
             !cfg->upstreams[uid].http2)
             return false;
