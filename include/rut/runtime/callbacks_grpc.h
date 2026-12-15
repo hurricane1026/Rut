@@ -1100,8 +1100,10 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
     auto& h = *h2;
     auto& g = h.grpc;
     if (g.connecting || conn.on_send || g.busy) return;
-    if (h.recv_credit_failed || g.control_len < 0 ||
-        g.control_len > range_constant<sizeof(g.control)>().value()) {
+    constexpr auto kControlCapacity = range_constant<sizeof(g.control)>();
+    using ControlLength = range_int<0, kControlCapacity.value() + 1>;
+    ControlLength offset;
+    if (h.recv_credit_failed || !offset.try_set(g.control_len)) {
         loop->close_conn(conn);
         return;
     }
@@ -1110,27 +1112,28 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
     if (g.client_tls.ssl_ctx && !g.tls_verified && g.preface_sent) return;
     g.busy = true;
     grpc_flush_pending_cancels(h);
-    if (h.conn_recv_credit &&
-        range_int<(sizeof(g.control)), __int128_t{(sizeof(g.control))} + 1>{}.template to<i64>() -
-                range_int{g.control_len}.template to<i64>() >=
-            26) {
+    if (!offset.try_set(g.control_len)) {
+        g.busy = false;
+        loop->close_conn(conn);
+        return;
+    }
+    const auto available = kControlCapacity - offset;
+    if (h.conn_recv_credit && available >= 26) {
         i64 written = 0;
-        const auto result = h.process(nullptr,
-                                      0,
-                                      g.control + range_int{g.control_len}.template to<i64>(),
-                                      range_constant<sizeof(g.control)>().value() - g.control_len,
-                                      &written);
+        const auto result =
+            h.process(nullptr, 0, g.control + offset.index(), available.value(), &written);
         if (result.close) {
             g.busy = false;
             loop->close_conn(conn);
             return;
         }
-        if (written < 0 || written > range_constant<sizeof(g.control)>().value() - g.control_len) {
+        ControlLength amount, next;
+        if (!amount.try_set(written) || !next.try_set_at_most(offset + amount, kControlCapacity)) {
             g.busy = false;
             loop->close_conn(conn);
             return;
         }
-        g.control_len += written;
+        g.control_len = next.value();
     }
     u8* out = conn.send_buf.write_ptr();
     i64 n = 0;
@@ -1329,23 +1332,30 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
                 x->downstream, grpc_h2_handle_of(loop, *down), down->handler_gen};
         }
     }
-    if (g.control_len < 0 || g.control_len > range_constant<sizeof(g.control)>().value()) {
+    constexpr auto kControlCapacity = range_constant<sizeof(g.control)>();
+    using ControlLength = range_int<0, kControlCapacity.value() + 1>;
+    ControlLength offset;
+    if (!offset.try_set(g.control_len)) {
         g.busy = false;
         loop->close_conn(conn);
         return;
     }
+    const auto available = kControlCapacity - offset;
     const auto result = h.process(conn.recv_buf.data(),
                                   conn.recv_buf.len(),
-                                  g.control + range_int{g.control_len}.template to<i64>(),
-                                  range_constant<sizeof(g.control)>().value() - g.control_len,
+                                  g.control + offset.index(),
+                                  available.value(),
                                   &written,
                                   &dispatch);
-    if (written < 0 || written > range_constant<sizeof(g.control)>().value() - g.control_len) {
+    // Frame callbacks may have queued a cancel, so append to the current count.
+    ControlLength amount, next;
+    if (!offset.try_set(g.control_len) || !amount.try_set(written) ||
+        !next.try_set_at_most(offset + amount, kControlCapacity)) {
         g.busy = false;
         loop->close_conn(conn);
         return;
     }
-    g.control_len += written;
+    g.control_len = next.value();
     grpc_flush_pending_cancels(h);
     if (result.consumed > conn.recv_buf.len()) {
         g.busy = false;
