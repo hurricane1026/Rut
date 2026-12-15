@@ -33,20 +33,28 @@ inline bool forward_target_valid(Str target) {
         return false;
     range_int<1, kMaxForwardTargetBytes + 1> length;
     if (!length.try_set(target.len.value())) return false;
+    using Count = range_int<0, kMaxForwardTargetBytes + 1>;
+    using Index = range_int<0, kMaxForwardTargetBytes>;
+    using TripletStart = range_int<0, kMaxForwardTargetBytes - 2>;
     constexpr auto kOne = range_constant<1>();
-    for (range_int<0, kMaxForwardTargetBytes + 1> i; i < length.value();
-         i = i.min(length - kOne) + kOne) {
-        const u8 kValue = byte_value(target.ptr[i.index()]);
+    Count cursor;
+    while (cursor < length.value()) {
+        Index index;
+        if (!index.try_set(cursor.value())) return false;
+        const u8 kValue = byte_value(target.ptr[index.index()]);
         if (kValue <= 0x20 || kValue == 0x7f || kValue == '#') return false;
-        if (kValue == '%') {
-            const auto kRemaining = length - i;
-            if (kRemaining < 3 ||
-                !detail::kForwardTargetHexTable.contains(target.ptr[(i + kOne).index()]) ||
-                !detail::kForwardTargetHexTable.contains(
-                    target.ptr[(i + range_constant<2>()).index()]))
-                return false;
-            if (!i.try_set_at_most(i + range_constant<2>(), length - kOne)) return false;
+        if (kValue != '%') {
+            cursor = index + kOne;
+            continue;
         }
+
+        TripletStart triplet;
+        if (length - index < 3 || !triplet.try_set(index.value()) ||
+            !detail::kForwardTargetHexTable.contains(target.ptr[(triplet + kOne).index()]) ||
+            !detail::kForwardTargetHexTable.contains(
+                target.ptr[(triplet + range_constant<2>()).index()]))
+            return false;
+        cursor = triplet + range_constant<3>();
     }
     return true;
 }
