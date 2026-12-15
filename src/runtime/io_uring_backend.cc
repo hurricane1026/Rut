@@ -4,6 +4,7 @@
 #include "core/expected.h"
 #include "io_uring_send_target.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/callbacks.h"
@@ -509,9 +510,15 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
 // --- Provided buffer ring ---
 
 core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
-    // Allocate buffer memory: kProvidedBufCount * kProvidedBufSize
-    const i64 total_buf_sz = range_int{kProvidedBufCount}.scaled_by<kProvidedBufSize>().value();
-    auto mapped_bufs = buf_base.init_populated(total_buf_sz);
+    checked_index_range<kProvidedBufCount> slots;
+    if (!checked_index_range<kProvidedBufCount>::try_make(kProvidedBufCount, &slots)) {
+        last_init_failure_detail = IoUringInitFailureDetail::RingSizeInvariant;
+        shutdown();
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::IoUring));
+    }
+    constexpr auto kTotalBufBytes =
+        range_constant<kProvidedBufCount>().scaled_by<kProvidedBufSize>();
+    auto mapped_bufs = buf_base.init_populated(kTotalBufBytes.value());
     if (!mapped_bufs) {
         last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferMapping;
         shutdown();
@@ -559,13 +566,11 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     }
 
     // Fill the ring with buffer entries
-    for (u32 i = 0; i < kProvidedBufCount; i++) {
-        io_uring_buf* buf = &buf_ring->bufs[i];
-        buf->addr = reinterpret_cast<u64>(buf_base.data() +
-                                          range_int{i}.template to<i64>() *
-                                              range_int{kProvidedBufSize}.template to<i64>());
+    for (const auto slot : slots) {
+        io_uring_buf* buf = &buf_ring->bufs[slot.index()];
+        buf->addr = reinterpret_cast<u64>(buf_base.data() + slot.scaled_by<kProvidedBufSize>().to_u64());
         buf->len = kProvidedBufSize;
-        buf->bid = static_cast<u16>(i);
+        buf->bid = slot.to<u16>();
     }
     // Advance the ring tail to make all buffers available
     __atomic_store_n(&buf_ring->tail, static_cast<u16>(kProvidedBufCount), __ATOMIC_RELEASE);
@@ -595,6 +600,8 @@ void IoUringBackend::setup_extra_buf_ring(i64 count,
     if (!bounded_count.try_set(count) || !bounded_size.try_set(size) ||
         !bounded_id_base.try_set(id_base) || (bounded_id_base + bounded_count).value() > 65536)
         return;
+    checked_index_range<65536> slots;
+    if (!decltype(slots)::try_make(bounded_count.value(), &slots)) return;
     const auto total_buf_sz = bounded_count * bounded_size;
     decltype(SendState::remaining) total_bytes = 0;
     if (!total_buf_sz.to(&total_bytes)) return;
@@ -621,15 +628,14 @@ void IoUringBackend::setup_extra_buf_ring(i64 count,
     reg.bgid = group;
     u8* const data = base_out.data();
     const auto buf_len = bounded_size.to<decltype(io_uring_buf::len)>();
-    for (i64 i = 0; i < bounded_count.value(); i++) {
-        io_uring_buf* buf = &ring->bufs[i];
-        range_int<0, 65536> bounded_index;
-        if (!bounded_index.try_set(i) || !(bounded_id_base + bounded_index).to(&buf->bid)) {
+    for (const auto slot : slots) {
+        io_uring_buf* buf = &ring->bufs[slot.index()];
+        if (!(bounded_id_base + slot).to(&buf->bid)) {
             munmap(ring_mem, kRingSize);
             base_out.destroy();
             return;
         }
-        buf->addr = reinterpret_cast<u64>(data + (bounded_index * bounded_size).index());
+        buf->addr = reinterpret_cast<u64>(data + (slot * bounded_size).index());
         buf->len = buf_len;
     }
     if (!io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1)) {
