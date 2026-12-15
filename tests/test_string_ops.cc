@@ -107,6 +107,50 @@ TEST(string_ops, literal_replacement_matches_independent_nonoverlapping_referenc
     pool.destroy();
 }
 
+TEST(string_ops, literal_replacement_handles_maximum_needle_and_output) {
+    SlicePool pool;
+    REQUIRE(pool.init(8, 0, SlicePool::kMaxCachedSlices, 1));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+
+    char text[kStringInputLimit];
+    char needle[kStringNeedleLimit];
+    memset(text, 'a', sizeof(text));
+    memset(needle, 'a', sizeof(needle));
+    needle[sizeof(needle) - 1] = 'b';
+    text[sizeof(text) / 2] = 'c';
+    text[sizeof(text) - 1] = 'b';
+    const auto replacement = lit_str("x\0y");
+    constexpr auto kLeading = sizeof(text) - sizeof(needle);
+    Str output;
+    REQUIRE(transform_string(
+        &arena, {text, sizeof(text)}, {needle, sizeof(needle)}, replacement, 2, &output));
+    REQUIRE_EQ(output.len.value(), kLeading + replacement.len.value());
+    CHECK_EQ(memcmp(output.ptr, text, kLeading), 0);
+    CHECK(Str(output.ptr + kLeading, replacement.len).eq(replacement));
+    REQUIRE(transform_string(
+        &arena, {needle, sizeof(needle)}, {needle, sizeof(needle)}, {}, 2, &output));
+    CHECK(output.ptr != nullptr);
+    CHECK_EQ(output.len.value(), 0u);
+
+    // A current bulk block supplies enough contiguous payload for the exact cap.
+    REQUIRE(arena.alloc_bulk(kStringOutputLimit) != nullptr);
+    const Str long_replacement{text, sizeof(text)};
+    REQUIRE(transform_string(&arena, lit_str("aa"), lit_str("a"), long_replacement, 2, &output));
+    REQUIRE_EQ(output.len.value(), kStringOutputLimit);
+    CHECK_EQ(memcmp(output.ptr, text, sizeof(text)), 0);
+    CHECK_EQ(memcmp(output.ptr + sizeof(text), text, sizeof(text)), 0);
+    const auto used = arena.space_used();
+    CHECK_FALSE(
+        transform_string(&arena, lit_str("a!a"), lit_str("a"), long_replacement, 2, &output));
+    CHECK(output.ptr == nullptr);
+    CHECK_EQ(output.len.value(), 0u);
+    CHECK_EQ(arena.space_used(), used);
+    arena.destroy();
+    CHECK_EQ(pool.in_use(), 0u);
+    pool.destroy();
+}
+
 TEST(string_ops, rejects_invalid_inputs_limits_and_storage_without_partial_output) {
     SlicePool pool;
     REQUIRE(pool.init(2));

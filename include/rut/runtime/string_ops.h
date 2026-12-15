@@ -1,7 +1,7 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
-#include "rut/common/trap.h"
 #include "rut/runtime/arena.h"
 namespace rut {
 inline constexpr u32 kStringInputLimit = 8192;
@@ -39,41 +39,53 @@ inline Str trim_ascii_string(Str text) {
         !replacement_size.try_set(replacement.len.value()))
         return false;
     const i64 text_len = text_size.to<i64>();
-    const i64 needle_len = needle_size.to<i64>();
-    const i64 replacement_len = replacement_size.to<i64>();
-    const auto prefix_index = [](i64 index) -> i64 {
-        range_int<0, kStringNeedleLimit> checked;
-        if (!checked.try_set(index)) RUT_TRAP("string prefix index out of bounds");
-        return checked.index();
-    };
+    using TextSlots = checked_index_range<kStringInputLimit>;
+    using NeedleSlots = checked_index_range<kStringNeedleLimit>;
+    using Matched = NeedleSlots::count_type;
+    TextSlots text_slots;
     u16 prefix[kStringNeedleLimit]{};
+    const auto advance_match = [&](char byte, Matched& matched) {
+        NeedleSlots::index_type index;
+        if (!index.try_set(matched.value()) || index >= needle_size.value()) return false;
+        while (index != 0 && byte != needle.ptr[index.index()]) {
+            const auto fallback_slot = index.max(range_constant<1>()) - range_constant<1>();
+            if (!index.try_set_at_most(range_int{fallback_slot.at(prefix)}, fallback_slot))
+                return false;
+        }
+        matched = index;
+        if (byte == needle.ptr[index.index()]) matched = index + range_constant<1>();
+        return true;
+    };
     if (mode == 2) {
-        for (i64 i = 1, j = 0; i < needle_len; ++i) {
-            while (j && needle.ptr[i] != needle.ptr[j]) j = prefix[prefix_index(j - 1)];
-            if (needle.ptr[i] == needle.ptr[j]) ++j;
-            prefix[prefix_index(i)] = j;
+        NeedleSlots needle_slots;
+        if (!NeedleSlots::try_make(needle_size.value(), &needle_slots) ||
+            !TextSlots::try_make(text_size.value(), &text_slots))
+            return false;
+        Matched matched;
+        for (const auto i : needle_slots) {
+            if (i == 0) continue;
+            if (!advance_match(needle.ptr[i.index()], matched) || matched > i.value()) return false;
+            i.at(prefix) = matched.to<u16>();
         }
     }
     // Both passes use KMP: linear work even for adversarial repetitive input.
     const auto scan = [&](auto&& match) {
-        for (i64 i = 0, j = 0; i < text_len; ++i) {
-            while (j && text.ptr[i] != needle.ptr[j]) j = prefix[prefix_index(j - 1)];
-            if (text.ptr[i] == needle.ptr[j]) ++j;
-            if (j == needle_len) {
-                match(i + 1 - needle_len);
-                j = 0;
-            }
+        Matched matched;
+        for (const auto i : text_slots) {
+            if (!advance_match(text.ptr[i.index()], matched)) return false;
+            if (matched != needle_size.value()) continue;
+            const TextSlots::count_type end = i + range_constant<1>();
+            TextSlots::index_type start;
+            if (!start.try_set((end - needle_size).value()) || !match(start, end)) return false;
+            matched = {};
         }
+        return true;
     };
-    range_int<0, __int128_t{kStringInputLimit} + 1> count_size;
-    if (mode == 2) {
-        bool count_ok = true;
-        scan([&](i64) {
-            if (!count_size.try_set_at_most(count_size + range_constant<1>(), text_size))
-                count_ok = false;
-        });
-        if (!count_ok) return false;
-    }
+    TextSlots::count_type count_size;
+    if (mode == 2 && !scan([&](auto, auto) {
+            return count_size.try_set_at_most(count_size + range_constant<1>(), text_size);
+        }))
+        return false;
     const auto removed_size = count_size * needle_size;
     const auto replacement_total = count_size * replacement_size;
     const auto size_range = text_size - removed_size + replacement_total;
@@ -93,7 +105,6 @@ inline Str trim_ascii_string(Str text) {
     void* storage = arena->alloc(allocation_size.to<i64>());
     if (!storage) return false;
     auto* data = ::new (storage) char[allocation_size.to<u32>()];
-    i64 written = 0;
     if (mode < 2) {
         for (i64 i = 0; i < text_len; ++i) {
             const u8 c = static_cast<u8>(text.ptr[i]);
@@ -103,19 +114,37 @@ inline Str trim_ascii_string(Str text) {
                                                          : c);
         }
     } else {
-        i64 copied = 0;
-        scan([&](i64 start) {
-            const i64 length = start - copied;
-            if (length) __builtin_memcpy(data + written, text.ptr + copied, length);
-            written += length;
-            if (replacement_len) __builtin_memcpy(data + written, replacement.ptr, replacement_len);
-            written += range_int{replacement_len}.template to<i64>();
-            copied = start + range_int{needle_len}.template to<i64>();
-        });
-        range_int<0, __int128_t{kStringInputLimit} + 1> copied_size;
-        range_int<1, __int128_t{kStringInputLimit} + 1> tail_size;
-        if (copied_size.try_set(copied) && tail_size.try_set((text_size - copied_size).value()))
-            __builtin_memcpy(data + written, text.ptr + copied, tail_size.to_u64());
+        using OutputLength = range_int<0, __int128_t{kStringOutputLimit} + 1>;
+        OutputLength result_size, written;
+        if (!result_size.try_set(size)) return false;
+        TextSlots::count_type copied;
+        if (!scan([&](auto start, auto end) {
+                TextSlots::count_type segment;
+                OutputLength after_segment, after_replacement;
+                if (!segment.try_set((start - copied).value()) ||
+                    !after_segment.try_set_at_most(written + segment, result_size) ||
+                    !after_replacement.try_set_at_most(after_segment + replacement_size,
+                                                       result_size))
+                    return false;
+                if (segment != 0)
+                    __builtin_memcpy(
+                        data + written.index(), text.ptr + copied.index(), segment.to_u64());
+                if (replacement_size != 0)
+                    __builtin_memcpy(
+                        data + after_segment.index(), replacement.ptr, replacement_size.to_u64());
+                copied = end;
+                written = after_replacement;
+                return true;
+            }))
+            return false;
+        TextSlots::count_type tail;
+        OutputLength final_size;
+        if (!tail.try_set((text_size - copied).value()) ||
+            !final_size.try_set_at_most(written + tail, result_size) ||
+            final_size != result_size.value())
+            return false;
+        if (tail != 0)
+            __builtin_memcpy(data + written.index(), text.ptr + copied.index(), tail.to_u64());
     }
     *output = {data, size};
     return true;
