@@ -81,7 +81,7 @@ def main():
         check(compiler, root, overlay, source=source)
         for before, after in [
             ("(node == chain.tail && tail_pinned)", "false"),
-            ('chain.size -= kUsed;',
+            ("chain.size = next_size.value();",
              "chain.size = 0;"),
             ("chain.head = node->next;", "chain.head = nullptr;"),
         ]:
@@ -225,10 +225,12 @@ def main():
         source = "src/runtime/buffered_send_vector.cc"
         check(compiler, root, overlay, source=source)
         for before, after in [
-            ("source + position.index()", "source + kStep"),
+            ("next.iov_base = const_cast<u8*>(position == 0 ? source : source + position.index());",
+             "next.iov_base = const_cast<u8*>(position == 0 ? source : source + kStep.index());"),
             ("if (after == 0) next_index = cursor + range_constant<1>();",
              "/* leave the previous span selected */"),
-            ("unsent -= kStep;", "unsent = 0;"),
+            ("unsent = (unsent - kStep).max(range_constant<0>());",
+             "unsent = range_constant<0>();"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/buffered_send_vector.h",
                            before, after)

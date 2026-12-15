@@ -14472,6 +14472,27 @@ TEST(buffered_send_vector, invalid_bind_and_advance_do_not_publish_partial_state
         CHECK_EQ(vector.parts[1].iov_base, second);
         CHECK_EQ(vector.parts[1].iov_len, 3u);
     }
+    vector.parts[0].iov_len = SIZE_MAX;
+    CHECK_FALSE(vector.advance(1));
+    CHECK_EQ(vector.parts[0].iov_base, first);
+    CHECK_EQ(vector.parts[0].iov_len, SIZE_MAX);
+    CHECK_EQ(vector.parts[1].iov_base, second);
+    CHECK_EQ(vector.parts[1].iov_len, sizeof(second));
+    CHECK_EQ(vector.message.msg_iov, vector.parts);
+    CHECK_EQ(vector.message.msg_iovlen, 2u);
+    vector.parts[0].iov_len = sizeof(first);
+
+    vector.total_size = 3;
+    CHECK_FALSE(vector.advance(1));
+    CHECK_EQ(vector.total_size, 3);
+    CHECK_EQ(vector.parts[0].iov_base, first);
+    CHECK_EQ(vector.parts[0].iov_len, sizeof(first));
+    CHECK_EQ(vector.parts[1].iov_base, second);
+    CHECK_EQ(vector.parts[1].iov_len, sizeof(second));
+    CHECK_EQ(vector.message.msg_iov, vector.parts);
+    CHECK_EQ(vector.message.msg_iovlen, 2u);
+    vector.total_size = 7;
+
     vector.parts[1].iov_base = second + 1;
     vector.parts[1].iov_len = 2;
     CHECK_FALSE(vector.advance(0));

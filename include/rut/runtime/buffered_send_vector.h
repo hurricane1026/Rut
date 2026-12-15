@@ -76,7 +76,11 @@ struct BufferedSendVector {
     }
 
     [[nodiscard]] constexpr bool advance(i64 n) {
-        if (n < 0 || first_size < 0 || total_size < first_size) return false;
+        using Length = range_int<0, kI64ExclusiveEnd>;
+        Length request, first, total;
+        if (!request.try_set(n) || !first.try_set(first_size) || !total.try_set(total_size) ||
+            total < first.value())
+            return false;
         using PartIndex = range_int<0, 2>;
         range_int<0, 3> index;
         if (message.msg_iov == parts && message.msg_iovlen == 2)
@@ -87,46 +91,44 @@ struct BufferedSendVector {
             index = range_constant<2>();
         else
             return false;
-        const i64 original[2] = {first_size, total_size - first_size};
+        const Length original[2] = {first, (total - first).max(range_constant<0>())};
         const u8* sources[2] = {first_source, second_source};
-        i64 remaining[2]{};
+        Length remaining[2]{};
         auto validate_part = [&](PartIndex part) {
-            const auto i = part.index();
-            range_int<0> admitted;
-            if (!admitted.try_set(parts[i].iov_len) || admitted.value() > original[i] ||
-                (original[i] != 0 && !sources[i]) ||
-                (part < index.value() && admitted.value() != 0) ||
-                (part > index.value() && admitted.value() != original[i]))
+            const auto& span = part.at(parts);
+            const auto original_length = part.at(original);
+            const u8* source = part.at(sources);
+            auto& admitted = part.at(remaining);
+            if (!admitted.try_set(span.iov_len) || admitted > original_length.value() ||
+                (original_length != 0 && !source) || (part < index.value() && admitted != 0) ||
+                (part > index.value() && admitted != original_length.value()))
                 return false;
-            remaining[i] = admitted.value();
-            const i64 offset = original[i] - remaining[i];
-            range_int<0> position;
-            if (!position.try_set(offset)) return false;
-            const u8* expected = offset == 0 ? sources[i] : sources[i] + position.index();
-            return parts[i].iov_base == expected;
+            const auto position = (original_length - admitted).max(range_constant<0>());
+            const u8* expected = position == 0 ? source : source + position.index();
+            return span.iov_base == expected;
         };
         if (!validate_part(range_constant<0>()) || !validate_part(range_constant<1>()))
             return false;
         i64 available = 0;
-        if (add_overflow(remaining[0], remaining[1], &available) || n > available) return false;
-        if (n == 0) return true;
+        if (add_overflow(remaining[0].value(), remaining[1].value(), &available) ||
+            request > available)
+            return false;
+        if (request == 0) return true;
         iovec next_parts[2] = {parts[0], parts[1]};
-        i64 unsent = n;
+        Length unsent = request;
         auto next_index = index;
         auto advance_part = [&] [[nodiscard]] (PartIndex cursor) {
-            const auto part = cursor.index();
-            const i64 kStep = unsent < remaining[part] ? unsent : remaining[part];
-            const i64 after = remaining[part] - kStep;
-            const i64 offset = original[part] - after;
-            range_int<0> position;
-            if (!position.try_set(offset)) return false;
+            const auto available_in_part = cursor.at(remaining);
+            const auto kStep = unsent.min(available_in_part);
+            const auto after = (available_in_part - kStep).max(range_constant<0>());
+            const auto position = (cursor.at(original) - after).max(range_constant<0>());
             size_t native_remaining = 0;
-            if (add_overflow(after, 0, &native_remaining)) return false;
-            const u8* source = sources[part];
-            next_parts[part].iov_base =
-                const_cast<u8*>(offset == 0 ? source : source + position.index());
-            next_parts[part].iov_len = native_remaining;
-            unsent -= kStep;
+            if (!after.try_to_unsigned(&native_remaining)) return false;
+            const u8* source = cursor.at(sources);
+            auto& next = cursor.at(next_parts);
+            next.iov_base = const_cast<u8*>(position == 0 ? source : source + position.index());
+            next.iov_len = native_remaining;
+            unsent = (unsent - kStep).max(range_constant<0>());
             if (after == 0) next_index = cursor + range_constant<1>();
             return true;
         };
