@@ -61,32 +61,56 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
         magnitude = -(value + 1);
         if (add_overflow(magnitude, __uint128_t{1}, &magnitude)) return {};
     }
-    range_int<0, kWideFormatIntegerBufferSize + 1> cursor;
-    if (!cursor.try_set(sizeof(buffer))) return {};
-    do {
-        range_int<0, 10> digit;
-        if (!digit.try_set(static_cast<u64>(magnitude % 10))) return {};
-        range_int<1, kWideFormatIntegerBufferSize + 1> body;
-        if (!body.try_set(cursor.value())) return {};
-        const auto next = body - range_constant<1>();
-        range_int<0, kWideFormatIntegerBufferSize + 1> next_cursor;
-        if (!next_cursor.try_set(next.value())) return {};
-        next.at(buffer) = "0123456789"[digit.index()];
-        cursor = next_cursor;
-        magnitude /= 10;
-    } while (magnitude != 0);
+    // Split at fixed decimal boundaries. The top chunk of a signed 128-bit
+    // magnitude is at most 170, and each lower chunk fits in 18 digits.
+    constexpr i64 kChunkDigits = 18;
+    constexpr i64 kChunkBase = 1'000'000'000'000'000'000;
+    const __uint128_t upper = magnitude / kChunkBase;
+    u64 low_value, middle_value, high_value;
+    if (add_overflow(magnitude % kChunkBase, __uint128_t{0}, &low_value) ||
+        add_overflow(upper % kChunkBase, __uint128_t{0}, &middle_value) ||
+        add_overflow(upper / kChunkBase, __uint128_t{0}, &high_value))
+        return {};
+    range_int<0, kChunkBase> low, middle;
+    range_int<0, 171> high;
+    if (!low.try_set(low_value) || !middle.try_set(middle_value) || !high.try_set(high_value))
+        return {};
+
+    constexpr auto kEnd = range_constant<kWideFormatIntegerBufferSize>();
+    range_int<0, kWideFormatIntegerBufferSize + 1> cursor = kEnd;
+    auto write_chunk = [&](u64 chunk, bool padded) {
+        char scratch[kFormatIntegerBufferSize];
+        const Str text = format_unsigned_integer(chunk, scratch);
+        using ChunkWidth = range_int<1, kChunkDigits + 1>;
+        ChunkWidth digits;
+        if (!digits.try_set(text.len.value())) return false;
+        const ChunkWidth width = padded ? ChunkWidth{range_constant<kChunkDigits>()} : digits;
+        if (width > cursor.value()) return false;
+        range_int<0, kChunkDigits> padding;
+        range_int<0, kWideFormatIntegerBufferSize> start, digits_start;
+        if (!padding.try_set((width - digits).value()) ||
+            !start.try_set((cursor - width).value()) ||
+            !digits_start.try_set((start + padding).value()))
+            return false;
+        __builtin_memset(&start.at(buffer), '0', padding.to_u64());
+        __builtin_memcpy(&digits_start.at(buffer), text.ptr, digits.to_u64());
+        cursor = start;
+        return true;
+    };
+    const bool has_upper = high != 0 || middle != 0;
+    if (!write_chunk(low.to_u64(), has_upper) ||
+        (has_upper && !write_chunk(middle.to_u64(), high != 0)) ||
+        (high != 0 && !write_chunk(high.to_u64(), false)))
+        return {};
     if (negative) {
         range_int<1, kWideFormatIntegerBufferSize + 1> body;
         if (!body.try_set(cursor.value())) return {};
         const auto next = body - range_constant<1>();
-        range_int<0, kWideFormatIntegerBufferSize + 1> next_cursor;
-        if (!next_cursor.try_set(next.value())) return {};
         next.at(buffer) = '-';
-        cursor = next_cursor;
+        cursor = next;
     }
     StrLength length;
-    range_int<0, kWideFormatIntegerBufferSize + 1> end;
-    if (!end.try_set(sizeof(buffer)) || !length.try_set((end - cursor).value())) return {};
+    if (!length.try_set((kEnd - cursor).value())) return {};
     return {buffer + cursor.index(), length};
 }
 

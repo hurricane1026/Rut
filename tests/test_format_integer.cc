@@ -107,9 +107,9 @@ TEST(format_integer, wide_signed_limits_and_member_canaries) {
         memset(holder.buffer, 0x5a, sizeof(holder.buffer));
         const Str actual = format_integer_wide(value, holder.buffer);
         const auto expected_len = strlen(expected);
-        CHECK_EQ(actual.len.value(), static_cast<i64>(expected_len));
+        REQUIRE_EQ(actual.len.value(), static_cast<i64>(expected_len));
+        REQUIRE(actual.ptr == holder.buffer + sizeof(holder.buffer) - expected_len);
         CHECK_EQ(__builtin_memcmp(actual.ptr, expected, actual.len.value()), 0);
-        CHECK(actual.ptr + actual.len.value() == holder.buffer + sizeof(holder.buffer));
         for (const char* p = holder.buffer; p != actual.ptr; ++p) CHECK_EQ(*p, 0x5a);
         CHECK_EQ(holder.before, 'L');
         CHECK_EQ(holder.after, 'R');
@@ -127,6 +127,22 @@ TEST(format_integer, wide_signed_limits_and_member_canaries) {
     check(-99, "-99");
     check(100, "100");
     check(-100, "-100");
+    constexpr __int128 kBase = 1'000'000'000'000'000'000;
+    constexpr __int128 kBaseSquared = kBase * kBase;
+    check(kBase - 1, "999999999999999999");
+    check(kBase, "1000000000000000000");
+    check(kBase + 1, "1000000000000000001");
+    check(-kBase + 1, "-999999999999999999");
+    check(-kBase, "-1000000000000000000");
+    check(-kBase - 1, "-1000000000000000001");
+    check(kBaseSquared - 1, "999999999999999999999999999999999999");
+    check(kBaseSquared, "1000000000000000000000000000000000000");
+    check(kBaseSquared + 1, "1000000000000000000000000000000000001");
+    check(-kBaseSquared + 1, "-999999999999999999999999999999999999");
+    check(-kBaseSquared, "-1000000000000000000000000000000000000");
+    check(-kBaseSquared - 1, "-1000000000000000000000000000000000001");
+    check(kBaseSquared + 2 * kBase + 3, "1000000000000000002000000000000000003");
+    check(-kBaseSquared - 2 * kBase - 3, "-1000000000000000002000000000000000003");
 }
 
 TEST(format_integer, member_canaries_and_pair_boundaries) {
