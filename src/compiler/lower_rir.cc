@@ -5535,20 +5535,24 @@ static bool mir_forward_preflight_lowering_shape_valid(const MirModule& module,
            policy_bundle_valid;
 }
 
+constexpr auto kMirOperationDepthLimit = range_constant<128>();
+using MirOperationDepth = range_int<0, kMirOperationDepthLimit.value() + 2>;
+
 template <typename Predicate>
 [[nodiscard]] static bool mir_has_operation(const MirValue& value,
                                             Predicate includes,
-                                            i64 depth = 0) {
-    if (depth > 128) return true;
+                                            MirOperationDepth depth = {}) {
+    if (depth > kMirOperationDepthLimit.value()) return true;
     if (value.kind == MirValueKind::BoundValue) return false;
     if (includes(value)) return true;
-    if (value.lhs && mir_has_operation(*value.lhs, includes, depth + 1)) return true;
-    if (value.rhs && mir_has_operation(*value.rhs, includes, depth + 1)) return true;
+    const auto next_depth = depth.min(kMirOperationDepthLimit) + range_constant<1>();
+    if (value.lhs && mir_has_operation(*value.lhs, includes, next_depth)) return true;
+    if (value.rhs && mir_has_operation(*value.rhs, includes, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && mir_has_operation(*value.args[i], includes, depth + 1)) return true;
+        if (value.args[i] && mir_has_operation(*value.args[i], includes, next_depth)) return true;
     for (i64 i = 0; i < value.field_inits.len; ++i) {
         auto field = value.field_inits[i].value;
-        if (field && mir_has_operation(*field, includes, depth + 1)) return true;
+        if (field && mir_has_operation(*field, includes, next_depth)) return true;
     }
     return false;
 }
