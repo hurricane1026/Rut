@@ -26,26 +26,23 @@ inline bool forward_target_transform_clean_prefix(Str value) {
     if (value.ptr == nullptr || value.len.value() == 0 ||
         value.len.value() > kMaxForwardTargetTransformPrefixLen || value.ptr[0] != '/')
         return false;
-    range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> length;
+    using PrefixLength = range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1>;
+    PrefixLength length;
     if (!length.try_set(value.len.value())) return false;
-    constexpr auto kOne = range_int<1, 2>{};
-    if (value.len.value() > 1 && value.ptr[(length - kOne).index()] != '/') return false;
-    for (range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> i; i < length.value();
-         i = i.min(length - kOne) + kOne) {
-        const u8 c = byte_value(value.ptr[i.index()]);
-        if (c < 0x21 || c == 0x7f || c == '%' || c == '?' || c == '#') return false;
-        if (value.ptr[i.index()] == '/' && value.ptr[(i - kOne).index()] == '/') return false;
-    }
-    range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> segment_start;
-    for (range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> i; i <= length.value();
-         i = i.min(length) + kOne) {
-        if (i != length.value() && value.ptr[i.index()] != '/') continue;
-        const auto segment_len = i - segment_start;
-        if (segment_len == 1 && value.ptr[segment_start.index()] == '.') return false;
-        if (segment_len == 2 && value.ptr[segment_start.index()] == '.' &&
-            value.ptr[(segment_start + kOne).index()] == '.')
-            return false;
-        segment_start = i.min(length) + kOne;
+    constexpr auto kOne = range_constant<1>();
+    if (length > 1 && value.ptr[(length - kOne).index()] != '/') return false;
+
+    const auto* end = value.ptr + length.index();
+    const auto* segment_start = value.ptr + 1;
+    for (auto* cursor = segment_start; cursor != end; ++cursor) {
+        const u8 byte = byte_value(*cursor);
+        if (byte < 0x21 || byte == 0x7f || byte == '%' || byte == '?' || byte == '#') return false;
+        if (byte != '/') continue;
+        range_int<1, kMaxForwardTargetTransformPrefixLen> segment_length;
+        if (!segment_length.try_set(cursor - segment_start)) return false;
+        if (segment_length == 1 && *segment_start == '.') return false;
+        if (segment_length == 2 && *segment_start == '.' && segment_start[1] == '.') return false;
+        segment_start = cursor + 1;
     }
     return true;
 }
@@ -56,30 +53,38 @@ inline bool forward_target_transform_replacement_prefix(Str value) {
         value.len.value() > kMaxForwardTargetTransformPrefixLen)
         return false;
 
+    using PrefixCount = range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1>;
+    using PrefixIndex = range_int<0, kMaxForwardTargetTransformPrefixLen>;
     range_int<2, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> length;
     if (!length.try_set(value.len.value())) return false;
     constexpr auto kOne = range_constant<1>();
-    range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> query_delimiter = length;
-    for (range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> i; i < length.value();
-         i = i.min(length - kOne) + kOne) {
-        if (value.ptr[i.index()] != '?') continue;
-        if (query_delimiter != length.value()) return false;
-        query_delimiter = i;
+    PrefixCount query_delimiter = length;
+    PrefixCount cursor;
+    while (cursor < length.value()) {
+        PrefixIndex index;
+        if (!index.try_set(cursor.value())) return false;
+        if (value.ptr[index.index()] == '?') {
+            if (query_delimiter != length.value()) return false;
+            query_delimiter = index;
+        }
+        cursor = index + kOne;
     }
-    if (query_delimiter == length.value() ||
-        !forward_target_transform_clean_prefix({value.ptr, query_delimiter.value()}))
+    PrefixIndex delimiter;
+    if (query_delimiter == length.value() || !delimiter.try_set(query_delimiter.value()) ||
+        !forward_target_transform_clean_prefix({value.ptr, delimiter.value()}))
         return false;
 
-    const auto query_begin = query_delimiter + kOne;
-    for (range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> i = query_begin;
-         i < length.value();
-         i = i.min(length - kOne) + kOne) {
-        const u8 c = byte_value(value.ptr[i.index()]);
+    cursor = delimiter + kOne;
+    while (cursor < length.value()) {
+        PrefixIndex index;
+        if (!index.try_set(cursor.value())) return false;
+        const u8 c = byte_value(value.ptr[index.index()]);
         const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         const bool digit = c >= '0' && c <= '9';
         if (!alpha && !digit && c != '.' && c != '_' && c != '~' && c != '-' && c != '=' &&
             c != '&')
             return false;
+        cursor = index + kOne;
     }
     return true;
 }
