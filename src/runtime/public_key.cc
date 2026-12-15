@@ -1,6 +1,7 @@
 #include "rut/runtime/public_key.h"
 
 #include "crypto_rsa_math_internal.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
@@ -49,11 +50,19 @@ namespace {
 [[nodiscard]] bool jwk_modulus(Str input, unsigned char (&output)[512], i64* length) {
     if (!length) return false;
     *length = 0;
-    if (!input.ptr || input.len <= 0 || input.len > 683 || input.len.value() % 4 == 1) return false;
+    constexpr i64 kMaxEncodedSize = 683;
+    constexpr i64 kModulusCapacity = sizeof(output);
+    range_int<1, kMaxEncodedSize + 1> input_length;
+    checked_index_range<kMaxEncodedSize> characters;
+    if (!input.ptr || !input_length.try_set(input.len.value()) ||
+        bounded_remainder<4>(input_length.to_u64()) == 1 ||
+        !decltype(characters)::try_make(input_length.value(), &characters))
+        return false;
     u32 accumulator = 0;
-    u32 bits = 0;
-    for (i64 i = 0; i < input.len.value(); ++i) {
-        const char c = input.ptr[i];
+    range_int<0, 8> pending;
+    range_int<0, kModulusCapacity + 1> written;
+    for (const auto i : characters) {
+        const char c = input.ptr[i.index()];
         u32 value = 0;
         const i64 ch = range_int{c}.value();
         range_int<'A', 'Z' + 1> upper;
@@ -72,16 +81,19 @@ namespace {
         else
             return false;
         accumulator = (accumulator << 6) | value;
-        bits = wrapping_add(range_int{bits}.template to<u32>(), u32{6});
-        if (bits >= 8) {
-            bits = wrapping_sub(range_int{bits}.template to<u32>(), u32{8});
-            if (*length == range_constant<sizeof(output)>().value()) return false;
-            output[(*length)++] = bounded_remainder<256>(accumulator >> bits).to<u8>();
+        const auto appended = pending + range_constant<6>();
+        pending = bounded_remainder<8>(appended.to_u64());
+        if (appended >= 8) {
+            range_int<0, kModulusCapacity> index;
+            if (!index.try_set(written.value())) return false;
+            output[index.index()] =
+                bounded_remainder<256>(accumulator >> pending.to_u64()).to<u8>();
+            written = index + range_constant<1>();
+            *length = written.value();
         }
     }
-    return *length >= 256 && output[0] != 0 &&
-           (bits == 0 ||
-            (accumulator & wrapping_sub(range_int{1u << bits}.template to<u32>(), u32{1})) == 0);
+    constexpr u32 kUnusedBitMasks[] = {0, 1, 3, 7, 15, 31, 63, 127};
+    return written >= 256 && output[0] != 0 && (accumulator & pending.at(kUnusedBitMasks)) == 0;
 }
 }  // namespace
 
