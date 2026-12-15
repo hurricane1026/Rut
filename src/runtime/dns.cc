@@ -299,15 +299,23 @@ void DnsResolver::init() {
                                        u64* expires) {
     if (!host) return -1;
     if (!q.phase) {
+        constexpr auto kAddressSlots = sizeof(DnsResult::addresses) / sizeof(u32);
         for (auto& e : cache) {
             if (e.epoch != epoch || e.server != server || e.port != port || e.expires <= now ||
                 strcmp(e.name, host) != 0)
                 continue;
+            range_int<1, kAddressSlots + 1> cached_count;
+            range_int<0, kAddressSlots> selected;
+            if (!cached_count.try_set(e.result.count) ||
+                !selected.try_set(e.next % cached_count.to<u32>()))
+                continue;
             q.result = e.result;
-            const u32 kIndex = e.next++ % q.result.count;
-            const u32 kFirst = q.result.addresses[0];
-            q.result.addresses[0] = q.result.addresses[kIndex];
-            q.result.addresses[kIndex] = kFirst;
+            e.next = wrapping_add(e.next, u32{1});
+            auto& first = range_constant<0>().at(q.result.addresses);
+            auto& alternate = selected.at(q.result.addresses);
+            const u32 kFirst = first;
+            first = alternate;
+            alternate = kFirst;
             *expires = e.expires;
             return 1;
         }
@@ -463,7 +471,9 @@ void DnsResolver::init() {
     q.close();
     *expires = q.valid_until;
     if (result.ttl && *expires > now) {
-        auto& e = cache[replacement++ % 16];
+        constexpr auto kCacheSlots = sizeof(cache) / sizeof(cache[0]);
+        auto& e = bounded_remainder<kCacheSlots>(replacement).at(cache);
+        replacement = wrapping_add(replacement, u32{1});
         e = {};
         if (copy_dns_name(e.name, host)) {
             e.server = server;
