@@ -1098,10 +1098,10 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
     do {
         char* key_dst = header_bytes_pool + field.at(offsets).key.index();
         char* value_dst = header_bytes_pool + field.at(offsets).value.index();
-        const i64 key_len = key_lens[field.index()];
-        const i64 value_len = value_lens[field.index()];
-        for (i64 j = 0; j < key_len; ++j) key_dst[j] = keys[field.index()][j];
-        for (i64 j = 0; j < value_len; ++j) value_dst[j] = values[field.index()][j];
+        const auto key_len = range_int{key_lens[field.index()]};
+        const auto value_len = range_int{value_lens[field.index()]};
+        copy_policy_bytes(key_dst, keys[field.index()], key_len);
+        copy_policy_bytes(value_dst, values[field.index()], value_len);
         key_entry[field.index()] = {key_dst, key_lens[field.index()]};
         value_entry[field.index()] = {value_dst, value_lens[field.index()]};
     } while (field.try_set_at_most(field + range_constant<1>(), last));
