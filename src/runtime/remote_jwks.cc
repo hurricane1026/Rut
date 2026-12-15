@@ -1,6 +1,7 @@
 #include "rut/runtime/remote_jwks.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
@@ -1170,6 +1171,9 @@ bool JwksFetch::advance_dns_https(u64 now) {
     return accept_dns_result(result, now);
 }
 bool JwksFetch::accept_dns_result(const JwksDnsAddresses& result, u64 now) {
+    using AddressSlots = checked_index_range<RemoteJwks::kMaxDnsAddresses>;
+    AddressSlots incoming;
+    if (!AddressSlots::try_make(result.count, &incoming)) return false;
     if (configuration_.dns_dual_stack) {
         using QueryLength = range_int<17, sizeof(query_) + 1>;
         QueryLength query_size;
@@ -1179,14 +1183,21 @@ bool JwksFetch::accept_dns_result(const JwksDnsAddresses& result, u64 now) {
             return send_dns_query(false, now);
         }
     }
-    if ((range_int{addresses_.count} + range_int{result.count}).value() >
-        RemoteJwks::kMaxDnsAddresses)
+    AddressSlots::count_type existing;
+    AddressSlots merged;
+    if (!existing.try_set(addresses_.count) ||
+        !AddressSlots::try_make((existing + incoming.size()).value(), &merged))
         return false;
-    if (!addresses_.count || result.ttl_seconds < addresses_.ttl_seconds)
+    if (existing == 0 || result.ttl_seconds < addresses_.ttl_seconds)
         addresses_.ttl_seconds = result.ttl_seconds;
-    for (u32 i = 0; i < result.count; ++i)
-        __builtin_memcpy(
-            addresses_.values[addresses_.count++], result.values[i], sizeof(result.values[i]));
+    auto source = incoming.begin();
+    for (const auto destination : merged) {
+        if (destination < existing.value()) continue;
+        const auto& address = (*source).at(result.values);
+        addresses_.count = (destination + range_constant<1>()).to<u32>();
+        __builtin_memcpy(destination.at(addresses_.values), address, sizeof(address));
+        ++source;
+    }
     close_dns();
     if (configuration_.dns_cache_seconds) {
         const u32 kTtl = addresses_.ttl_seconds < configuration_.dns_cache_seconds

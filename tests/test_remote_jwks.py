@@ -240,6 +240,7 @@ def main():
     worker = threading.Thread(target=origin.serve_forever, daemon=True)
     worker.start()
     dns_stop = threading.Event()
+    dual_stack_refused_addresses = [f"127.0.0.{host}" for host in range(4, 10)]
     def answer(query):
         with lock:
             mode = state["dns"]
@@ -289,6 +290,10 @@ def main():
                 records[0] = record(b"\xc0\x0c", 5, alias, ttl=0)
             elif mode == "cname-unrelated":
                 records.append(record(name("unrelated.example"), 1, address))
+        elif args.dual_stack and kind == 1 and mode != "rebind":
+            # The reachable origin follows seven refused addresses across AAAA and A.
+            records = [record(b"\xc0\x0c", kind, socket.inet_aton(refused))
+                       for refused in dual_stack_refused_addresses] + records
         return query[:2] + b"\x81\x80\0\1" + len(records).to_bytes(2, "big") + b"\0\0\0\0" + query[12:] + b"".join(records)
 
     dns = None
@@ -363,6 +368,7 @@ def main():
     dns_worker.start()
     process = None
     refusing = None
+    dual_stack_refusing_sockets = []
     try:
         policy = fixture["first"]
         policy["remoteJwks"] = {"address": "127.0.0.1", "port": origin.server_port,
@@ -400,9 +406,14 @@ def main():
                 if error.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
                     raise SystemExit(77)
                 raise
+            for address in dual_stack_refused_addresses:
+                blocked = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                dual_stack_refusing_sockets.append(blocked)
+                blocked.bind((address, origin.server_port))
             policy["remoteJwks"].update(
                 dnsRecordType="A+AAAA", dnsAddress="127.0.0.1", dnsPort=dns_port,
-                allowedAddresses=["::1", "127.0.0.1"], maxAgeSeconds=5,
+                allowedAddresses=["::1", *dual_stack_refused_addresses, "127.0.0.1"],
+                maxAgeSeconds=5,
                 discoveryPath="/.well-known/openid-configuration",
                 discoveryIssuer=policy["issuer"])
         elif args.dns_tcp:
@@ -1139,6 +1150,8 @@ def main():
         release_response.set()
         if refusing is not None:
             refusing.close()
+        for blocked in dual_stack_refusing_sockets:
+            blocked.close()
         dns_stop.set()
         if dns is not None: dns.close()
         if tcp_dns is not None: tcp_dns.close()
