@@ -24044,7 +24044,7 @@ TEST(jit, frontend_route_wait_result_store_skips_missing_frame_slots) {
     const auto src = R"rut(
 route GET "/x" {
     let ev = wait(downstream.recv())
-    if ev.recv { return 204 } else { return 500 }
+    if ev.recv && ev.eof { return 204 } else { return 500 }
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -24066,33 +24066,112 @@ route GET "/x" {
     auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
     REQUIRE(handler != nullptr);
 
-    struct NoSlotCtx {
-        HandlerCtx ctx{};
-        u64 canary0 = 0x1122334455667788ull;
-        u64 canary1 = 0x8877665544332211ull;
-    } frame;
-
-    auto first = HandlerResult::unpack(handler(nullptr,
-                                               &frame.ctx,
-                                               reinterpret_cast<const u8*>(kGetRootRequest),
-                                               sizeof(kGetRootRequest) - 1,
-                                               nullptr));
-    REQUIRE_EQ(static_cast<u8>(first.action), static_cast<u8>(HandlerAction::Yield));
-    frame.ctx.state = first.next_state;
-    frame.ctx.resume_event_kind = static_cast<u32>(YieldKind::Recv);
-    frame.ctx.resume_event_result = 8;
-    auto done = HandlerResult::unpack(handler(nullptr,
-                                              &frame.ctx,
-                                              reinterpret_cast<const u8*>(kGetRootRequest),
-                                              sizeof(kGetRootRequest) - 1,
-                                              nullptr));
-    CHECK_EQ(static_cast<u8>(done.action), static_cast<u8>(HandlerAction::ReturnStatus));
-    CHECK_EQ(done.status_code, 204);
-    CHECK_EQ(frame.canary0, 0x1122334455667788ull);
-    CHECK_EQ(frame.canary1, 0x8877665544332211ull);
+    constexpr u64 kFirstCanary = 0x1122334455667788ull;
+    constexpr u64 kSecondCanary = 0x8877665544332211ull;
+    constexpr auto kRecv = static_cast<u32>(YieldKind::Recv);
+    for (u32 slot_count : {0u, 1u}) {
+        struct {
+            HandlerCtx ctx{};
+            u64 first_slot = kFirstCanary;
+            u64 second_canary = kSecondCanary;
+        } frame;
+        frame.ctx.slot_count = slot_count;
+        auto first = HandlerResult::unpack(handler(nullptr,
+                                                   &frame.ctx,
+                                                   reinterpret_cast<const u8*>(kGetRootRequest),
+                                                   sizeof(kGetRootRequest) - 1,
+                                                   nullptr));
+        REQUIRE_EQ(first.action, HandlerAction::Yield);
+        frame.ctx.state = first.next_state;
+        frame.ctx.resume_event_kind = kRecv;
+        frame.ctx.resume_event_result = 0;
+        auto done = HandlerResult::unpack(handler(nullptr,
+                                                  &frame.ctx,
+                                                  reinterpret_cast<const u8*>(kGetRootRequest),
+                                                  sizeof(kGetRootRequest) - 1,
+                                                  nullptr));
+        CHECK_EQ(done.action, HandlerAction::ReturnStatus);
+        CHECK_EQ(done.status_code, 204);
+        CHECK_EQ(frame.first_slot, slot_count == 0 ? kFirstCanary : kRecv);
+        CHECK_EQ(frame.second_canary, kSecondCanary);
+    }
 
     engine.shutdown();
     rir.destroy();
+}
+
+TEST(jit, persistent_scalars_use_the_last_physical_frame_slots) {
+    constexpr auto kLastBoolSlot = range_constant<kMaxJitHandlerSlots>() - range_constant<1>();
+    constexpr auto kLastIntSlot = range_constant<kMaxJitHandlerSlots>() - range_constant<2>();
+    constexpr u64 kWideLow = 42;
+    constexpr u64 kWideHigh = 64;
+    constexpr __int128_t kWide = (__int128_t{kWideHigh} << 64) | kWideLow;
+    const struct {
+        const char* name;
+        const char* path;
+        const char* handler;
+        TypeKind kind;
+        u32 slot;
+    } cases[] = {
+        {"last_bool_slot",
+         "/bool",
+         "handler_last_bool_slot",
+         TypeKind::Bool,
+         kLastBoolSlot.to<u32>()},
+        {"last_int_slot", "/int", "handler_last_int_slot", TypeKind::Int, kLastIntSlot.to<u32>()},
+    };
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    for (const auto& scenario : cases) {
+        auto* fn = V(b.create_function(lit(scenario.name), lit(scenario.path), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto written = scenario.kind == TypeKind::Bool
+                           ? V(b.emit_const_bool(true))
+                           : V(b.emit_integer(TypeKind::Int, kWide, {}));
+        VOK(b.emit_ctx_store_scalar(scenario.slot, written));
+        auto loaded = V(b.emit_ctx_load_scalar(scenario.slot, scenario.kind));
+        auto matched = V(b.emit_cmp(Opcode::CmpEq, loaded, written));
+        auto success = V(b.emit_const_i32(204));
+        auto missing = V(b.emit_const_i32(503));
+        auto status = V(b.emit_select(matched, success, missing));
+        VOK(b.emit_ret_status(status));
+    }
+    REQUIRE(rir::verify_module(tc.mod).ok);
+    auto cg = codegen(tc.mod);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    constexpr u64 kCanary = 0x1122334455667788ull;
+    for (const auto& scenario : cases) {
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup(scenario.handler));
+        REQUIRE(handler != nullptr);
+        for (u32 slot_count : {kLastBoolSlot.to<u32>(), kMaxJitHandlerSlots}) {
+            struct {
+                TestHandlerCtxFrame frame{};
+                u64 tail_canary = kCanary;
+            } guarded;
+            auto& frame = guarded.frame;
+            frame.ctx.slot_count = slot_count;
+            auto& low = kLastIntSlot.at(frame.slots);
+            auto& high = kLastBoolSlot.at(frame.slots);
+            low = high = kCanary;
+            const auto result =
+                HandlerResult::unpack(handler(nullptr, &frame.ctx, nullptr, 0, nullptr));
+            const bool available = slot_count == kMaxJitHandlerSlots;
+            const bool wide = scenario.kind == TypeKind::Int;
+            CHECK_EQ(result.action, HandlerAction::ReturnStatus);
+            CHECK_EQ(result.status_code, available ? 204 : 503);
+            CHECK_EQ(low, available && wide ? kWideLow : kCanary);
+            CHECK_EQ(high, available ? (wide ? kWideHigh : 1u) : kCanary);
+            CHECK_EQ(guarded.tail_canary, kCanary);
+        }
+    }
+    engine.shutdown();
+    tc.destroy();
 }
 
 TEST(jit, frontend_route_parameterized_event_waits_emit_payloads) {

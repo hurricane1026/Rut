@@ -1807,7 +1807,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::CtxLoadSlotScalar:
         case rir::Opcode::CtxStoreSlotScalar: {
-            const auto slot = static_cast<u32>(inst.imm.i32_val);
+            range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
+            if (!slot.try_set(inst.imm.i32_val)) RUT_TRAP("invalid JIT persistent scalar slot");
             auto off =
                 LLVMConstInt(c.i32_ty, static_cast<u32>(offsetof(HandlerCtx, slot_count)), 0);
             auto count_ptr =
@@ -1817,11 +1818,18 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto id = load ? inst.result : inst.operands[0];
             auto type = c.cur_fn->values[id.id].type;
             auto ty = c.map_type(type);
-            const auto last = slot + (type->kind == rir::TypeKind::Int ? 1u : 0u);
-            auto available = LLVMBuildICmp(
-                c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, last, 0), "frame.available");
-            const auto byte_offset = sizeof(HandlerCtx) + slot * sizeof(u64);
-            off = LLVMConstInt(c.i32_ty, byte_offset, 0);
+            auto last = slot;
+            if (type->kind == rir::TypeKind::Int &&
+                !last.try_set((slot + range_constant<1>()).value()))
+                RUT_TRAP("JIT persistent scalar exceeds the handler frame");
+            auto available = LLVMBuildICmp(c.builder,
+                                           LLVMIntUGT,
+                                           count,
+                                           LLVMConstInt(c.i32_ty, last.to_u64(), 0),
+                                           "frame.available");
+            const auto byte_offset =
+                range_constant<sizeof(HandlerCtx)>() + slot.scaled_by<sizeof(u64)>();
+            off = LLVMConstInt(c.i64_ty, byte_offset.to_u64(), 0);
             auto ptr = LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "frame.slot.ptr");
             auto selected =
                 LLVMBuildSelect(c.builder, available, ptr, c.ctx_store_sink, "frame.safe.ptr");
@@ -1854,8 +1862,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef has_slot = LLVMBuildICmp(
                 c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, slot, 0), "ctx.has.slot");
 
-            const u32 byte_offset = u32{sizeof(HandlerCtx)} + slot * 8u;
-            LLVMValueRef off = LLVMConstInt(c.i32_ty, byte_offset, 0);
+            const auto byte_offset =
+                range_constant<sizeof(HandlerCtx)>() + range_int{slot}.scaled_by<sizeof(u64)>();
+            LLVMValueRef off = LLVMConstInt(c.i64_ty, byte_offset.to_u64(), 0);
             LLVMValueRef ptr =
                 LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "ctx.slot.ptr");
             LLVMTypeRef slot_i64_ptr_ty = LLVMPointerType(c.i64_ty, 0);
@@ -4629,8 +4638,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef count = LLVMBuildLoad2(c.builder, c.i32_ty, count_ptr, "ctx.slot.count");
             LLVMValueRef has_slot = LLVMBuildICmp(
                 c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, slot, 0), "ctx.has.slot");
-            const u32 byte_offset = u32{sizeof(HandlerCtx)} + slot * 8u;
-            LLVMValueRef off = LLVMConstInt(c.i32_ty, byte_offset, 0);
+            const auto byte_offset =
+                range_constant<sizeof(HandlerCtx)>() + range_int{slot}.scaled_by<sizeof(u64)>();
+            LLVMValueRef off = LLVMConstInt(c.i64_ty, byte_offset.to_u64(), 0);
             LLVMValueRef ptr =
                 LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "ctx.slot.ptr");
             LLVMTypeRef slot_ptr_ty = LLVMPointerType(c.i64_ty, 0);
