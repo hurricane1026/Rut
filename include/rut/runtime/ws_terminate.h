@@ -81,7 +81,7 @@ bool ws_json_count_compare_at_path(
 // 1016–2999, >4999) and the local-only/reserved codes (1004/1005/1006/1015). Single source
 // of truth shared by the receive-side validator (ws_inspect), the `message.close(code)` analyze
 // check, and the add_ws_terminate registration guard, so all three agree on what is sendable.
-constexpr bool ws_valid_close_code(u32 code) {
+[[nodiscard]] constexpr bool ws_valid_close_code(i64 code) {
     return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
            (code >= 3000 && code <= 4999);
 }

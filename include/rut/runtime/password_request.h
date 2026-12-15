@@ -35,7 +35,7 @@ public:
     // prior request, even if terminal. False means no new request was started.
     // A valid begin may record Unavailable when queue/input validation fails.
     [[nodiscard]] bool begin(
-        PasswordWorker& worker, Str password, Str record, u64 now_ms, u32 timeout_ms) {
+        PasswordWorker& worker, Str password, Str record, u64 now_ms, i64 timeout_ms) {
         TimeoutMs timeout;
         u64 deadline = 0;
         if (!timeout.try_set(timeout_ms) || add_overflow(now_ms, timeout.to_u64(), &deadline))

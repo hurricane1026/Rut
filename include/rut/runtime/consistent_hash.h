@@ -101,17 +101,19 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
 }
 
 // No cursor, allocation, floating point or declaration-order dependency.
-inline u32 select_consistent_hash(const ForwardLoadBalance& spec,
-                                  const sockaddr_in* addresses,
-                                  const u16* weights,
-                                  u32 count,
-                                  u8 eligible) {
-    if (spec.hash_status != 1 || !addresses || !weights || count > 8) return count;
-    u32 best = count;
+[[nodiscard]] inline i64 select_consistent_hash(const ForwardLoadBalance& spec,
+                                                const sockaddr_in* addresses,
+                                                const u16* weights,
+                                                i64 count,
+                                                u8 eligible) {
+    range_int<0, 9> bounded_count;
+    if (spec.hash_status != 1 || !addresses || !weights || !bounded_count.try_set(count))
+        return count;
+    i64 best = bounded_count.value();
     u64 best_cost = 0;
-    for (u32 i = 0; i < count; ++i) {
+    for (i64 i = 0; i < bounded_count.value(); ++i) {
         if (addresses[i].sin_family != AF_INET || addresses[i].sin_port == 0) return count;
-        for (u32 j = 0; j < i; ++j) {
+        for (i64 j = 0; j < i; ++j) {
             if (addresses[i].sin_addr.s_addr == addresses[j].sin_addr.s_addr &&
                 addresses[i].sin_port == addresses[j].sin_port)
                 return count;
@@ -119,7 +121,7 @@ inline u32 select_consistent_hash(const ForwardLoadBalance& spec,
         if (!weights[i] || !(eligible & (1u << i))) continue;
         u64 cost = 0;
         if (!consistent_hash_score(spec.hash_digest, addresses[i], cost)) return count;
-        if (best == count || cost * weights[best] < best_cost * weights[i] ||
+        if (best == bounded_count.value() || cost * weights[best] < best_cost * weights[i] ||
             (cost * weights[best] == best_cost * weights[i] &&
              consistent_hash_endpoint_less(addresses[i], addresses[best]))) {
             best = i;

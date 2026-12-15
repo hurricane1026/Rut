@@ -21,8 +21,8 @@ using ConnectionSlotIndex = range_int<0, kMaxConnectionCapacity>;
     return index;
 }
 
-constexpr bool validate_connection_capacity(u32 capacity) {
-    return capacity >= 1 && capacity <= kMaxConnectionCapacity;
+[[nodiscard]] constexpr bool validate_connection_capacity(i64 capacity) {
+    return capacity >= 1 && capacity <= range_int{kMaxConnectionCapacity}.value();
 }
 
 template <typename Loop>

@@ -22,10 +22,11 @@ inline Str trim_ascii_string(Str text) {
 
 // Modes 0/1: ASCII upper/lower. Mode 2: all nonoverlapping literal matches.
 // Failure publishes no partial output. Empty needles are rejected.
-inline bool transform_string(
-    SliceArena* arena, Str text, Str needle, Str replacement, u32 mode, Str* output) {
+[[nodiscard]] inline bool transform_string(
+    SliceArena* arena, Str text, Str needle, Str replacement, i64 mode, Str* output) {
     *output = {};
-    if (!arena || !arena->backend.pool || mode > 2 || text.len.value() > kStringInputLimit ||
+    if (!arena || !arena->backend.pool || mode < 0 || mode > 2 ||
+        text.len.value() > range_int{kStringInputLimit}.value() ||
         (text.len.value() && !text.ptr) || replacement.len.value() > kStringInputLimit ||
         (replacement.len.value() && !replacement.ptr) ||
         (mode == 2 &&

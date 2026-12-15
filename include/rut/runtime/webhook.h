@@ -15,13 +15,13 @@ namespace rut {
 // inclusive on both sides (0 means exact time). No allocation/retained views.
 // This authenticates freshness, not uniqueness: caller must deduplicate verified
 // IDs durably for side effects and coordinate replay state across shards/nodes.
-bool standard_webhook_valid(Str id,
-                            Str timestamp,
-                            Str signature,
-                            Str body,
-                            Str raw_key,
-                            i64 unix_seconds,
-                            u32 tolerance_seconds = 300);
+[[nodiscard]] bool standard_webhook_valid(Str id,
+                                          Str timestamp,
+                                          Str signature,
+                                          Str body,
+                                          Str raw_key,
+                                          i64 unix_seconds,
+                                          i64 tolerance_seconds = 300);
 // Runtime-clock variant used by Crypto.webhookValid in both native and JIT code.
 bool standard_webhook_valid_now(Str id, Str timestamp, Str signature, Str body, Str raw_key);
 }  // namespace rut
