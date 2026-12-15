@@ -112,11 +112,11 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     const bool kNegative = value < 0;
     // Unsigned negation also gives the exact magnitude of INT64_MIN.
     const u64 bits = value;  // Conversion to unsigned is modulo 2^64.
-    u64 magnitude = kNegative ? wrapping_sub(u64{0}, bits) : bits;
+    const u64 magnitude = kNegative ? wrapping_sub(u64{0}, bits) : bits;
     range_int<0, kFormatIntegerBufferSize + 1> cursor;
     if (!cursor.try_set(sizeof(buffer))) return {};
-    auto append_pair = [&] {
-        const auto& pair = bounded_remainder<100>(magnitude).at(kPairs.digits);
+    auto append_pair = [&](range_int<0, 100> remainder) {
+        const auto& pair = remainder.at(kPairs.digits);
         range_int<2, kFormatIntegerBufferSize + 1> body;
         if (!body.try_set(cursor.value())) return false;
         const auto next = body - range_constant<2>();
@@ -126,19 +126,28 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
         cursor = next_cursor;
         return true;
     };
-    while (magnitude >= 100) {
-        if (!append_pair()) return {};
-        magnitude /= 100;
+    range_int<0, 100> leading;
+    if (magnitude >= 100) {
+        if (!append_pair(bounded_remainder<100>(magnitude))) return {};
+        auto quotient = bounded_quotient<100>(magnitude);
+        while (quotient >= 100) {
+            if (!append_pair(bounded_remainder<100>(quotient.to_u64()))) return {};
+            const auto next = quotient.divided_by<100>();
+            if (!quotient.try_set(next.value())) return {};
+        }
+        if (!leading.try_set(quotient.value())) return {};
+    } else {
+        leading = bounded_remainder<100>(magnitude);
     }
-    if (magnitude >= 10) {
-        if (!append_pair()) return {};
+    if (leading >= 10) {
+        if (!append_pair(leading)) return {};
     } else {
         range_int<1, kFormatIntegerBufferSize + 1> body;
         if (!body.try_set(cursor.value())) return {};
         const auto next = body - range_constant<1>();
         range_int<0, kFormatIntegerBufferSize + 1> next_cursor;
         if (!next_cursor.try_set(next.value())) return {};
-        next.at(buffer) = last_decimal_digit(magnitude);
+        next.at(buffer) = last_decimal_digit(leading.to_u64());
         cursor = next_cursor;
     }
     if (kNegative) {
