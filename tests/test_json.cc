@@ -1,4 +1,5 @@
 #include "core/placement_new.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/mapped_array.h"
 #include "test.h"
@@ -501,6 +502,137 @@ TEST(json, configurable_limits_exceed_default_8kb_and_fail_closed_at_new_cap) {
     for (i64 i = 1; i < kCustomBytes; ++i) over.data()[i] = 'y';
     over.data()[kCustomBytes] = '"';
     CHECK(!document.parse({over.data(), kCustomBytes + 1}));
+}
+
+TEST(json, external_workspace_walks_past_default_node_cap) {
+    constexpr i64 kCustomBytes = 65536;
+    constexpr i64 kCustomNodes = 4096;
+    constexpr u32 kMembers = 1100;
+    rut::MappedArray<json::Node> nodes;
+    rut::MappedArray<char> scratch;
+    rut::MappedArray<char> other;
+    range_int<1, __int128_t{UINT32_MAX} + 1> node_count, byte_count;
+    REQUIRE(node_count.try_set(kCustomNodes));
+    REQUIRE(byte_count.try_set(kCustomBytes));
+    REQUIRE(nodes.init(node_count.to<decltype(nodes.size())>()));
+    REQUIRE(scratch.init(byte_count.to<decltype(scratch.size())>()));
+    REQUIRE(other.init(byte_count.to<decltype(other.size())>()));
+
+    char source[16384];
+    range_int<0, sizeof(source) + 1> source_len;
+    checked_index_range<kMembers> member_slots;
+    REQUIRE((checked_index_range<kMembers>::try_make(kMembers, &member_slots)));
+    auto append_source = [&](char c) {
+        range_int<0, sizeof(source)> slot;
+        REQUIRE(slot.try_set(source_len.value()));
+        slot.at(source) = c;
+        source_len = slot + range_constant<1>();
+    };
+    append_source('{');
+    for (const auto member_slot : member_slots) {
+        if (member_slot.value() != 0) append_source(',');
+        append_source('"');
+        append_source('k');
+        char digits[kFormatIntegerBufferSize];
+        const Str name = format_unsigned_integer(member_slot.index(), digits);
+        checked_index_range<11> name_slots;
+        REQUIRE((checked_index_range<11>::try_make(name.len.value(), &name_slots)));
+        for (const auto digit_slot : name_slots) append_source(name.ptr[digit_slot.index()]);
+        append_source('"');
+        append_source(':');
+        append_source('0');
+    }
+    append_source('}');
+
+    json::Document document;
+    document.configure(json::Limits{kCustomBytes, kCustomNodes, json::kMaxDepth + 32},
+                       nodes.data(),
+                       scratch.data(),
+                       other.data());
+    REQUIRE(document.parse({source, source_len.value()}));
+    CHECK_EQ(document.count, static_cast<i64>(2 * kMembers + 1));
+    CHECK_EQ(document.size(0), static_cast<i64>(kMembers));
+    const i64 first = document.pointer(lit_str("/k0"));
+    const i64 last = document.pointer(lit_str("/k1099"));
+    REQUIRE(first != json::kNone);
+    REQUIRE(last != json::kNone);
+    CHECK((document.raw(first).eq(lit_str("0"))));
+    CHECK((document.raw(last).eq(lit_str("0"))));
+
+    char output[kCustomBytes];
+    json::Writer writer{output, sizeof(output)};
+    REQUIRE(document.write(0, writer));
+    CHECK_EQ(output[0], '{');
+    range_int<1, kCustomBytes + 1> output_len;
+    REQUIRE(output_len.try_set(writer.len));
+    CHECK_EQ(output[(output_len - range_constant<1>()).index()], '}');
+
+    range_int<1, sizeof(source) + 1> valid_end;
+    REQUIRE(valid_end.try_set(source_len.value()));
+    source[(valid_end - range_constant<1>()).index()] = ',';
+    append_source('"');
+    append_source('\\');
+    append_source('u');
+    append_source('0');
+    append_source('0');
+    append_source('6');
+    append_source('b');
+    append_source('1');
+    append_source('0');
+    append_source('9');
+    append_source('9');
+    append_source('"');
+    append_source(':');
+    append_source('1');
+    append_source('}');
+    REQUIRE_FALSE(document.parse({source, source_len.value()}));
+}
+
+TEST(json, malformed_node_links_fail_closed_without_poisoning_document) {
+    json::Document document;
+    REQUIRE(document.parse(lit_str("[0,1]")));
+    const i64 saved_next = document.nodes[1].next;
+    document.nodes[1].next = -2;
+    char output[32];
+    __builtin_memset(output, 0x5a, sizeof(output));
+    json::Writer writer{output, sizeof(output)};
+    CHECK_EQ(document.size(0), 0);
+    CHECK_NE(document.at(0, 0), json::kNone);
+    CHECK_EQ(document.at(0, 1), json::kNone);
+    CHECK_NE(document.pointer(lit_str("/0")), json::kNone);
+    CHECK_EQ(document.pointer(lit_str("/1")), json::kNone);
+    CHECK_FALSE(document.write(0, writer));
+    CHECK_EQ(writer.len, 2);
+    CHECK((Str{output, writer.len}.eq(lit_str("[0"))));
+    CHECK_EQ(output[2], 'Z');
+    CHECK_EQ(output[31], 'Z');
+    document.nodes[1].next = document.count;
+    __builtin_memset(output, 0x5a, sizeof(output));
+    writer = json::Writer{output, sizeof(output)};
+    CHECK_EQ(document.size(0), 0);
+    CHECK_NE(document.at(0, 0), json::kNone);
+    CHECK_EQ(document.at(0, 1), json::kNone);
+    CHECK_EQ(document.pointer(lit_str("/1")), json::kNone);
+    CHECK_FALSE(document.write(0, writer));
+    CHECK_EQ(writer.len, 2);
+    CHECK((Str{output, writer.len}.eq(lit_str("[0"))));
+    CHECK_EQ(output[2], 'Z');
+    CHECK_EQ(output[31], 'Z');
+    document.nodes[1].next = saved_next;
+    const i64 saved_count = document.count;
+    document.count = -1;
+    CHECK_EQ(document.size(0), 0);
+    CHECK_EQ(document.pointer(lit_str("/0")), json::kNone);
+    document.count = saved_count;
+    const i64 saved_max_nodes = document.limits.max_nodes;
+    document.limits.max_nodes = 1;
+    CHECK_EQ(document.size(0), 0);
+    CHECK_EQ(document.at(0, 0), json::kNone);
+    CHECK_EQ(document.pointer(lit_str("/0")), json::kNone);
+    document.limits.max_nodes = saved_max_nodes;
+    writer = json::Writer{output, sizeof(output)};
+    REQUIRE(document.write(0, writer));
+    CHECK((Str{output, writer.len}.eq(lit_str("[0,1]"))));
 }
 
 int main(int argc, char** argv) {

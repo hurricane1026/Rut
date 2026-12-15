@@ -175,6 +175,20 @@ namespace detail {
 using Cursor = range_int<0>;
 using ByteIndex = range_int<0, INT64_MAX>;
 
+struct NodeCursor {
+    ByteIndex index{};
+    bool has_value = false;
+};
+
+[[nodiscard]] inline bool load_node_cursor(i64 raw, i64 count, i64 max_nodes, NodeCursor* out) {
+    if (!out) return false;
+    out->has_value = false;
+    if (raw == kNone) return true;
+    if (raw < 0 || raw >= count || raw >= max_nodes || !out->index.try_set(raw)) return false;
+    out->has_value = true;
+    return true;
+}
+
 [[nodiscard]] inline ByteIndex checked_index(Str source, Cursor position) {
     ByteIndex index;
     if (!source.ptr || position >= source.len.value() || !index.try_set(position.value()))
@@ -475,6 +489,10 @@ struct Document {
     detail::Cursor p;
     bool valid = true;
 
+    [[nodiscard]] bool node_cursor(i64 raw, detail::NodeCursor& out) const {
+        return detail::load_node_cursor(raw, count, limits.max_nodes, &out);
+    }
+
     void configure(Limits custom_limits, Node* nodes_buf, char* scratch_buf, char* other_buf) {
         if (custom_limits.max_bytes <= 0 || custom_limits.max_nodes <= 0 ||
             custom_limits.max_depth <= 0) {
@@ -514,13 +532,15 @@ struct Document {
         return false;
     }
     [[nodiscard]] Str raw(i64 i) const {
-        if (i < 0 || i >= count || i >= limits.max_nodes) return {};
-        return source.slice(nodes[i].start, nodes[i].end);
+        detail::NodeCursor node;
+        if (!node_cursor(i, node) || !node.has_value) return {};
+        return source.slice(nodes[node.index.index()].start, nodes[node.index.index()].end);
     }
     [[nodiscard]] bool string(i64 i, Writer& w) const {
-        if (i < 0 || i >= count || i >= limits.max_nodes) return false;
-        i64 start = nodes[i].start;
-        return nodes[i].kind == Kind::String && decode(source, &start, w);
+        detail::NodeCursor node;
+        if (!node_cursor(i, node) || !node.has_value) return false;
+        i64 start = nodes[node.index.index()].start;
+        return nodes[node.index.index()].kind == Kind::String && decode(source, &start, w);
     }
     [[nodiscard]] bool key_equal(i64 a, i64 b) {
         Writer x{scratch, limits.max_bytes}, y{other, limits.max_bytes};
@@ -560,7 +580,7 @@ struct Document {
             detail::advance(source, p);
             whitespace();
             const char close = c == '[' ? ']' : '}';
-            i64 last = kNone;
+            detail::NodeCursor last;
             if (!take(close)) {
                 while (valid) {
                     i64 key = kNone;
@@ -577,22 +597,39 @@ struct Document {
                             break;
                         }
                         // Reject decoded duplicate member names, including escaped aliases.
-                        for (i64 n = nodes[id.index()].child; n != kNone; n = nodes[n].next) {
-                            if (key_equal(nodes[n].key, key)) {
+                        detail::NodeCursor n;
+                        if (!node_cursor(nodes[id.index()].child, n)) {
+                            valid = false;
+                            break;
+                        }
+                        while (n.has_value) {
+                            const auto current = n.index;
+                            if (key_equal(nodes[current.index()].key, key)) {
                                 valid = false;
                                 break;
                             }
+                            detail::NodeCursor next;
+                            if (!node_cursor(nodes[current.index()].next, next)) {
+                                valid = false;
+                                break;
+                            }
+                            n = next;
                         }
                     }
                     if (!valid) break;
                     const i64 child = parse_child(nesting);
                     if (!valid) break;
-                    nodes[child].key = key;
-                    if (last == kNone)
+                    detail::NodeCursor child_node;
+                    if (!node_cursor(child, child_node) || !child_node.has_value) {
+                        valid = false;
+                        break;
+                    }
+                    nodes[child_node.index.index()].key = key;
+                    if (!last.has_value)
                         nodes[id.index()].child = child;
                     else
-                        nodes[last].next = child;
-                    last = child;
+                        nodes[last.index.index()].next = child;
+                    last = child_node;
                     whitespace();
                     if (take(close)) break;
                     if (!take(',')) {
@@ -662,10 +699,16 @@ struct Document {
         return valid = valid && p == s.len.value();
     }
     [[nodiscard]] i64 size(i64 id) const {
-        if (id < 0 || id >= count || id >= limits.max_nodes) return 0;
+        detail::NodeCursor object;
+        if (!node_cursor(id, object) || !object.has_value) return 0;
         detail::Cursor n;
-        for (i64 i = nodes[id].child; i != kNone; i = nodes[i].next) {
-            if (i < 0 || i >= count || i >= limits.max_nodes) return 0;
+        detail::NodeCursor child;
+        if (!node_cursor(nodes[object.index.index()].child, child)) return 0;
+        while (child.has_value) {
+            const auto current = child.index;
+            detail::NodeCursor next;
+            if (!node_cursor(nodes[current.index()].next, next)) return 0;
+            child = next;
             detail::ByteIndex previous;
             if (n >= count || !previous.try_set(n.value())) return 0;
             n = previous + range_constant<1>();
@@ -673,16 +716,20 @@ struct Document {
         return n.value();
     }
     [[nodiscard]] i64 at(i64 id, i64 index) const {
-        if (id < 0 || id >= count || id >= limits.max_nodes || index < 0) return kNone;
+        detail::NodeCursor object;
+        if (!node_cursor(id, object) || !object.has_value || index < 0) return kNone;
         detail::Cursor remaining;
         if (!remaining.try_set(index)) return kNone;
-        i64 n = nodes[id].child;
-        while (n != kNone && remaining != 0) {
-            if (n < 0 || n >= count || n >= limits.max_nodes) return kNone;
-            n = nodes[n].next;
+        detail::NodeCursor node;
+        if (!node_cursor(nodes[object.index.index()].child, node)) return kNone;
+        while (node.has_value && remaining != 0) {
+            const auto current = node.index;
+            detail::NodeCursor next;
+            if (!node_cursor(nodes[current.index()].next, next)) return kNone;
+            node = next;
             remaining = remaining.max(range_constant<1>()) - range_constant<1>();
         }
-        return n >= 0 && n < count && n < limits.max_nodes ? n : kNone;
+        return node.has_value ? node.index.value() : kNone;
     }
     [[nodiscard]] static bool index(Str s, i64* out) {
         if (!s.ptr || !out || s.len.value() <= 0 || s.ptr[0] < '0' || s.ptr[0] > '9' ||
@@ -693,7 +740,8 @@ struct Document {
     // RFC 6901 string form, not URI-fragment form. Empty pointer selects root.
     [[nodiscard]] i64 pointer(Str path) {
         if (!valid || count <= 0 || count > limits.max_nodes) return kNone;
-        i64 id = 0;
+        detail::NodeCursor current;
+        if (!node_cursor(0, current) || !current.has_value) return kNone;
         detail::Cursor pos;
         if ((path.len.value() != 0 && !path.ptr) || path.len.value() > limits.max_bytes)
             return kNone;
@@ -716,27 +764,36 @@ struct Document {
             }
             if (!token.ok) return kNone;
             const Str key{other, token.len};
-            if (nodes[id].kind == Kind::Array) {
+            detail::NodeCursor object;
+            if (!node_cursor(current.index.value(), object) || !object.has_value) return kNone;
+            const Node& object_node = nodes[object.index.index()];
+            if (object_node.kind == Kind::Array) {
                 i64 n;
                 if (!index(key, &n)) return kNone;
-                id = at(id, n);
-            } else if (nodes[id].kind == Kind::Object) {
+                const i64 child = at(current.index.value(), n);
+                if (!node_cursor(child, current) || !current.has_value) return kNone;
+            } else if (object_node.kind == Kind::Object) {
                 i64 found = kNone;
-                for (i64 n = nodes[id].child; n != kNone; n = nodes[n].next) {
-                    if (n < 0 || n >= count || n >= limits.max_nodes) return kNone;
+                detail::NodeCursor n;
+                if (!node_cursor(object_node.child, n)) return kNone;
+                while (n.has_value) {
+                    const auto current = n.index;
                     Writer decoded{scratch, limits.max_bytes};
-                    if (!string(nodes[n].key, decoded)) return kNone;
+                    const i64 key_id = nodes[current.index()].key;
+                    if (!string(key_id, decoded)) return kNone;
                     if (Str{scratch, decoded.len}.eq(key)) {
-                        found = n;
+                        found = current.value();
                         break;
                     }
+                    detail::NodeCursor next;
+                    if (!node_cursor(nodes[current.index()].next, next)) return kNone;
+                    n = next;
                 }
-                id = found;
+                if (!node_cursor(found, current) || !current.has_value) return kNone;
             } else
                 return kNone;
-            if (id < 0 || id >= count || id >= limits.max_nodes) return kNone;
         }
-        return id;
+        return current.index.value();
     }
     [[nodiscard]] bool write(i64 id,
                              Writer& w,
@@ -744,12 +801,13 @@ struct Document {
                              Str value = {},
                              bool remove = false,
                              i64 append = kNone) {
-        if (id < 0 || id >= count || id >= limits.max_nodes) return false;
+        detail::NodeCursor node;
+        if (!node_cursor(id, node) || !node.has_value) return false;
         if (id == replace) {
             if (!remove) w.text(value);
             return w.ok;
         }
-        const Node& n = nodes[id];
+        const Node& n = nodes[node.index.index()];
         if (n.kind != Kind::Object && n.kind != Kind::Array) {
             if (n.kind == Kind::String) {
                 Writer decoded{scratch, limits.max_bytes};
@@ -762,17 +820,25 @@ struct Document {
         const bool obj = n.kind == Kind::Object;
         w.put(obj ? '{' : '[');
         bool first = true;
-        for (i64 child = n.child; child != kNone; child = nodes[child].next) {
-            if (child < 0 || child >= count || child >= limits.max_nodes) return false;
-            if (child == replace && remove) continue;
-            if (!first) w.put(',');
-            first = false;
-            if (obj) {
-                Writer key{scratch, limits.max_bytes};
-                if (!string(nodes[child].key, key) || !quote({scratch, key.len}, w)) return false;
-                w.put(':');
+        detail::NodeCursor child;
+        if (!node_cursor(n.child, child)) return false;
+        while (child.has_value) {
+            const auto current = child.index;
+            const i64 child_id = current.value();
+            if (child_id != replace || !remove) {
+                if (!first) w.put(',');
+                first = false;
+                if (obj) {
+                    Writer key{scratch, limits.max_bytes};
+                    if (!string(nodes[current.index()].key, key) || !quote({scratch, key.len}, w))
+                        return false;
+                    w.put(':');
+                }
+                if (!write(child_id, w, replace, value, remove, append)) return false;
             }
-            if (!write(child, w, replace, value, remove, append)) return false;
+            detail::NodeCursor next;
+            if (!node_cursor(nodes[current.index()].next, next)) return false;
+            child = next;
         }
         if (id == append) {
             if (!first) w.put(',');
@@ -819,7 +885,9 @@ inline bool apply(
     }
     if (op == Op::Element && !d.parse(b)) return false;
     if (!d.parse(a)) return false;
-    const Kind kind = d.nodes[0].kind;
+    detail::NodeCursor root;
+    if (!d.node_cursor(0, root) || !root.has_value) return false;
+    const Kind kind = d.nodes[root.index.index()].kind;
     if (op == Op::Parse) {
         view = a;
         return true;
@@ -895,20 +963,33 @@ inline bool apply(
         if (kind != Kind::Object) return false;
         w.put('[');
         bool first = true;
-        for (i64 n = d.nodes[0].child; n != kNone; n = d.nodes[n].next) {
+        detail::NodeCursor n;
+        if (!d.node_cursor(d.nodes[root.index.index()].child, n)) return false;
+        while (n.has_value) {
+            const auto current = n.index;
             if (!first) w.put(',');
             first = false;
-            if (!d.write(d.nodes[n].key, w)) return false;
+            if (!d.write(d.nodes[current.index()].key, w)) return false;
+            detail::NodeCursor next;
+            if (!d.node_cursor(d.nodes[current.index()].next, next)) return false;
+            n = next;
         }
         w.put(']');
         return w.ok;
     }
     if (op == Op::Member) {
         if (kind != Kind::Object) return false;
-        for (i64 n = d.nodes[0].child; n != kNone; n = d.nodes[n].next) {
+        detail::NodeCursor n;
+        if (!d.node_cursor(d.nodes[root.index.index()].child, n)) return false;
+        while (n.has_value) {
+            const auto current = n.index;
             Writer key{d.scratch, d.limits.max_bytes};
-            if (!d.string(d.nodes[n].key, key)) return false;
-            if (Str{d.scratch, key.len}.eq(b)) return d.write(0, w, n, c);
+            const i64 key_id = d.nodes[current.index()].key;
+            if (!d.string(key_id, key)) return false;
+            if (Str{d.scratch, key.len}.eq(b)) return d.write(0, w, current.value(), c);
+            detail::NodeCursor next;
+            if (!d.node_cursor(d.nodes[current.index()].next, next)) return false;
+            n = next;
         }
         Writer member{d.other, d.limits.max_bytes};
         if (!quote(b, member)) return false;
@@ -924,7 +1005,10 @@ inline bool apply(
         if (id == kNone) return false;
         if (op == Op::Remove && id == 0) return false;
         if (op == Op::Append) {
-            return d.nodes[id].kind == Kind::Array && d.write(0, w, kNone, c, false, id);
+            detail::NodeCursor target;
+            if (!d.node_cursor(id, target) || !target.has_value) return false;
+            return d.nodes[target.index.index()].kind == Kind::Array &&
+                   d.write(0, w, kNone, c, false, id);
         }
         return d.write(0, w, id, c, op == Op::Remove);
     }
