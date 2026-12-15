@@ -50597,6 +50597,70 @@ route POST "/" {
     rir.destroy();
 }
 
+TEST(frontend, analyze_race_nested_decision_enforces_subtree_arm_budget) {
+    constexpr char kSource[] = R"rut(
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    reply = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      match req.path {
+        "/nested" => {
+          if req.http11 {
+            match req.header("X-Mode").or("") {
+              "a" => return 201
+              "b" => return 202
+              "c" => return 203
+              "d" => return 204
+              "e" => return 205
+              "f" => return 206
+              "g" => return 207
+              _ => return 208
+            }
+          } else { return 211 }
+        }
+        "/one" => return 212
+        "/two" => return 213
+        "/three" => return 214
+        "/four" => return 210
+%s        _ => return 215
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    constexpr bool kCases[] = {false, true};
+    for (const bool over_limit : kCases) {
+        char source[2048];
+        range_int<1, sizeof(source)> length;
+        REQUIRE(length.try_set(snprintf(source,
+                                        sizeof(source),
+                                        kSource,
+                                        over_limit ? "        \"/extra\" => return 216\n" : "")));
+        auto tokens = lex(Str{source, length.value()});
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        if (over_limit) {
+            REQUIRE(!hir);
+            CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+            const char* nested_arm = strstr(source, "/nested\"");
+            REQUIRE(nested_arm != nullptr);
+            CHECK_EQ(hir.error().span.start, nested_arm - source);
+            continue;
+        }
+        REQUIRE(hir);
+        const auto& decisions = hir->routes[0].terminal_decisions;
+        REQUIRE_EQ(decisions.len, 3u);
+        CHECK_EQ(decisions[0].arms.len, 6u);
+        CHECK_EQ(decisions[0].nested_arm_count, 16u);
+        CHECK_EQ(decisions[1].kind, HirTerminalDecision::Kind::If);
+        CHECK_EQ(decisions[1].nested_arm_count, 10u);
+        CHECK_EQ(decisions[2].nested_arm_count, 8u);
+    }
+}
+
 TEST(frontend, analyze_race_match_guarded_case_falls_through_to_unguarded_case) {
     const char* source = R"rut(
 route POST "/" {
@@ -51564,6 +51628,7 @@ route POST "/" {
     REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 1);
     CHECK_FALSE(hir->routes[0].terminal_decisions[0].bind_value);
     CHECK(hir->routes[0].terminal_decisions[0].subject.kind == HirExprKind::LetIn);
+    CHECK_EQ(hir->routes[0].terminal_decisions[0].nested_arm_count, 2u);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};

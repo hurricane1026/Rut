@@ -21738,6 +21738,9 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                                  i64 local_count,
                                                                  const MatchPayloadBinding* binding,
                                                                  i64 decision_depth = 0) {
+    using NestedArmCount = range_int<0, 17>;
+    using DecisionArmIndex = range_int<0, HirTerminalDecision::kMaxArms>;
+    using DecisionIndex = range_int<0, HirRoute::kMaxTerminalDecisions>;
     decltype(route->locals.len) legacy_local_count = 0;
     if (!range_int{local_count}.to(&legacy_local_count))
         return frontend_error(FrontendError::TooManyItems, stmt.span);
@@ -21891,15 +21894,20 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
         bool seen_unguarded_bool_case[2]{};
         bool seen_unguarded_variant_case[HirVariant::kMaxCases]{};
         i64 seen_variant_count = 0;
-        for (i64 ai = 0; ai < stmt.match_arms.len; ++ai) {
-            const auto& ast_arm = stmt.match_arms[ai];
+        checked_index_range<AstStatement::kMaxMatchArms> ast_arms;
+        if (!decltype(ast_arms)::try_make(stmt.match_arms.len, &ast_arms))
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        for (const auto ai : ast_arms) {
+            const auto& ast_arm = ai.at(stmt.match_arms.data);
             if (!ast_arm.stmt || (ast_arm.has_guard && ast_arm.guard == nullptr))
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
             if (seen_wildcard)
                 return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-            if (decision->arms.len >= HirTerminalDecision::kMaxArms)
+            DecisionArmIndex slot;
+            if (!slot.try_set(decision->arms.len))
                 return frontend_error(FrontendError::TooManyItems, ast_arm.span);
-            HirMatchArm* child = &decision->arms.data[decision->arms.len++];
+            HirMatchArm* child = &slot.at(decision->arms.data);
+            decision->arms.len = (slot + range_constant<1>()).to<decltype(decision->arms.len)>();
             child->span = ast_arm.span;
             child->race_wait_index = arm->race_wait_index;
             child->race_logical_arm = arm->race_logical_arm;
@@ -22005,9 +22013,6 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                child_binding_ptr,
                                                decision_depth + 1);
             if (!body) return core::make_unexpected(body.error());
-            if (decision->nested_arm_count >= 16)
-                return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-            ++decision->nested_arm_count;
         }
         if (!seen_wildcard) {
             bool exhaustive = false;
@@ -22018,19 +22023,22 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 exhaustive = seen_variant_count == mod.variants[subject->variant_index].cases.len;
             if (!exhaustive) return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         }
-        i64 subtree_arms = decision->arms.len;
-        for (i64 ai = 0; ai < decision->arms.len; ++ai) {
-            const auto& child = decision->arms[ai];
-            if (child.body_kind != HirMatchArm::BodyKind::Decision) continue;
-            if (child.decision_index >= route->terminal_decisions.len)
-                return frontend_error(FrontendError::UnsupportedSyntax, child.span);
-            const auto& nested = route->terminal_decisions[child.decision_index];
-            if (nested.nested_arm_count > 16 - subtree_arms)
-                return frontend_error(FrontendError::UnsupportedSyntax, child.span);
-            subtree_arms += nested.nested_arm_count;
-        }
-        if (subtree_arms > 16 || !range_int{subtree_arms}.to(&decision->nested_arm_count))
+        checked_index_range<HirTerminalDecision::kMaxArms> hir_arms;
+        if (!decltype(hir_arms)::try_make(decision->arms.len, &hir_arms))
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+        NestedArmCount subtree_arms = hir_arms.size();
+        for (const auto ai : hir_arms) {
+            const auto& child = ai.at(decision->arms.data);
+            if (child.body_kind != HirMatchArm::BodyKind::Decision) continue;
+            DecisionIndex nested_index;
+            if (!nested_index.try_set(child.decision_index) ||
+                nested_index >= route->terminal_decisions.len)
+                return frontend_error(FrontendError::UnsupportedSyntax, child.span);
+            const auto& nested = route->terminal_decisions[nested_index.index()];
+            if (!subtree_arms.try_set((subtree_arms + range_int{nested.nested_arm_count}).value()))
+                return frontend_error(FrontendError::UnsupportedSyntax, child.span);
+        }
+        decision->nested_arm_count = subtree_arms.to<u8>();
         decision->complete = true;
         arm->body_kind = HirMatchArm::BodyKind::Decision;
         arm->decision_index = decision_index;
@@ -22495,18 +22503,23 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 install_arithmetic_facts(cond_expr, true, then_locals.data, then_locals.len);
                 install_arithmetic_facts(cond_expr, false, else_locals.data, else_locals.len);
             }
-            i64 nested_arm_total = 0;
-            for (i64 branch = 0; branch < 2; ++branch) {
-                if (decision->arms.len >= HirTerminalDecision::kMaxArms)
+            NestedArmCount nested_arm_total;
+            constexpr auto kBranchCount = range_constant<2>();
+            range_int<0, kBranchCount.value()> branch;
+            do {
+                DecisionArmIndex slot;
+                if (!slot.try_set(decision->arms.len))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);
-                auto* child = &decision->arms.data[decision->arms.len++];
-                child->span = branch == 0 ? stmt.then_stmt->span : stmt.else_stmt->span;
-                child->race_wait_index = arm->race_wait_index;
-                child->race_logical_arm = arm->race_logical_arm;
-                child->is_wildcard = true;
+                auto* child = &slot.at(decision->arms.data);
+                decision->arms.len =
+                    (slot + range_constant<1>()).to<decltype(decision->arms.len)>();
                 const auto* branch_stmt = branch == 0 ? stmt.then_stmt : stmt.else_stmt;
                 if (branch_stmt == nullptr)
                     return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+                child->span = branch_stmt->span;
+                child->race_wait_index = arm->race_wait_index;
+                child->race_logical_arm = arm->race_logical_arm;
+                child->is_wildcard = true;
                 const HirLocal* branch_locals = branch == 0 ? then_locals.data : else_locals.data;
                 const auto branch_local_count = branch == 0 ? then_locals.len : else_locals.len;
                 if (branch == 0 && folds_false) {
@@ -22548,18 +22561,19 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                    decision_depth + 1);
                 if (!body) return core::make_unexpected(body.error());
                 if (child->body_kind == HirMatchArm::BodyKind::Decision) {
-                    if (child->decision_index >= route->terminal_decisions.len)
+                    DecisionIndex nested_index;
+                    if (!nested_index.try_set(child->decision_index) ||
+                        nested_index >= route->terminal_decisions.len)
                         return frontend_error(FrontendError::UnsupportedSyntax, child->span);
-                    const auto& nested = route->terminal_decisions[child->decision_index];
-                    if (nested.nested_arm_count > 16 - nested_arm_total)
+                    const auto& nested = route->terminal_decisions[nested_index.index()];
+                    if (!nested_arm_total.try_set(
+                            (nested_arm_total + range_int{nested.nested_arm_count}).value()))
                         return frontend_error(FrontendError::UnsupportedSyntax, child->span);
-                    nested_arm_total += nested.nested_arm_count;
                 }
-            }
-            nested_arm_total += decision->arms.len;
-            if (nested_arm_total > 16 ||
-                !range_int{nested_arm_total}.to(&decision->nested_arm_count))
+            } while (branch.try_set((branch + range_constant<1>()).value()));
+            if (!nested_arm_total.try_set((nested_arm_total + kBranchCount).value()))
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+            decision->nested_arm_count = nested_arm_total.to<u8>();
             decision->complete = true;
             arm->body_kind = HirMatchArm::BodyKind::Decision;
             arm->decision_index = decision_index;
