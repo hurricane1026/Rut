@@ -21,6 +21,7 @@
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/es256_policy.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/forward_auth.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/http_call.h"
@@ -2345,33 +2346,19 @@ static FrontendResult<Str> make_impl_function_name(HirGeneratedNames*& store,
 }
 
 static void append_i128_decimal(std::string& out, __int128 value) {
-    if (value == 0) {
-        out += '0';
-        return;
-    }
-    if (value < 0) out += "neg";
-    auto digit_char = [](range_int<-9, 10> rem) -> char {
-        const auto magnitude = (rem < 0 ? range_constant<0>() - rem : rem).max(range_constant<0>());
-        return (range_constant<'0'>() + magnitude).to<char>();
-    };
-    char digits[48]{};
-    range_int<0, 49> count;
-    while (value != 0) {
-        i64 scalar_digit = 0;
-        range_int<-9, 10> digit;
-        if (!try_narrow_integer(value % 10, &scalar_digit) || !digit.try_set(scalar_digit))
-            RUT_TRAP("i128 decimal remainder outside digit range");
-        range_int<1, 49> next;
-        if (!next.try_set_at_most(count + range_constant<1>(), range_constant<48>()))
-            RUT_TRAP("i128 decimal digits exceed scratch capacity");
-        (next - range_constant<1>()).at(digits) = digit_char(digit);
-        count = next;
-        value /= 10;
-    }
-    while (count > 0) {
-        const auto index = count.max(range_constant<1>()) - range_constant<1>();
-        out += index.at(digits);
-        count = index;
+    char buffer[kWideFormatIntegerBufferSize];
+    const Str text = format_integer_wide(value, buffer);
+    range_int<1, kWideFormatIntegerBufferSize + 1> length;
+    if (!text.ptr || !length.try_set(text.len.value()))
+        RUT_TRAP("i128 decimal formatter returned an invalid length");
+    if (value < 0) {
+        constexpr auto kSign = range_constant<1>();
+        if (length <= kSign.value() || *text.ptr != '-')
+            RUT_TRAP("i128 decimal formatter omitted the negative sign");
+        out += "neg";
+        out.append(text.ptr + kSign.index(), (length - kSign).to_u64());
+    } else {
+        out.append(text.ptr, length.to_u64());
     }
 }
 

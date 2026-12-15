@@ -27264,6 +27264,54 @@ route GET "/users" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
 }
+TEST(frontend, source_range_integer_impl_target_names_use_exact_decimal_bounds) {
+    const struct {
+        const char* range;
+        Str function_name;
+    } cases[] = {
+        {"Int<-170141183460469231731687303715884105728...1000000000000000000000000000000000001>",
+         lit_str("__impl_Distinct_Box_int_range_neg170141183460469231731687303715884105728_"
+                 "1000000000000000000000000000000000001_code")},
+        {"Int<-1000000000000000000000000000000000001...170141183460469231731687303715884105727>",
+         lit_str("__impl_Distinct_Box_int_range_neg1000000000000000000000000000000000001_"
+                 "170141183460469231731687303715884105727_code")},
+        {"Int<-1000000000000000001...1000000000000000001>",
+         lit_str("__impl_Distinct_Box_i64_range_neg1000000000000000001_1000000000000000001_code")},
+        {"Int<0...1000000000000000001>",
+         lit_str("__impl_Distinct_Box_u64_range_0_1000000000000000001_code")},
+    };
+    for (const auto& tc : cases) {
+        const std::string target = std::string("Box<") + tc.range + ">";
+        const std::string source =
+            "protocol Distinct { func code() -> i32 }\n"
+            "struct Box<T> { value: T }\n" +
+            target + " impl Distinct { func code(self: " + target + ") -> i32 => 204 }\n" +
+            "type Target = " + tc.range + R"rut(
+route GET "/" {
+    let box = Box(value: Target(0))
+    if box.code() == 204 { return 204 } else { return 500 }
+}
+)rut";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir->impls.len, 1u);
+        REQUIRE_EQ(hir->impls[0].methods.len, 1u);
+        const auto function_index = hir->impls[0].methods[0].function_index;
+        REQUIRE(function_index < hir->functions.len);
+        CHECK(hir->functions[function_index].name.eq(tc.function_name));
+
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
 TEST(frontend, source_generic_struct_impl_method_dispatch_is_supported) {
     const auto src = R"rut(
 protocol Hashable { func hash() -> i32 }
