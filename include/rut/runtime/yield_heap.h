@@ -13,6 +13,7 @@ struct Entry {
 };
 
 // Callers own a heap bounded by their validated connection capacity plus 256.
+using Index = range_int<0, __int128_t{kMaxConnectionCapacity} + 256>;
 using Count = range_int<0, __int128_t{kMaxConnectionCapacity} + 257>;
 
 [[nodiscard]] constexpr Count checked_count(i64 size) {
@@ -30,16 +31,20 @@ using Count = range_int<0, __int128_t{kMaxConnectionCapacity} + 257>;
 
 constexpr void sift_down(Entry* entries, i64 size, i64 i) {
     const auto limit = checked_count(size);
-    auto current = checked_count(i);
-    while (true) {
-        const auto left = current.scaled_by<2>() + range_constant<1>();
-        const auto right = left + range_constant<1>();
+    const auto start = checked_count(i);
+    const auto first_leaf = limit.divided_by<2>();
+    if (start >= first_leaf.value()) return;
+    Index current;
+    if (!current.try_set(start.value())) RUT_TRAP("yield heap start is not a readable index");
+    while (current < first_leaf.value()) {
+        Index child;
+        if (!child.try_set((current.scaled_by<2>() + range_constant<1>()).value()))
+            RUT_TRAP("yield heap child is not a readable index");
         auto smallest = current;
-        Count child;
-        if (child.try_set(left.value()) && child < limit.value() &&
-            entries[child.index()].deadline_ns < entries[smallest.index()].deadline_ns)
+        if (entries[child.index()].deadline_ns < entries[current.index()].deadline_ns)
             smallest = child;
-        if (child.try_set(right.value()) && child < limit.value() &&
+        const auto right = child + range_constant<1>();
+        if (right < limit.value() && child.try_set(right.value()) &&
             entries[child.index()].deadline_ns < entries[smallest.index()].deadline_ns)
             smallest = child;
         if (smallest == current.value()) break;
@@ -55,16 +60,18 @@ constexpr void sift_down(Entry* entries, i64 size, i64 i) {
 // into an already-scanned prefix and leave a stale timer behind.
 [[nodiscard]] constexpr i64 remove_by_conn(Entry* entries, i64* size, i64 conn_id) {
     const auto limit = checked_count(*size);
-    Count kept;
-    Count removed;
-    for (Count i; i < limit.value(); i = advance_count(i, limit)) {
-        if (range_int{entries[i.index()].conn_id} != conn_id) {
-            entries[kept.index()] = entries[i.index()];
-            kept = advance_count(kept, limit);
-        } else {
-            removed = advance_count(removed, limit);
-        }
+    if (limit == 0) return 0;
+    const auto* end = entries + limit.index();
+    // The destination advances only when the source keeps an entry, so it
+    // cannot overtake the source or reach end before a write.
+    auto* destination = entries;
+    for (const auto* source = entries; source != end; ++source) {
+        if (range_int{source->conn_id} == conn_id) continue;
+        *destination = *source;
+        ++destination;
     }
+    const auto kept = checked_count(destination - entries);
+    const auto removed = checked_count((limit - kept).value());
     *size = kept.value();
     if (removed > 0) {
         Count remaining = kept.divided_by<2>();
