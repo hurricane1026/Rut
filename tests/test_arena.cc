@@ -1625,6 +1625,97 @@ TEST(response_body_chain, cross_node_completion_preserves_the_receive_tail) {
     pool.destroy();
 }
 
+TEST(response_body_chain, maximum_consume_drains_available_bytes_and_preserves_the_pinned_tail) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 0).has_value());
+    ResponseBodyChain chain;
+    const u8 prefix[ResponseBodyChain::kPayload]{};
+    const u8 suffix[] = {7, 8, 9};
+    REQUIRE(chain.append(pool, prefix, sizeof(prefix)));
+    REQUIRE(chain.append(pool, suffix, sizeof(suffix)));
+    auto* const tail = chain.tail;
+    REQUIRE_NE(chain.head, tail);
+    chain.consume(sizeof(prefix) - 1, true);
+    CHECK_EQ(chain.front_size(), 1);
+    CHECK_EQ(pool.in_use(), 2u);
+
+    chain.consume(INT64_MAX, true);
+    REQUIRE_EQ(chain.head, tail);
+    CHECK_EQ(chain.tail, tail);
+    CHECK_EQ(tail->offset, tail->len);
+    CHECK_EQ(chain.size, 0);
+    CHECK_EQ(pool.in_use(), 1u);
+    chain.consume(0, true);
+    CHECK_EQ(chain.head, tail);
+    chain.consume(0);
+    CHECK_EQ(chain.head, nullptr);
+    CHECK_EQ(chain.tail, nullptr);
+    CHECK_EQ(chain.owner, nullptr);
+    CHECK_EQ(pool.in_use(), 0u);
+    pool.destroy();
+}
+
+TEST(response_body_chain, consume_rejects_invalid_current_node_accounting_without_mutation) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 0).has_value());
+    ResponseBodyChain chain;
+    const u8 prefix[ResponseBodyChain::kPayload]{};
+    const u8 suffix[] = {7, 8, 9};
+    REQUIRE(chain.append(pool, prefix, sizeof(prefix)));
+    REQUIRE(chain.append(pool, suffix, sizeof(suffix)));
+    auto* const head = chain.head;
+    auto* const tail = chain.tail;
+    REQUIRE_NE(head, tail);
+    const i64 valid_size = chain.size;
+    const u32 head_dirty = head->dirty_end;
+    constexpr u32 kHeadLength = sizeof(prefix);
+    constexpr u32 kOverBody = ResponseBodyChain::kMaxBody + 1;
+    struct InvalidAccounting {
+        i64 size;
+        u32 length;
+        u32 offset;
+        i64 request;
+    };
+    const InvalidAccounting invalid[] = {
+        {valid_size, kHeadLength, kHeadLength + 1, 1},
+        {kHeadLength - 1, kHeadLength, 0, 1},
+        {-1, kHeadLength, 0, 1},
+        {kOverBody, kHeadLength, 0, 1},
+        {valid_size, kOverBody, 0, 1},
+        {valid_size, kHeadLength, kOverBody, 1},
+        {valid_size, kHeadLength, 0, -1},
+    };
+    for (const auto& accounting : invalid) {
+        chain.size = accounting.size;
+        head->len = accounting.length;
+        head->offset = accounting.offset;
+        chain.consume(accounting.request);
+        REQUIRE_EQ(chain.head, head);
+        CHECK_EQ(chain.tail, tail);
+        CHECK_EQ(head->next, tail);
+        CHECK_EQ(chain.owner, &pool);
+        CHECK_EQ(chain.size, accounting.size);
+        CHECK_EQ(head->len, accounting.length);
+        CHECK_EQ(head->offset, accounting.offset);
+        CHECK_EQ(head->dirty_end, head_dirty);
+        CHECK_EQ(pool.in_use(), 2u);
+    }
+
+    // A prior node may be consumed before invalid accounting in the next one is discovered.
+    chain.size = valid_size - 1;
+    head->len = kHeadLength;
+    head->offset = 0;
+    chain.consume(INT64_MAX);
+    REQUIRE_EQ(chain.head, tail);
+    CHECK_EQ(chain.size, 2);
+    CHECK_EQ(tail->offset, 0u);
+    CHECK_EQ(tail->len, sizeof(suffix));
+    CHECK_EQ(pool.in_use(), 1u);
+    chain.release();
+    CHECK_EQ(pool.in_use(), 0u);
+    pool.destroy();
+}
+
 TEST(response_body_chain, exhausted_reservation_is_atomic_and_reusable) {
     SlicePool pool;
     constexpr u32 kTestBulk = 4;

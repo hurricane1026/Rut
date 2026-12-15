@@ -16,13 +16,22 @@ namespace {
                                                               bool tail_pinned) {
     auto* node = chain.head;
     if (!node) return nullptr;
-    const i64 kAvailable = chain.front_size();
-    const i64 kUsed = *pending < kAvailable ? *pending : kAvailable;
-    const auto end = range_int{node->len};
-    const i64 kOffset = node->offset;
-    node->offset = range_int{kOffset + kUsed}.max(range_constant<0>()).min(end).to<u32>();
-    chain.size -= kUsed;
-    *pending -= kUsed;
+    using BodySize = range_int<0, __int128_t{ResponseBodyChain::kMaxBody} + 1>;
+    range_int<0, kI64ExclusiveEnd> request;
+    BodySize size, offset, end;
+    if (!request.try_set(*pending) || !size.try_set(chain.size) || !offset.try_set(node->offset) ||
+        !end.try_set(node->len) || offset > end.value())
+        return nullptr;
+    const auto available = (end - offset).max(range_constant<0>());
+    if (available > size.value()) return nullptr;
+
+    const auto used = request.min(available);
+    const auto next_offset = offset + used;
+    const auto next_size = size - used;
+    const auto next_request = request - used;
+    node->offset = next_offset.to<decltype(node->offset)>();
+    chain.size = next_size.value();
+    *pending = next_request.value();
     if (node->offset != node->len || (node == chain.tail && tail_pinned)) return nullptr;
     chain.head = node->next;
     return node;
