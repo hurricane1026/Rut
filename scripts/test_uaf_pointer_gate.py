@@ -63,7 +63,9 @@ def test_kqueue_uaf_gate(plugin, clang):
             'using KqueueContext = i64;\n'
             'using KqueueTarget = i64;\n'
             'template <typename T> struct KqueueHolder { T* held; };\n'
-            'struct KqueueBackend { void* legacy_ctx = nullptr; };\n'
+            'struct KqueueBackend {\n'
+            '    void* legacy_ctx = nullptr;\n'
+            '};\n'
             '}  // namespace rut\n'
         )
         loop_h_baseline = (
@@ -181,6 +183,172 @@ def test_kqueue_uaf_gate(plugin, clang):
         if tpl_alias_fail.returncode != 1 or ORIGIN_MESSAGE not in tpl_alias_fail.stdout:
             raise RuntimeError('kqueue template-argument alias-only mutation did not fail:\n' +
                                tpl_alias_fail.stdout + tpl_alias_fail.stderr)
+
+        # Global --strict-uaf-pointers must reject unchanged legacy fields in native kqueue audit.
+        backend_h.write_text(backend_h_baseline)
+        kqueue_global_fail = run([*driver, '--strict-uaf-pointers'], cwd=root)
+        kqueue_global_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (kqueue_global_fail.returncode != 1 or
+                '1 strict UAF pointer sites rejected' not in kqueue_global_fail.stdout or
+                not any(line.startswith('include/rut/runtime/kqueue_backend.h:') and
+                        line.endswith(VOID_MESSAGE)
+                        for line in kqueue_global_fail.stdout.splitlines()) or
+                len(kqueue_global_rows) != 1 or
+                kqueue_global_rows[0]['rejected'] is not True):
+            raise RuntimeError('kqueue audit with --strict-uaf-pointers did not reject unchanged '
+                               'legacy field:\n' +
+                               kqueue_global_fail.stdout + kqueue_global_fail.stderr)
+
+        # --allow-uaf-pointer-in exempts unchanged legacy kqueue files under --strict-uaf-pointers.
+        kqueue_allowed = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_backend.h'],
+            cwd=root,
+        )
+        kqueue_allowed_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (kqueue_allowed.returncode != 0 or
+                '3/3 native kqueue sources covered' not in kqueue_allowed.stdout or
+                '0 changed sites rejected' not in kqueue_allowed.stdout or
+                len(kqueue_allowed_rows) != 1 or
+                kqueue_allowed_rows[0]['rejected'] is not False):
+            raise RuntimeError('allowlisted kqueue file failed under --strict-uaf-pointers:\n' +
+                               kqueue_allowed.stdout + kqueue_allowed.stderr)
+
+        # Allowlist must not exempt newly added fields in an allowlisted kqueue file.
+        backend_h.write_text(
+            backend_h_baseline.replace(
+                '    void* legacy_ctx = nullptr;\n};\n',
+                '    void* legacy_ctx = nullptr;\n    Connection* added_conn = nullptr;\n};\n',
+            )
+        )
+        kqueue_allow_added = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_backend.h'],
+            cwd=root,
+        )
+        kqueue_allow_added_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (kqueue_allow_added.returncode != 1 or
+                POOLED_MESSAGE not in kqueue_allow_added.stdout or
+                not any(row['message'] == POOLED_MESSAGE and row['rejected']
+                        for row in kqueue_allow_added_rows) or
+                not any(row['message'] == VOID_MESSAGE and not row['rejected']
+                        for row in kqueue_allow_added_rows)):
+            raise RuntimeError('allowlisted kqueue file exempted a changed raw pointer field:\n' +
+                               kqueue_allow_added.stdout + kqueue_allow_added.stderr)
+        backend_h.write_text(backend_h_baseline)
+
+        # Stale --allow-uaf-pointer-in on a covered kqueue file with no raw pointer fields must fail.
+        kqueue_stale = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_backend.h',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_event_loop.h'],
+            cwd=root,
+        )
+        if (kqueue_stale.returncode != 1 or
+                'include/rut/runtime/kqueue_event_loop.h: unused --allow-uaf-pointer-in entry'
+                not in kqueue_stale.stdout):
+            raise RuntimeError('stale kqueue --allow-uaf-pointer-in entry was not rejected:\n' +
+                               kqueue_stale.stdout + kqueue_stale.stderr)
+
+        # --strict-uaf-pointers-in must reject unchanged fields in native kqueue audit too.
+        kqueue_strict_file = run(
+            [*driver, '--strict-uaf-pointers-in', 'include/rut/runtime/kqueue_backend.h'],
+            cwd=root,
+        )
+        kqueue_strict_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (kqueue_strict_file.returncode != 1 or
+                '1 strict UAF pointer sites rejected' not in kqueue_strict_file.stdout or
+                VOID_MESSAGE not in kqueue_strict_file.stdout or
+                len(kqueue_strict_rows) != 1 or
+                kqueue_strict_rows[0]['rejected'] is not True):
+            raise RuntimeError('--strict-uaf-pointers-in did not reject unchanged kqueue field:\n' +
+                               kqueue_strict_file.stdout + kqueue_strict_file.stderr)
+
+        # Passing an uncovered non-kqueue runtime header must fail coverage (both strict and allowlist).
+        uncovered_kqueue_h = root / 'include' / 'rut' / 'runtime' / 'uncovered.h'
+        uncovered_kqueue_h.write_text('#pragma once\nnamespace rut { struct Unused {}; }\n')
+        for extra_flags in (
+            ['--strict-uaf-pointers-in', 'include/rut/runtime/uncovered.h'],
+            ['--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_backend.h',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/uncovered.h'],
+        ):
+            kqueue_uncovered = run([*driver, *extra_flags], cwd=root)
+            if (kqueue_uncovered.returncode != 1 or
+                    'include/rut/runtime/uncovered.h: missing native kqueue compile coverage '
+                    'for strict UAF pointer checks' not in kqueue_uncovered.stdout or
+                    'unused --allow-uaf-pointer-in entry' in kqueue_uncovered.stdout):
+                raise RuntimeError('uncovered strict/allowlisted file was not rejected in kqueue audit:\n' +
+                                   kqueue_uncovered.stdout + kqueue_uncovered.stderr)
+
+        # CLI validation rules apply to --audit-kqueue-parameters as well.
+        kqueue_allow_only = run(
+            [*driver, '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_backend.h'],
+            cwd=root,
+        )
+        if (kqueue_allow_only.returncode == 0 or
+                '--allow-uaf-pointer-in requires --strict-uaf-pointers'
+                not in kqueue_allow_only.stderr):
+            raise RuntimeError('kqueue --allow-uaf-pointer-in without --strict-uaf-pointers '
+                               'was not rejected:\n' +
+                               kqueue_allow_only.stdout + kqueue_allow_only.stderr)
+
+        kqueue_conflict = run(
+            [*driver, '--strict-uaf-pointers',
+             '--strict-uaf-pointers-in', 'include/rut/runtime/kqueue_backend.h',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_backend.h'],
+            cwd=root,
+        )
+        if (kqueue_conflict.returncode == 0 or
+                'conflicting --strict-uaf-pointers-in' not in kqueue_conflict.stderr):
+            raise RuntimeError('conflicting kqueue strict/allowlist flags were not rejected:\n' +
+                               kqueue_conflict.stdout + kqueue_conflict.stderr)
+
+        # Unchanged origin alias in kqueue_backend.h does not trigger global strict rejection when
+        # the field-owning file kqueue_event_loop.h is allowlisted, while mutating it still fails.
+        backend_h_origin_baseline = (
+            backend_h_baseline
+            .replace('using KqueueContext = i64;', 'using KqueueContext = void*;')
+            .replace('struct KqueueBackend {\n    void* legacy_ctx = nullptr;\n};\n',
+                     'struct KqueueBackend {};\n')
+        )
+        backend_h.write_text(backend_h_origin_baseline)
+        result = run(
+            ['git', '-c', 'user.name=Gate Probe', '-c', 'user.email=gate@invalid',
+             'commit', '-qam', 'unchanged kqueue alias origin'],
+            cwd=root,
+        )
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        origin_global_fail = run([*driver, '--strict-uaf-pointers'], cwd=root)
+        if (origin_global_fail.returncode != 1 or
+                not any(line.startswith('include/rut/runtime/kqueue_event_loop.h:') and
+                        line.endswith(VOID_MESSAGE)
+                        for line in origin_global_fail.stdout.splitlines())):
+            raise RuntimeError('kqueue global strict mode missed alias-typed field:\n' +
+                               origin_global_fail.stdout + origin_global_fail.stderr)
+        origin_allowed = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_event_loop.h'],
+            cwd=root,
+        )
+        if origin_allowed.returncode != 0:
+            raise RuntimeError('allowlisted kqueue field owner failed on unchanged origin alias:\n' +
+                               origin_allowed.stdout + origin_allowed.stderr)
+        backend_h.write_text(
+            backend_h_origin_baseline.replace(
+                'using KqueueTarget = i64;', 'using KqueueTarget = Connection;'
+            )
+        )
+        origin_changed_fail = run(
+            [*driver, '--strict-uaf-pointers',
+             '--allow-uaf-pointer-in', 'include/rut/runtime/kqueue_event_loop.h'],
+            cwd=root,
+        )
+        if (origin_changed_fail.returncode != 1 or
+                ORIGIN_MESSAGE not in origin_changed_fail.stdout):
+            raise RuntimeError('changed origin alias passed when field owner was allowlisted:\n' +
+                               origin_changed_fail.stdout + origin_changed_fail.stderr)
 
 
 def main():
