@@ -1,5 +1,6 @@
 #include "rut/native_artifact.h"
 
+#include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
@@ -59,10 +60,10 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     using ArtifactBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
     ArtifactBytes views;
     ArtifactBytes string_bytes;
-    const uintptr_t begin = reinterpret_cast<uintptr_t>(&c);
+    constexpr auto kConfigBytes = range_constant<sizeof(c)>().to<u32>();
     auto internal = [&](const char* ptr, u32 len) {
-        auto addr = reinterpret_cast<uintptr_t>(ptr);
-        return addr >= begin && addr - begin <= sizeof(c) && len <= sizeof(c) - (addr - begin);
+        u32 offset;
+        return byte_span_offset_within<u32>(&c, kConfigBytes, ptr, len, &offset);
     };
     if (!native::visit_views(c, [&](const char* ptr, i64 length) {
             ArtifactBytes checked;
@@ -199,11 +200,10 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     if (!reserve(pos, blob_size, regex_bytes) || pos != blob_size.value()) return false;
     const auto regex_end = pos;
     auto field = [&](const void* ptr) {
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
-        range_int<0, sizeof(c) + 1> checked;
-        if (addr < begin || !checked.try_set(addr - begin))
-            return range_constant<0>().to<decltype(relocs->field)>();
-        return checked.to<decltype(relocs->field)>();
+        decltype(relocs->field) offset;
+        if (!byte_span_offset_within<u32>(&c, kConfigBytes, ptr, u32{0}, &offset))
+            return decltype(offset){0};
+        return offset;
     };
     auto field_address = [&](u32 offset, auto width, bool metadata_only) -> u8* {
         const auto absolute = range_int{offset};
