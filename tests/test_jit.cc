@@ -34560,7 +34560,20 @@ TEST(jit, http_call_frame_excludes_dead_values_before_and_after_call) {
     // More than 8 KiB if every SSA string receives a frame slot. These values
     // cannot span a later call and should not prevent this handler from running.
     for (u32 i = 0; i < 600; ++i) V(b.emit_const_str(lit("post-call validation")));
-    VOK(b.emit_ret_status(204));
+    auto http10 = V(b.create_block(fn, lit("http10")));
+    auto http11 = V(b.create_block(fn, lit("http11")));
+    auto join = V(b.create_block(fn, lit("join")));
+    auto is_http11 = V(b.emit_req_http11());
+    VOK(b.emit_br(is_http11, http11, http10));
+    b.set_insert_point(fn, http10);
+    auto no_content = V(b.emit_const_i32(204));
+    VOK(b.emit_jmp(join));
+    b.set_insert_point(fn, http11);
+    auto accepted = V(b.emit_const_i32(202));
+    VOK(b.emit_jmp(join));
+    b.set_insert_point(fn, join);
+    auto status = V(b.emit_phi(no_content, http10, accepted, http11));
+    VOK(b.emit_ret_status(status));
     REQUIRE(rir::verify_module(tc.mod).ok);
     auto cg = codegen(tc.mod);
     REQUIRE(cg.ok);
@@ -34571,15 +34584,27 @@ TEST(jit, http_call_frame_excludes_dead_values_before_and_after_call) {
     REQUIRE(handler);
     SlicePool pool;
     REQUIRE(pool.init(32));
-    auto conn = std::make_unique<Connection>();
-    conn->json_arena.backend.pool = &pool;
-    auto* ctx = conn->reset_jit_ctx();
-    const auto wire = lit("GET /call HTTP/1.1\r\nHost: test\r\n\r\n");
-    const auto result = HandlerResult::unpack(
-        handler(conn.get(), ctx, reinterpret_cast<const u8*>(wire.ptr), wire.len.value(), nullptr));
-    CHECK_EQ(result.status_code, 204u);
-    CHECK(ctx->load_slot<u64>(0) != 0);
-    conn->json_arena.destroy();
+    const struct {
+        Str wire;
+        u16 status;
+    } requests[] = {
+        {lit("GET /call HTTP/1.0\r\nHost: test\r\n\r\n"), 204},
+        {lit("GET /call HTTP/1.1\r\nHost: test\r\n\r\n"), 202},
+    };
+    for (const auto& request : requests) {
+        auto conn = std::make_unique<Connection>();
+        conn->json_arena.backend.pool = &pool;
+        auto* ctx = conn->reset_jit_ctx();
+        const auto result =
+            HandlerResult::unpack(handler(conn.get(),
+                                          ctx,
+                                          reinterpret_cast<const u8*>(request.wire.ptr),
+                                          request.wire.len.value(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, request.status);
+        CHECK(ctx->load_slot<u64>(0) != 0);
+        conn->json_arena.destroy();
+    }
     engine.shutdown();
     pool.destroy();
     tc.destroy();
