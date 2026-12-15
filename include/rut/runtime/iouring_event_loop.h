@@ -8230,11 +8230,13 @@ public:
             timer.remove(&conn);
         else if (conn.yield_timeout_armed)
             return true;  // Reuse the existing kernel timespec owner.
-        u64 rounded_ns = 0;
-        if (add_overflow(delay_ns, 999'999ull, &rounded_ns)) rounded_ns = UINT64_MAX;
-        const u64 ms_wide = rounded_ns / 1'000'000ull;
-        u32 ms = ms_wide > UINT32_MAX ? UINT32_MAX : static_cast<u32>(ms_wide);
-        if (ms == 0) ms = 1;
+        const auto milliseconds = bounded_quotient<1'000'000>(delay_ns);
+        range_int<0, 2> round_up;
+        if (bounded_remainder<1'000'000>(delay_ns) != 0) round_up = range_constant<1>();
+        const u32 ms = (milliseconds + round_up)
+                           .max(range_constant<1>())
+                           .min(range_constant<UINT32_MAX>())
+                           .to<u32>();
         if (backend.add_yield_timeout(conn.id, conn, ms)) {
             conn.yield_armed = true;
             conn.yield_timeout_armed = true;
