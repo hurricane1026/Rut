@@ -2990,9 +2990,9 @@ struct RegexScratchIndexEntry {
 
 u64 regex_generation_hash(u64 generation) {
     generation ^= generation >> 30;
-    generation *= 0xBF58476D1CE4E5B9ull;
+    generation = wrapping_mul(generation, u64{0xBF58476D1CE4E5B9ull});
     generation ^= generation >> 27;
-    generation *= 0x94D049BB133111EBull;
+    generation = wrapping_mul(generation, u64{0x94D049BB133111EBull});
     generation ^= generation >> 31;
     return generation;
 }
@@ -4676,7 +4676,7 @@ extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
     Fnv32Bits hash = 2166136261u;
     for (i64 i = 0; i < length; ++i) {
         hash ^= byte_value(data[i]);
-        hash *= 16777619u;
+        hash = wrapping_mul(hash, u32{16777619u});
     }
     constexpr u64 kSignBit = u64{1} << 31;
     const auto low = bounded_remainder<kSignBit>(hash);
@@ -4689,7 +4689,7 @@ extern "C" rut::i64 rut_helper_fnv64(const char* data, rut::i64 length) {
     u64 hash = 14695981039346656037ULL;
     for (i64 i = 0; i < length; ++i) {
         hash ^= byte_value(data[i]);
-        hash *= 1099511628211ULL;
+        hash = wrapping_mul(hash, u64{1099511628211ULL});
     }
     return signed_wrapping_value(hash);
 }
