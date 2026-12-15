@@ -222,6 +222,30 @@ bool proxy_location_path_is_clean(Str path) {
 
 enum class ProxyLocationProfile : u8 { RootWithoutUri, PrefixWithoutUri, PrefixWithUri };
 
+// The caller has established provenance for [start, end). The port grammar
+// permits leading zeroes, so only the decimal value is bounded.
+[[nodiscard]] bool trusted_source_port_matches(uintptr_t source_base,
+                                               u32 start,
+                                               u32 end,
+                                               u16 expected) {
+    auto cursor = range_int{start};
+    const auto limit = range_int{end};
+    if (cursor >= limit.value()) return false;
+
+    range_int<0, 65536> parsed_port;
+    do {
+        range_int<0, UINT32_MAX> body;
+        if (!body.try_set(cursor.value())) return false;
+        const char byte = *trusted_source_at(source_base, body.to<u32>());
+        range_int<0, 10> digit;
+        if (!digit.try_set((range_int{byte} - range_constant<'0'>()).value()) ||
+            !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()) ||
+            !cursor.try_set_at_most(body + range_constant<1>(), limit))
+            return false;
+    } while (cursor < limit.value());
+    return parsed_port != 0 && parsed_port == expected;
+}
+
 bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
                                    u32 start,
                                    u32 end,
@@ -255,18 +279,9 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
         }
     }
     if (pos >= end || *trusted_source_at(source_base, pos) != ':') return false;
-    pos++;
-    if (pos >= end) return false;
-    range_int<0, 65536> parsed_port;
-    for (; pos < end; pos++) {
-        const char byte = *trusted_source_at(source_base, pos);
-        if (byte < '0' || byte > '9') return false;
-        range_int<0, 10> digit;
-        if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) ||
-            !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
-            return false;
-    }
-    return parsed_port.value() != 0 && parsed_port.value() == proxy.port;
+    u32 port_start = 0;
+    return (range_int{pos} + range_constant<1>()).to(&port_start) &&
+           trusted_source_port_matches(source_base, port_start, end, proxy.port);
 }
 
 bool proxy_hide_header_has_inventory(const ProxyHideHeader& header) {
@@ -528,28 +543,21 @@ FrontendResult<ProxyLocationProfile> validate_prefix_without_uri(const Server& s
 }
 
 // Call only after the listener's complete source range and common-source
-// provenance have been established. Leading zeroes are intentionally accepted
-// to match the bounded nginx parser's existing decimal-port grammar.
+// provenance have been established.
 bool listener_endpoint_matches(uintptr_t source_base,
                                const Span& value_span,
                                const char* prefix,
                                u32 prefix_len,
                                u16 expected_port) {
-    const u32 value_len = value_span.end - value_span.start;
+    const auto start = range_int{value_span.start};
+    const auto value_len = range_int{value_span.end} - start;
     if (value_len <= prefix_len ||
         (prefix_len != 0u &&
          !eq({trusted_source_at(source_base, value_span.start), prefix_len}, prefix, prefix_len)))
         return false;
-    range_int<0, 65536> parsed_port;
-    for (u32 i = prefix_len; i < value_len; i++) {
-        const char byte = *trusted_source_at(source_base, value_span.start + i);
-        if (byte < '0' || byte > '9') return false;
-        range_int<0, 10> digit;
-        if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) ||
-            !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
-            return false;
-    }
-    return parsed_port.value() != 0 && parsed_port.value() == expected_port;
+    u32 port_start = 0;
+    return (start + range_int{prefix_len}).to(&port_start) &&
+           trusted_source_port_matches(source_base, port_start, value_span.end, expected_port);
 }
 
 // Call only after the listener's complete source range and common-source
@@ -583,17 +591,8 @@ bool exact_ipv4_listener_endpoint_matches(uintptr_t source_base,
         address = (address << 8u) | value.to<u32>();
         pos++;
     }
-    if (address != expected_ipv4_host || pos == value_span.end) return false;
-    range_int<0, 65536> parsed_port;
-    for (; pos < value_span.end; pos++) {
-        const char byte = *trusted_source_at(source_base, pos);
-        if (byte < '0' || byte > '9') return false;
-        range_int<0, 10> digit;
-        if (!digit.try_set((range_int{byte_value(byte)} - range_int<'0', '0' + 1>{}).value()) ||
-            !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
-            return false;
-    }
-    return parsed_port.value() != 0 && parsed_port.value() == expected_port;
+    return address == expected_ipv4_host &&
+           trusted_source_port_matches(source_base, pos, value_span.end, expected_port);
 }
 
 // Call only after validate_proxy_location has established the complete common-source
