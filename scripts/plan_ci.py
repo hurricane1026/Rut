@@ -8,7 +8,7 @@ import subprocess
 
 
 def classify(paths):
-    native = formatting = models = False
+    native = formatting = models = sanitizer = False
     for path in paths:
         if path.startswith(('docs/', '.agents/')) or path.endswith('.md'):
             continue
@@ -28,7 +28,17 @@ def classify(paths):
         formatting |= path.endswith(('.cc', '.h')) or path == 'scripts/setup_llvm_apt.sh'
         models |= path.startswith('models/') or any(
             token in path for token in ('model', 'mutation', 'verifier', 'scheduler', 'timer', 'retirement'))
-    return {'native': native, 'format': formatting, 'models': models}
+        sanitizer |= (
+            path.startswith(('include/rut/runtime/', 'src/runtime/', 'include/rut/common/', 'cmake/'))
+            or path == 'CMakeLists.txt'
+            or (path.startswith('tests/') and any(
+                token in path for token in (
+                    'uaf', 'lease', 'slice', 'slab', 'pool_handle', 'flight_ledger', 'buf_span',
+                    'arena', 'iouring', 'epoll', 'kqueue', 'ws_', 'h2', 'grpc', 'tls',
+                    'sanitizer', 'asan', 'lifecycle', 'reclaim', 'network', 'integration',
+                )))
+        )
+    return {'native': native, 'format': formatting, 'models': models, 'sanitizer': sanitizer}
 
 
 def matrix(full):
@@ -51,7 +61,7 @@ def main():
             ['git', 'diff', '--name-only', '-z', f'{args.base}...{args.head}']).decode().split('\0')
         paths = [path for path in paths if path]
     full = not args.base
-    flags = {name: True for name in ('native', 'format', 'models')} if full else classify(paths)
+    flags = {name: True for name in ('native', 'format', 'models', 'sanitizer')} if full else classify(paths)
     flags.update(full=full, matrix=matrix(full), changed=paths)
     with args.output.open('a') as stream:
         for key, value in flags.items():

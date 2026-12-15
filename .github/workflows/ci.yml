@@ -38,6 +38,7 @@ jobs:
       native: ${{ steps.scope.outputs.native }}
       format: ${{ steps.scope.outputs.format }}
       models: ${{ steps.scope.outputs.models }}
+      sanitizer: ${{ steps.scope.outputs.sanitizer }}
       full: ${{ steps.scope.outputs.full }}
       matrix: ${{ steps.scope.outputs.matrix }}
       changed: ${{ steps.scope.outputs.changed }}
@@ -881,7 +882,7 @@ jobs:
   sanitizer:
     name: Sanitizer (ASan+UBSan)
     needs: plan
-    if: needs.plan.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
+    if: (needs.plan.outputs.full == 'true' || needs.plan.outputs.sanitizer == 'true') && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
     # ubuntu-24.04 has a 6.x kernel, so the real-io_uring integration tests
     # (proxy-over-TLS keep-alive, watermark backpressure, recv re-arm) actually
@@ -903,10 +904,18 @@ jobs:
       - name: Test
         # halt_on_error=1: fail the job on the first ASan/UBSan report.
         # detect_leaks=0: the per-shard mmap arenas are intentionally never freed.
+        # On runtime PRs (full != true), focus on runtime/network/io_uring/tls/unit
+        # suites (excluding slow compiler frontend shards) so UAF checks stay fast.
+        env:
+          FULL_RUN: ${{ needs.plan.outputs.full }}
         run: |
+          ctest_args=(--test-dir build --output-on-failure --no-tests=error -j 1 --timeout 300)
+          if [[ "$FULL_RUN" != "true" ]]; then
+            ctest_args+=(-L '^(unit|runtime|network|io_uring|tls)$' -E '^test_frontend\.')
+          fi
           ASAN_OPTIONS=halt_on_error=1:detect_leaks=0 \
           UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-          ctest --test-dir build --output-on-failure --no-tests=error -j 1 --timeout 300
+          ctest "${ctest_args[@]}"
 
   coverage:
     name: Code Coverage
