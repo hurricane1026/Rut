@@ -57,7 +57,7 @@ inline void SliceSlot::release(SlicePool& pool) {
 
 template <typename T>
 struct PoolHandle {
-    u32 idx = 0;
+    i64 idx = 0;
 };
 
 template <typename T, typename Pool>
@@ -82,9 +82,9 @@ template <typename T, i64 Cap>
 struct SlabPool {
     SlabLease<T, SlabPool> alloc_lease() { return SlabLease<T, SlabPool>{alloc()}; }
     T* alloc() { return nullptr; }
-    T* alloc_with_id(u32&) { return nullptr; }
+    T* alloc_with_id(i64&) { return nullptr; }
     void free(PoolHandle<T>) {}
-    void free(u32) {}
+    void free(i64) {}
     void free(T*) {}
     void free_slot(i64) {}
 };
@@ -133,7 +133,7 @@ inline void bad_slice_pool_calls(SlicePool& pool) {
 inline void bad_slab_pool_calls(SlabPool<Foo, 8>& slab) {
     // expected-warning@+1 {{runtime calls raw SlabPool allocator/deallocator}}
     Foo* a = slab.alloc();
-    u32 id = 0;
+    i64 id = 0;
     // expected-warning@+1 {{runtime calls raw SlabPool allocator/deallocator}}
     Foo* b = slab.alloc_with_id(id);
     // expected-warning@+1 {{runtime calls raw SlabPool allocator/deallocator}}
