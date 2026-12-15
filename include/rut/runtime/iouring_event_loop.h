@@ -1293,9 +1293,10 @@ private:
             c.http1_prebuilt_total_len != c.response_header_buf.len() ||
             c.http1_prebuilt_header_end > c.http1_prebuilt_total_len ||
             (!header_only_representation
-                 ? c.http1_prebuilt_body_len !=
-                       wrapping_sub(range_int{c.http1_prebuilt_total_len}.template to<u32>(),
-                                    range_int{c.http1_prebuilt_header_end}.template to<u32>())
+                 ? c.http1_prebuilt_body_len != (range_int{c.http1_prebuilt_total_len} -
+                                                 range_int{c.http1_prebuilt_header_end})
+                                                    .max(range_constant<0>())
+                                                    .to<u32>()
                  : c.http1_prebuilt_body_len == 0 ||
                        c.http1_prebuilt_total_len != c.http1_prebuilt_header_end) ||
             c.http1_prebuilt_status != c.resp_status)
@@ -1690,8 +1691,9 @@ private:
         auto exact_send_source = [&](const u8* expected, u32 total) {
             return !retiring_send ||
                    (expected != nullptr && send.src.data() == expected && send.offset <= total &&
-                    send.remaining == wrapping_sub(range_int{total}.template to<u32>(),
-                                                   range_int{send.offset}.template to<u32>()) &&
+                    send.remaining == (range_int{total} - range_int{send.offset})
+                                          .max(range_constant<0>())
+                                          .to<u32>() &&
                     send.fd == c.upstream_fd && send.type == IoEventType::UpstreamSend &&
                     send.upstream_episode == c.upstream_episode);
         };
@@ -7917,8 +7919,8 @@ public:
             c.on_send != &on_response_sent<IoUringEventLoop>)
             return false;
         const auto& send = backend.send_state[c.id];
-        const u32 remaining = wrapping_sub(range_int{c.local_body_send_len}.template to<u32>(),
-                                           range_int{c.send_progress}.template to<u32>());
+        const auto remaining = (range_int{c.local_body_send_len} - range_int{c.send_progress})
+                                   .max(range_constant<0>());
         // A memory send reads the config-owned body bytes; a file send
         // (add_send_file) reads the config-owned sealed memfd, whose POLLOUT
         // continuation calls sendfile again from wait(). Either way the config
@@ -7934,9 +7936,9 @@ public:
             body_offset.try_set(c.local_body_cursor.data() - c.local_body_base.data()) &&
             range_int{send.file_base}.value() == (body_offset + range_int{c.send_progress}).value();
         return send.type == IoEventType::Send && send.fd == c.fd && send.generation == 0 &&
-               (memory_send || file_send) && send.offset <= remaining &&
-               send.remaining == wrapping_sub(range_int{remaining}.template to<u32>(),
-                                              range_int{send.offset}.template to<u32>());
+               (memory_send || file_send) && remaining >= send.offset &&
+               send.remaining ==
+                   (remaining - range_int{send.offset}).max(range_constant<0>()).to<u32>();
     }
 
     // Leave SQ headroom for ordinary traffic and close-path cancellation.
@@ -7945,16 +7947,9 @@ public:
         const u32 tail = __atomic_load_n(backend.sq_tail, __ATOMIC_RELAXED);
         const IoUringPosition head{__atomic_load_n(backend.sq_head, __ATOMIC_ACQUIRE)};
         const u32 used = head.distance_to(tail);
-        constexpr u32 kReserve = 16;
-        return used < backend.sq_ring_entries &&
-                       range_int{backend.sq_ring_entries}.template to<i64>() -
-                               range_int{used}.template to<i64>() >
-                           kReserve
-                   ? wrapping_sub(
-                         wrapping_sub(range_int{backend.sq_ring_entries}.template to<u32>(),
-                                      range_int{used}.template to<u32>()),
-                         range_int{kReserve}.template to<u32>())
-                   : 0;
+        return (range_int{backend.sq_ring_entries} - range_int{used} - range_constant<16>())
+            .max(range_constant<0>())
+            .to<u32>();
     }
 
     void free_health_probe(Connection& c) {
