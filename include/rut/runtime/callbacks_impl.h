@@ -3367,6 +3367,38 @@ namespace detail {
     }
     return end;
 }
+
+template <typename Predicate>
+[[nodiscard]] inline Http1BufferExtent scan_header_prefix(const u8* data,
+                                                          Http1BufferExtent start,
+                                                          Http1BufferExtent end,
+                                                          Predicate predicate) {
+    if (start >= end.value()) return start;
+    const auto* cursor = data + start.index();
+    const auto* limit = data + end.index();
+    while (cursor != limit && predicate(*cursor)) ++cursor;
+    if (!start.try_set(cursor - data)) RUT_TRAP("forward header cursor outside scan extent");
+    return start;
+}
+
+[[nodiscard]] inline Http1BufferExtent find_header_byte(const u8* data,
+                                                        Http1BufferExtent start,
+                                                        Http1BufferExtent end,
+                                                        u8 byte) {
+    if (start >= end.value()) return start;
+    const auto count = end - start;
+    const auto* found = reinterpret_cast<const u8*>(
+        __builtin_memchr(data + start.index(), byte, count.max(range_constant<0>()).to_u64()));
+    if (found == nullptr) return end;
+    if (!start.try_set(found - data)) RUT_TRAP("forward header delimiter outside scan extent");
+    return start;
+}
+
+[[nodiscard]] inline u8 raw_header_byte(const u8* data, Http1BufferExtent position) {
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(position.value())) RUT_TRAP("raw HTTP header cursor at terminal endpoint");
+    return data[index.index()];
+}
 }  // namespace detail
 
 // Parse-error framing admission needs a raw field-name witness because the
@@ -3382,10 +3414,12 @@ namespace detail {
 inline bool http1_raw_header_has_leading_line_break_prefix(const u8* data, u32 header_end) {
     if (data == nullptr || header_end == 0) return false;
 
-    const i64 end = range_int{header_end}.value();
-    i64 pos = 0;
-    while (pos < end && (data[pos] == ' ' || data[pos] == '\t')) pos++;
-    return pos < end && (data[pos] == '\r' || data[pos] == '\n');
+    const auto end = range_int{header_end};
+    const auto position =
+        detail::scan_header_prefix(data, Http1BufferExtent{}, end, detail::header_ows);
+    if (position == end.value()) return false;
+    const u8 byte = detail::raw_header_byte(data, position);
+    return byte == '\r' || byte == '\n';
 }
 
 inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_end) {
@@ -3397,17 +3431,14 @@ inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_en
     bool request_line = true;
     while (pos < end.value()) {
         const auto start = pos;
-        while (pos < end.value() && data[pos.index()] != '\r' && data[pos.index()] != '\n')
-            pos = (pos + one).min(end);
+        pos = detail::scan_header_prefix(
+            data, start, end, [](u8 byte) { return byte != '\r' && byte != '\n'; });
         if (pos == end.value()) return false;
+        const auto delimiter = detail::raw_header_byte(data, pos);
 
         if (!request_line) {
-            auto name = start;
-            while (name < pos.value() && detail::header_ows(data[name.index()]))
-                name = (name + one).min(pos);
-            auto colon = name;
-            while (colon < pos.value() && data[colon.index()] != ':')
-                colon = (colon + one).min(pos);
+            const auto name = detail::scan_header_prefix(data, start, pos, detail::header_ows);
+            const auto colon = detail::find_header_byte(data, name, pos, ':');
             if (colon < pos.value() && detail::trim_header_end(data, name, colon) - name == 17 &&
                 http_header_name_eq_ci(reinterpret_cast<const char*>(data + name.index()),
                                        17,
@@ -3417,9 +3448,10 @@ inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_en
         }
 
         request_line = false;
-        const bool cr = data[pos.index()] == '\r';
+        const bool cr = delimiter == '\r';
         pos = (pos + one).min(end);
-        if (cr && pos < end.value() && data[pos.index()] == '\n') pos = (pos + one).min(end);
+        if (cr && pos < end.value() && detail::raw_header_byte(data, pos) == '\n')
+            pos = (pos + one).min(end);
     }
     return false;
 }
@@ -4742,32 +4774,6 @@ inline bool request_policy_downstream_close_shape(const Connection& conn) {
 }
 
 namespace detail {
-template <typename Predicate>
-[[nodiscard]] inline Http1BufferExtent scan_forward_header_prefix(const u8* data,
-                                                                  Http1BufferExtent start,
-                                                                  Http1BufferExtent end,
-                                                                  Predicate predicate) {
-    if (start >= end.value()) return start;
-    const auto* cursor = data + start.index();
-    const auto* limit = data + end.index();
-    while (cursor != limit && predicate(*cursor)) ++cursor;
-    if (!start.try_set(cursor - data)) RUT_TRAP("forward header cursor outside scan extent");
-    return start;
-}
-
-[[nodiscard]] inline Http1BufferExtent find_forward_header_byte(const u8* data,
-                                                                Http1BufferExtent start,
-                                                                Http1BufferExtent end,
-                                                                u8 byte) {
-    if (start >= end.value()) return start;
-    const auto count = end - start;
-    const auto* found = reinterpret_cast<const u8*>(
-        __builtin_memchr(data + start.index(), byte, count.max(range_constant<0>()).to_u64()));
-    if (found == nullptr) return end;
-    if (!start.try_set(found - data)) RUT_TRAP("forward header delimiter outside scan extent");
-    return start;
-}
-
 // Connection options are comma-delimited. Trim only outer OWS and skip empty
 // items. Internal whitespace does not split an option into two nominations.
 struct ConnectionOptions {
@@ -4776,11 +4782,11 @@ struct ConnectionOptions {
     Http1BufferExtent pos{};
 
     [[nodiscard]] bool next(const u8* data, Str* token) {
-        pos = scan_forward_header_prefix(
+        pos = scan_header_prefix(
             data, pos, end, [](u8 byte) { return byte == ',' || header_ows(byte); });
         if (pos == end.value()) return false;
         const auto item_start = pos;
-        pos = find_forward_header_byte(data, pos, end, ',');
+        pos = find_header_byte(data, pos, end, ',');
         const auto item_end = trim_header_end(data, item_start, pos);
         *token = {reinterpret_cast<const char*>(data + item_start.index()),
                   (item_end - item_start).max(range_constant<0>())};
@@ -4828,7 +4834,7 @@ struct ForwardHeaderCursor {
         const auto start = pos;
         Http1BufferExtent end;
         if (!line(data, &out->raw, &end)) return false;
-        const auto colon = find_forward_header_byte(data, start, end, ':');
+        const auto colon = find_header_byte(data, start, end, ':');
         if (colon == end.value()) return false;
         const auto name_end = trim_header_end(data, start, colon);
         out->name = {out->raw.ptr, (name_end - start).max(range_constant<0>())};
