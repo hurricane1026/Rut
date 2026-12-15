@@ -8,6 +8,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/parse_integer.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -630,19 +631,8 @@ bool hash_keys(json::Document& doc, json::Writer& output) {
 
 bool parse_positive_unix_seconds(const char* text, i64& cutoff) {
     if (!text || text[0] < '1' || text[0] > '9') return false;
-    u64 value = 0;
-    constexpr u64 kMax = ~u64{0} >> 1;
-    for (i64 i = 0; text[i]; ++i) {
-        range_int<'0', '9' + 1> ch;
-        if (!ch.try_set(byte_value(text[i]))) return false;
-        const u64 digit = (ch - range_constant<'0'>()).to_u64();
-        if (value > (kMax - digit) / 10) return false;
-        value = value * 10 + digit;
-    }
-    range_int<1> seconds;
-    if (!seconds.try_set(value)) return false;
-    cutoff = seconds.value();
-    return true;
+    range_int<1, 20> length;
+    return length.try_set(strnlen(text, 20)) && parse_integer<true>({text, length}, &cutoff);
 }
 
 bool prune_credentials(json::Document& doc, i64 cutoff, json::Writer& output) {
