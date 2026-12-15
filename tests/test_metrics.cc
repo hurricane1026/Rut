@@ -524,6 +524,29 @@ TEST(prometheus, member_length_rejects_the_public_result_endpoint_before_writing
 }
 
 TEST(prometheus, decimal_scratch_boundaries_and_fraction_padding) {
+    struct DecimalHolder {
+        char before;
+        char bytes[20];
+        char after;
+    } holder{'L', {}, 'R'};
+    memset(holder.bytes, 0x5a, sizeof(holder.bytes));
+    prom_detail::Writer short_writer{holder.bytes, 19};
+    short_writer.u64v(UINT64_MAX);
+    CHECK_FALSE(short_writer.ok);
+    CHECK_EQ(short_writer.len, 20u);
+    CHECK_EQ(memcmp(holder.bytes, "1844674407370955161", 19), 0);
+    CHECK_EQ(holder.bytes[19], 0x5a);
+    CHECK_EQ(holder.before, 'L');
+    CHECK_EQ(holder.after, 'R');
+    memset(holder.bytes, 0x5a, sizeof(holder.bytes));
+    prom_detail::Writer exact_writer{holder.bytes, 20};
+    exact_writer.u64v(UINT64_MAX);
+    REQUIRE(exact_writer.ok);
+    CHECK_EQ(exact_writer.len, 20u);
+    CHECK_EQ(memcmp(holder.bytes, "18446744073709551615", 20), 0);
+    CHECK_EQ(holder.before, 'L');
+    CHECK_EQ(holder.after, 'R');
+
     char output[128]{};
     prom_detail::Writer writer{output, sizeof(output)};
     writer.u64v(0);

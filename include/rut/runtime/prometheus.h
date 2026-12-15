@@ -39,39 +39,33 @@ struct Writer {
     }
     void u64v(u64 v) {
         char tmp[20];
-        range_int<0, 21> n;
-        if (v == 0) {
-            ch('0');
-            return;
-        }
-        while (v > 0) {
-            range_int<1, 21> next;
-            if (!next.try_set_at_most(n + range_constant<1>(), range_constant<20>())) {
-                ok = false;
-                return;
+        const Str digits = format_unsigned_integer(v, tmp);
+        range_int<1, 21> length;
+        if (!length.try_set(digits.len.value()))
+            RUT_TRAP("prometheus u64 formatter length escaped its range");
+        range_int<0, kFormatIntegerBufferSize> index;
+        while (index.value() < length.value()) {
+            ch(digits.ptr[index.index()]);
+            const auto next = index + range_constant<1>();
+            if (next.value() == length.value()) break;
+            if (!index.try_set(next.value())) {
+                RUT_TRAP("prometheus u64 formatter cursor escaped its range");
             }
-            (next - range_constant<1>()).at(tmp) = last_decimal_digit(v);
-            n = next;
-            v /= 10;
-        }
-        while (n > 0) {
-            const auto index = n.max(range_constant<1>()) - range_constant<1>();
-            ch(index.at(tmp));
-            n = index;
         }
     }
     // Append microseconds as a fixed-point seconds value: <int>.<6-digit frac>.
     void seconds_from_us(u64 us) {
-        u64v(us / 1'000'000ull);
+        u64v(bounded_quotient<1'000'000>(us).to_u64());
         ch('.');
-        u32 frac = static_cast<u32>(us % 1'000'000ull);
+        auto frac = bounded_remainder<1'000'000>(us);
         // Zero-pad to 6 digits.
         char d[6];
         range_int<0, 7> remaining = range_constant<6>();
         while (remaining > 0) {
             const auto index = remaining.max(range_constant<1>()) - range_constant<1>();
-            index.at(d) = last_decimal_digit(frac);
-            frac /= 10;
+            index.at(d) = last_decimal_digit(frac.to_u64());
+            const auto next = frac.divided_by<10>();
+            if (!frac.try_set(next.value())) RUT_TRAP("prometheus fraction escaped its range");
             remaining = index;
         }
         range_int<0, 6> index;

@@ -25,6 +25,34 @@ inline constexpr u32 kFormatIntegerBufferSize = [] {
 
 inline constexpr i64 kWideFormatIntegerBufferSize = 40;
 
+// Canonical unsigned decimal into caller-owned scratch. The returned view occupies the
+// tail of the twenty-byte buffer and covers the complete u64 domain.
+[[nodiscard]] inline Str format_unsigned_integer(u64 value,
+                                                 char (&buffer)[kFormatIntegerBufferSize]) {
+    range_int<0, kFormatIntegerBufferSize + 1> cursor = range_constant<kFormatIntegerBufferSize>();
+    auto write_digit = [&](u64 number) {
+        range_int<1, kFormatIntegerBufferSize + 1> body;
+        if (!body.try_set(cursor.value())) RUT_TRAP("u64 formatter cursor escaped its range");
+        const auto next = body - range_constant<1>();
+        range_int<0, kFormatIntegerBufferSize + 1> next_cursor;
+        if (!next_cursor.try_set(next.value())) RUT_TRAP("u64 formatter cursor update failed");
+        next.at(buffer) = last_decimal_digit(number);
+        cursor = next_cursor;
+    };
+    write_digit(value);
+    auto quotient = bounded_quotient<10>(value);
+    while (quotient != 0) {
+        write_digit(quotient.to_u64());
+        const auto next = quotient.divided_by<10>();
+        if (!quotient.try_set(next.value())) RUT_TRAP("u64 formatter quotient escaped its range");
+    }
+    const auto end = range_constant<kFormatIntegerBufferSize>();
+    StrLength length;
+    if (!length.try_set((end - cursor).value()))
+        RUT_TRAP("u64 formatter produced an invalid nonempty length");
+    return {buffer + cursor.index(), length};
+}
+
 [[nodiscard]] inline Str format_integer_wide(__int128 value,
                                              char (&buffer)[kWideFormatIntegerBufferSize]) {
     const bool negative = value < 0;

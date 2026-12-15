@@ -64,6 +64,32 @@ TEST(format_integer, canonical_decimal_and_signed_limits) {
     for (i64 value = -100; value > -200; --value) compare(_tc, value);
 }
 
+TEST(format_integer, unsigned_decimal_full_domain_and_tail_canaries) {
+    struct Holder {
+        char before;
+        char buffer[kFormatIntegerBufferSize];
+        char after;
+    } holder{};
+    holder.before = 'L';
+    holder.after = 'R';
+    struct Case {
+        u64 value;
+        const char* expected;
+    };
+    const Case cases[] = {{0, "0"}, {9, "9"}, {10, "10"}, {UINT64_MAX, "18446744073709551615"}};
+    for (const Case& test : cases) {
+        memset(holder.buffer, 0x5a, sizeof(holder.buffer));
+        const Str actual = format_unsigned_integer(test.value, holder.buffer);
+        const auto expected_len = strlen(test.expected);
+        CHECK_EQ(actual.len.value(), static_cast<i64>(expected_len));
+        CHECK_EQ(memcmp(actual.ptr, test.expected, actual.len.value()), 0);
+        CHECK(actual.ptr + actual.len.value() == holder.buffer + sizeof(holder.buffer));
+        for (const char* p = holder.buffer; p != actual.ptr; ++p) CHECK_EQ(*p, 0x5a);
+        CHECK_EQ(holder.before, 'L');
+        CHECK_EQ(holder.after, 'R');
+    }
+}
+
 TEST(format_integer, wide_signed_limits_and_member_canaries) {
     const __uint128_t kMaxBits = (__uint128_t{1} << 127) - 1;
     const __int128 kMax = static_cast<__int128>(kMaxBits);

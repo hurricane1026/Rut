@@ -15,18 +15,20 @@
 namespace rut {
 
 inline u32 rate_limit_retry_after_value(u64 wait_us, char* out) {
-    u64 seconds = wait_us / 1'000'000ull;
-    if (wait_us % 1'000'000ull != 0) seconds++;
-    char reversed[20];
-    i64 n = 0;
-    do {
-        reversed[n++] = last_decimal_digit(seconds);
-        seconds /= 10;
-    } while (seconds != 0);
-    for (i64 i = 0; i < n; i++) out[i] = reversed[n - 1 - i];
-    decltype(rate_limit_retry_after_value(wait_us, out)) out_len = 0;
-    if (!range_int{n}.to(&out_len)) return 0;
-    return out_len;
+    const auto quotient = bounded_quotient<1'000'000>(wait_us);
+    const auto remainder = bounded_remainder<1'000'000>(wait_us);
+    range_int<0, __int128_t{UINT64_MAX / 1'000'000} + 2> seconds;
+    if (!seconds.try_set(quotient.value())) return 0;
+    if (remainder != 0) {
+        const auto next = seconds + range_constant<1>();
+        if (!seconds.try_set(next.value())) return 0;
+    }
+    char scratch[20];
+    const Str digits = format_unsigned_integer(seconds.to_u64(), scratch);
+    range_int<1, 21> length;
+    if (!length.try_set(digits.len.value())) return 0;
+    __builtin_memcpy(out, digits.ptr, length.to_u64());
+    return length.to<u32>();
 }
 
 inline bool rate_limit_reason_precedes(RateLimitRejectReason a, RateLimitRejectReason b) {

@@ -1,6 +1,8 @@
 #include "rut/runtime/rate_limit_enforce.h"
 #include "test.h"
 
+#include <string.h>
+
 using namespace rut;
 static u64 checked_rate_limit_key(u64 id,
                                   const RateLimitKeyComponent* comps,
@@ -619,12 +621,31 @@ TEST(rate_limit_decision, stacked_post_charge_wait_dominates_global_rejection) {
 }
 
 TEST(rate_limit_decision, retry_after_uses_integer_second_ceiling) {
-    char value[20];
+    struct Holder {
+        char before;
+        char value[20];
+        char after;
+    } holder{'L', {}, 'R'};
+    char* value = holder.value;
     const u32 n = rate_limit_retry_after_value(1'000'001, value);
     CHECK_EQ(n, 1u);
     CHECK_EQ(value[0], '2');
     CHECK_EQ(rate_limit_retry_after_value(0, value), 1u);
     CHECK_EQ(value[0], '0');
+    memset(value, 0x5a, sizeof(holder.value));
+    const u32 max_length = rate_limit_retry_after_value(UINT64_MAX, value);
+    CHECK_EQ(max_length, 14u);
+    CHECK_EQ(memcmp(value, "18446744073710", max_length), 0);
+    range_int<0, sizeof(holder.value) + 1> tail;
+    REQUIRE(tail.try_set(max_length));
+    while (tail.value() < sizeof(holder.value)) {
+        CHECK_EQ(value[tail.index()], 0x5a);
+        const auto next = tail + range_constant<1>();
+        if (next.value() == sizeof(holder.value)) break;
+        REQUIRE(tail.try_set(next.value()));
+    }
+    CHECK_EQ(holder.before, 'L');
+    CHECK_EQ(holder.after, 'R');
 }
 
 int main(int argc, char** argv) {
