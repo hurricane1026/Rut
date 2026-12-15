@@ -33,6 +33,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #ifdef __linux__
 #include <linux/io_uring.h>
 #endif
@@ -1295,6 +1296,13 @@ int main(int argc, char** argv) {
     const char* ebpf_output_prefix = nullptr;
     [[maybe_unused]] u32 opt_level = 2;  // JIT IR optimization level (0=low/fast-start .. 3=high)
 
+    using ArgumentIndex = range_int<1, __int128_t{INT_MAX} + 1>;
+    const auto next_argument = [](ArgumentIndex index) -> ArgumentIndex {
+        range_int<1, INT_MAX> body;
+        if (!body.try_set(index.value())) RUT_TRAP("CLI argument cursor is terminal");
+        return body + range_constant<1>();
+    };
+
     // Simple arg parsing: [port] [program.rut | --compile PATH]
     //                      [--shards N] [--no-pin] [--drain N]
     //                      [--max-connections-per-shard N] [--upstream-keepalive-pool-size N]
@@ -1309,16 +1317,19 @@ int main(int argc, char** argv) {
     //   NOTE: this RESERVES the /metrics path — GET /metrics (and /metrics/,
     //   /metrics?…) is served by the built-in endpoint ahead of route matching,
     //   shadowing any user route on that path. Non-GET methods are unaffected.
-    for (int i = 1; i < argc; i++) {
-        if (str_eq(argv[i], "--upstream-keepalive-max-requests")) {
-            if (upstream_max_requests_specified || i + 1 >= argc || !is_all_digits(argv[i + 1])) {
+    for (auto i = ArgumentIndex::constant<1>(); i < argc; i = next_argument(i)) {
+        const auto next = next_argument(i);
+        if (str_eq(argv[i.index()], "--upstream-keepalive-max-requests")) {
+            if (upstream_max_requests_specified || next >= argc ||
+                !is_all_digits(argv[next.index()])) {
                 write_str(
                     "--upstream-keepalive-max-requests requires one integer from 0 to "
                     "2147483647\n");
                 return 1;
             }
             range_int<0, __int128_t{INT32_MAX} + 1> value;
-            for (const char* p = argv[++i]; *p; ++p) {
+            i = next;
+            for (const char* p = argv[i.index()]; *p; ++p) {
                 if (!append_cli_digit(value, *p)) {
                     write_str("--upstream-keepalive-max-requests must be at most 2147483647\n");
                     return 1;
@@ -1328,15 +1339,16 @@ int main(int argc, char** argv) {
             upstream_max_requests_specified = true;
             continue;
         }
-        if (str_eq(argv[i], "--upstream-keepalive-idle-timeout")) {
-            if (upstream_idle_timeout_set || i + 1 >= argc || !is_all_digits(argv[i + 1])) {
+        if (str_eq(argv[i.index()], "--upstream-keepalive-idle-timeout")) {
+            if (upstream_idle_timeout_set || next >= argc || !is_all_digits(argv[next.index()])) {
                 write_str(
                     "--upstream-keepalive-idle-timeout requires one integer from 0 to "
                     "2147483647\n");
                 return 1;
             }
             range_int<0, __int128_t{INT32_MAX} + 1> value;
-            for (const char* p = argv[++i]; *p; ++p) {
+            i = next;
+            for (const char* p = argv[i.index()]; *p; ++p) {
                 if (!append_cli_digit(value, *p)) {
                     write_str("--upstream-keepalive-idle-timeout must be at most 2147483647\n");
                     return 1;
@@ -1346,13 +1358,14 @@ int main(int argc, char** argv) {
             upstream_idle_timeout_set = true;
             continue;
         }
-        if (str_eq(argv[i], "--upstream-dns-stale-ttl")) {
-            if (live_dns_enabled || i + 1 >= argc || !is_all_digits(argv[i + 1])) {
+        if (str_eq(argv[i.index()], "--upstream-dns-stale-ttl")) {
+            if (live_dns_enabled || next >= argc || !is_all_digits(argv[next.index()])) {
                 write_str("--upstream-dns-stale-ttl requires one integer from 0 to 3600\n");
                 return 1;
             }
             range_int<0, 3601> value;
-            for (const char* p = argv[++i]; *p; ++p) {
+            i = next;
+            for (const char* p = argv[i.index()]; *p; ++p) {
                 if (!append_cli_digit(value, *p)) {
                     write_str("invalid --upstream-dns-stale-ttl\n");
                     return 1;
@@ -1362,12 +1375,13 @@ int main(int argc, char** argv) {
             live_dns_enabled = true;
             continue;
         }
-        if (str_eq(argv[i], "--upstream-dns-resolver")) {
-            if (upstream_dns_specified || i + 1 >= argc) {
+        if (str_eq(argv[i.index()], "--upstream-dns-resolver")) {
+            if (upstream_dns_specified || next >= argc) {
                 write_str("--upstream-dns-resolver requires one IPv4:port argument\n");
                 return 1;
             }
-            const char* value = argv[++i];
+            i = next;
+            const char* value = argv[i.index()];
             const char* colon = strrchr(value, ':');
             char address[16]{};
             range_int<1, sizeof(address)> len;
@@ -1387,16 +1401,18 @@ int main(int argc, char** argv) {
             upstream_dns_specified = true;
             continue;
         }
-        if (str_eq(argv[i], "--backend")) {
+        if (str_eq(argv[i.index()], "--backend")) {
             if (backend_specified) {
                 write_str("--backend specified twice\n");
                 return 1;
             }
-            if (i + 1 >= argc || !argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+            if (next >= argc || !argv[next.index()][0] ||
+                starts_with_dash_dash(argv[next.index()])) {
                 write_str("--backend requires auto, epoll or io_uring\n");
                 return 1;
             }
-            const char* value = argv[++i];
+            i = next;
+            const char* value = argv[i.index()];
             if (str_eq(value, "auto"))
                 backend_selection = BackendSelection::Auto;
             else if (str_eq(value, "epoll"))
@@ -1416,12 +1432,13 @@ int main(int argc, char** argv) {
             backend_specified = true;
             continue;
         }
-        if (str_eq(argv[i], "--ebpf-plan")) {
+        if (str_eq(argv[i.index()], "--ebpf-plan")) {
             ebpf_plan_requested = true;
             continue;
         }
-        if (str_eq(argv[i], "--emit-ebpf")) {
-            if (i + 1 >= argc || !argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+        if (str_eq(argv[i.index()], "--emit-ebpf")) {
+            if (next >= argc || !argv[next.index()][0] ||
+                starts_with_dash_dash(argv[next.index()])) {
                 write_str("--emit-ebpf requires an output prefix\n");
                 return 1;
             }
@@ -1429,85 +1446,88 @@ int main(int argc, char** argv) {
                 write_str("--emit-ebpf specified twice\n");
                 return 1;
             }
-            ebpf_output_prefix = argv[++i];
+            i = next;
+            ebpf_output_prefix = argv[i.index()];
             ebpf_plan_requested = true;
             continue;
         }
-        if (is_all_digits(argv[i])) {
-            if (!parse_cli_port(argv[i], cli_port)) {
+        if (is_all_digits(argv[i.index()])) {
+            if (!parse_cli_port(argv[i.index()], cli_port)) {
                 write_str("CLI listen port must be between 0 and 65535\n");
                 return 1;
             }
             cli_port_present = true;
-        } else if (argv[i][0] != '-') {
+        } else if (argv[i.index()][0] != '-') {
             // A bare positional that isn't a pure number is the .rut program
-            // path (e.g. "404.rut"). Flag values are consumed via i++ in the
-            // blocks below, so they never reach here.
-            config_path = argv[i];
+            // path (e.g. "404.rut"). Flag handlers advance past their values below.
+            config_path = argv[i.index()];
         }
-        if (i + 1 < argc) {
-            if (str_eq(argv[i], "--compile")) {
-                if (!argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+        if (next < argc) {
+            if (str_eq(argv[i.index()], "--compile")) {
+                if (!argv[next.index()][0] || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--compile requires a program path\n");
                     return 1;
                 }
-                config_path = argv[++i];
+                i = next;
+                config_path = argv[i.index()];
                 continue;
-            } else if (str_eq(argv[i], "--consumer-registry-file")) {
-                if (consumer_file_path || !argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+            } else if (str_eq(argv[i.index()], "--consumer-registry-file")) {
+                if (consumer_file_path || !argv[next.index()][0] ||
+                    starts_with_dash_dash(argv[next.index()])) {
                     write_str("--consumer-registry-file requires one private snapshot path\n");
                     return 1;
                 }
-                consumer_file_path = argv[++i];
+                i = next;
+                consumer_file_path = argv[i.index()];
                 continue;
-            } else if (str_eq(argv[i], "--shards")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            } else if (str_eq(argv[i.index()], "--shards")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--shards requires a numeric argument\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--shards value is out of range\n");
                         return 1;
                     }
                 }
                 if (!parsed.to(&shard_count)) return 1;
-            } else if (str_eq(argv[i], "--drain")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            } else if (str_eq(argv[i.index()], "--drain")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--drain requires a numeric argument\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--drain value is out of range\n");
                         return 1;
                     }
                 }
                 if (!parsed.to(&drain_secs)) return 1;
-            } else if (str_eq(argv[i], "--pool-prealloc")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            } else if (str_eq(argv[i.index()], "--pool-prealloc")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--pool-prealloc requires a numeric argument\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--pool-prealloc value is out of range\n");
                         return 1;
                     }
                 }
                 if (!parsed.to(&pool_prealloc)) return 1;
-            } else if (str_eq(argv[i], "--max-connections-per-shard")) {
-                if (i + 1 >= argc) {
+            } else if (str_eq(argv[i.index()], "--max-connections-per-shard")) {
+                if (next >= argc) {
                     write_str("--max-connections-per-shard capacity requires an argument\n");
                     return 1;
                 }
-                const char* value = argv[i + 1];
+                const char* value = argv[next.index()];
                 if (!is_all_digits(value)) {
                     write_str(
                         "--max-connections-per-shard capacity requires a non-negative decimal "
@@ -1538,14 +1558,14 @@ int main(int argc, char** argv) {
                 }
 #endif
                 connection_capacity = parsed.to<u32>();
-                i++;
-            } else if (str_eq(argv[i], "--upstream-keepalive-pool-size")) {
+                i = next;
+            } else if (str_eq(argv[i.index()], "--upstream-keepalive-pool-size")) {
                 if (upstream_pool_capacity_specified) {
                     write_str("--upstream-keepalive-pool-size specified twice\n");
                     return 1;
                 }
                 upstream_pool_capacity_specified = true;
-                const char* value = argv[i + 1];
+                const char* value = argv[next.index()];
                 if (!is_all_digits(value)) {
                     write_str(
                         "--upstream-keepalive-pool-size requires a decimal integer between 0 and "
@@ -1563,23 +1583,25 @@ int main(int argc, char** argv) {
                     }
                 }
                 upstream_pool_capacity = parsed.to<u32>();
-                ++i;
-            } else if (str_eq(argv[i], "--access-log")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+            } else if (str_eq(argv[i.index()], "--access-log")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--access-log requires a path argument\n");
                     return 1;
                 }
-                i++;
-                access_log_path = argv[i];
+                i = next;
+                access_log_path = argv[i.index()];
                 cli_access_log_path_present = true;
-            } else if (str_eq(argv[i], "--access-log-syslog")) {
-                if (starts_with_dash_dash(argv[i + 1])) {
+            } else if (str_eq(argv[i.index()], "--access-log-syslog")) {
+                if (starts_with_dash_dash(argv[next.index()])) {
                     write_str("--access-log-syslog requires an endpoint argument\n");
                     return 1;
                 }
-                access_log_syslog = argv[++i];
-            } else if (str_eq(argv[i], "--access-log-syslog-format")) {
-                const char* format = argv[++i];
+                i = next;
+                access_log_syslog = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--access-log-syslog-format")) {
+                i = next;
+                const char* format = argv[i.index()];
                 if (str_eq(format, "rfc3164"))
                     access_log_syslog_format = AccessLogSyslogFormat::Rfc3164;
                 else if (str_eq(format, "rfc5424"))
@@ -1588,54 +1610,56 @@ int main(int argc, char** argv) {
                     write_str("--access-log-syslog-format requires rfc3164 or rfc5424\n");
                     return 1;
                 }
-            } else if (str_eq(argv[i], "--jwt-signing-key-file")) {
-                if (jwt_signing_key_file || i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+            } else if (str_eq(argv[i.index()], "--jwt-signing-key-file")) {
+                if (jwt_signing_key_file || next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--jwt-signing-key-file requires one path\n");
                     return 1;
                 }
-                jwt_signing_key_file = argv[++i];
-            } else if (str_eq(argv[i], "--jwt-signing-key-id")) {
-                if (jwt_signing_key_id || i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                jwt_signing_key_file = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--jwt-signing-key-id")) {
+                if (jwt_signing_key_id || next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--jwt-signing-key-id requires one ID\n");
                     return 1;
                 }
-                jwt_signing_key_id = argv[++i];
-            } else if (str_eq(argv[i], "--tls-cert")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                jwt_signing_key_id = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-cert")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-cert requires a path argument\n");
                     return 1;
                 }
-                i++;
-                tls_cert_path = argv[i];
-            } else if (str_eq(argv[i], "--tls-key")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                tls_cert_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-key")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-key requires a path argument\n");
                     return 1;
                 }
-                i++;
-                tls_key_path = argv[i];
-            } else if (str_eq(argv[i], "--tls-client-ca")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                tls_key_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-client-ca")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-client-ca requires a path argument\n");
                     return 1;
                 }
-                i++;
-                tls_client_ca_path = argv[i];
-            } else if (str_eq(argv[i], "--tls-client-crl")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                tls_client_ca_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-client-crl")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-client-crl requires a path argument\n");
                     return 1;
                 }
-                i++;
-                tls_client_crl_path = argv[i];
-            } else if (str_eq(argv[i], "--access-log-level")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+                i = next;
+                tls_client_crl_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--access-log-level")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--access-log-level requires a numeric argument\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, __int128_t{INT32_MAX} + 1> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--access-log-level must be at most 2147483647\n");
                         return 1;
@@ -1643,14 +1667,14 @@ int main(int argc, char** argv) {
                 }
                 access_log_level = parsed.to<i32>();
                 cli_access_log_level_present = true;
-            } else if (str_eq(argv[i], "--opt")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            } else if (str_eq(argv[i.index()], "--opt")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--opt requires a numeric argument (0-3)\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, 4> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--opt must be between 0 and 3\n");
                         return 1;
@@ -1659,32 +1683,33 @@ int main(int argc, char** argv) {
                 if (!parsed.to(&opt_level)) return 1;
             }
         }
-        if (str_eq(argv[i], "--no-pin")) pin_cpus = false;
-        if (str_eq(argv[i], "--access-log-compress")) {
+        if (str_eq(argv[i.index()], "--no-pin")) pin_cpus = false;
+        if (str_eq(argv[i.index()], "--access-log-compress")) {
             access_log_compress = true;
             cli_access_log_compress_present = true;
         }
-        if (str_eq(argv[i], "--access-log-path-only")) cli_access_log_path_only = true;
-        if (str_eq(argv[i], "--tls-client-crl-verify-issuer")) tls_client_crl_verify_issuer = true;
-        if (str_eq(argv[i], "--h2")) offer_h2 = true;
-        if (str_eq(argv[i], "--metrics")) serve_metrics = true;
+        if (str_eq(argv[i.index()], "--access-log-path-only")) cli_access_log_path_only = true;
+        if (str_eq(argv[i.index()], "--tls-client-crl-verify-issuer"))
+            tls_client_crl_verify_issuer = true;
+        if (str_eq(argv[i.index()], "--h2")) offer_h2 = true;
+        if (str_eq(argv[i.index()], "--metrics")) serve_metrics = true;
         // Catch flags that require a value but appear as the last argument.
-        if (i + 1 >= argc) {
-            if (str_eq(argv[i], "--compile") || str_eq(argv[i], "--shards") ||
-                str_eq(argv[i], "--drain") || str_eq(argv[i], "--pool-prealloc") ||
-                str_eq(argv[i], "--tls-cert") || str_eq(argv[i], "--tls-key") ||
-                str_eq(argv[i], "--jwt-signing-key-file") ||
-                str_eq(argv[i], "--jwt-signing-key-id") || str_eq(argv[i], "--tls-client-ca") ||
-                str_eq(argv[i], "--tls-client-crl") || str_eq(argv[i], "--access-log") ||
-                str_eq(argv[i], "--access-log-level") || str_eq(argv[i], "--access-log-syslog") ||
-                str_eq(argv[i], "--access-log-syslog-format") || str_eq(argv[i], "--opt") ||
-                str_eq(argv[i], "--consumer-registry-file") ||
-                str_eq(argv[i], "--max-connections-per-shard") ||
-                str_eq(argv[i], "--upstream-keepalive-pool-size")) {
-                if (str_eq(argv[i], "--max-connections-per-shard"))
+        if (next_argument(i) >= argc) {
+            if (str_eq(argv[i.index()], "--compile") || str_eq(argv[i.index()], "--shards") ||
+                str_eq(argv[i.index()], "--drain") || str_eq(argv[i.index()], "--pool-prealloc") ||
+                str_eq(argv[i.index()], "--tls-cert") || str_eq(argv[i.index()], "--tls-key") ||
+                str_eq(argv[i.index()], "--jwt-signing-key-file") ||
+                str_eq(argv[i.index()], "--jwt-signing-key-id") || str_eq(argv[i.index()], "--tls-client-ca") ||
+                str_eq(argv[i.index()], "--tls-client-crl") || str_eq(argv[i.index()], "--access-log") ||
+                str_eq(argv[i.index()], "--access-log-level") || str_eq(argv[i.index()], "--access-log-syslog") ||
+                str_eq(argv[i.index()], "--access-log-syslog-format") || str_eq(argv[i.index()], "--opt") ||
+                str_eq(argv[i.index()], "--consumer-registry-file") ||
+                str_eq(argv[i.index()], "--max-connections-per-shard") ||
+                str_eq(argv[i.index()], "--upstream-keepalive-pool-size")) {
+                if (str_eq(argv[i.index()], "--max-connections-per-shard"))
                     write_str("--max-connections-per-shard capacity requires an argument\n");
                 else {
-                    write_str(argv[i]);
+                    write_str(argv[i.index()]);
                     write_str(" requires an argument\n");
                 }
                 return 1;
