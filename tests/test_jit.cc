@@ -24599,6 +24599,51 @@ TEST(jit_dispatch, null_handler_returns_error_outcome) {
     CHECK_EQ(static_cast<u8>(o.kind), static_cast<u8>(JitDispatchOutcome::Kind::Error));
 }
 
+TEST(jit, format_ws_handler_symbol_covers_u32_and_output_boundaries) {
+    char exact_storage[24];
+    __builtin_memset(exact_storage, 0xa5, sizeof(exact_storage));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, exact_storage + 1, 22), 21u);
+    CHECK((Str{exact_storage + 1, 21}.eq(lit_str("ws_handler_4294967295"))));
+    CHECK_EQ(exact_storage[22], '\0');
+    CHECK_EQ(static_cast<u8>(exact_storage[0]), 0xa5u);
+    CHECK_EQ(static_cast<u8>(exact_storage[23]), 0xa5u);
+
+    char zero_storage[15];
+    __builtin_memset(zero_storage, 0xa5, sizeof(zero_storage));
+    CHECK_EQ(format_ws_handler_symbol(0, zero_storage + 1, 13), 12u);
+    CHECK((Str{zero_storage + 1, 12}.eq(lit_str("ws_handler_0"))));
+    CHECK_EQ(zero_storage[13], '\0');
+    CHECK_EQ(static_cast<u8>(zero_storage[0]), 0xa5u);
+    CHECK_EQ(static_cast<u8>(zero_storage[14]), 0xa5u);
+
+    char short_storage[4];
+    __builtin_memset(short_storage, 0xa5, sizeof(short_storage));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, short_storage + 1, 1), 0u);
+    CHECK_EQ(short_storage[1], '\0');
+    CHECK_EQ(static_cast<u8>(short_storage[0]), 0xa5u);
+    CHECK_EQ(static_cast<u8>(short_storage[2]), 0xa5u);
+
+    char prefix_storage[32];
+    __builtin_memset(prefix_storage, 0xa5, sizeof(prefix_storage));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, prefix_storage + 1, 12), 11u);
+    CHECK((Str{prefix_storage + 1, 11}.eq(lit_str("ws_handler_"))));
+    CHECK_EQ(prefix_storage[12], '\0');
+    CHECK_EQ(static_cast<u8>(prefix_storage[13]), 0xa5u);
+    __builtin_memset(prefix_storage, 0xa5, sizeof(prefix_storage));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, prefix_storage + 1, 13), 12u);
+    CHECK((Str{prefix_storage + 1, 12}.eq(lit_str("ws_handler_4"))));
+    CHECK_EQ(prefix_storage[13], '\0');
+    CHECK_EQ(static_cast<u8>(prefix_storage[0]), 0xa5u);
+    CHECK_EQ(static_cast<u8>(prefix_storage[14]), 0xa5u);
+    CHECK_EQ(static_cast<u8>(prefix_storage[31]), 0xa5u);
+
+    char untouched[2] = {static_cast<char>(0xa5), static_cast<char>(0xa5)};
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, nullptr, 22), 0u);
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, untouched + 1, 0), 0u);
+    CHECK_EQ(static_cast<u8>(untouched[0]), 0xa5u);
+    CHECK_EQ(static_cast<u8>(untouched[1]), 0xa5u);
+}
+
 #if RUT_ENABLE_WEBSOCKET
 TEST(jit, websocket_bool_select_evaluates_selector_and_one_arm_once) {
     for (u8 negate : {0, 1}) {

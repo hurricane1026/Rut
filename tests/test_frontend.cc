@@ -25,6 +25,7 @@
 #include "framing_selection_preflight_fixture.h"
 #include "route_config_fixture.h"
 #include "rs256_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -57034,4 +57035,39 @@ TEST(frontend, analyze_lookup_caps_structs_and_variants_with_last_entries_used) 
         Str{last_struct_name.c_str(), static_cast<u32>(last_struct_name.size())}));
     CHECK(hir->variants[HirModule::kMaxVariants - 1].name.eq(
         Str{last_variant_name.c_str(), static_cast<u32>(last_variant_name.size())}));
+}
+
+TEST(frontend, lower_error_variant_names_reach_last_mir_variant) {
+    std::string source;
+    checked_index_range<MirModule::kMaxVariants> variant_slots;
+    REQUIRE(checked_index_range<MirModule::kMaxVariants>::try_make(MirModule::kMaxVariants,
+                                                                   &variant_slots));
+    for (const auto variant_slot : variant_slots)
+        source += "variant V" + std::to_string(variant_slot.index()) + " { hit, miss }\n";
+    source += "route GET \"/errors\" { let value = V" +
+              std::to_string(MirModule::kMaxVariants - 1) + ".hit return 200 }\n";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->variants.len, MirModule::kMaxVariants);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    bool saw_last_error_variant = false;
+    checked_index_range<UINT32_MAX> struct_slots;
+    REQUIRE(checked_index_range<UINT32_MAX>::try_make(rir.module.struct_count, &struct_slots));
+    for (const auto struct_slot : struct_slots) {
+        const auto* struct_def = rir.module.struct_defs[struct_slot.index()];
+        if (struct_def && struct_def->name.eq(lit_str("__error_variant_31"))) {
+            saw_last_error_variant = true;
+            break;
+        }
+    }
+    CHECK(saw_last_error_variant);
+    rir.destroy();
 }

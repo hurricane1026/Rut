@@ -12,6 +12,7 @@
 #include "rut/compiler/verifier.h"
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/cache_table.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/net_client.h"
@@ -5863,25 +5864,31 @@ CodegenResult codegen_ws_body(const rir::Module& rir_mod, LLVMContextRef shared_
 u32 format_ws_handler_symbol(u32 id, char* out, u32 out_size) {
     if (!out || out_size == 0) return 0;
     static constexpr char kPrefix[] = "ws_handler_";
-    const i64 kLimit = (range_int{out_size} - range_constant<1>()).value();
-    i64 pos = 0;
-    while (kPrefix[pos] && pos < kLimit) {
-        out[pos] = kPrefix[pos];
-        pos++;
+    range_int<1, UINT32_MAX + 1LL> size;
+    if (!size.try_set(out_size)) return 0;
+    const auto limit = size - range_constant<1>();
+    char digits[kFormatIntegerBufferSize];
+    const Str decimal = format_unsigned_integer(id, digits);
+    range_int<0, 22> pos;
+    range_int<0, 12> prefix_index;
+    const auto prefix_length = range_constant<11>();
+    while (prefix_index.value() < prefix_length.value() && pos.value() < limit.value()) {
+        out[pos.index()] = kPrefix[prefix_index.index()];
+        const auto next_prefix = prefix_index + range_constant<1>();
+        const auto next_pos = pos + range_constant<1>();
+        if (!prefix_index.try_set(next_prefix.value()) || !pos.try_set(next_pos.value())) return 0;
     }
-    // Append the decimal id (digits produced in reverse, then reversed into place).
-    char digits[10];
-    i64 nd = 0;
-    u32 v = id;
-    do {
-        digits[nd++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
-        v /= 10;
-    } while (v != 0 && nd < 10);
-    for (i64 i = 0; i < nd && pos < kLimit; i++) out[pos++] = digits[nd - 1 - i];
-    out[pos] = '\0';
-    decltype(out_size) written = 0;
-    if (!range_int{pos}.to(&written)) return 0;
-    return written;
+    range_int<1, 11> digit_length;
+    if (!digit_length.try_set(decimal.len.value())) return 0;
+    range_int<0, 11> digit_index;
+    while (digit_index.value() < digit_length.value() && pos.value() < limit.value()) {
+        out[pos.index()] = decimal.ptr[digit_index.index()];
+        const auto next_digit = digit_index + range_constant<1>();
+        const auto next_pos = pos + range_constant<1>();
+        if (!digit_index.try_set(next_digit.value()) || !pos.try_set(next_pos.value())) return 0;
+    }
+    out[pos.index()] = '\0';
+    return pos.to<u32>();
 }
 
 u32 format_ws_callback_symbol(u32 id, WsCallbackPhase phase, char* out, u32 out_size) {

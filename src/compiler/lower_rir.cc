@@ -305,13 +305,23 @@ static const rir::Type* payload_opt_type(const VariantLoweringInfo& info, MirTyp
 [[nodiscard]] static FrontendResult<ErrorLoweringInfo> make_error_info(
     rir::Builder& builder, Str name, const rir::Type* error_type, const rir::Type* payload_inner) {
     ErrorLoweringInfo info{};
+    Str stable_name = name;
+    if (name.len.value() != 0) {
+        u32 name_size = 0;
+        if (!name.ptr || !name.len.to(&name_size))
+            return frontend_error(FrontendError::OutOfMemory);
+        char* name_copy = builder.mod->arena->alloc_array<char>(name_size);
+        if (!name_copy) return frontend_error(FrontendError::OutOfMemory);
+        __builtin_memcpy(name_copy, name.ptr, name_size);
+        stable_name = {name_copy, name.len};
+    }
     auto error_opt_ty = builder.make_type(rir::TypeKind::Optional, error_type);
     if (!error_opt_ty) return frontend_error(FrontendError::OutOfMemory);
     auto payload_opt_ty = builder.make_type(rir::TypeKind::Optional, payload_inner);
     if (!payload_opt_ty) return frontend_error(FrontendError::OutOfMemory);
     rir::FieldDef fields[2] = {{error_field_name(), error_opt_ty.value()},
                                {error_payload_field_name(), payload_opt_ty.value()}};
-    auto sd = builder.create_struct(name, fields, 2);
+    auto sd = builder.create_struct(stable_name, fields, 2);
     if (!sd) return frontend_error(FrontendError::OutOfMemory);
     auto struct_ty = builder.make_type(rir::TypeKind::Struct, nullptr, sd.value());
     if (!struct_ty) return frontend_error(FrontendError::OutOfMemory);
@@ -709,14 +719,14 @@ static FlatMirShape resolved_payload_shape(const MirModule& mir, const VariantLo
     range_int<0, 65> pos = prefix_length;
     char tmp[10];
     range_int<0, 11> digits_used;
-    i64 n = bounded_index.value();
+    auto n = bounded_index;
     constexpr char digits[] = "0123456789";
     do {
         if (digits_used.value() >= 10) return false;
-        tmp[digits_used.index()] =
-            digits[bounded_remainder<10>(range_int{n}.max(range_constant<0>()).to_u64()).index()];
+        tmp[digits_used.index()] = digits[bounded_remainder<10>(n.to_u64()).index()];
         if (!digits_used.try_set((digits_used + range_constant<1>()).value())) return false;
-        n /= 10;
+        const auto quotient = n.divided_by<10>();
+        if (!n.try_set(quotient.value())) return false;
     } while (n != 0);
     while (digits_used.value() != 0) {
         if (!digits_used.try_set((digits_used - range_constant<1>()).value())) return false;
@@ -6279,7 +6289,14 @@ template <typename Predicate>
         if (!err_int) return core::make_unexpected(err_int.error());
         error_scalar_infos.canonical[4] = err_int.value();
     }
-    for (u32 vi = 0; vi < mir.variants.len; vi++) {
+    checked_index_range<MirModule::kMaxVariants> variant_indices;
+    if (!checked_index_range<MirModule::kMaxVariants>::try_make(mir.variants.len,
+                                                                &variant_indices)) {
+        out.destroy();
+        return frontend_error(FrontendError::UnsupportedSyntax, Span{});
+    }
+    for (const auto variant_slot : variant_indices) {
+        const auto vi = variant_slot.index();
         const rir::Type* payload_inner = variant_infos[vi].struct_type;
         if (!payload_inner) {
             auto i32_ty = b.make_type(rir::TypeKind::I32);
@@ -6288,29 +6305,34 @@ template <typename Predicate>
         }
         char buf[32];
         constexpr Str kPrefix = lit_str("__error_variant_");
-        for (i64 i = 0; i < kPrefix.len.value(); i++) buf[i] = kPrefix.ptr[i];
+        __builtin_memcpy(buf, kPrefix.ptr, kPrefix.len.index());
         range_int<0, sizeof(buf) + 1> pos = range_constant<kPrefix.len.value()>();
         char tmp[10];
         range_int<0, sizeof(tmp) + 1> n{};
-        auto v = vi;
-        if (v == 0) {
-            tmp[0] = '0';
-            n = range_constant<1>();
-        } else {
-            while (v > 0) {
-                range_int<0, sizeof(tmp)> slot;
-                if (!slot.try_set(n.value())) break;
-                tmp[slot.index()] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
-                n = slot + range_constant<1>();
-                v /= 10;
+        auto value = variant_slot;
+        do {
+            range_int<0, sizeof(tmp)> slot;
+            if (!slot.try_set(n.value())) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.variants[vi].span);
             }
-        }
+            tmp[slot.index()] =
+                (range_constant<'0'>() + bounded_remainder<10>(value.to_u64())).to<char>();
+            n = slot + range_constant<1>();
+            const auto quotient = value.divided_by<10>();
+            if (!value.try_set(quotient.value())) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.variants[vi].span);
+            }
+        } while (value != 0);
         while (n.value() > 0) {
             range_int<0, sizeof(buf)> out_index;
             range_int<0, sizeof(tmp)> tmp_index;
             if (!out_index.try_set(pos.value()) ||
-                !tmp_index.try_set((n - range_constant<1>()).value()))
-                break;
+                !tmp_index.try_set((n - range_constant<1>()).value())) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.variants[vi].span);
+            }
             buf[out_index.index()] = tmp[tmp_index.index()];
             n = tmp_index;
             pos = out_index + range_constant<1>();
