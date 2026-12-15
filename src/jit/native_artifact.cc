@@ -92,10 +92,10 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     if (!decltype(regex_slots)::try_make(regex_count, &regex_slots)) return false;
     const u32 kEbpfBytes =
         p.has_ebpf_plan ? range_constant<sizeof(ebpf::Plan)>().to<u32>() : u32{0};
-    const u32 metadata_size = native::metadata_size(c);
+    const auto route_extent = route_slots.size().scaled_by<sizeof(RouteEntry)>();
+    const auto metadata_extent = range_int{native::metadata_size(c)};
     const auto fixed_extent = range_int{kEbpfBytes} + range_constant<sizeof(native::Header)>() +
-                              route_slots.size().scaled_by<sizeof(RouteEntry)>() +
-                              align_up<8>(range_int{metadata_size}) +
+                              route_extent + align_up<8>(metadata_extent) +
                               views.scaled_by<sizeof(native::Relocation)>() +
                               counted_symbols.scaled_by<sizeof(native::Symbol)>() +
                               regex_slots.size().scaled_by<sizeof(native::Regex)>() + string_bytes;
@@ -146,7 +146,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
           native::kVersion,
           sizeof(c),
           size,
-          metadata_size,
+          metadata_extent.to<u32>(),
           c.route_count,
           view_count,
           symbol_count,
@@ -157,11 +157,12 @@ bool write_native_program(LoadedProgram& p, const char* output) {
           p.listener,
           p.access_log};
     u64 pos = sizeof(*h);
-    memcpy(bytes + pos, c.routes, sizeof(RouteEntry) * c.route_count);
-    auto* routes = reinterpret_cast<RouteEntry*>(bytes + pos);
-    pos += sizeof(RouteEntry) * c.route_count;
+    auto* routes = bytes + pos;
+    memcpy(routes, c.routes, route_extent.to_u64());
+    pos = (range_constant<sizeof(*h)>() + route_extent).to_u64();
     auto* metadata = bytes + pos;
-    memcpy(metadata, reinterpret_cast<u8*>(&c) + native::metadata_offset(c), h->metadata_size);
+    const auto metadata_origin = range_int{native::metadata_offset(c)};
+    memcpy(metadata, reinterpret_cast<u8*>(&c) + metadata_origin.index(), h->metadata_size);
     pos += (h->metadata_size + 7u) & ~7u;
     auto* relocs = reinterpret_cast<native::Relocation*>(bytes + pos);
     pos += sizeof(*relocs) * view_count;
@@ -180,11 +181,24 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             return range_constant<0>().to<decltype(relocs->field)>();
         return checked.to<decltype(relocs->field)>();
     };
+    auto field_address = [&](u32 offset, auto width, bool metadata_only) -> u8* {
+        const auto absolute = range_int{offset};
+        if (!metadata_only && absolute < route_extent.value()) {
+            if (absolute > (route_extent - width).value()) return nullptr;
+            return routes + absolute.index();
+        }
+        range_int<0, sizeof(c) + 1> relative;
+        if (!relative.try_set((absolute - metadata_origin).value()) ||
+            relative > (metadata_extent - width).value())
+            return nullptr;
+        return metadata + relative.index();
+    };
     auto clear_field = [&](u32 offset) {
-        if (offset < sizeof(RouteEntry) * c.route_count)
-            memset(reinterpret_cast<u8*>(routes) + offset, 0, sizeof(void*));
-        else
-            memset(metadata + offset - native::metadata_offset(c), 0, sizeof(void*));
+        constexpr auto width = range_constant<sizeof(void*)>();
+        auto* destination = field_address(offset, width, /*metadata_only=*/false);
+        if (!destination) return false;
+        memset(destination, 0, width.to_u64());
+        return true;
     };
     u32 r = 0;
     if (!native::visit_views(c, [&](const char* const& ptr, i64 length) {
@@ -201,8 +215,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
                 memcpy(bytes + pos, ptr, len);
                 pos += checked.to_u64() + 1;
             }
-            clear_field(fix.field);
-            return true;
+            return clear_field(fix.field);
         }))
         return false;
     u32 s = 0;
@@ -210,7 +223,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         auto& sym = symbols[s++];
         sym.field = field(slot);
         snprintf(sym.name, sizeof(sym.name), "%s", name);
-        clear_field(sym.field);
+        return clear_field(sym.field);
     };
     for (u32 i = 0; i < c.route_count; i++) {
         auto& route = c.routes[i];
@@ -220,7 +233,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
                 char name[256];
                 jit::format_handler_symbol(p.rir.module.functions[j].name, name, sizeof(name));
                 if (p.engine.lookup(name) == reinterpret_cast<void*>(route.fn)) {
-                    add_symbol(reinterpret_cast<const void*>(&route.fn), name);
+                    if (!add_symbol(reinterpret_cast<const void*>(&route.fn), name)) return false;
                     found = true;
                     break;
                 }
@@ -234,14 +247,17 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             for (u32 j = 0; j < i; j++)
                 if (c.routes[j].ws_frame_handler) id++;
             jit::format_ws_handler_symbol(id, name, sizeof(name));
-            add_symbol(reinterpret_cast<const void*>(&route.ws_frame_handler), name);
+            if (!add_symbol(reinterpret_cast<const void*>(&route.ws_frame_handler), name))
+                return false;
             if (route.ws_open_handler) {
                 jit::format_ws_callback_symbol(id, WsCallbackPhase::Open, name, sizeof(name));
-                add_symbol(reinterpret_cast<const void*>(&route.ws_open_handler), name);
+                if (!add_symbol(reinterpret_cast<const void*>(&route.ws_open_handler), name))
+                    return false;
             }
             if (route.ws_close_handler) {
                 jit::format_ws_callback_symbol(id, WsCallbackPhase::Close, name, sizeof(name));
-                add_symbol(reinterpret_cast<const void*>(&route.ws_close_handler), name);
+                if (!add_symbol(reinterpret_cast<const void*>(&route.ws_close_handler), name))
+                    return false;
             }
         }
     }
@@ -251,7 +267,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             char name[256];
             jit::format_handler_symbol(p.rir.module.functions[j].name, name, sizeof(name));
             if (p.engine.lookup(name) == reinterpret_cast<void*>(c.timers[i].fn)) {
-                add_symbol(reinterpret_cast<const void*>(&c.timers[i].fn), name);
+                if (!add_symbol(reinterpret_cast<const void*>(&c.timers[i].fn), name)) return false;
                 found = true;
                 break;
             }
@@ -260,10 +276,12 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     }
     // File descriptors are process local; the serving loader recreates them.
     for (u32 i = 0; i < c.response_body_count; i++) {
-        u32 zero = 0;
-        memcpy(metadata + field(&c.response_bodies[i].file_ref) - native::metadata_offset(c),
-               &zero,
-               sizeof(zero));
+        const u32 zero = 0;
+        constexpr auto width = range_constant<sizeof(zero)>();
+        auto* destination =
+            field_address(field(&c.response_bodies[i].file_ref), width, /*metadata_only=*/true);
+        if (!destination) return false;
+        memcpy(destination, &zero, width.to_u64());
     }
     for (u32 i = 0; i < regex_count; i++) {
         auto& regex = regexes[i];
