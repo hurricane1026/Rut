@@ -60,29 +60,24 @@ inline bool route_host_pattern_valid(Str host) {
             return false;
     }
     range_int<0, 64> label;
-    range_int<0, 254> i;
-    if (!i.try_set(begin.value())) return false;
-    while (i.value() < end.value()) {
-        const char kByte = route_host_lower(host.ptr[i.index()]);
-        if (kByte == '.') {
-            range_int<1, 254> position;
-            if (label == 0 || !position.try_set(i.value()) ||
-                host.ptr[(position - range_int<1, 2>{}).index()] == '-')
-                return false;
+    char previous = '\0';
+    const auto* cursor = host.ptr + begin.index();
+    const auto* limit = host.ptr + end.index();
+    for (; cursor != limit; ++cursor) {
+        const char byte = route_host_lower(*cursor);
+        if (byte == '.') {
+            if (label == 0 || previous == '-') return false;
             label = range_constant<0>();
         } else {
             const auto next_label = label + range_constant<1>();
             if (!label.try_set(next_label.value())) return false;
-            if (!((kByte >= 'a' && kByte <= 'z') || (kByte >= '0' && kByte <= '9') ||
-                  kByte == '-') ||
-                (label == 1 && kByte == '-'))
+            if (!((byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '-') ||
+                (label == 1 && byte == '-'))
                 return false;
         }
-        if (!i.try_set((i + range_constant<1>()).value())) return false;
+        previous = byte;
     }
-    range_int<1, 254> end_position;
-    return label != 0 && end_position.try_set(end.value()) &&
-           host.ptr[(end_position - range_int<1, 2>{}).index()] != '-';
+    return label != 0 && previous != '-';
 }
 // Exact names outrank wildcards; longer wildcard fixed parts outrank shorter ones.
 [[nodiscard]] inline i64 route_host_match_score(Str pattern, Str host) {
