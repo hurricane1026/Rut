@@ -506,6 +506,24 @@ public:
         return true;
     }
 
+private:
+    [[nodiscard]] static constexpr bool try_advance_response_origin_received(i64 received,
+                                                                             i64 declared,
+                                                                             i64 positive,
+                                                                             i64* next) {
+        using BodyCount = range_int<0, kI64ExclusiveEnd>;
+        BodyCount current, total, arrival;
+        if (next == nullptr || !current.try_set(received) || !total.try_set(declared) ||
+            !arrival.try_set(positive) || current > total.value())
+            return false;
+        const auto remaining = (total - current).max(range_constant<0>());
+        if (arrival > remaining.value()) return false;
+        const auto leftover = (remaining - arrival).max(range_constant<0>());
+        *next = (total - leftover).value();
+        return true;
+    }
+
+public:
     struct ResponseReadBatchOwner {
         u32 conn_id = 0;
         u32 deadline_generation = 0;
@@ -6114,11 +6132,11 @@ public:
                                    ResponseReadDeadlinePostCommitPhase::HeaderSend
                                ? c.response_read_deadline_post_commit_raw_header_end
                                : 0;
-        if (received < 0 || completed < 0 || declared < 0 || received > declared ||
-            completed > received || owner.positive_bytes < 0 ||
-            owner.positive_bytes > declared - received ||
-            (owner.terminal_fault && !bounded_clean_eof &&
-             owner.positive_bytes != declared - received) ||
+        i64 next_received = 0;
+        if (!try_advance_response_origin_received(
+                received, declared, owner.positive_bytes, &next_received) ||
+            completed < 0 || completed > received ||
+            (owner.terminal_fault && !bounded_clean_eof && next_received != declared) ||
             (owner.saw_positive &&
              (owner.first_copy_begin < 0 || owner.expected_copy_end < owner.first_copy_begin ||
               owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin)) ||
@@ -6133,8 +6151,6 @@ public:
         // prepare validated the pre-batch copy range. A valid Send CQE in this
         // batch may already have consumed header/body bytes; the retained range
         // above is checked against the current completed count, not offset zero.
-        if (owner.positive_bytes > INT64_MAX - received) return false;
-        const i64 next_received = received + owner.positive_bytes;
         c.response_read_deadline_post_commit_origin_received = next_received;
         c.response_read_deadline_progress_generation = owner.deadline_generation;
         c.response_read_deadline_progress_episode = owner.upstream_episode;
@@ -6917,9 +6933,9 @@ public:
                 positive != end - first || end != buffered_len)
                 return false;
             if (owner.post_commit_at_start) {
-                if (first < header || received != first - header || positive > declared - received)
+                if (first < header || received != first - header ||
+                    !try_advance_response_origin_received(received, declared, positive, &received))
                     return false;
-                received += positive;
                 c.response_read_deadline_post_commit_origin_received = received;
             } else if (received != buffered_len - header) {
                 return false;
@@ -7286,12 +7302,12 @@ public:
                             ResponseReadDeadlineState::RefreshPending)) {
                 const i64 received = c.response_read_deadline_post_commit_origin_received;
                 const i64 declared = c.response_read_deadline_post_commit_declared_body;
-                if (received < 0 || declared < 0 || received > declared ||
-                    owner.positive_bytes < 0 || owner.positive_bytes > declared - received) {
+                i64 next_received = 0;
+                if (!try_advance_response_origin_received(
+                        received, declared, owner.positive_bytes, &next_received)) {
                     close_conn(c);
                     continue;
                 }
-                const i64 next_received = received + owner.positive_bytes;
                 c.response_read_deadline_post_commit_origin_received = next_received;
                 c.response_read_deadline_progress_generation = owner.deadline_generation;
                 c.response_read_deadline_progress_episode = owner.upstream_episode;
@@ -7348,12 +7364,12 @@ public:
                             ResponseReadDeadlineState::RefreshPending)) {
                 const i64 received = c.response_read_deadline_post_commit_origin_received;
                 const i64 declared = c.response_read_deadline_post_commit_declared_body;
-                if (received < 0 || declared < 0 || received > declared ||
-                    owner.positive_bytes < 0 || owner.positive_bytes > declared - received) {
+                i64 next_received = 0;
+                if (!try_advance_response_origin_received(
+                        received, declared, owner.positive_bytes, &next_received)) {
                     close_conn(c);
                     continue;
                 }
-                const i64 next_received = received + owner.positive_bytes;
                 c.response_read_deadline_post_commit_origin_received = next_received;
                 c.response_read_deadline_progress_generation = owner.deadline_generation;
                 c.response_read_deadline_progress_episode = owner.upstream_episode;
