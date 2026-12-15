@@ -459,16 +459,14 @@ void capture_request_metadata(Connection& conn) {
         } else if (req.has_content_length && req.content_length > 0) {
             conn.req_body_mode = BodyMode::ContentLength;
             conn.req_content_length = req.content_length;
-            conn.req_body_remaining = req.content_length;
             const u32 kBodyInBuf =
                 kLen > parser.header_end
                     ? wrapping_sub(range_int{kLen}.template to<u32>(),
                                    range_int{parser.header_end}.template to<u32>())
                     : 0;
-            if (range_int{kBodyInBuf}.template to<i64>() >= conn.req_body_remaining)
-                conn.req_body_remaining = 0;
-            else
-                conn.req_body_remaining -= range_int{kBodyInBuf}.template to<i64>();
+            const auto declared = range_int{req.content_length}.max(range_constant<0>());
+            conn.req_body_remaining =
+                (declared - range_int{kBodyInBuf}).max(range_constant<0>()).value();
         }
         if (conn.req_body_mode == BodyMode::None) {
             conn.req_initial_send_len = parser.header_end;

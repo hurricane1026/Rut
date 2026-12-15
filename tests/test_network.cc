@@ -33762,6 +33762,51 @@ TEST(metadata, content_length_count_is_current_request_owned) {
     CHECK_EQ(c.req_client_content_length_count, 0u);
 }
 
+TEST(metadata, content_length_residual_caps_at_the_current_request) {
+    constexpr auto kHeader = lit_str("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n");
+    constexpr auto kWideHeader =
+        lit_str("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9223372036854775807\r\n\r\n");
+    struct Case {
+        Str header;
+        Str buffered;
+        i64 declared;
+        i64 remaining;
+        i64 initial_body;
+    };
+    const Case cases[] = {
+        {kHeader, lit_str(""), 4, 4, 0},
+        {kHeader, lit_str("abc"), 4, 1, 3},
+        {kHeader, lit_str("abcd"), 4, 0, 4},
+        {kHeader, lit_str("abcdGET /next HTTP/1.1\r\nHost: x\r\n\r\n"), 4, 0, 4},
+        {kWideHeader, lit_str("abc"), INT64_MAX, INT64_MAX - 3, 3},
+    };
+    Connection conn;
+    conn.reset();
+    u8 recv[512]{};
+    conn.recv_buf.bind(recv, sizeof(recv));
+    for (const auto& test : cases) {
+        conn.recv_buf.reset();
+        REQUIRE_EQ(conn.recv_buf.write(test.header.ptr, test.header.len.value()),
+                   test.header.len.value());
+        REQUIRE_EQ(conn.recv_buf.write(test.buffered.ptr, test.buffered.len.value()),
+                   test.buffered.len.value());
+        capture_request_metadata(conn);
+
+        CHECK(conn.req_strict_h1_complete);
+        CHECK_EQ(conn.req_body_mode, BodyMode::ContentLength);
+        CHECK_EQ(conn.req_content_length, test.declared);
+        CHECK_EQ(conn.req_body_remaining, test.remaining);
+        CHECK_EQ(conn.req_header_end, test.header.len.value());
+        CHECK_EQ(conn.req_initial_send_len, test.header.len.value() + test.initial_body);
+        CHECK_EQ(conn.recv_buf.len(), test.header.len.value() + test.buffered.len.value());
+        CHECK_EQ(memcmp(conn.recv_buf.data(), test.header.ptr, test.header.len.to_u64()), 0);
+        CHECK_EQ(memcmp(conn.recv_buf.data() + test.header.len.index(),
+                        test.buffered.ptr,
+                        test.buffered.len.to_u64()),
+                 0);
+    }
+}
+
 TEST(metadata, fallback_non_origin_form_clears_canon) {
     // When the strict parser fails but the fallback path-extractor
     // recognizes a method+space+target where that target isn't
