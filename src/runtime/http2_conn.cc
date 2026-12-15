@@ -386,37 +386,41 @@ template <typename Size>
     constexpr auto kMaxCl = hpack_field_bound(range_constant<14>(), range_constant<19>());
     BlockBytes reserve;
     if (has_content_length) reserve = range_constant<kMaxCl.value()>();
-    range_int<0, UINT32_MAX + 1LL> header_index;
+    range_int<0, UINT32_MAX> header_index;
     while (header_index < header_count.value()) {
+        const auto& field = hdrs[header_index.index()];
         HpackStringLength name_len;
         HpackStringLength value_len;
-        if (!name_len.try_set(hdrs[header_index.index()].name.len.value()) ||
-            !value_len.try_set(hdrs[header_index.index()].value.len.value()))
+        if (!name_len.try_set(field.name.len.value()) ||
+            !value_len.try_set(field.value.len.value()))
             return 0;
         if (hb + hpack_field_bound(name_len, value_len) + reserve > kCapacity) return 0;
         // HTTP/2 header names MUST be lowercase (RFC 7540 §8.1.2); the route
         // config (or a proxied upstream) may hold mixed case (HTTP/1 tolerates it).
         // Lowercase into a small buffer before encoding.
         u8 lname[256];
-        Str name = hdrs[header_index.index()].name;
-        if (name.len.to_u64() <= sizeof(lname)) {
-            range_int<0, sizeof(lname) + 1> name_index;
-            while (name_index < name.len.value()) {
-                const u8 ch = byte_value(name.ptr[name_index.index()]);
-                if (ch >= 'A' && ch <= 'Z') {
-                    lname[name_index.index()] = bounded_remainder<256>(ch | 0x20).to<u8>();
-                } else {
-                    lname[name_index.index()] = ch;
-                }
-                if (!name_index.try_set((name_index + range_constant<1>()).value())) return 0;
+        Str name = field.name;
+        range_int<0, sizeof(lname) + 1> short_length;
+        if (short_length.try_set(name_len.value())) {
+            if (short_length > 0) {
+                const auto last = short_length.max(range_constant<1>()) - range_constant<1>();
+                range_int<0, sizeof(lname)> name_index;
+                do {
+                    const u8 ch = byte_value(name.ptr[name_index.index()]);
+                    if (ch >= 'A' && ch <= 'Z') {
+                        name_index.at(lname) = bounded_remainder<256>(ch | 0x20).to<u8>();
+                    } else {
+                        name_index.at(lname) = ch;
+                    }
+                } while (name_index.try_set_at_most(name_index + range_constant<1>(), last));
             }
-            name = Str{reinterpret_cast<const char*>(lname), name.len.value()};
+            name = Str{reinterpret_cast<const char*>(lname), short_length};
         } else {
             // Too long to lowercase in our buffer. Forwarding it verbatim would emit
             // an uppercase (invalid) HTTP/2 name, so reject the response (→ 502)
             // unless it's already all-lowercase. A >256-byte field name is
             // pathological regardless.
-            HpackStringLength name_index;
+            range_int<0, UINT32_MAX> name_index;
             while (name_index < name.len.value()) {
                 const char kC = name.ptr[name_index.index()];
                 if (kC >= 'A' && kC <= 'Z') return 0;
@@ -425,10 +429,8 @@ template <typename Size>
                 if (!name_index.try_set(next_name_index.value())) return 0;
             }
         }
-        if (!add_encoded(&hb,
-                         enc.encode(hblock + hb.index(), name, hdrs[header_index.index()].value)))
-            return 0;
-        if (!header_index.try_set((header_index + range_constant<1>()).value())) return 0;
+        if (!add_encoded(&hb, enc.encode(hblock + hb.index(), name, field.value))) return 0;
+        if (!header_index.try_set((header_index + range_constant<1>()).value())) break;
     }
     if (has_content_length) {
         char clbuf[kFormatIntegerBufferSize];
