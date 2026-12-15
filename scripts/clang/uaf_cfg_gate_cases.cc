@@ -123,6 +123,14 @@ inline void consume_bytes(const u8*, i64) {}
 inline void consume_i64(i64) {}
 inline void observe_lease(const SliceLease&) {}
 
+inline const RouteConfig* pinned_config_ptr(const PinnedConfigSlot* slot) {
+    return slot ? slot->config_ptr() : nullptr;
+}
+
+inline const RouteConfig* pinned_config_ptr(const RouteConfig* cfg) {
+    return cfg;
+}
+
 template <typename Loop>
 inline void close_conn_if_live(Loop* loop, Connection& conn) {
     if (conn.fd >= 0) loop->close_conn(conn);
@@ -844,6 +852,78 @@ inline void connection_buffer_getters_invalidate_on_close(FakeLoop* loop,
     const u8* p6 = c6.recv_buf.data();
     // expected-warning@+1 {{use of connection or pooled object after close/free}}
     consume_bytes(p6, 1);
+}
+
+// Rebinding a pointer through a local pointer reference updates the underlying pointer's alias
+// provenance and preserves writes through genuinely dangling pointer references.
+inline void pointer_rebind_through_local_reference(
+    SlicePool& pool, Connection& c1, Connection& c2, Connection& c3, bool flag) {
+    u8* p = nullptr;
+    u8*& ref = p;
+    ref = c1.recv_slice.data();
+    u8** out = &ref;
+    c1.recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    ref[0] = 2;
+    *out = nullptr;
+
+    u8* p2 = nullptr;
+    u8*& ref2 = p2;
+    ref2 = c2.recv_slice.data();
+    ref2 = nullptr;
+    c2.recv_slice.release(pool);
+    *ref2 = 1;
+
+    SliceLease lease3{nullptr};
+    u8* p3 = nullptr;
+    u8*& ref3 = p3;
+    ref3 = lease3.data();
+    u8* q3 = ref3;
+    lease3.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    q3[0] = 3;
+
+    SliceLease lease_a{nullptr};
+    SliceLease lease_b{nullptr};
+    u8* pa = lease_a.data();
+    u8* pb = nullptr;
+    u8*& rmix = flag ? pa : pb;
+    rmix = c3.recv_slice.data();
+    c3.recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    pb[0] = 4;
+    lease_a.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    pa[0] = 5;
+
+    u8* p4 = nullptr;
+    u8*& ref4 = p4;
+    p4 = lease_b.data();
+    lease_b.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    ref4[0] = 6;
+
+    SliceLease lease_d{nullptr};
+    u8*& dangling = *lease_d.as<u8*>();
+    lease_d.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    dangling = nullptr;
+}
+
+// pinned_config_ptr(&slot) propagates slot ownership while non-owner overloads stay exempt.
+inline void pinned_config_ptr_tracks_slot_lifetime(PinnedConfigSlot& slot,
+                                                   PinnedConfigSlot& slot2,
+                                                   const RouteConfig* ext_cfg) {
+    const RouteConfig* cfg = pinned_config_ptr(&slot);
+    slot.release();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_i64(cfg->version);
+
+    const RouteConfig* cfg2 = pinned_config_ptr(ext_cfg);
+    slot2.release();
+    consume_i64(cfg2->version);
 }
 
 }  // namespace rut
