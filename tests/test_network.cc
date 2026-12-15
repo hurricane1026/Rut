@@ -45254,8 +45254,25 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
              reinterpret_cast<u64>(backend.buf_base));
     CHECK_EQ(backend.buf_ring->bufs[kSmallLastBufId].addr,
              reinterpret_cast<u64>(backend.buf_base + kSmallLastOffset.to_u64()));
+    const io_uring_buf ordinary_slot0_before = backend.buf_ring->bufs[0];
+    const io_uring_buf ordinary_slot1_before = backend.buf_ring->bufs[1];
+    const u16 ordinary_tail_before = __atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE);
+    CHECK_EQ(ordinary_tail_before, static_cast<u16>(kProvidedBufCount));
+    backend.return_buffer(kSmallFirstBufId);
+    backend.return_buffer(kSmallLastBufId);
     CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE),
-             static_cast<u16>(kProvidedBufCount));
+             wrapping_add(ordinary_tail_before, u16{2}));
+    CHECK_EQ(backend.buf_ring->bufs[0].bid, kSmallFirstBufId);
+    CHECK_EQ(backend.buf_ring->bufs[0].addr,
+             reinterpret_cast<u64>(backend.provided_buffer_data(kSmallFirstBufId)));
+    CHECK_EQ(backend.buf_ring->bufs[0].len, kProvidedBufSize);
+    CHECK_EQ(backend.buf_ring->bufs[1].bid, kSmallLastBufId);
+    CHECK_EQ(backend.buf_ring->bufs[1].addr,
+             reinterpret_cast<u64>(backend.provided_buffer_data(kSmallLastBufId)));
+    CHECK_EQ(backend.buf_ring->bufs[1].len, kProvidedBufSize);
+    backend.buf_ring->bufs[0] = ordinary_slot0_before;
+    backend.buf_ring->bufs[1] = ordinary_slot1_before;
+    __atomic_store_n(&backend.buf_ring->tail, ordinary_tail_before, __ATOMIC_RELEASE);
     if (backend.large_buf_ring == nullptr) SKIP("dedicated provided buffer ring unavailable");
     constexpr u16 kLargeFirstBufId = static_cast<u16>(kLargeProvidedBufIdBase);
     constexpr u16 kLargeLastBufId =
@@ -45277,6 +45294,10 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
              reinterpret_cast<u64>(backend.large_buf_base + kLargeLastOffset.to_u64()));
     CHECK_EQ(__atomic_load_n(&backend.large_buf_ring->tail, __ATOMIC_ACQUIRE),
              static_cast<u16>(kLargeProvidedBufCount));
+    const u16 large_tail_before = __atomic_load_n(&backend.large_buf_ring->tail, __ATOMIC_ACQUIRE);
+    backend.return_buffer(static_cast<u16>(kLargeProvidedBufIdBase + kLargeProvidedBufCount));
+    backend.return_buffer(UINT16_MAX);
+    CHECK_EQ(__atomic_load_n(&backend.large_buf_ring->tail, __ATOMIC_ACQUIRE), large_tail_before);
     OneShotRecvFixture fixture;
     REQUIRE(fixture.stage(loop, /*plaintext=*/true));
     Connection& conn = *fixture.conn;

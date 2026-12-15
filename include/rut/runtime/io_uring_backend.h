@@ -507,22 +507,27 @@ struct IoUringBackend {
     // Provided buffer ids span the ordinary ring, then the dedicated large
     // ring — each only when it is registered. Bulk-buffer recvs never select
     // from a ring (see add_recv_upstream_direct), so there is no bulk id space.
+    using LargeProvidedBufferId =
+        range_int<kLargeProvidedBufIdBase,
+                  __int128_t{kLargeProvidedBufIdBase} + kLargeProvidedBufCount>;
     bool provided_buffer_id_valid(u16 buf_id) const {
         if (buf_id < kProvidedBufCount) return true;
-        return large_buf_ring != nullptr && buf_id >= kLargeProvidedBufIdBase &&
-               wrapping_sub(range_int{buf_id}.template to<u32>(),
-                            range_int{kLargeProvidedBufIdBase}.template to<u32>()) <
-                   kLargeProvidedBufCount;
+        if (large_buf_ring == nullptr) return false;
+        LargeProvidedBufferId id;
+        return id.try_set(buf_id);
     }
     u32 provided_buffer_size(u16 buf_id) const {
         return buf_id < kProvidedBufCount ? kProvidedBufSize : kLargeProvidedBufSize;
     }
     const u8* provided_buffer_data(u16 buf_id) const {
-        if (buf_id < kProvidedBufCount)
-            return buf_base.data() + range_int{buf_id}.template to<i64>() * kProvidedBufSize;
-        return large_buf_base.data() + (range_int{buf_id}.template to<i64>() -
-                                        range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
-                                           kLargeProvidedBufSize;
+        range_int<0, kProvidedBufCount> slot;
+        if (slot.try_set(buf_id)) {
+            return buf_base.data() + slot.scaled_by<kProvidedBufSize>().to_u64();
+        }
+        LargeProvidedBufferId id;
+        if (!id.try_set(buf_id)) RUT_TRAP("large provided buffer id invariant violated");
+        const auto large_slot = id - range_constant<kLargeProvidedBufIdBase>();
+        return large_buf_base.data() + large_slot.scaled_by<kLargeProvidedBufSize>().to_u64();
     }
     // Largest length a bounded one-shot *provided-buffer* upstream recv may
     // request. A bulk-sized target instead uses add_recv_upstream_direct,

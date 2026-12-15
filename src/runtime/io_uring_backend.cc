@@ -665,7 +665,10 @@ void IoUringBackend::return_buffer(u16 buf_id) {
         if (!provided_buffer_id_valid(buf_id)) return;
         const u16 tail = __atomic_load_n(&large_buf_ring->tail, __ATOMIC_RELAXED);
         static_assert(kLargeProvidedBufCount == 1024);
-        io_uring_buf* buf = &large_buf_ring->bufs[tail & 1023u];
+        range_int<0, kLargeProvidedBufCount> slot;
+        if (!slot.try_set(tail & (kLargeProvidedBufCount - 1u)))
+            RUT_TRAP("large provided buffer ring slot invariant violated");
+        io_uring_buf* buf = &large_buf_ring->bufs[slot.index()];
         buf->addr = reinterpret_cast<u64>(provided_buffer_data(buf_id));
         buf->len = kLargeProvidedBufSize;
         buf->bid = buf_id;
@@ -675,15 +678,16 @@ void IoUringBackend::return_buffer(u16 buf_id) {
         return;
     }
     // Add buffer back to the provided ring
+    if (buf_id >= kProvidedBufCount) return;
     u16 tail = __atomic_load_n(&buf_ring->tail, __ATOMIC_RELAXED);
     constexpr u16 mask =
         (range_int<kProvidedBufCount, __int128_t{kProvidedBufCount} + 1>{} - range_int<1, 2>{})
             .template to<u16>();  // power of 2
 
-    io_uring_buf* buf = &buf_ring->bufs[tail & mask];
-    buf->addr =
-        reinterpret_cast<u64>(buf_base.data() + range_int{buf_id}.template to<i64>() *
-                                                    range_int{kProvidedBufSize}.template to<i64>());
+    range_int<0, kProvidedBufCount> slot;
+    if (!slot.try_set(tail & mask)) RUT_TRAP("provided buffer ring slot invariant violated");
+    io_uring_buf* buf = &buf_ring->bufs[slot.index()];
+    buf->addr = reinterpret_cast<u64>(provided_buffer_data(buf_id));
     buf->len = kProvidedBufSize;
     buf->bid = buf_id;
 

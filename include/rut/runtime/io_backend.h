@@ -54,6 +54,10 @@ static constexpr u32 kLargeProvidedBufCount = 1024;
 static constexpr u32 kLargeProvidedBufSize = 16384;
 static constexpr u16 kLargeBufGroupId = 1;
 static constexpr u32 kLargeProvidedBufIdBase = kProvidedBufCount;
+static_assert(kLargeProvidedBufIdBase == kProvidedBufCount,
+              "large provided buffer ids must follow ordinary ids");
+static_assert(kProvidedBufCount <= 0x10000u,
+              "ordinary provided buffer ids must fit the CQE's 16-bit buffer id");
 static_assert((kLargeProvidedBufCount &
                wrapping_sub(range_int{kLargeProvidedBufCount}.template to<u32>(), u32{1})) == 0,
               "provided buffer ring entries must be a power of two");
