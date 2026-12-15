@@ -576,9 +576,12 @@ template <size_t N>
 // serialized back into HTTP/1 syntax to prime the handler's parse cache.
 [[nodiscard]] bool h2_value_ok(Str v) {
     RequestInputSlots bytes;
-    if ((v.len != 0 && !v.ptr) || !RequestInputSlots::try_make(v.len.value(), &bytes)) return false;
-    for (const auto byte : bytes) {
-        const char kCh = v.ptr[byte.index()];
+    if (!RequestInputSlots::try_make(v.len.value(), &bytes)) return false;
+    if (bytes.size() == 0) return true;
+    if (!v.ptr) return false;
+    const char* const end = v.ptr + bytes.size().index();
+    for (const char* byte = v.ptr; byte != end; byte += range_constant<1>().index()) {
+        const char kCh = *byte;
         if (kCh == '\0' || kCh == '\r' || kCh == '\n') return false;
     }
     return true;
@@ -590,8 +593,9 @@ template <size_t N>
 [[nodiscard]] bool h2_name_ok(Str n) {
     RequestInputSlots bytes;
     if (n.len == 0 || !n.ptr || !RequestInputSlots::try_make(n.len.value(), &bytes)) return false;
-    for (const auto byte : bytes) {
-        const auto kCh = byte_value(n.ptr[byte.index()]);
+    const char* const end = n.ptr + bytes.size().index();
+    for (const char* byte = n.ptr; byte != end; byte += range_constant<1>().index()) {
+        const auto kCh = byte_value(*byte);
         if ((kCh >= 'a' && kCh <= 'z') || (kCh >= '0' && kCh <= '9')) continue;
         switch (kCh) {
             case '!':
@@ -668,10 +672,11 @@ template <size_t N>
             continue;
         const Str value = header.value;
         RequestInputSlots bytes;
-        if ((value.len != 0 && !value.ptr) ||
-            !RequestInputSlots::try_make(value.len.value(), &bytes))
+        if (value.len == 0 || !value.ptr || !RequestInputSlots::try_make(value.len.value(), &bytes))
             continue;
-        for (const auto byte : bytes) req->target_has_fragment |= value.ptr[byte.index()] == '#';
+        const char* const end = value.ptr + bytes.size().index();
+        for (const char* byte = value.ptr; byte != end; byte += range_constant<1>().index())
+            req->target_has_fragment |= *byte == '#';
     }
     for (const auto slot : headers) {
         const auto& header = hs[slot.index()];
