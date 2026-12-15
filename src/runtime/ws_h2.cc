@@ -11,6 +11,7 @@
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/route_table.h"
+#include "rut/runtime/slice_lease.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_extensions.h"
 #include "rut/runtime/ws_frame.h"
@@ -77,16 +78,16 @@ bool fill_closes(WsH2Session& session) {
 }
 }  // namespace
 
-WsH2Session* ws_h2_create(SlicePool& pool, const RouteEntry& route, const Connection& down) {
+[[nodiscard]] WsH2Session* ws_h2_create(SlicePool& pool,
+                                        const RouteEntry& route,
+                                        const Connection& down) {
     if (!route.ws_terminate || !route.ws_frame_handler ||
         !ws_valid_message_capacity(route.ws_max_message_size))
         return nullptr;
     static_assert(sizeof(WsH2Session) <= SlicePool::kSliceSize);
-    // Placement construction gives this pool slot a mutable session lifetime.
-    // NOLINTNEXTLINE(misc-const-correctness)
-    void* storage = pool.alloc();
+    SliceLease storage = pool.alloc_lease();
     if (!storage) return nullptr;
-    auto* session = ::new (storage) WsH2Session{};
+    auto* session = ::new (storage.data()) WsH2Session{};
     auto& c = session->callback;
     c.reset();
     c.peer_addr = down.peer_addr;
@@ -107,7 +108,7 @@ WsH2Session* ws_h2_create(SlicePool& pool, const RouteEntry& route, const Connec
     c.ws_forward_text = route.ws_forward_text;
     c.ws_forward_texts = route.ws_forward_texts;
     c.ws_forward_text_count = route.ws_forward_text_count;
-    return session;
+    return storage.release_ownership_as<WsH2Session>();
 }
 
 void ws_h2_destroy(SlicePool& pool, WsH2Session* session) {
@@ -125,7 +126,8 @@ void ws_h2_destroy(SlicePool& pool, WsH2Session* session) {
     c.ws_u2c_out.release(pool);
     c.response_header_slice.release(pool);
     session->~WsH2Session();
-    pool.free(reinterpret_cast<u8*>(session));
+    SliceLease lease = SliceLease::adopt_raw(reinterpret_cast<u8*>(session), SlicePool::kSliceSize);
+    if (lease) lease.release(pool);
 }
 
 bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, ParsedRequest* out) {
