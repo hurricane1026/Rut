@@ -42916,7 +42916,15 @@ TEST(frontend, response_read_timeout_accepts_only_exact_whole_seconds_one_throug
     struct Accepted {
         const char* literal;
         u8 seconds;
-    } accepted[] = {{"1s", 1}, {"63s", 63}, {"1m", 60}, {"1000ms", 1}};
+    } accepted[] = {
+        {"1s", 1},
+        {"63s", 63},
+        {"1m", 60},
+        {"1000ms", 1},
+        {"00000000000000000000000000063000ms", 63},
+        {"00063s", 63},
+        {"0001m", 60},
+    };
     for (const auto& test : accepted) {
         const std::string source =
             std::string(
@@ -42953,8 +42961,11 @@ TEST(frontend, response_read_timeout_accepts_only_exact_whole_seconds_one_throug
         {"1ms", FrontendError::UnsupportedSyntax},
         {"500ms", FrontendError::UnsupportedSyntax},
         {"1500ms", FrontendError::UnsupportedSyntax},
+        {"63001ms", FrontendError::UnsupportedSyntax},
+        {"64000ms", FrontendError::UnsupportedSyntax},
         {"64s", FrontendError::UnsupportedSyntax},
         {"2m", FrontendError::UnsupportedSyntax},
+        {"1h", FrontendError::UnsupportedSyntax},
         {"184467440737095516160s", FrontendError::UnsupportedSyntax},
         {"1", FrontendError::UnexpectedToken},
         {"1d", FrontendError::UnexpectedToken},
@@ -42969,6 +42980,8 @@ TEST(frontend, response_read_timeout_accepts_only_exact_whole_seconds_one_throug
         auto ast = parse_file_heap(lexed.value());
         REQUIRE_FALSE(ast.has_value());
         CHECK_EQ(ast.error().code, test.code);
+        if (test.code == FrontendError::UnsupportedSyntax)
+            CHECK(ast.error().detail.eq(lit(test.literal)));
     }
 
     const char duplicate[] =

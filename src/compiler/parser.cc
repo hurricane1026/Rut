@@ -6108,33 +6108,24 @@ struct Parser {
     // decorator conversion above and never clamps or saturates.
     static bool dur_lit_to_exact_response_read_seconds(Str t, u8* out) {
         if (out == nullptr) return false;
-        u64 digits = 0;
-        i64 i = 0;
-        for (; i < t.len.value(); i++) {
-            range_int<0, 10> parsed_digit;
-            if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
-            const u64 digit = parsed_digit.to_u64();
-            if (digits > (0xffffffffffffffffull - digit) / 10ull) return false;
-            digits = digits * 10ull + digit;
+        // 63 seconds can be written as at most 63000 in any supported unit.
+        range_int<0, 63001> digits;
+        StrLength cursor;
+        while (cursor < t.len.value()) {
+            range_int<0, INT64_MAX> body;
+            if (!body.try_set(cursor.value())) return false;
+            const auto byte = range_int{byte_value(t.ptr[body.index()])};
+            range_int<0, 10> digit;
+            if (!digit.try_set((byte - range_constant<'0'>()).value())) break;
+            if (!digits.try_set((digits.scaled_by<10>() + digit).value())) return false;
+            if (!cursor.try_set_at_most(body + range_constant<1>(), t.len)) return false;
         }
-        const Str unit{t.ptr + i, t.len.value() - i};
-        u64 seconds = 0;
-        if (unit.eq({"ms", 2})) {
-            if (digits % 1000ull != 0) return false;
-            seconds = digits / 1000ull;
-        } else if (unit.eq({"s", 1})) {
-            seconds = digits;
-        } else if (unit.eq({"m", 1})) {
-            if (digits > 63ull / 60ull) return false;
-            seconds = digits * 60ull;
-        } else if (unit.eq({"h", 1})) {
-            if (digits > 63ull / 3600ull) return false;
-            seconds = digits * 3600ull;
-        } else {
-            return false;
-        }
+        const auto factor = duration_factor(t.slice(cursor.value(), t.len.value()));
+        const auto milliseconds = digits * factor;
+        const auto seconds = milliseconds.divided_by<1000>();
         range_int<1, 64> checked;
-        if (!checked.try_set(seconds)) return false;
+        if (seconds.scaled_by<1000>() != milliseconds.value() || !checked.try_set(seconds.value()))
+            return false;
         *out = checked.to<u8>();
         return true;
     }
