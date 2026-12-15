@@ -276,6 +276,26 @@ TEST(hpack_string, plain_roundtrip) {
     CHECK(bytes_eq(out, reinterpret_cast<const u8*>(s), 10));
 }
 
+TEST(hpack_string, plain_decode_capacity_and_empty_output) {
+    const u8 input[] = {3, 0x80, 0, 0xff, 0};
+    constexpr u8 kCanary = 0x5a;
+    u8 output[] = {kCanary, kCanary, kCanary, kCanary, kCanary};
+    i64 length = 123;
+    CHECK_EQ(hpack::decode_string(input, sizeof(input), &output[1], 2, &length), 0);
+    CHECK_EQ(length, 123);
+    for (u8 byte : output) CHECK_EQ(byte, kCanary);
+
+    CHECK_EQ(hpack::decode_string(input, sizeof(input), &output[1], 3, &length), 4);
+    CHECK_EQ(length, 3);
+    CHECK(bytes_eq(&output[1], &input[1], 3));
+    CHECK_EQ(output[0], kCanary);
+    CHECK_EQ(output[4], kCanary);
+
+    const u8 empty[] = {0};
+    CHECK_EQ(hpack::decode_string(empty, sizeof(empty), nullptr, 0, &length), 1);
+    CHECK_EQ(length, 0);
+}
+
 TEST(hpack_string, length_prefix_sentinel_and_continuation_boundaries) {
     u8 input[128];
     range_int<0, sizeof(input)> position;

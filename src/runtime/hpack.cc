@@ -365,8 +365,8 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
 }
 
 [[nodiscard]] i64 decode_string(const u8* in, i64 len, u8* out, i64 cap, i64* out_len) {
-    range_int<0, UINT32_MAX + 1LL> input_length;
-    range_int<0, UINT32_MAX + 1LL> output_capacity;
+    WireLength input_length;
+    WireLength output_capacity;
     if (!input_length.try_set(len) || !output_capacity.try_set(cap) || len == 0 || !in ||
         !out_len || (cap && !out))
         return 0;
@@ -374,7 +374,7 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     i64 slen = 0;
     const i64 kHdr = decode_u32_integer(in, len, 7, &slen);
     if (kHdr == 0) return 0;
-    range_int<0, UINT32_MAX + 1LL> decoded_length;
+    WireLength decoded_length;
     if (!decoded_length.try_set(slen)) return 0;
     range_int<1, 7> header_length;
     if (!header_length.try_set(kHdr)) return 0;
@@ -386,8 +386,12 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         if (kN < 0) return 0;
         *out_len = kN;
     } else {
-        if (slen > cap) return 0;
-        for (i64 i = 0; i < slen; i++) out[i] = data[i];
+        if (decoded_length > output_capacity.value()) return 0;
+        for (WireLength cursor; cursor < decoded_length.value();) {
+            out[cursor.index()] = data[cursor.index()];
+            if (!cursor.try_set_at_most(cursor + range_constant<1>(), decoded_length))
+                RUT_TRAP("HPACK literal copy cursor exceeded its length");
+        }
         *out_len = slen;
     }
     return (header_length + decoded_length).value();
