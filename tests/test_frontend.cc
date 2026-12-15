@@ -32477,6 +32477,27 @@ route GET "/users" {
     CHECK(hir->routes[0].locals[0].name.eq(lit("_0")));
     CHECK_EQ(hir->routes[0].locals[1].type, HirTypeKind::I32);
 }
+TEST(frontend, source_pipe_keeps_long_placeholder_like_identifiers) {
+    const auto src = R"(
+func second(x: i32, y: i32) -> i32 => y
+route GET "/users" {
+    let _00000000000000000000000000000000 = 204
+    let _18446744073709551616000000000000suffix9 = _00000000000000000000000000000000
+    let code = 200 | second(_, _18446744073709551616000000000000suffix9)
+    if code == 204 { return 200 } else { return 500 }
+}
+)";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].locals.len, 3u);
+    CHECK(hir->routes[0].locals[0].name.eq(lit("_00000000000000000000000000000000")));
+    CHECK(hir->routes[0].locals[1].name.eq(lit("_18446744073709551616000000000000suffix9")));
+    CHECK_EQ(hir->routes[0].locals[2].type, HirTypeKind::I32);
+}
 TEST(frontend, analyze_rejects_conditional_pipe_with_non_unit_placeholder) {
     const auto src = R"(
 func id(x: i32) -> i32 => x
@@ -32567,6 +32588,46 @@ route GET "/users" {
     REQUIRE_FALSE(ast.has_value());
     CHECK_EQ(static_cast<u8>(ast.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(ast.error().detail.eq(lit("placeholder index must be between _1 and _10")));
+}
+TEST(frontend, parse_rejects_pipe_with_oversized_decimal_placeholder) {
+    const auto src = R"(
+func id(x: i32) -> i32 => x
+route GET "/users" {
+    let code = 200 | id(_18446744073709551616000000000000)
+    return 200
+}
+)";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE_FALSE(ast);
+    CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(ast.error().detail.eq(lit("placeholder index must be between _1 and _10")));
+}
+TEST(frontend, parse_accepts_zero_padded_pipe_placeholder_slot_ten) {
+    const auto src = R"(
+func id(x: i32) -> i32 => x
+route GET "/users" {
+    let code = 200 | id(_00010)
+    return 200
+}
+)";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    REQUIRE_EQ(ast->items.len, 2u);
+    REQUIRE_EQ(ast->items[1].kind, AstItemKind::Route);
+    const auto& route = ast->items[1].route;
+    REQUIRE_EQ(route.statements.len, 2u);
+    const auto& pipe = route.statements[0]->expr;
+    REQUIRE_EQ(pipe.kind, AstExprKind::Pipe);
+    REQUIRE(pipe.rhs != nullptr);
+    REQUIRE_EQ(pipe.rhs->kind, AstExprKind::Call);
+    REQUIRE_EQ(pipe.rhs->args.len, 1u);
+    REQUIRE(pipe.rhs->args[0] != nullptr);
+    CHECK_EQ(pipe.rhs->args[0]->kind, AstExprKind::Placeholder);
+    CHECK_EQ(pipe.rhs->args[0]->int_value, 10);
 }
 TEST(frontend, source_pipe_runtime_optional_lhs_flows_via_any) {
     const auto src = R"(

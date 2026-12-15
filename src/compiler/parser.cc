@@ -1292,30 +1292,34 @@ struct Parser {
         }
         auto ident = expect(TokenType::Ident);
         if (!ident) return core::make_unexpected(ident.error());
-        if (ident.value()->text.len.value() >= 2 && ident.value()->text.ptr[0] == '_') {
-            bool all_digits = true;
-            i32 index = 0;
-            for (i64 i = 1; i < ident.value()->text.len.value(); i++) {
-                const char ch = ident.value()->text.ptr[i];
-                if (ch < '0' || ch > '9') {
-                    all_digits = false;
-                    break;
-                }
-                index = index * 10 + (ch - '0');
+        const Str text = ident.value()->text;
+        if (text.len.value() >= 2 && text.ptr[0] == '_') {
+            constexpr auto kOutOfRange = range_constant<11>();
+            range_int<0, 12> index;
+            StrLength cursor = range_constant<1>();
+            while (cursor < text.len.value()) {
+                range_int<0, INT64_MAX> body;
+                if (!body.try_set(cursor.value())) break;
+                const auto byte = range_int{byte_value(text.ptr[body.index()])};
+                range_int<0, 10> digit;
+                if (!digit.try_set((byte - range_constant<'0'>()).value())) break;
+                // Keep scanning past the sentinel so a suffix makes this an identifier.
+                index = (index.scaled_by<10>() + digit).min(kOutOfRange);
+                if (!cursor.try_set_at_most(body + range_constant<1>(), text.len)) break;
             }
-            if (all_digits && index > 0) {
-                if (index > 10)
+            if (cursor == text.len.value() && index > 0) {
+                if (index == kOutOfRange.value())
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span_from(*ident.value()),
                                           lit_str("placeholder index must be between _1 and _10"));
                 expr.kind = AstExprKind::Placeholder;
-                expr.int_value = index;
+                expr.int_value = index.value();
                 expr.span = span_from(*ident.value());
                 return expr;
             }
         }
         expr.kind = AstExprKind::Ident;
-        expr.name = ident.value()->text;
+        expr.name = text;
         expr.span = span_from(*ident.value());
         return expr;
     }
