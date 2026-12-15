@@ -55,11 +55,21 @@ namespace rut {
 [[nodiscard]] inline Str finalize_path_canonical(const char* ptr, i64 len) {
     const Str path{ptr, len};
     if (ptr == nullptr) return Str{nullptr, 0};
-    i64 lo = 0;
-    while (lo < len && ptr[lo] == '/') lo++;
-    i64 hi = len;
-    while (hi > lo && ptr[hi - 1] == '/') --hi;
-    return path.slice(lo, hi);
+    StrLength lo;
+    while (lo < path.len.value()) {
+        range_int<0, INT64_MAX> slot;
+        if (!slot.try_set(lo.value())) RUT_TRAP("Canonical path start invariant violated");
+        if (ptr[slot.index()] != '/') break;
+        if (!lo.try_set_at_most(slot + range_constant<1>(), path.len))
+            RUT_TRAP("Canonical path leading cursor exceeded its length");
+    }
+    StrLength hi = path.len;
+    while (hi > lo.value()) {
+        const auto slot = hi.max(range_constant<1>()) - range_constant<1>();
+        if (ptr[slot.index()] != '/') break;
+        hi = slot;
+    }
+    return {ptr + lo.index(), (hi - lo).max(range_constant<0>())};
 }
 
 // Canonicalize a raw URI: scan for first '?'/'#' to find the canon-end
@@ -68,9 +78,16 @@ namespace rut {
 // is handled cleanly via finalize_path_canonical's null guard.
 inline Str canonicalize_request(Str path) {
     if (path.ptr == nullptr) return Str{nullptr, 0};
-    i64 hi = 0;
-    while (hi < path.len.value() && path.ptr[hi] != '?' && path.ptr[hi] != '#') hi++;
-    return finalize_path_canonical(path.ptr, hi);
+    StrLength hi;
+    while (hi < path.len.value()) {
+        range_int<0, INT64_MAX> slot;
+        if (!slot.try_set(hi.value())) RUT_TRAP("Canonical path scan invariant violated");
+        const char ch = path.ptr[slot.index()];
+        if (ch == '?' || ch == '#') break;
+        if (!hi.try_set_at_most(slot + range_constant<1>(), path.len))
+            RUT_TRAP("Canonical path scan exceeded its length");
+    }
+    return finalize_path_canonical(path.ptr, hi.value());
 }
 
 }  // namespace rut
