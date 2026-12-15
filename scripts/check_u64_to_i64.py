@@ -296,6 +296,7 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     covered = set()
     uaf_covered = set()
     findings = set()
+    strict_uaf_pointers = getattr(args, 'strict_uaf_pointers', False)
     kqueue_messages = (*PARAMETER_MESSAGES, *FIELD_MESSAGES, *UAF_POINTER_MESSAGES)
     for cwd, path, flags in sorted(commands):
         run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error',
@@ -316,7 +317,9 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             reported = (cwd / filename).resolve()
             if (reported in paths or
-                    (message in UAF_FIELD_MESSAGES and reported in uaf_tracked_files) or
+                    (message in UAF_FIELD_MESSAGES and
+                     (reported in uaf_tracked_files or
+                      (strict_uaf_pointers and in_runtime_scope(reported)))) or
                     (message == UAF_ORIGIN_MESSAGE and first_party(reported))):
                 span = tuple(map(int, (first, start, last, end))) if first else ()
                 findings.add((reported, int(line), int(column), span, message, identity))
@@ -339,7 +342,6 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     uaf_inventory = []
     rejected = 0
     strict_uaf_rejected = 0
-    strict_uaf_pointers = getattr(args, 'strict_uaf_pointers', False)
     for path, line, column, span, message, identity in sorted(findings):
         first, last = (span[0], span[2]) if span else (line, line)
         if message in UAF_POINTER_MESSAGES:

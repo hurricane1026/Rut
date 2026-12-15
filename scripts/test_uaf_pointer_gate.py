@@ -45,9 +45,7 @@ def test_kqueue_uaf_gate(plugin, clang):
         (root / 'include' / 'core').symlink_to(
             ROOT / 'include' / 'core', target_is_directory=True
         )
-        (root / 'include' / 'rut' / 'common').symlink_to(
-            ROOT / 'include' / 'rut' / 'common', target_is_directory=True
-        )
+        symlink_children(ROOT / 'include' / 'rut' / 'common', root / 'include' / 'rut' / 'common')
         shutil.copy2(ROOT / 'scripts' / 'check_u64_to_i64.py', root / 'scripts')
 
         backend_h = root / 'include' / 'rut' / 'runtime' / 'kqueue_backend.h'
@@ -354,6 +352,7 @@ def test_kqueue_uaf_gate(plugin, clang):
         # in UAF coverage and retain field diagnostics without altering 3/3 kqueue parameter count.
         shared_uaf_h = root / 'include' / 'rut' / 'runtime' / 'shared_uaf.h'
         shared_mid_h = root / 'include' / 'rut' / 'runtime' / 'shared_mid.h'
+        shared_common_h = root / 'include' / 'rut' / 'common' / 'kqueue_common_probe.h'
         shared_uaf_clean = (
             '#pragma once\n'
             '#include "rut/common/types.h"\n'
@@ -365,7 +364,19 @@ def test_kqueue_uaf_gate(plugin, clang):
             '}  // namespace rut\n'
         )
         shared_uaf_h.write_text(shared_uaf_clean)
-        shared_mid_h.write_text('#pragma once\n#include "rut/runtime/shared_uaf.h"\n')
+        shared_common_h.write_text(
+            '#pragma once\n'
+            'namespace rut {\n'
+            'struct CommonOpaque {\n'
+            '    void* opaque = nullptr;\n'
+            '};\n'
+            '}  // namespace rut\n'
+        )
+        shared_mid_h.write_text(
+            '#pragma once\n'
+            '#include "rut/common/kqueue_common_probe.h"\n'
+            '#include "rut/runtime/shared_uaf.h"\n'
+        )
         backend_h_with_shared = (
             backend_h_baseline
             .replace('#include "rut/common/types.h"\n',
@@ -376,7 +387,9 @@ def test_kqueue_uaf_gate(plugin, clang):
         backend_h.write_text(backend_h_with_shared)
         for command in (
             ['git', 'add', 'include/rut/runtime/shared_uaf.h',
-             'include/rut/runtime/shared_mid.h', 'include/rut/runtime/kqueue_backend.h'],
+             'include/rut/runtime/shared_mid.h',
+             'include/rut/common/kqueue_common_probe.h',
+             'include/rut/runtime/kqueue_backend.h'],
             ['git', '-c', 'user.name=Gate Probe', '-c', 'user.email=gate@invalid',
              'commit', '-qm', 'clean transitively included shared runtime header'],
         ):
@@ -433,6 +446,34 @@ def test_kqueue_uaf_gate(plugin, clang):
                 shared_legacy_rows[0]['rejected'] is not True):
             raise RuntimeError('unchanged unsafe field in included shared header was not rejected:\n' +
                                shared_legacy_strict.stdout + shared_legacy_strict.stderr)
+
+        # Non-strict kqueue audit stays scoped to kqueue/requested files and succeeds here.
+        shared_nonstrict = run(driver, cwd=root)
+        shared_nonstrict_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (shared_nonstrict.returncode != 0 or
+                '3/3 native kqueue sources covered' not in shared_nonstrict.stdout or
+                '0 changed sites rejected' not in shared_nonstrict.stdout or
+                shared_nonstrict_rows):
+            raise RuntimeError('non-strict kqueue audit failed or leaked shared header inventory:\n' +
+                               shared_nonstrict.stdout + shared_nonstrict.stderr)
+
+        # Global --strict-uaf-pointers must retain and reject unchanged runtime-scoped fields
+        # in transitively included headers even without per-file policy flags, while ignoring
+        # non-runtime headers (include/rut/common/).
+        shared_global_strict = run([*driver, '--strict-uaf-pointers'], cwd=root)
+        shared_global_rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (shared_global_strict.returncode != 1 or
+                '1 strict UAF pointer sites rejected' not in shared_global_strict.stdout or
+                not any(line.startswith('include/rut/runtime/shared_uaf.h:') and
+                        line.endswith(VOID_MESSAGE)
+                        for line in shared_global_strict.stdout.splitlines()) or
+                'kqueue_common_probe.h' in shared_global_strict.stdout or
+                len(shared_global_rows) != 1 or
+                shared_global_rows[0]['path'] != 'include/rut/runtime/shared_uaf.h' or
+                shared_global_rows[0]['rejected'] is not True):
+            raise RuntimeError('global --strict-uaf-pointers missed transitively included shared '
+                               'runtime header:\n' +
+                               shared_global_strict.stdout + shared_global_strict.stderr)
 
         shared_legacy_allowed = run(
             [*driver, '--strict-uaf-pointers',
