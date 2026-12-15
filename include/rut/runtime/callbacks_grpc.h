@@ -1022,6 +1022,21 @@ template <typename Loop>
     *out = length < capacity ? length : capacity;
     return true;
 }
+[[nodiscard]] inline bool grpc_data_send_windows(i32 stream_window,
+                                                 i64 connection_window,
+                                                 range_int<0, __int128_t{UINT32_MAX} + 1> amount,
+                                                 i32* stream_after,
+                                                 i64* connection_after) {
+    range_int<0, __int128_t{INT32_MAX} + 1> next_stream;
+    range_int<0, kI64ExclusiveEnd> connection, next_connection;
+    if (!connection.try_set(connection_window) ||
+        !next_stream.try_set((range_int{stream_window} - amount).value()) ||
+        !next_connection.try_set((connection - amount).value()))
+        return false;
+    *stream_after = next_stream.to<i32>();
+    *connection_after = next_connection.value();
+    return true;
+}
 inline void grpc_consume_output(GrpcExchange& x,
                                 bool from_client,
                                 i64 length,
@@ -1189,35 +1204,40 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                 x->request_headers_sent = true;
             } else if ((!x->websocket || x->ws_accepted) && output_len && stream->send_window > 0 &&
                        h.conn_send_window > 0) {
-                i64 amount_wide = output_len;
-                const i64 cap_wide = range_int{conn.send_buf.write_avail()}.value() -
-                                     range_int{kFrameHeaderSize}.value();
-                if (cap_wide <= 0) continue;
-                if (amount_wide > cap_wide) amount_wide = cap_wide;
-                if (amount_wide > h.peer_settings.max_frame_size)
-                    amount_wide = h.peer_settings.max_frame_size;
-                if (amount_wide > stream->send_window) amount_wide = stream->send_window;
-                if (amount_wide > h.conn_send_window) amount_wide = h.conn_send_window;
+                const auto capacity = range_int{conn.send_buf.write_avail()};
+                const auto room = capacity - range_constant<kFrameHeaderSize>();
+                if (room <= 0) continue;
+                const auto amount = range_int{output_len}
+                                        .min(room)
+                                        .min(range_int{h.peer_settings.max_frame_size})
+                                        .min(range_int{stream->send_window})
+                                        .min(range_int{h.conn_send_window});
                 range_int<0, __int128_t{UINT32_MAX} + 1> admitted_amount;
-                if (!admitted_amount.try_set(amount_wide)) {
+                i32 next_stream_window;
+                i64 next_connection_window;
+                if (!admitted_amount.try_set(amount.value()) ||
+                    !grpc_data_send_windows(stream->send_window,
+                                            h.conn_send_window,
+                                            admitted_amount,
+                                            &next_stream_window,
+                                            &next_connection_window)) {
                     x->failure = 13;
                     continue;
                 }
-                const u32 amount = admitted_amount.to<u32>();
                 if (!range_int{http2_write_data(out,
-                                                conn.send_buf.write_avail(),
+                                                capacity.value(),
                                                 x->upstream_stream,
                                                 output,
-                                                amount,
+                                                admitted_amount.value(),
                                                 false)}
                          .to(&n)) {
                     x->failure = 13;
                     continue;
                 }
                 if (n == 0) continue;
-                grpc_consume_output(loop, *x, true, amount);
-                stream->send_window -= static_cast<i32>(amount);
-                h.conn_send_window -= range_int{amount}.template to<i64>();
+                grpc_consume_output(loop, *x, true, admitted_amount.value());
+                stream->send_window = next_stream_window;
+                h.conn_send_window = next_connection_window;
             } else if ((!x->websocket || x->ws_accepted) && !output_len && !x->upload_len &&
                        x->request_end && !x->request_end_sent) {
                 if (x->request_trailers_len) {
@@ -1844,7 +1864,8 @@ template <typename Loop>
                   }))
         return 0;
     else {
-        if (cap < 0) return 0;
+        StrLength capacity;
+        if (!capacity.try_set(cap)) return 0;
         Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
         if (!down_h2) return 0;
         auto& h = *down_h2;
@@ -1893,15 +1914,21 @@ template <typename Loop>
                        (!x->websocket || (x->response_headers[4] & http2_flag::kEndStream));
             } else if (x->response_headers_sent && output_len && stream->send_window > 0 &&
                        h.conn_send_window > 0 && cap > kFrameHeaderSize) {
-                i64 amount_wide = output_len;
-                const i64 room_wide = cap - range_int{kFrameHeaderSize}.value();
-                if (amount_wide > room_wide) amount_wide = room_wide;
-                if (amount_wide > h.peer_settings.max_frame_size)
-                    amount_wide = h.peer_settings.max_frame_size;
-                if (amount_wide > stream->send_window) amount_wide = stream->send_window;
-                if (amount_wide > h.conn_send_window) amount_wide = h.conn_send_window;
+                const auto room = capacity - range_constant<kFrameHeaderSize>();
+                const auto amount = range_int{output_len}
+                                        .min(room)
+                                        .min(range_int{h.peer_settings.max_frame_size})
+                                        .min(range_int{stream->send_window})
+                                        .min(range_int{h.conn_send_window});
                 range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> admitted_amount;
-                if (!admitted_amount.try_set(amount_wide)) {
+                i32 next_stream_window;
+                i64 next_connection_window;
+                if (!admitted_amount.try_set(amount.value()) ||
+                    !grpc_data_send_windows(stream->send_window,
+                                            h.conn_send_window,
+                                            admitted_amount,
+                                            &next_stream_window,
+                                            &next_connection_window)) {
                     x->failure = 13;
                     continue;
                 }
@@ -1914,14 +1941,8 @@ template <typename Loop>
                         out, cap, x->downstream_stream, output, admitted_amount.value(), false);
                     if (n == 0) continue;
                     grpc_consume_output(loop, *x, false, admitted_amount.value());
-                    stream->send_window = (range_int(stream->send_window) - admitted_amount)
-                                              .max(range_int<0, 1>{})
-                                              .to<i32>();
-                    // RUT_INTEGER_RANGE: the i64 window is positive and amount is capped to it.
-                    h.conn_send_window =
-                        (range_int(h.conn_send_window).max(range_int<0, 1>{}) - admitted_amount)
-                            .max(range_int<0, 1>{})
-                            .to<i64>();
+                    stream->send_window = next_stream_window;
+                    h.conn_send_window = next_connection_window;
                 }
             } else if (x->websocket && x->response_headers_sent && !output_len &&
                        !x->download_len && x->response_end && !x->response_end_sent &&

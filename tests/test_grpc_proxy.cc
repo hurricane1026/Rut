@@ -2449,6 +2449,102 @@ TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
     CHECK_EQ(output[0], 73);
 }
 
+TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
+    GrpcDriveFixture loop;
+    REQUIRE(loop.pool_ready);
+    constexpr u32 kTail = 3;
+    constexpr u32 kPayload = kDefaultMaxFrameSize + kTail;
+    auto check_direction = [&](bool from_client) {
+        Connection connection;
+        connection.reset();
+        Http2Conn h2;
+        h2.init_client();
+        h2.grpc.upstream = from_client;
+        h2.grpc.preface_sent = h2.peer_settings_seen = true;
+        connection.h2 = &h2;
+        auto* stream = h2.open_stream(1);
+        REQUIRE(stream != nullptr);
+        stream->send_window = kPayload;
+        h2.conn_send_window = 0;
+
+        GrpcExchange exchange;
+        exchange.init();
+        exchange.upstream_stream = exchange.downstream_stream = 1;
+        exchange.request_headers_sent = exchange.response_headers_sent = true;
+        REQUIRE(grpc_attach(h2, &exchange));
+        i64& buffered = from_client ? exchange.upload_len : exchange.download_len;
+        u8* payload = from_client ? exchange.upload : exchange.download;
+        buffered = kPayload;
+        memset(payload, 'v', kDefaultMaxFrameSize);
+        memcpy(payload + kDefaultMaxFrameSize, "end", kTail);
+
+        u8 frame[kFrameHeaderSize + kPayload]{};
+        auto pump = [&](u32 capacity) -> i64 {
+            if (!from_client) return grpc_pump_downstream(&loop, connection, frame, capacity);
+            connection.send_buf.bind(frame, capacity);
+            grpc_drive_upstream(&loop, connection);
+            const i64 written = connection.send_buf.len();
+            connection.on_send = nullptr;
+            connection.send_buf.reset();
+            return written;
+        };
+        auto check_frame = [&](u32 length) {
+            Http2FrameHeader header{};
+            REQUIRE(parse_frame_header(frame, sizeof(frame), &header) == ParseStatus::Complete);
+            CHECK_EQ(header.type, static_cast<u8>(Http2FrameType::Data));
+            CHECK_EQ(header.length.value(), length);
+            CHECK_EQ(header.stream_id, 1u);
+        };
+
+        CHECK_EQ(pump(sizeof(frame)), 0);
+        CHECK_EQ(stream->send_window, kPayload);
+        CHECK_EQ(h2.conn_send_window, 0);
+        CHECK_EQ(buffered, kPayload);
+        CHECK_EQ(exchange.staged_response_bytes, 0u);
+
+        h2.conn_send_window = kMaxWindowSize;
+        REQUIRE_EQ(pump(sizeof(frame)), kFrameHeaderSize + kDefaultMaxFrameSize);
+        check_frame(kDefaultMaxFrameSize);
+        CHECK_EQ(frame[kFrameHeaderSize], 'v');
+        CHECK_EQ(stream->send_window, kTail);
+        CHECK_EQ(h2.conn_send_window, kMaxWindowSize - kDefaultMaxFrameSize);
+        CHECK_EQ(buffered, kTail);
+
+        h2.conn_send_window = 1;
+        REQUIRE_EQ(pump(sizeof(frame)), kFrameHeaderSize + 1);
+        check_frame(1);
+        CHECK_EQ(frame[kFrameHeaderSize], 'e');
+        CHECK_EQ(stream->send_window, kTail - 1);
+        CHECK_EQ(h2.conn_send_window, 0);
+        CHECK_EQ(buffered, kTail - 1);
+
+        stream->send_window = 1;
+        h2.conn_send_window = kTail - 1;
+        REQUIRE_EQ(pump(sizeof(frame)), kFrameHeaderSize + 1);
+        check_frame(1);
+        CHECK_EQ(frame[kFrameHeaderSize], 'n');
+        CHECK_EQ(stream->send_window, 0);
+        CHECK_EQ(h2.conn_send_window, 1);
+        CHECK_EQ(buffered, 1);
+
+        stream->send_window = 1;
+        CHECK_EQ(pump(kFrameHeaderSize), 0);
+        CHECK_EQ(stream->send_window, 1);
+        CHECK_EQ(h2.conn_send_window, 1);
+        CHECK_EQ(buffered, 1);
+        REQUIRE_EQ(pump(kFrameHeaderSize + 1), kFrameHeaderSize + 1);
+        check_frame(1);
+        CHECK_EQ(frame[kFrameHeaderSize], 'd');
+        CHECK_EQ(stream->send_window, 0);
+        CHECK_EQ(h2.conn_send_window, 0);
+        CHECK_EQ(buffered, 0);
+        CHECK_EQ(exchange.staged_response_bytes, from_client ? 0u : kPayload);
+        CHECK_EQ(exchange.failure, 0u);
+    };
+    check_direction(true);
+    check_direction(false);
+}
+
 TEST(http2_websocket, h1_closing_deadline_cancels_blocked_send_and_reclaims_session) {
     SyncCloseGrpcDriveFixture loop;
     REQUIRE(loop.pool_ready);
