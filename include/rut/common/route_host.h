@@ -114,34 +114,37 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
     range_int<1, 261> authority_length;
     if (!authority.ptr || !authority_length.try_set(authority.len.value())) return false;
     const i64 kAuthorityLength = authority_length.value();
+    using AuthorityCount = range_int<0, 261>;
+    using AuthorityIndex = range_int<0, 260>;
     using Port = range_int<0, 65536>;
-    auto port_digit = [](Port* port, char byte) {
-        range_int<'0', '9' + 1> digit;
-        if (!digit.try_set(byte_value(byte))) return false;
-        const auto kNext = port->scaled_by<10>() + (digit - range_int<'0', '0' + 1>{});
-        return port->try_set(kNext.value());
+    constexpr auto kOne = range_constant<1>();
+    const auto valid_port = [&](AuthorityCount cursor) {
+        if (cursor == kAuthorityLength) return false;
+        Port port;
+        while (cursor < kAuthorityLength) {
+            AuthorityIndex index;
+            if (!index.try_set(cursor.value())) return false;
+            range_int<'0', '9' + 1> digit;
+            if (!digit.try_set(byte_value(authority.ptr[index.index()]))) return false;
+            const auto next = port.scaled_by<10>() + (digit - range_constant<'0'>());
+            if (!port.try_set(next.value())) return false;
+            cursor = index + kOne;
+        }
+        return true;
     };
     if (authority.ptr[0] == '[') {
-        range_int<0, 261> close;
-        while (close.value() < kAuthorityLength && authority.ptr[close.index()] != ']') {
-            if (!close.try_set((close + range_constant<1>()).value())) return false;
-        }
+        const auto* close = reinterpret_cast<const char*>(
+            __builtin_memchr(authority.ptr, ']', authority_length.to_u64()));
+        AuthorityIndex close_index;
+        if (!close || !close_index.try_set(close - authority.ptr)) return false;
         in6_addr address{};
-        if (close.value() == kAuthorityLength) return false;
-        const auto close_position = close;
-        const auto kAfterClose = close_position + range_int<1, 2>{};
-        if (!route_host_ipv6({authority.ptr, kAfterClose.value()}, &address)) return false;
-        if (kAfterClose < kAuthorityLength) {
-            const auto kPortStart = close_position + range_int<2, 3>{};
-            if (authority.ptr[kAfterClose.index()] != ':' || kPortStart == kAuthorityLength)
+        const auto after_close = close_index + kOne;
+        if (!route_host_ipv6({authority.ptr, after_close.value()}, &address)) return false;
+        if (after_close < kAuthorityLength) {
+            AuthorityIndex separator;
+            if (!separator.try_set(after_close.value()) ||
+                authority.ptr[separator.index()] != ':' || !valid_port(separator + kOne))
                 return false;
-            Port port;
-            range_int<0, 261> i;
-            if (!i.try_set(kPortStart.value())) return false;
-            while (i.value() < kAuthorityLength) {
-                if (!port_digit(&port, authority.ptr[i.index()])) return false;
-                if (!i.try_set((i + range_constant<1>()).value())) return false;
-            }
         }
         output[0] = '[';
         if (!inet_ntop(AF_INET6, &address, output + 1, 252)) return false;
@@ -154,25 +157,14 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
         output[size.index()] = '\0';
         return size.to(length);
     }
-    range_int<0, 261> end;
-    if (!end.try_set(kAuthorityLength)) return false;
-    range_int<0, 261> i;
-    while (i.value() < kAuthorityLength) {
-        if (authority.ptr[i.index()] != ':') {
-            if (!i.try_set((i + range_constant<1>()).value())) return false;
-            continue;
-        }
-        end = i;
-        Port port;
-        const auto kPortStart = i + range_int<1, 2>{};
-        if (kPortStart == kAuthorityLength) return false;
-        range_int<0, 261> j;
-        if (!j.try_set(kPortStart.value())) return false;
-        while (j.value() < kAuthorityLength) {
-            if (!port_digit(&port, authority.ptr[j.index()])) return false;
-            if (!j.try_set((j + range_constant<1>()).value())) return false;
-        }
-        break;
+    AuthorityCount end = authority_length;
+    const auto* colon = reinterpret_cast<const char*>(
+        __builtin_memchr(authority.ptr, ':', authority_length.to_u64()));
+    if (colon) {
+        AuthorityIndex index;
+        if (!index.try_set(colon - authority.ptr)) return false;
+        end = index;
+        if (!valid_port(index + kOne)) return false;
     }
     if (end.value()) {
         range_int<1, 261> end_position;
