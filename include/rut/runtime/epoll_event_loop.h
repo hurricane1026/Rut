@@ -730,8 +730,8 @@ public:
         c.recv_slice.release(pool);
         c.send_slice.release(pool);
         if (pool.is_bulk(c.upstream_recv_slice.data())) {
-            pool.free_bulk_after_overwrite(c.upstream_recv_slice.data());
-            c.upstream_recv_slice = {};
+            SliceLease bulk = c.upstream_recv_slice.take();
+            if (bulk) bulk.release_after_overwrite(pool);
         } else {
             c.upstream_recv_slice.release(pool);
         }
@@ -970,15 +970,14 @@ public:
             c.resp_body_remaining < kBulkRelayMinRemaining || c.id >= connection_capacity ||
             backend.send_state[c.id].remaining != 0)
             return;
-        u8* bulk = pool.alloc_bulk_for_overwrite();
-        if (bulk == nullptr) return;
+        SliceLease bulk = pool.alloc_bulk_overwrite_lease();
+        if (!bulk) return;
         const u32 buffered = c.upstream_recv_buf.len();
-        if (buffered != 0) __builtin_memcpy(bulk, c.upstream_recv_buf.data(), buffered);
-        const i64 bulk_cap = pool.bulk_buffer_size();
-        c.upstream_recv_slice = SliceSlot::from_raw(bulk, bulk_cap);
-        c.upstream_recv_buf.bind(bulk, bulk_cap);
+        if (buffered != 0) __builtin_memcpy(bulk.data(), c.upstream_recv_buf.data(), buffered);
+        const i64 bulk_cap = bulk.capacity();
+        c.upstream_recv_slice.store(pool, bulk.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), bulk_cap);
         c.upstream_recv_buf.commit(buffered);
-        pool.free(current);
     }
 
     // Do not retain a bulk buffer on an idle keep-alive connection. Ordinary
@@ -990,10 +989,10 @@ public:
             return;
         SliceLease ordinary = pool.alloc_lease();
         if (!ordinary) return;
-        c.upstream_recv_slice = {};
+        SliceLease old_bulk = c.upstream_recv_slice.take();
         c.upstream_recv_slice.store_into_empty(ordinary.transfer());
         c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
-        pool.free_bulk_after_overwrite(bulk);
+        if (old_bulk) old_bulk.release_after_overwrite(pool);
     }
 
     void release_completed_proxy_receive_buffer(Connection& c) { release_upstream_relay_slice(c); }

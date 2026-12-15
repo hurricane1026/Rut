@@ -11773,11 +11773,10 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
 // the chunk (the connection may have been closed on submission failure).
 template <typename Loop>
 bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
-    if constexpr (!(requires(Loop* l, Connection& c, const u8* b) {
+    if constexpr (!(requires(Loop* l, Connection& c) {
                       l->upstream_body_relay_eligible(c);
                       l->alloc_upstream_relay_slice(c);
                       l->take_relay_recv_buffer(c);
-                      l->relay_buffer_capacity(b);
                   })) {
         return false;
     } else {
@@ -11785,11 +11784,17 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
             proxy_body_complete(conn) || !loop->upstream_body_relay_eligible(conn) ||
             !loop->alloc_upstream_relay_slice(conn))
             return false;
-        const SliceSlot sending = conn.upstream_recv_slice;
-        u8* const next = loop->take_relay_recv_buffer(conn);
-        const auto next_cap = loop->relay_buffer_capacity(next);
-        conn.upstream_recv_slice = SliceSlot::from_raw(next, range_int{next_cap}.value());
-        conn.upstream_relay_slice = sending;
+        SliceLease next_lease = loop->take_relay_recv_buffer(conn);
+        if (!next_lease) return false;
+        SliceLease sending_lease = conn.upstream_recv_slice.take();
+        if (!sending_lease) {
+            conn.upstream_relay_slice.store_into_empty(next_lease.transfer());
+            return false;
+        }
+        u8* const next = next_lease.data();
+        const i64 next_cap = next_lease.capacity();
+        conn.upstream_recv_slice.store_into_empty(next_lease.transfer());
+        conn.upstream_relay_slice.store_into_empty(sending_lease.transfer());
         conn.upstream_recv_buf.bind(next, next_cap);
         conn.upstream_relay_send_len = send_len;
         if (range_int{send_len}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
@@ -11800,7 +11805,7 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
         conn.state = ConnState::Sending;
         conn.set_slots(
             nullptr, &on_response_body_sent<Loop>, &on_response_body_recvd<Loop>, nullptr);
-        if (!client_send(loop, conn, sending.data(), send_len)) {
+        if (!client_send(loop, conn, conn.upstream_relay_slice.data(), send_len)) {
             close_conn_if_live(loop, conn);
             return true;
         }
