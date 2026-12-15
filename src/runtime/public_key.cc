@@ -3,11 +3,23 @@
 #include "crypto_rsa_math_internal.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
 
 namespace rut {
 namespace {
+using KeySlots = checked_index_range<Rs256KeySet::kMaxKeys>;
+using KeyIdBytes = checked_index_range<Rs256KeySet::kMaxKidBytes>;
+using KeyIdLength = range_int<1, Rs256KeySet::kMaxKidBytes + 1>;
+
+constexpr auto kAllKeySlots = [] {
+    KeySlots slots;
+    if (!KeySlots::try_make(Rs256KeySet::kMaxKeys, &slots))
+        RUT_TRAP("invalid RS256 key set capacity");
+    return slots;
+}();
+
 struct ErrorScope {
     u32 marked = rut_crypto_error_scope_begin_internal();
     ~ErrorScope() { rut_crypto_error_scope_end_internal(marked); }
@@ -163,13 +175,15 @@ bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
         if (Str{document.scratch, name.len}.eq(lit_str("keys"))) keys = node;
     }
     if (keys == json::kNone || document.nodes[keys].kind != json::Kind::Array) return false;
-    char ids[16][128];
-    i64 lengths[16];
-    i64 count = 0;
+    char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
+    KeyIdLength lengths[Rs256KeySet::kMaxKeys];
+    KeySlots::count_type count;
     i64 selected = json::kNone;
     for (i64 node = document.nodes[keys].child; node != json::kNone;
          node = document.nodes[node].next) {
-        if (count == 16 || document.nodes[node].kind != json::Kind::Object) return false;
+        KeySlots::index_type slot;
+        if (!slot.try_set(count.value()) || document.nodes[node].kind != json::Kind::Object)
+            return false;
         i64 kid = json::kNone;
         for (i64 member = document.nodes[node].child; member != json::kNone;
              member = document.nodes[member].next) {
@@ -178,13 +192,17 @@ bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
             if (Str{document.scratch, name.len}.eq(lit_str("kid"))) kid = member;
         }
         if (kid == json::kNone || document.nodes[kid].kind != json::Kind::String) return false;
-        json::Writer id{ids[count], 128};
-        if (!document.string(kid, id) || id.len == 0) return false;
-        const Str value{ids[count], id.len};
-        for (i64 i = 0; i < count; ++i) {
-            if (value.eq({ids[i], lengths[i]})) return false;
-        }
-        lengths[count++] = id.len;
+        auto& id_storage = slot.at(ids);
+        json::Writer id{id_storage, sizeof(id_storage)};
+        KeyIdLength id_length;
+        if (!document.string(kid, id) || !id_length.try_set(id.len)) return false;
+        const Str value{id_storage, id_length};
+        KeySlots previous;
+        if (!KeySlots::try_make(slot.value(), &previous)) return false;
+        for (const auto i : previous)
+            if (value.eq({i.at(ids), i.at(lengths)})) return false;
+        slot.at(lengths) = id_length;
+        count = slot + range_constant<1>();
         if (value.eq(configured_kid)) selected = node;
     }
     if (selected == json::kNone) return false;
@@ -238,70 +256,82 @@ bool RsaSha256Verifier::verify(Str message, Str signature) {
 }
 
 bool Rs256KeySet::load(Str jwks, const Str* approved_ids, u32 count) {
-    if (valid() || !approved_ids || count == 0 || count > kMaxKeys || !jwks.ptr ||
+    KeySlots slots;
+    if (valid() || !approved_ids || count == 0 || !KeySlots::try_make(count, &slots) || !jwks.ptr ||
         jwks.len.value() <= 0 || jwks.len.value() > RsaPublicKey::kMaxDerBytes)
         return false;
-    for (u32 i = 0; i < count; ++i) {
-        if (!approved_ids[i].ptr || approved_ids[i].len.value() <= 0 ||
-            approved_ids[i].len.value() > kMaxKidBytes)
+    KeyIdBytes id_bytes[kMaxKeys];
+    for (const auto i : slots) {
+        const Str id = approved_ids[i.index()];
+        KeyIdLength length;
+        if (!id.ptr || !length.try_set(id.len.value()) ||
+            !KeyIdBytes::try_make(length.value(), &i.at(id_bytes)))
             return false;
-        for (u32 j = 0; j < i; ++j)
-            if (approved_ids[i].eq(approved_ids[j])) return false;
+        KeySlots previous;
+        if (!KeySlots::try_make(i.value(), &previous)) return false;
+        for (const auto j : previous)
+            if (id.eq(approved_ids[j.index()])) return false;
     }
-    for (u32 i = 0; i < count; ++i) {
+    for (const auto i : slots) {
+        const Str id = approved_ids[i.index()];
         // Reuse the existing whole-set ambiguity/profile checks during bounded
         // configuration work. Nothing is visible until every selected key loads.
-        if (!keys_[i].load_rs256_jwks(jwks, approved_ids[i])) {
+        if (!i.at(keys_).load_rs256_jwks(jwks, id)) {
             reset();
             return false;
         }
-        range_int<1, __int128_t{kMaxKidBytes} + 1> id_size;
-        if (!id_size.try_set(approved_ids[i].len.value())) {
-            reset();
-            return false;
-        }
-        lengths_[i] = id_size.value();
-        for (i64 j = 0; j < lengths_[i]; ++j) ids_[i][j] = approved_ids[i].ptr[j];
+        const auto& bytes = i.at(id_bytes);
+        i.at(lengths_) = bytes.size().value();
+        for (const auto j : bytes) j.at(i.at(ids_)) = id.ptr[j.index()];
     }
-    count_ = count;
+    count_ = slots.size().to<u32>();
     return true;
 }
 
 void Rs256KeySet::reset() {
     count_ = 0;
-    for (u32 i = 0; i < kMaxKeys; ++i) {
-        keys_[i].reset();
-        lengths_[i] = 0;
+    for (const auto i : kAllKeySlots) {
+        i.at(keys_).reset();
+        i.at(lengths_) = 0;
     }
 }
 
 bool Rs256VerifierSet::init(const Rs256KeySet& keys) {
-    if (valid() || !keys.valid()) return false;
-    for (u32 i = 0; i < keys.count_; ++i) {
-        if (!verifiers_[i].init(keys.keys_[i])) {
+    KeySlots slots;
+    if (valid() || !keys.valid() || !KeySlots::try_make(keys.count_, &slots)) return false;
+    for (const auto i : slots) {
+        KeyIdLength length;
+        if (!length.try_set(i.at(keys.lengths_)) || !i.at(verifiers_).init(i.at(keys.keys_))) {
             reset();
             return false;
         }
-        lengths_[i] = keys.lengths_[i];
-        for (i64 j = 0; j < lengths_[i]; ++j) ids_[i][j] = keys.ids_[i][j];
+        i.at(lengths_) = length.value();
+        __builtin_memcpy(i.at(ids_), i.at(keys.ids_), length.to_u64());
     }
-    count_ = keys.count_;
+    count_ = slots.size().to<u32>();
     return true;
 }
 
 void Rs256VerifierSet::reset() {
     count_ = 0;
-    for (u32 i = 0; i < Rs256KeySet::kMaxKeys; ++i) {
-        verifiers_[i].reset();
-        lengths_[i] = 0;
+    for (const auto i : kAllKeySlots) {
+        i.at(verifiers_).reset();
+        i.at(lengths_) = 0;
     }
 }
 
 Rs256VerifierSet::Selection Rs256VerifierSet::select(Str kid) {
-    if (!kid.ptr || kid.len.value() <= 0 || kid.len.value() > Rs256KeySet::kMaxKidBytes) return {};
-    for (u32 i = 0; i < count_; ++i) {
-        const Str configured{ids_[i], lengths_[i]};
-        if (kid.eq(configured)) return {&verifiers_[i], configured};
+    KeyIdLength requested_length;
+    KeySlots slots;
+    if (!kid.ptr || !requested_length.try_set(kid.len.value()) ||
+        !KeySlots::try_make(count_, &slots))
+        return {};
+    const Str requested{kid.ptr, requested_length};
+    for (const auto i : slots) {
+        KeyIdLength configured_length;
+        if (!configured_length.try_set(i.at(lengths_))) return {};
+        const Str configured{i.at(ids_), configured_length};
+        if (requested.eq(configured)) return {&i.at(verifiers_), configured};
     }
     return {};
 }
