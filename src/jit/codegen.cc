@@ -5901,18 +5901,21 @@ u32 format_ws_handler_symbol(u32 id, char* out, u32 out_size) {
     const Str decimal = format_unsigned_integer(id, digits);
     range_int<0, 22> pos;
     range_int<0, 12> prefix_index;
-    const auto prefix_length = range_constant<11>();
-    while (prefix_index.value() < prefix_length.value() && pos.value() < limit.value()) {
-        out[pos.index()] = kPrefix[prefix_index.index()];
+    constexpr auto kLastPrefix = range_constant<sizeof(kPrefix) - 2>();
+    while (prefix_index <= kLastPrefix.value() && pos.value() < limit.value()) {
+        const auto index = prefix_index.min(kLastPrefix);
+        out[pos.index()] = index.at(kPrefix);
         const auto next_prefix = prefix_index + range_constant<1>();
         const auto next_pos = pos + range_constant<1>();
         if (!prefix_index.try_set(next_prefix.value()) || !pos.try_set(next_pos.value())) return 0;
     }
     range_int<1, 11> digit_length;
     if (!digit_length.try_set(decimal.len.value())) return 0;
+    const auto last_digit = digit_length - range_constant<1>();
     range_int<0, 11> digit_index;
-    while (digit_index.value() < digit_length.value() && pos.value() < limit.value()) {
-        out[pos.index()] = decimal.ptr[digit_index.index()];
+    while (digit_index <= last_digit.value() && pos.value() < limit.value()) {
+        const auto index = digit_index.min(last_digit);
+        out[pos.index()] = decimal.ptr[index.index()];
         const auto next_digit = digit_index + range_constant<1>();
         const auto next_pos = pos + range_constant<1>();
         if (!digit_index.try_set(next_digit.value()) || !pos.try_set(next_pos.value())) return 0;
