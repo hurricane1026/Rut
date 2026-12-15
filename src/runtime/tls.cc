@@ -211,15 +211,19 @@ constexpr u8 kAlpnHttp11[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
 
 // Does the client's ALPN list contain `name` (length `nlen`, no prefix)?
 bool client_offers(const u8* in, u32 len, const char* name, u8 nlen) {
-    i64 i = 0;
-    const i64 kLen = range_int{len}.value();
-    const i64 kNameLen = range_int{nlen}.value();
-    while (i < kLen) {
-        const i64 kEntryLen = in[i];
-        const i64 next = i + 1 + kEntryLen;
-        if (next > kLen) break;  // truncated entry
-        if (kEntryLen == kNameLen && __builtin_memcmp(in + i + 1, name, nlen) == 0) return true;
-        i = next;
+    using Cursor = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    const Cursor limit{len};
+    Cursor cursor;
+    while (cursor < limit.value()) {
+        range_int<0, UINT32_MAX> prefix;
+        if (!prefix.try_set(cursor.value())) break;
+        const auto entry_length = range_int{in[prefix.index()]};
+        const auto payload_start = prefix + range_constant<1>();
+        Cursor next;
+        if (!next.try_set_at_most(payload_start + entry_length, limit)) break;  // truncated entry
+        if (entry_length == nlen && __builtin_memcmp(in + payload_start.index(), name, nlen) == 0)
+            return true;
+        cursor = next;
     }
     return false;
 }

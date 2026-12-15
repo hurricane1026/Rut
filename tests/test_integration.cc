@@ -14080,6 +14080,11 @@ TEST(alpn, empty_or_null_client_list_returns_none) {
     CHECK(alpn_pick(true, empty, 0) == AlpnProtocol::None);
 }
 
+TEST(alpn, skips_empty_entry_before_h2) {
+    const u8 client[] = {0, 2, 'h', '2'};
+    CHECK(alpn_pick(true, client, sizeof(client)) == AlpnProtocol::H2);
+}
+
 TEST(alpn, truncated_entry_does_not_overrun) {
     // Length prefix claims 8 bytes but only 3 remain — must stop, not read OOB.
     const u8 client[] = {8, 'h', 't', 't'};
@@ -14136,7 +14141,7 @@ AlpnProtocol negotiate_alpn(bool server_offer_h2, const u8* client_protos, u32 c
 }  // namespace
 
 TEST(shard, negotiates_h2_via_alpn) {
-    const u8 client[] = {2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
+    const u8 client[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1', 2, 'h', '2'};
     CHECK(negotiate_alpn(/*server_offer_h2=*/true, client, sizeof(client)) == AlpnProtocol::H2);
 }
 
