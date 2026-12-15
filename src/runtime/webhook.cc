@@ -19,19 +19,19 @@ int base64_value(char c) {
 }
 }  // namespace
 
-bool standard_webhook_valid(Str id,
-                            Str timestamp,
-                            Str signature,
-                            Str body,
-                            Str raw_key,
-                            i64 unix_seconds,
-                            u32 tolerance_seconds) {
+[[nodiscard]] bool standard_webhook_valid(Str id,
+                                          Str timestamp,
+                                          Str signature,
+                                          Str body,
+                                          Str raw_key,
+                                          i64 unix_seconds,
+                                          i64 tolerance_seconds) {
     if (!id.ptr || id.len.value() <= 0 || id.len.value() > 256 || !timestamp.ptr ||
         timestamp.len.value() <= 0 || timestamp.len.value() > 19 || !signature.ptr ||
         signature.len.value() <= 0 || signature.len.value() > 4096 ||
         (!body.ptr && body.len.value() != 0) || body.len.value() > kMaxHashInputBytes ||
         !raw_key.ptr || raw_key.len.value() <= 0 || raw_key.len.value() > kMaxHashKeyBytes ||
-        tolerance_seconds > 300)
+        tolerance_seconds < 0 || tolerance_seconds > 300)
         return false;
     range_int<1> now;
     if (!now.try_set(unix_seconds)) return false;

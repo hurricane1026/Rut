@@ -67,7 +67,8 @@ u32 capture_regex_group_count(const void* raw) {
                      static_cast<const CaptureProgram*>(raw)->regex.NumberOfCapturingGroups())
                : 0;
 }
-u8 capture_regex_match(void* raw, SliceArena& arena, Str subject, u32 group, Str* output) {
+[[nodiscard]] u8 capture_regex_match(
+    void* raw, SliceArena& arena, Str subject, i64 group, Str* output) {
     *output = {};
     u32 subject_len = 0;
     if (!raw || !subject.ptr || !range_int(subject.len.value()).to(&subject_len) ||
@@ -84,7 +85,7 @@ u8 capture_regex_match(void* raw, SliceArena& arena, Str subject, u32 group, Str
                      captures,
                      (group_index + range_constant<1>()).to<int>()))
         return 0;
-    const auto kCapture = captures[group];
+    const auto kCapture = captures[group_index.index()];
     if (!kCapture.data()) return 0;
     range_int<0, __int128_t{UINT32_MAX} + 1> capture_size;
     if (!capture_size.try_set(kCapture.size())) return 2;

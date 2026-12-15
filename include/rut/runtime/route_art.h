@@ -314,7 +314,7 @@ private:
 
     // Pick the per-method terminal at `node` honouring slot-0 fallback
     // for "any". Same logic as ByteRadixTrie::pick_terminal.
-    static u16 pick_terminal(const ArtNodeHeader& h, u32 slot);
+    [[nodiscard]] static u16 pick_terminal(const ArtNodeHeader& h, i64 slot);
 };
 
 }  // namespace rut

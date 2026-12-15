@@ -27,10 +27,11 @@ struct UpstreamConcurrency {
 
     // Try to take one in-flight slot for upstream `uid` (cap `max`, 0 = unlimited).
     // Returns false if the backend is already at capacity (caller answers 503).
-    bool try_acquire(u16 uid, u32 max) {
+    [[nodiscard]] bool try_acquire(u16 uid, i64 max) {
+        if (max < 0) return false;
         if (max == 0 || uid >= kMaxUpstreams) return true;
-        const u32 kPrev = inflight[uid].fetch_add(1, std::memory_order_relaxed);
-        if (kPrev >= max) {
+        const auto kPrev = inflight[uid].fetch_add(1, std::memory_order_relaxed);
+        if (range_int{kPrev}.value() >= max) {
             inflight[uid].fetch_sub(1, std::memory_order_relaxed);  // over → undo
             return false;
         }

@@ -87,8 +87,8 @@ inline void emit_scalar(
 inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
     "0.0001", "0.0005", "0.001", "0.005", "0.01", "0.05", "0.1", "0.5", "1", "5", "+Inf"};
 
-inline u32 format_prometheus(const ShardMetrics& m, char* buf, u32 cap) {
-    prom_detail::Writer w{buf, cap};
+[[nodiscard]] inline i64 format_prometheus(const ShardMetrics& m, char* buf, i64 cap) {
+    prom_detail::Writer w{buf, cap < 0 ? 0 : cap};
     using prom_detail::emit_scalar;
 
     emit_scalar(w, "rut_requests_total", "Total completed requests.", "counter", m.requests_total);

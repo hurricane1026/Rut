@@ -10,23 +10,26 @@ enum class Action : u8 { ArmFirst, ArmSecond, Detach, Rotate };
 // Node labels are interchangeable, so contiguous ranges represent all orders.
 [[nodiscard]] consteval bool timer_list_transition(u16 first_size,
                                                    u16 second_size,
-                                                   u32 selected,
+                                                   i64 selected,
                                                    Action action) {
     ListNode slots[2]{};
     ListNode nodes[3]{};
-    const u32 kLinked = (range_int(first_size) + range_int(second_size)).to<u32>();
+    range_int<0, 3> selected_index;
+    if (!selected_index.try_set(selected)) return false;
+    const i64 kFirst = range_int{first_size}.value();
+    const i64 kLinked = (range_int(first_size) + range_int(second_size)).value();
     for (auto& head : slots) head.init();
-    for (u32 i = 0; i < 3; ++i) {
+    for (i64 i = 0; i < 3; ++i) {
         nodes[i].init();
-        if (i < kLinked) slots[i < first_size ? 0 : 1].prev->insert_after(&nodes[i]);
+        if (i < kLinked) slots[i < kFirst ? 0 : 1].prev->insert_after(&nodes[i]);
     }
 
-    ListNode& node = nodes[selected];
+    ListNode& node = nodes[selected_index.index()];
     const bool kRotate = action == Action::Rotate;
     if (kRotate && selected >= kLinked) return true;  // Only linked nodes are scanned.
     if (kRotate) {
         // idle_trim_walk_list moves the examined node straight to the old slot's tail.
-        node.move_to_tail(slots[selected < first_size ? 0 : 1]);
+        node.move_to_tail(slots[selected < kFirst ? 0 : 1]);
     } else {
         // TimerWheel::remove detaches, refresh then inserts at the new slot's front.
         node.detach();
@@ -34,7 +37,7 @@ enum class Action : u8 { ArmFirst, ArmSecond, Detach, Rotate };
         if (action == Action::ArmSecond) slots[1].insert_after(&node);
     }
 
-    for (u32 slot = 0; slot < 2; ++slot) {
+    for (i64 slot = 0; slot < 2; ++slot) {
         ListNode* previous = &slots[slot];
         auto expect_next = [&](ListNode* expected) {
             const bool kMatches = previous->next == expected && expected->prev == previous;
@@ -43,15 +46,15 @@ enum class Action : u8 { ArmFirst, ArmSecond, Detach, Rotate };
         };
         const Action kArm = slot == 0 ? Action::ArmFirst : Action::ArmSecond;
         if (action == kArm && !expect_next(&node)) return false;
-        const u32 kStart = slot == 0 ? 0 : first_size;
-        const u32 kEnd = slot == 0 ? first_size : kLinked;
-        for (u32 i = kStart; i < kEnd; ++i)
+        const i64 kStart = slot == 0 ? 0 : kFirst;
+        const i64 kEnd = slot == 0 ? kFirst : kLinked;
+        for (i64 i = kStart; i < kEnd; ++i)
             if (i != selected && !expect_next(&nodes[i])) return false;
         if (kRotate && selected >= kStart && selected < kEnd && !expect_next(&node)) return false;
         const bool kEmpty = previous == &slots[slot];
         if (slots[slot].empty() != kEmpty || !expect_next(&slots[slot])) return false;
     }
-    for (u32 i = 0; i < 3; ++i) {
+    for (i64 i = 0; i < 3; ++i) {
         const bool kDetached = i == selected ? action == Action::Detach : i >= kLinked;
         if (nodes[i].empty() != kDetached || (kDetached && nodes[i].prev != &nodes[i]))
             return false;
@@ -64,7 +67,7 @@ enum class Action : u8 { ArmFirst, ArmSecond, Detach, Rotate };
         Action::ArmFirst, Action::ArmSecond, Action::Detach, Action::Rotate};
     for (u16 first = 0; first <= 3; ++first)
         for (u16 second = 0; (range_int(first) + range_int(second)).value() <= 3; ++second)
-            for (u32 selected = 0; selected < 3; ++selected)
+            for (i64 selected = 0; selected < 3; ++selected)
                 for (const Action kAction : kActions)
                     if (!timer_list_transition(first, second, selected, kAction)) return false;
     return true;

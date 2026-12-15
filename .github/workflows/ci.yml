@@ -457,6 +457,21 @@ jobs:
             --strict-u32-parameters-in src/runtime/simd/avx512.cc \
             --strict-u32-parameters-in src/runtime/simd/neon.cc \
             --strict-u32-parameters-in src/runtime/simd/sve.cc \
+            --strict-u32-parameters-in include/rut/runtime/connection_capacity.h \
+            --strict-u32-parameters-in include/rut/runtime/consistent_hash.h \
+            --strict-u32-parameters-in include/rut/runtime/io_timespec.h \
+            --strict-u32-parameters-in include/rut/runtime/password_request.h \
+            --strict-u32-parameters-in include/rut/runtime/prometheus.h \
+            --strict-u32-parameters-in include/rut/runtime/regex_capture.h \
+            --strict-u32-parameters-in src/runtime/regex_capture.cc \
+            --strict-u32-parameters-in include/rut/runtime/route_art.h \
+            --strict-u32-parameters-in src/runtime/route_art.cc \
+            --strict-u32-parameters-in include/rut/runtime/string_ops.h \
+            --strict-u32-parameters-in include/rut/runtime/upstream_concurrency.h \
+            --strict-u32-parameters-in include/rut/runtime/webhook.h \
+            --strict-u32-parameters-in src/runtime/webhook.cc \
+            --strict-u32-parameters-in include/rut/runtime/ws_terminate.h \
+            --strict-u32-parameters-in src/runtime/timer_list_contract.cc \
             "${audit_args[@]}"
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1

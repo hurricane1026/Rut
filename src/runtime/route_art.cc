@@ -105,9 +105,11 @@ ArtChildRef ArtTrie::find_child(ArtChildRef parent, u8 b) const {
     __builtin_unreachable();
 }
 
-u16 ArtTrie::pick_terminal(const ArtNodeHeader& h, u32 slot) {
-    if (slot != 0 && h.route_idx_by_method[slot] != TrieNode::kInvalidRoute) {
-        return h.route_idx_by_method[slot];
+[[nodiscard]] u16 ArtTrie::pick_terminal(const ArtNodeHeader& h, i64 slot) {
+    range_int<0, kMethodSlots> checked_slot;
+    if (checked_slot.try_set(slot) && checked_slot.value() != 0 &&
+        h.route_idx_by_method[checked_slot.index()] != TrieNode::kInvalidRoute) {
+        return h.route_idx_by_method[checked_slot.index()];
     }
     return h.route_idx_by_method[0];
 }

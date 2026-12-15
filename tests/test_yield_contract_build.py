@@ -289,8 +289,8 @@ def main():
         source = "src/runtime/response_read_timer.cc"
         for before, after in [
             ("divided_by<1000>()", "divided_by<1001>()"),
-            ("bounded_remainder<1000>(ms).scaled_by<1'000'000>()",
-             "bounded_remainder<1000>(ms * 1'000'000u).scaled_by<1'000'000>()"),
+            ("bounded_remainder<1000>(bounded.to_u64()).scaled_by<1'000'000>()",
+             "bounded_remainder<1000>(bounded.to_u64() * 1'000'000u).scaled_by<1'000'000>()"),
             ("ts.tv_nsec < 1'000'000'000", "ts.tv_nsec <= 1'000'000'000"),
             ("(ts.tv_sec != 0 || ts.tv_nsec != 0)", "true"),
         ]:
