@@ -1510,7 +1510,7 @@ u32 IoUringBackend::wait(IoEvent* events,
     IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_ACQUIRE)};
     const IoUringPosition end{__atomic_load_n(cq_tail, __ATOMIC_ACQUIRE)};
     u32 mask = *cq_ring_mask;
-    u32 count = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> count;
     u64 last_read_owner_token = 0;
     IoUringPosition last_read_owner_head{};
     bool last_read_owner_valid = false;
@@ -1626,7 +1626,7 @@ u32 IoUringBackend::wait(IoEvent* events,
     // array is left uninitialized: zeroing 2 KiB on every wait() call showed up
     // as ~8% of userspace CPU in body-streaming proxy profiles.
     u64 positive_downstream_tokens[kMaxEventsPerWait];
-    u32 positive_downstream_token_count = 0;
+    range_int<0, __int128_t{kMaxEventsPerWait} + 1> positive_downstream_token_count;
 
     if (deferred_downstream_recv.active) {
         if (head == end || deferred_downstream_recv.head != head.value ||
@@ -1656,10 +1656,18 @@ u32 IoUringBackend::wait(IoEvent* events,
         if (!expire_terminal_windows()) break;
         io_uring_cqe* cqe = &cq_entries[head.slot(mask)];
 
+        range_int<0, UINT32_MAX> event_slot;
+        if (!event_slot.try_set(count.value())) {
+            protocol_failure();
+            break;
+        }
+        auto& event = events[event_slot.index()];
+        const auto next_count = event_slot + range_constant<1>();
+
         // The destination array is reused across waits.  Clear the complete
         // slot before decoding so metadata from a prior CQE can never become
         // evidence for the current one.
-        events[count] = {};
+        event = {};
 
         u32 conn_id;
         IoEventType type;
@@ -1681,12 +1689,17 @@ u32 IoUringBackend::wait(IoEvent* events,
             (conns == nullptr || conn_id >= max_conns ||
              conns[conn_id].http1_prebuilt_disposition == Http1RequestBufferDisposition::None)) {
             bool prior_send = false;
-            for (u32 i = 0; i < count; ++i)
-                prior_send |= events[i].conn_id == conn_id && events[i].type == IoEventType::Send &&
-                              (events[i].non_upstream_generation == 0 ||
+            checked_index_range<UINT32_MAX> prior_slots;
+            if (!checked_index_range<UINT32_MAX>::try_make(count.value(), &prior_slots))
+                RUT_TRAP("io_uring event count invariant violated");
+            for (const auto slot : prior_slots) {
+                const auto& prior = events[slot.index()];
+                prior_send |= prior.conn_id == conn_id && prior.type == IoEventType::Send &&
+                              (prior.non_upstream_generation == 0 ||
                                (conns != nullptr && conn_id < max_conns &&
                                 conns[conn_id].response_read_deadline_state ==
                                     ResponseReadDeadlineState::BodyComplete));
+            }
             if (prior_send) break;
         }
 
@@ -1757,8 +1770,13 @@ u32 IoUringBackend::wait(IoEvent* events,
         }
         bool positive_downstream_already_seen = false;
         if (positive_downstream_recv) {
-            for (u32 i = 0; i < positive_downstream_token_count; i++)
-                positive_downstream_already_seen |= positive_downstream_tokens[i] == cqe->user_data;
+            checked_index_range<kMaxEventsPerWait> token_slots;
+            if (!checked_index_range<kMaxEventsPerWait>::try_make(
+                    positive_downstream_token_count.value(), &token_slots))
+                RUT_TRAP("io_uring positive downstream token count invariant violated");
+            for (const auto slot : token_slots)
+                positive_downstream_already_seen |=
+                    slot.at(positive_downstream_tokens) == cqe->user_data;
             if (positive_downstream_already_seen) {
                 deferred_downstream_recv = {cqe->user_data,
                                             head.value,
@@ -1786,11 +1804,13 @@ u32 IoUringBackend::wait(IoEvent* events,
         }
 
         if (positive_downstream_recv) {
-            if (positive_downstream_token_count >= kMaxEventsPerWait) {
+            range_int<0, kMaxEventsPerWait> token_slot;
+            if (!token_slot.try_set(positive_downstream_token_count.value())) {
                 protocol_failure();
                 break;
             }
-            positive_downstream_tokens[positive_downstream_token_count++] = cqe->user_data;
+            token_slot.at(positive_downstream_tokens) = cqe->user_data;
+            positive_downstream_token_count = token_slot + range_constant<1>();
         }
         if (deferred_downstream_recv.active) deferred_downstream_recv = {};
 
@@ -1801,15 +1821,15 @@ u32 IoUringBackend::wait(IoEvent* events,
                 // Clamp tick count to avoid i32 overflow after long stalls
                 i32 ticks =
                     (timer_ticks_buf > 0x7FFFFFFF) ? 0x7FFFFFFF : static_cast<i32>(timer_ticks_buf);
-                events[count].conn_id = 0;
-                events[count].type = IoEventType::Timeout;
-                events[count].result = ticks;
-                events[count].buf_id = 0;
-                events[count].has_buf = 0;
-                events[count].more = 0;
-                events[count].aux = 0;
-                events[count].upstream_episode = 0;
-                count++;
+                event.conn_id = 0;
+                event.type = IoEventType::Timeout;
+                event.result = ticks;
+                event.buf_id = 0;
+                event.has_buf = 0;
+                event.more = 0;
+                event.aux = 0;
+                event.upstream_episode = 0;
+                count = next_count;
             }
             // Re-submit read on timerfd for next tick
             submit_timer_read();
@@ -1938,54 +1958,51 @@ u32 IoUringBackend::wait(IoEvent* events,
                 // Report actual bytes copied, not kernel bytes (may differ if buf full)
                 buf_result = (to_copy < nbytes) ? -ENOBUFS : cqe->res;
                 if (deadline_owner) {
-                    events[count].copy_witness = deadline_copy_eligible && to_copy == nbytes
-                                                     ? IoEventCopyWitness::Full
-                                                     : IoEventCopyWitness::Invalid;
-                    events[count].copy_deadline_generation =
+                    event.copy_witness = deadline_copy_eligible && to_copy == nbytes
+                                             ? IoEventCopyWitness::Full
+                                             : IoEventCopyWitness::Invalid;
+                    event.copy_deadline_generation =
                         conns[conn_id].response_read_deadline_generation;
-                    events[count].copy_deadline_profile =
+                    event.copy_deadline_profile =
                         static_cast<u8>(conns[conn_id].response_read_deadline_profile);
-                    events[count].copy_deadline_method =
-                        conns[conn_id].response_read_deadline_method;
-                    if (events[count].copy_witness == IoEventCopyWitness::Full) {
-                        events[count].copy_begin = copy_begin;
-                        events[count].copy_end = conn.buffered_response_len();
+                    event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
+                    if (event.copy_witness == IoEventCopyWitness::Full) {
+                        event.copy_begin = copy_begin;
+                        event.copy_end = conn.buffered_response_len();
                     }
                 }
             } else if (cqe->res > 0 && deadline_active) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation =
-                    conns[conn_id].response_read_deadline_generation;
-                events[count].copy_deadline_profile =
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conns[conn_id].response_read_deadline_generation;
+                event.copy_deadline_profile =
                     static_cast<u8>(conns[conn_id].response_read_deadline_profile);
-                events[count].copy_deadline_method = conns[conn_id].response_read_deadline_method;
+                event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
                 if (!stale_upstream) buf_result = -ENOBUFS;
             } else if (cqe->res > 0 && !valid_buffer_id) {
                 buf_result = -ENOBUFS;
             }
             if (deadline_active && (stale_upstream || cqe->res == -ECANCELED || aux != 0)) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation =
-                    conns[conn_id].response_read_deadline_generation;
-                events[count].copy_deadline_profile =
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conns[conn_id].response_read_deadline_generation;
+                event.copy_deadline_profile =
                     static_cast<u8>(conns[conn_id].response_read_deadline_profile);
-                events[count].copy_deadline_method = conns[conn_id].response_read_deadline_method;
+                event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
             }
 
             // Always return the buffer, even on error
             if (valid_buffer_id) return_buffer(buf_id);
 
             // Emit event (buffer already returned, clear has_buf)
-            events[count].conn_id = conn_id;
-            events[count].type = type;
-            events[count].result = buf_result;
-            events[count].buf_id = 0;
-            events[count].has_buf = 0;
-            events[count].more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
-            events[count].aux = static_cast<u8>(aux);  // 0 for recv data
-            events[count].upstream_episode = upstream_episode;
+            event.conn_id = conn_id;
+            event.type = type;
+            event.result = buf_result;
+            event.buf_id = 0;
+            event.has_buf = 0;
+            event.more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
+            event.aux = static_cast<u8>(aux);  // 0 for recv data
+            event.upstream_episode = upstream_episode;
             ++head;
-            count++;
+            count = next_count;
             if (downstream_recv_target && (cqe->flags & IORING_CQE_F_MORE) == 0 &&
                 !add_terminal_window(cqe->user_data, end.value))
                 break;
@@ -2050,22 +2067,20 @@ u32 IoUringBackend::wait(IoEvent* events,
             auto direct_result = range_int{cqe->res};
             if (logical_commit && !committed) direct_result = range_constant<-EOVERFLOW>();
             if (committed) {
-                events[count].copy_witness =
+                event.copy_witness =
                     deadline_copy_eligible ? IoEventCopyWitness::Full : IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                events[count].copy_deadline_profile =
-                    static_cast<u8>(conn.response_read_deadline_profile);
-                events[count].copy_deadline_method = conn.response_read_deadline_method;
-                if (events[count].copy_witness == IoEventCopyWitness::Full) {
-                    events[count].copy_begin = copy_begin;
-                    events[count].copy_end = conn.buffered_response_len();
+                event.copy_deadline_generation = conn.response_read_deadline_generation;
+                event.copy_deadline_profile = static_cast<u8>(conn.response_read_deadline_profile);
+                event.copy_deadline_method = conn.response_read_deadline_method;
+                if (event.copy_witness == IoEventCopyWitness::Full) {
+                    event.copy_begin = copy_begin;
+                    event.copy_end = conn.buffered_response_len();
                 }
             } else if (cqe->res > 0 && deadline_active) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                events[count].copy_deadline_profile =
-                    static_cast<u8>(conn.response_read_deadline_profile);
-                events[count].copy_deadline_method = conn.response_read_deadline_method;
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conn.response_read_deadline_generation;
+                event.copy_deadline_profile = static_cast<u8>(conn.response_read_deadline_profile);
+                event.copy_deadline_method = conn.response_read_deadline_method;
             }
 
             // A canceled bounded target can complete with bytes already written
@@ -2074,20 +2089,20 @@ u32 IoUringBackend::wait(IoEvent* events,
             if (cqe->res > 0 && conn.response_read_deadline_post_commit_terminal_pending &&
                 conn.upstream_recv_cancel_inflight && conn.upstream_recv_terminal_stale) {
                 direct_result = range_constant<-ECANCELED>();
-                events[count].copy_witness = IoEventCopyWitness::None;
+                event.copy_witness = IoEventCopyWitness::None;
             }
             conn.chain_direct_recv_owner = {};
             conn.upstream_recv_direct_armed = false;
-            events[count].conn_id = conn_id;
-            events[count].type = type;
-            events[count].result = direct_result.to<decltype(events[count].result)>();
-            events[count].buf_id = 0;
-            events[count].has_buf = 0;
-            events[count].more = 0;
-            events[count].aux = static_cast<u8>(aux);
-            events[count].upstream_episode = upstream_episode;
+            event.conn_id = conn_id;
+            event.type = type;
+            event.result = direct_result.to<decltype(event.result)>();
+            event.buf_id = 0;
+            event.has_buf = 0;
+            event.more = 0;
+            event.aux = static_cast<u8>(aux);
+            event.upstream_episode = upstream_episode;
             ++head;
-            count++;
+            count = next_count;
             continue;
         }
 
@@ -2164,16 +2179,15 @@ u32 IoUringBackend::wait(IoEvent* events,
                 conn.upstream_recv_buf.commit(nbytes);
                 direct_result = static_cast<i32>(nbytes);
                 if (deadline_owner) {
-                    events[count].copy_witness = deadline_copy_eligible
-                                                     ? IoEventCopyWitness::Full
-                                                     : IoEventCopyWitness::Invalid;
-                    events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                    events[count].copy_deadline_profile =
+                    event.copy_witness = deadline_copy_eligible ? IoEventCopyWitness::Full
+                                                                : IoEventCopyWitness::Invalid;
+                    event.copy_deadline_generation = conn.response_read_deadline_generation;
+                    event.copy_deadline_profile =
                         static_cast<u8>(conn.response_read_deadline_profile);
-                    events[count].copy_deadline_method = conn.response_read_deadline_method;
-                    if (events[count].copy_witness == IoEventCopyWitness::Full) {
-                        events[count].copy_begin = copy_begin;
-                        events[count].copy_end = conn.buffered_response_len();
+                    event.copy_deadline_method = conn.response_read_deadline_method;
+                    if (event.copy_witness == IoEventCopyWitness::Full) {
+                        event.copy_begin = copy_begin;
+                        event.copy_end = conn.buffered_response_len();
                     }
                 }
                 // Adjacent fragments only append bytes: dispatch has not run, so
@@ -2190,30 +2204,28 @@ u32 IoUringBackend::wait(IoEvent* events,
                     last_read_owner_head = head;
                 }
             } else if (cqe->res > 0 && deadline_active) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                events[count].copy_deadline_profile =
-                    static_cast<u8>(conn.response_read_deadline_profile);
-                events[count].copy_deadline_method = conn.response_read_deadline_method;
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conn.response_read_deadline_generation;
+                event.copy_deadline_profile = static_cast<u8>(conn.response_read_deadline_profile);
+                event.copy_deadline_method = conn.response_read_deadline_method;
             }
             if (deadline_active && (stale_direct || cqe->res == -ECANCELED || aux != 0)) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                events[count].copy_deadline_profile =
-                    static_cast<u8>(conn.response_read_deadline_profile);
-                events[count].copy_deadline_method = conn.response_read_deadline_method;
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conn.response_read_deadline_generation;
+                event.copy_deadline_profile = static_cast<u8>(conn.response_read_deadline_profile);
+                event.copy_deadline_method = conn.response_read_deadline_method;
             }
 
-            events[count].conn_id = conn_id;
-            events[count].type = type;
-            events[count].result = direct_result;
-            events[count].buf_id = 0;
-            events[count].has_buf = 0;
-            events[count].more = 0;  // direct recv is always one-shot
-            events[count].aux = static_cast<u8>(aux);
-            events[count].upstream_episode = upstream_episode;
+            event.conn_id = conn_id;
+            event.type = type;
+            event.result = direct_result;
+            event.buf_id = 0;
+            event.has_buf = 0;
+            event.more = 0;  // direct recv is always one-shot
+            event.aux = static_cast<u8>(aux);
+            event.upstream_episode = upstream_episode;
             ++head;
-            count++;
+            count = next_count;
             continue;
         }
 
@@ -2265,18 +2277,17 @@ u32 IoUringBackend::wait(IoEvent* events,
                 // Emit a tagged terminal event so the common async pending-op
                 // accounting can retire the old operation.
                 if (cqe->res > 0 && ss.remaining > 0) {
-                    events[count].conn_id = conn_id;
-                    events[count].type = type;
-                    events[count].result = -ESTALE;
-                    events[count].buf_id = 0;
-                    events[count].has_buf = 0;
-                    events[count].more = 0;
-                    events[count].aux = static_cast<u8>(aux);
-                    events[count].upstream_episode = upstream_episode;
-                    events[count].non_upstream_generation =
-                        type == IoEventType::Send ? ss.generation : 0;
+                    event.conn_id = conn_id;
+                    event.type = type;
+                    event.result = -ESTALE;
+                    event.buf_id = 0;
+                    event.has_buf = 0;
+                    event.more = 0;
+                    event.aux = static_cast<u8>(aux);
+                    event.upstream_episode = upstream_episode;
+                    event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                     ++head;
-                    count++;
+                    count = next_count;
                     continue;
                 }
             }
@@ -2340,17 +2351,17 @@ u32 IoUringBackend::wait(IoEvent* events,
                 ss.remaining = 0;
                 ss.file_fd = -1;
                 ss.shutdown_when_done = false;
-                events[count].conn_id = conn_id;
-                events[count].type = type;
-                events[count].result = result < 0 ? result : static_cast<i32>(ss.offset);
-                events[count].buf_id = 0;
-                events[count].has_buf = 0;
-                events[count].more = 0;
-                events[count].aux = 0;
-                events[count].upstream_episode = upstream_episode;
-                events[count].non_upstream_generation = ss.generation;
+                event.conn_id = conn_id;
+                event.type = type;
+                event.result = result < 0 ? result : static_cast<i32>(ss.offset);
+                event.buf_id = 0;
+                event.has_buf = 0;
+                event.more = 0;
+                event.aux = 0;
+                event.upstream_episode = upstream_episode;
+                event.non_upstream_generation = ss.generation;
                 ++head;
-                count++;
+                count = next_count;
                 continue;
             }
             if (cqe->res > 0 && ss.remaining > 0) {
@@ -2364,18 +2375,17 @@ u32 IoUringBackend::wait(IoEvent* events,
                     // wrapping remaining would otherwise manufacture a complete
                     // fixed request upload (and can also address past src).
                     ss.remaining = 0;
-                    events[count].conn_id = conn_id;
-                    events[count].type = type;
-                    events[count].result = -EOVERFLOW;
-                    events[count].buf_id = 0;
-                    events[count].has_buf = 0;
-                    events[count].more = 0;
-                    events[count].aux = static_cast<u8>(aux);
-                    events[count].upstream_episode = upstream_episode;
-                    events[count].non_upstream_generation =
-                        type == IoEventType::Send ? ss.generation : 0;
+                    event.conn_id = conn_id;
+                    event.type = type;
+                    event.result = -EOVERFLOW;
+                    event.buf_id = 0;
+                    event.has_buf = 0;
+                    event.more = 0;
+                    event.aux = static_cast<u8>(aux);
+                    event.upstream_episode = upstream_episode;
+                    event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                     ++head;
-                    count++;
+                    count = next_count;
                     continue;
                 }
                 ss.offset = next_offset;
@@ -2412,59 +2422,57 @@ u32 IoUringBackend::wait(IoEvent* events,
                     }
                     // SQ full — can't re-submit. Emit error to prevent deadlock.
                     ss.remaining = 0;
-                    events[count].conn_id = conn_id;
-                    events[count].type = type;
-                    events[count].result = -ENOSPC;
-                    events[count].buf_id = 0;
-                    events[count].has_buf = 0;
-                    events[count].more = 0;
-                    events[count].aux = 0;
-                    events[count].upstream_episode = upstream_episode;
-                    events[count].non_upstream_generation =
-                        type == IoEventType::Send ? ss.generation : 0;
+                    event.conn_id = conn_id;
+                    event.type = type;
+                    event.result = -ENOSPC;
+                    event.buf_id = 0;
+                    event.has_buf = 0;
+                    event.more = 0;
+                    event.aux = 0;
+                    event.upstream_episode = upstream_episode;
+                    event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                     ++head;
-                    count++;
+                    count = next_count;
                     continue;
                 }
                 // All bytes sent — emit completion with total
-                events[count].conn_id = conn_id;
-                events[count].type = type;
-                events[count].result = static_cast<i32>(ss.offset);
-                events[count].buf_id = 0;
-                events[count].has_buf = 0;
-                events[count].more = 0;
-                events[count].aux = 0;
-                events[count].upstream_episode = upstream_episode;
-                events[count].non_upstream_generation =
-                    type == IoEventType::Send ? ss.generation : 0;
+                event.conn_id = conn_id;
+                event.type = type;
+                event.result = static_cast<i32>(ss.offset);
+                event.buf_id = 0;
+                event.has_buf = 0;
+                event.more = 0;
+                event.aux = 0;
+                event.upstream_episode = upstream_episode;
+                event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                 ++head;
-                count++;
+                count = next_count;
                 continue;
             }
             // Error or no send_state — fall through to default emit
         }
 
         // --- Default: non-buffer events (Accept, Connect, error Send/Recv) ---
-        events[count].conn_id = conn_id;
-        events[count].type = type;
-        events[count].result = type == IoEventType::HandlerTimer ? static_cast<i32>(aux) : cqe->res;
-        events[count].buf_id = 0;
-        events[count].has_buf = 0;
-        events[count].more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
+        event.conn_id = conn_id;
+        event.type = type;
+        event.result = type == IoEventType::HandlerTimer ? static_cast<i32>(aux) : cqe->res;
+        event.buf_id = 0;
+        event.has_buf = 0;
+        event.more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
         // Forward the decoded aux so dispatch can recognize a pause cancel's own
         // completion (UpstreamRecv + kPauseCancelAux); 0 for every normal op.
-        events[count].aux = (type == IoEventType::Send || type == IoEventType::ResponseReadTimer)
-                                ? 0
-                                : static_cast<u8>(aux);
-        events[count].upstream_episode = upstream_episode;
-        events[count].non_upstream_generation =
+        event.aux = (type == IoEventType::Send || type == IoEventType::ResponseReadTimer)
+                        ? 0
+                        : static_cast<u8>(aux);
+        event.upstream_episode = upstream_episode;
+        event.non_upstream_generation =
             (type == IoEventType::Send || type == IoEventType::ResponseReadTimer) ? aux : 0;
         // Selected-buffer completions were handled above, so a recv -ENOBUFS
         // here is the kernel reporting an empty provided ring. The downstream
         // target (aux 0) is flagged too when the multishot ended (no F_MORE):
         // its request bytes are still in the socket, so the loop must re-arm it
         // rather than treat it as fatal.
-        events[count].provided_ring_empty =
+        event.provided_ring_empty =
             cqe->res == -ENOBUFS &&
                     (type == IoEventType::UpstreamRecv || (type == IoEventType::Recv && aux == 0))
                 ? 1
@@ -2475,18 +2483,17 @@ u32 IoUringBackend::wait(IoEvent* events,
             conns[conn_id].response_read_deadline_owner_generation ==
                 conns[conn_id].response_read_deadline_generation &&
             (cqe->res > 0 || cqe->res == -ECANCELED || aux != 0)) {
-            events[count].copy_witness = IoEventCopyWitness::Invalid;
-            events[count].copy_deadline_generation =
-                conns[conn_id].response_read_deadline_generation;
-            events[count].copy_deadline_profile =
+            event.copy_witness = IoEventCopyWitness::Invalid;
+            event.copy_deadline_generation = conns[conn_id].response_read_deadline_generation;
+            event.copy_deadline_profile =
                 static_cast<u8>(conns[conn_id].response_read_deadline_profile);
-            events[count].copy_deadline_method = conns[conn_id].response_read_deadline_method;
+            event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
             if (cqe->res > 0 && upstream_episode == conns[conn_id].upstream_episode)
-                events[count].result = -ENOBUFS;
+                event.result = -ENOBUFS;
         }
 
         ++head;
-        count++;
+        count = next_count;
         if (downstream_recv_target && (cqe->flags & IORING_CQE_F_MORE) == 0 &&
             !add_terminal_window(cqe->user_data, end.value))
             break;
@@ -2500,7 +2507,7 @@ u32 IoUringBackend::wait(IoEvent* events,
         downstream_recv_progress_head = 0;
         downstream_recv_progress_valid = false;
     }
-    return count;
+    return count.to<u32>();
 }
 
 // --- Shutdown ---
