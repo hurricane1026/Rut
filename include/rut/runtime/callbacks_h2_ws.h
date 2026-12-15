@@ -337,19 +337,22 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
         u32 n = kAvailable.max(range_int<0, 1>{}).to<u32>();
         if (n > c.recv_buf.len()) n = c.recv_buf.len();
         i64 consumed = n, start = 0, produced = n;
+        const bool fixed_body = !x->ws_accepted && c.resp_body_mode == BodyMode::ContentLength;
+        StrLength remaining_after;
         if (!x->ws_accepted) {
-            if (c.resp_body_mode == BodyMode::ContentLength) {
-                if (c.resp_body_remaining < 0) {
+            if (fixed_body) {
+                StrLength remaining;
+                if (!remaining.try_set(c.resp_body_remaining)) {
                     x->failure = 13;
                     break;
                 }
-                if (range_int{n}.template to<i64>() > c.resp_body_remaining)
-                    n = range_int(c.resp_body_remaining)
-                            .max(range_int(u32{0}))
-                            .min(range_int(UINT32_MAX))
-                            .to<u32>();
+                const auto amount = range_int{n}.min(remaining);
+                if (!remaining_after.try_set((remaining - amount).value())) {
+                    x->failure = 13;
+                    break;
+                }
+                n = amount.to<u32>();
                 consumed = produced = n;
-                c.resp_body_remaining -= range_int{n}.template to<i64>();
             } else if (c.resp_body_mode == BodyMode::Chunked) {
                 const auto kResult =
                     c.resp_chunk_parser.feed(c.recv_buf.data(), n, &consumed, &start, &produced);
@@ -383,9 +386,10 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
         x->download_len = buffered.value();
         if (x->ws && x->ws_accepted && !ws_h2_process(*x, false, h2)) x->failure = 13;
         c.consume_request_receive_buffer(consumed);
-        if (!x->ws_accepted && c.resp_body_mode == BodyMode::ContentLength &&
-            !c.resp_body_remaining)
-            x->response_end = true;
+        if (fixed_body) {
+            c.resp_body_remaining = remaining_after.value();
+            if (!c.resp_body_remaining) x->response_end = true;
+        }
         if (!consumed) break;
     }
     if (g.websocket_http1_eof && c.recv_buf.len() == 0) {
