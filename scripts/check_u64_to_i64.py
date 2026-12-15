@@ -224,12 +224,60 @@ def included_parameter_files(cwd, source, stderr, paths, names):
     return covered
 
 
-def audit_kqueue_parameters(args, plugin_args):
+def resolve_uaf_policy_files(args, parser=None):
+    def fail(message):
+        if parser is not None:
+            parser.error(message)
+        raise SystemExit(message)
+
+    strict_uaf_files = {(ROOT / path).resolve()
+                        for path in getattr(args, 'strict_uaf_pointers_in', ())}
+    for path in strict_uaf_files:
+        if not in_runtime_scope(path) or not path.is_file():
+            fail(f'invalid strict uaf pointer file {path}')
+    allow_paths = getattr(args, 'allow_uaf_pointer_in', ())
+    if allow_paths and not getattr(args, 'strict_uaf_pointers', False):
+        fail('--allow-uaf-pointer-in requires --strict-uaf-pointers')
+    allowed_uaf_files = {(ROOT / path).resolve() for path in allow_paths}
+    for path in allowed_uaf_files:
+        if not in_runtime_scope(path) or not path.is_file():
+            fail(f'invalid allowlisted uaf pointer file {path}')
+    overlap_uaf = strict_uaf_files & allowed_uaf_files
+    if overlap_uaf:
+        fail(
+            f'conflicting --strict-uaf-pointers-in and --allow-uaf-pointer-in for '
+            f'{sorted(overlap_uaf)[0]}'
+        )
+    return strict_uaf_files, allowed_uaf_files
+
+
+def uaf_strict_rejection(path, message, *, strict_uaf_pointers, strict_uaf_files,
+                         allowed_uaf_files):
+    global_strict = (
+        strict_uaf_pointers and message in UAF_FIELD_MESSAGES and
+        path not in allowed_uaf_files
+    )
+    return path in strict_uaf_files or global_strict
+
+
+def stale_uaf_allowlist_entries(allowed_uaf_files, covered_files, uaf_field_files):
+    stale = sorted((allowed_uaf_files & covered_files) - uaf_field_files)
+    for path in stale:
+        print(f'{path.relative_to(ROOT)}: unused --allow-uaf-pointer-in entry '
+              '(file has no UAF-prone raw pointer fields)')
+    return stale
+
+
+def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_uaf_files=None):
+    if strict_uaf_files is None or allowed_uaf_files is None:
+        strict_uaf_files, allowed_uaf_files = resolve_uaf_policy_files(args)
     paths = {ROOT / path for path in ('src/runtime/kqueue_backend.cc',
                                       'include/rut/runtime/kqueue_backend.h',
                                       'include/rut/runtime/kqueue_event_loop.h')}
     names = {path.name for path in paths}
     sources = {ROOT / 'src/runtime/kqueue_backend.cc', ROOT / 'src/runtime/callbacks.cc'}
+    uaf_tracked_files = paths | sources | strict_uaf_files | allowed_uaf_files
+    uaf_tracked_names = {path.name for path in uaf_tracked_files}
     changes = changed_source_lines(args.u32_parameter_base)
     field_changes = changed_source_lines(args.integer_field_base) if args.integer_field_base else {}
     uaf_changes = changed_source_lines(args.uaf_pointer_base or args.u32_parameter_base)
@@ -246,7 +294,9 @@ def audit_kqueue_parameters(args, plugin_args):
         return True
 
     covered = set()
+    uaf_covered = set()
     findings = set()
+    strict_uaf_pointers = getattr(args, 'strict_uaf_pointers', False)
     kqueue_messages = (*PARAMETER_MESSAGES, *FIELD_MESSAGES, *UAF_POINTER_MESSAGES)
     for cwd, path, flags in sorted(commands):
         run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error',
@@ -256,6 +306,9 @@ def audit_kqueue_parameters(args, plugin_args):
         if run.returncode:
             raise RuntimeError(f'native kqueue parameter audit failed\n{run.stderr}')
         covered.update(included_parameter_files(cwd, path, run.stderr, paths, names))
+        uaf_covered.update(included_parameter_files(
+            cwd, path, run.stderr, uaf_tracked_files, uaf_tracked_names
+        ))
         diagnostics = [item for item in DIAGNOSTIC.findall(run.stderr)
                        if item[-2] in kqueue_messages]
         if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
@@ -264,7 +317,9 @@ def audit_kqueue_parameters(args, plugin_args):
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             reported = (cwd / filename).resolve()
             if (reported in paths or
-                    (message in UAF_FIELD_MESSAGES and reported in sources) or
+                    (message in UAF_FIELD_MESSAGES and
+                     (reported in uaf_tracked_files or
+                      (strict_uaf_pointers and in_runtime_scope(reported)))) or
                     (message == UAF_ORIGIN_MESSAGE and first_party(reported))):
                 span = tuple(map(int, (first, start, last, end))) if first else ()
                 findings.add((reported, int(line), int(column), span, message, identity))
@@ -272,10 +327,21 @@ def audit_kqueue_parameters(args, plugin_args):
     uncovered = paths - covered
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing native kqueue parameter coverage')
+    uncovered_uaf = (strict_uaf_files | allowed_uaf_files) - uaf_covered
+    for path in sorted(uncovered_uaf):
+        print(f'{path.relative_to(ROOT)}: missing native kqueue compile coverage '
+              'for strict UAF pointer checks')
+    uaf_field_files = {
+        path for path, _, _, _, message, _ in findings if message in UAF_FIELD_MESSAGES
+    }
+    stale_uaf_allowlist = stale_uaf_allowlist_entries(
+        allowed_uaf_files, uaf_covered, uaf_field_files
+    )
     inventory = []
     field_inventory = []
     uaf_inventory = []
     rejected = 0
+    strict_uaf_rejected = 0
     for path, line, column, span, message, identity in sorted(findings):
         first, last = (span[0], span[2]) if span else (line, line)
         if message in UAF_POINTER_MESSAGES:
@@ -286,9 +352,23 @@ def audit_kqueue_parameters(args, plugin_args):
             comparison = changes
         changed = any(interval and interval.start <= last and first < interval.stop
                       for interval in comparison.get(path, ()))
-        if changed:
+        strict_rejected = (
+            message in UAF_POINTER_MESSAGES and
+            uaf_strict_rejection(
+                path,
+                message,
+                strict_uaf_pointers=strict_uaf_pointers,
+                strict_uaf_files=strict_uaf_files,
+                allowed_uaf_files=allowed_uaf_files,
+            )
+        )
+        site_rejected = changed or strict_rejected
+        if site_rejected:
             print(f'{path.relative_to(ROOT)}:{line}:{column}: {message}')
-            rejected += 1
+            if changed:
+                rejected += 1
+            else:
+                strict_uaf_rejected += 1
         if message == UNSIGNED_PARAMETER_MESSAGE:
             if not identity:
                 raise RuntimeError(f'missing native kqueue parameter identity at {path}:{line}')
@@ -303,7 +383,7 @@ def audit_kqueue_parameters(args, plugin_args):
         if message in UAF_POINTER_MESSAGES and args.uaf_pointer_inventory:
             kind = 'origin' if message == UAF_ORIGIN_MESSAGE else 'field'
             uaf_inventory.append(dict(path=str(path.relative_to(ROOT)), line=line, column=column,
-                                      kind=kind, message=message, rejected=changed))
+                                      kind=kind, message=message, rejected=site_rejected))
     if args.u32_parameter_inventory:
         args.u32_parameter_inventory.write_text(
             ''.join(json.dumps(row) + '\n' for row in inventory))
@@ -313,9 +393,13 @@ def audit_kqueue_parameters(args, plugin_args):
     if args.uaf_pointer_inventory:
         args.uaf_pointer_inventory.write_text(
             ''.join(json.dumps(row) + '\n' for row in uaf_inventory))
-    print(f'{len(covered)}/{len(paths)} native kqueue sources covered, '
-          f'{len(inventory)} unmarked parameters, {rejected} changed sites rejected')
-    return bool(uncovered or rejected)
+    summary = (f'{len(covered)}/{len(paths)} native kqueue sources covered, '
+               f'{len(inventory)} unmarked parameters, {rejected} changed sites rejected')
+    if strict_uaf_rejected:
+        summary += f', {strict_uaf_rejected} strict UAF pointer sites rejected'
+    print(summary)
+    return bool(uncovered or uncovered_uaf or stale_uaf_allowlist or
+                rejected or strict_uaf_rejected)
 
 
 def main():
@@ -381,6 +465,10 @@ def main():
                         help='reject UAF-prone raw pointer fields in runtime structs changed since this commit')
     parser.add_argument('--uaf-pointer-inventory', type=Path,
                         help='write existing UAF-prone raw pointer fields in runtime structs as JSONL')
+    parser.add_argument('--strict-uaf-pointers', action='store_true',
+                        help='reject all UAF-prone raw pointer fields in runtime files outside --allow-uaf-pointer-in')
+    parser.add_argument('--allow-uaf-pointer-in', type=Path, action='append', default=[],
+                        help='allow legacy UAF-prone raw pointer fields in this runtime file under --strict-uaf-pointers')
     parser.add_argument('--strict-uaf-pointers-in', type=Path, action='append', default=[],
                         help='require production compile coverage and reject all UAF-prone raw pointer fields in this runtime file')
     parser.add_argument('--strict-signed-buffer-function', action='append', default=[],
@@ -406,11 +494,15 @@ def main():
                              '-Xclang', '-plugin-arg-rut-u32-parameters', '-Xclang', str(ROOT)]
     uaf_pointer_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-pointer-gate',
                          '-Xclang', '-plugin-arg-rut-uaf-pointer-gate', '-Xclang', str(ROOT)]
+    strict_uaf_files, allowed_uaf_files = resolve_uaf_policy_files(args, parser)
     if args.audit_kqueue_parameters:
         if not args.u32_parameter_base:
             parser.error('the native kqueue audit requires a parameter comparison base')
         return audit_kqueue_parameters(
-            args, [*load_plugin, *parameter_width_check, *uaf_pointer_check]
+            args,
+            [*load_plugin, *parameter_width_check, *uaf_pointer_check],
+            strict_uaf_files=strict_uaf_files,
+            allowed_uaf_files=allowed_uaf_files,
         )
     if (args.u32_parameter_baseline and args.write_u32_parameter_baseline and
             args.u32_parameter_baseline.resolve() == args.write_u32_parameter_baseline.resolve()):
@@ -449,10 +541,6 @@ def main():
     for path in strict_field_files:
         if not first_party(path) or not path.is_file():
             parser.error(f'invalid strict 32-bit field file {path}')
-    strict_uaf_files = {(ROOT / path).resolve() for path in args.strict_uaf_pointers_in}
-    for path in strict_uaf_files:
-        if not in_runtime_scope(path) or not path.is_file():
-            parser.error(f'invalid strict uaf pointer file {path}')
     tracked_parameter_files = set()
     if (args.u32_parameter_coverage or args.require_u32_parameter_baseline_coverage or
             args.require_u32_parameter_source_coverage):
@@ -473,7 +561,8 @@ def main():
             ROOT / identity.rpartition(':')[0]
             for identity in parameter_budget.keys() | previous_counts.keys()
         } & tracked_parameter_files
-    parameter_files = strict_parameter_files | strict_field_files | strict_uaf_files | tracked_parameter_files
+    parameter_files = (strict_parameter_files | strict_field_files | strict_uaf_files |
+                       allowed_uaf_files | tracked_parameter_files)
     parameter_file_names = {path.name for path in parameter_files}
     subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
                     '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
@@ -721,7 +810,7 @@ def main():
     uncovered = (strict_parameter_files | strict_field_files) - covered
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict width checks')
-    uncovered_uaf = strict_uaf_files - covered
+    uncovered_uaf = (strict_uaf_files | allowed_uaf_files) - covered
     for path in sorted(uncovered_uaf):
         print(f'{path.relative_to(ROOT)}: missing production compile coverage for strict UAF pointer checks')
     uncovered_legacy = legacy_parameter_files - covered
@@ -862,11 +951,22 @@ def main():
     print(f'{enforced} changed mixed signed/unsigned comparisons '
           f'({len(mixed_sign_compares)} in production)')
     uaf_pointers = [site for site in sites if site[-1] in UAF_POINTER_MESSAGES]
+    uaf_field_files = {path for path, _, _, _, message in uaf_pointers if message in UAF_FIELD_MESSAGES}
+    stale_uaf_allowlist = stale_uaf_allowlist_entries(
+        allowed_uaf_files, covered, uaf_field_files
+    )
     uaf_rows = []
     for path, line, column, span, message in uaf_pointers:
         first, last = (span[0], span[2]) if span else (line, line)
         changed_map = uaf_origin_changed if message == UAF_ORIGIN_MESSAGE else uaf_pointer_changed
-        rejected = path in strict_uaf_files or (
+        strict_rejected = uaf_strict_rejection(
+            path,
+            message,
+            strict_uaf_pointers=args.strict_uaf_pointers,
+            strict_uaf_files=strict_uaf_files,
+            allowed_uaf_files=allowed_uaf_files,
+        )
+        rejected = strict_rejected or (
             bool(args.uaf_pointer_base) and any(
                 interval and interval.start <= last and first < interval.stop
                 for interval in changed_map.get(path, ())
@@ -980,8 +1080,8 @@ def main():
     direct = check_builtin_locations()
     for location in direct:
         print(location)
-    return bool(failures or direct or uncovered or uncovered_uaf or uncovered_legacy or
-                uncovered_sources or missing_strict_functions)
+    return bool(failures or direct or uncovered or uncovered_uaf or stale_uaf_allowlist or
+                uncovered_legacy or uncovered_sources or missing_strict_functions)
 
 
 if __name__ == '__main__':
