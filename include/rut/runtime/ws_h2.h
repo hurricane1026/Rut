@@ -31,7 +31,7 @@ public:
     bool ready = false;
 };
 
-WsH2Session* ws_h2_create(SlicePool&, const RouteEntry&, const Connection&);
+[[nodiscard]] WsH2Session* ws_h2_create(SlicePool&, const RouteEntry&, const Connection&);
 void ws_h2_destroy(SlicePool&, WsH2Session*);
 bool ws_h2_prepare_request(WsH2Session&, const ParsedRequest&, ParsedRequest*);
 bool ws_h2_open(GrpcExchange&);

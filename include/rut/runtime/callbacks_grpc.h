@@ -295,7 +295,9 @@ void grpc_release(Loop* loop, GrpcExchange* x, bool cancel) {
     if (x->slot_held) loop->upstream_release(x->upstream_id);
     grpc_release_backend_active(*x);
     ws_h2_destroy(loop->pool, x->ws);
-    loop->pool.free(reinterpret_cast<u8*>(x));
+    SliceLease exchange_lease =
+        SliceLease::adopt_raw(reinterpret_cast<u8*>(x), SlicePool::kBulkSliceSize);
+    if (exchange_lease) exchange_lease.release(loop->pool);
     if (Connection* live_up = grpc_resolve_conn(loop, up_handle); live_up) {
         if (Http2Conn* live_up_h2 = grpc_resolve_h2(loop, *live_up);
             live_up_h2 && !live_up_h2->grpc.busy)
