@@ -4742,6 +4742,32 @@ inline bool request_policy_downstream_close_shape(const Connection& conn) {
 }
 
 namespace detail {
+template <typename Predicate>
+[[nodiscard]] inline Http1BufferExtent scan_forward_header_prefix(const u8* data,
+                                                                  Http1BufferExtent start,
+                                                                  Http1BufferExtent end,
+                                                                  Predicate predicate) {
+    if (start >= end.value()) return start;
+    const auto* cursor = data + start.index();
+    const auto* limit = data + end.index();
+    while (cursor != limit && predicate(*cursor)) ++cursor;
+    if (!start.try_set(cursor - data)) RUT_TRAP("forward header cursor outside scan extent");
+    return start;
+}
+
+[[nodiscard]] inline Http1BufferExtent find_forward_header_byte(const u8* data,
+                                                                Http1BufferExtent start,
+                                                                Http1BufferExtent end,
+                                                                u8 byte) {
+    if (start >= end.value()) return start;
+    const auto count = end - start;
+    const auto* found = reinterpret_cast<const u8*>(
+        __builtin_memchr(data + start.index(), byte, count.max(range_constant<0>()).to_u64()));
+    if (found == nullptr) return end;
+    if (!start.try_set(found - data)) RUT_TRAP("forward header delimiter outside scan extent");
+    return start;
+}
+
 // Connection options are comma-delimited. Trim only outer OWS and skip empty
 // items. Internal whitespace does not split an option into two nominations.
 struct ConnectionOptions {
@@ -4750,12 +4776,11 @@ struct ConnectionOptions {
     Http1BufferExtent pos{};
 
     [[nodiscard]] bool next(const u8* data, Str* token) {
-        constexpr auto one = range_constant<1>();
-        while (pos < end.value() && (data[pos.index()] == ',' || header_ows(data[pos.index()])))
-            pos = (pos + one).min(end);
+        pos = scan_forward_header_prefix(
+            data, pos, end, [](u8 byte) { return byte == ',' || header_ows(byte); });
         if (pos == end.value()) return false;
         const auto item_start = pos;
-        while (pos < end.value() && data[pos.index()] != ',') pos = (pos + one).min(end);
+        pos = find_forward_header_byte(data, pos, end, ',');
         const auto item_end = trim_header_end(data, item_start, pos);
         *token = {reinterpret_cast<const char*>(data + item_start.index()),
                   (item_end - item_start).max(range_constant<0>())};
@@ -4803,9 +4828,7 @@ struct ForwardHeaderCursor {
         const auto start = pos;
         Http1BufferExtent end;
         if (!line(data, &out->raw, &end)) return false;
-        auto colon = start;
-        while (colon < end.value() && data[colon.index()] != ':')
-            colon = (colon + range_constant<1>()).min(end);
+        const auto colon = find_forward_header_byte(data, start, end, ':');
         if (colon == end.value()) return false;
         const auto name_end = trim_header_end(data, start, colon);
         out->name = {out->raw.ptr, (name_end - start).max(range_constant<0>())};
