@@ -5164,3 +5164,10 @@ It atomically updates the account cutoff and durable event watermark, then waits
 for local AOF confirmation. External IdP ownership, synchronized clocks, retry,
 persistence and unsupported account management are part of the
 [lifecycle contract](idp-account-lifecycle.md). This uses existing Rut APIs.
+
+### Delegated recovery admission
+
+The [account recovery example](account-recovery.md) uses existing HMAC,
+verified TLS, Redis SET NX, a single-key EVAL and local AOF confirmation.
+It accepts recovery requests for one fixed identity and allows a separately
+pinned mTLS worker to claim the action. It adds no language primitive.

@@ -4776,6 +4776,12 @@ if(RUT_ENABLE_JIT)
                         --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${idp_event_backend})
                 set_tests_properties(test_idp_account_revoke_${idp_event_backend} PROPERTIES
                     LABELS "integration;auth;docker" TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+                add_test(NAME test_account_recovery_${idp_event_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_account_recovery.py
+                        --server $<TARGET_FILE:rut> --examples ${PROJECT_SOURCE_DIR}/examples
+                        --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${idp_event_backend} --delivery)
+                set_tests_properties(test_account_recovery_${idp_event_backend} PROPERTIES
+                    LABELS "integration;auth;docker" TIMEOUT 360 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
                 add_test(NAME test_idp_keycloak_lifecycle_${idp_event_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_idp_keycloak_lifecycle.py
                         --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/idp-account-revoke.rut

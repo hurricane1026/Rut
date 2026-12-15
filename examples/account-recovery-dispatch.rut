@@ -1,0 +1,49 @@
+// Private listener. Only the pinned delivery worker can claim a pending action.
+import Crypto
+import "clients/redis-client.rut"
+
+func dispatchConfigured() -> bool {
+    guard let endpoint = json.parse(env("REDIS_ENDPOINT")) else { false }
+    json.bool(json.get(endpoint, "/tls").or(endpoint)).or(false) &&
+        env("RECOVERY_NAMESPACE").matches(re"^[A-Za-z0-9_-]{1,96}$") &&
+        Crypto.sha256HexValid(env("RECOVERY_WORKER_PIN"))
+}
+
+func dispatchAllowed() -> bool {
+    guard let fingerprint = req.tlsClientCertSha256 else { false }
+    req.isTls && req.path == "/recovery/claim" && req.body.isEmpty &&
+        Crypto.equal(fingerprint, env("RECOVERY_WORKER_PIN"))
+}
+
+func dispatchRequest() -> Bytes {
+    // Consuming the action never shortens or renews the cooldown. Empty or
+    // already consumed slots produce nil. Invalid persistent state is an error.
+    let script = b"local k=KEYS[1] local v=redis.call('GET',k) if not v then return false end local t=redis.call('PTTL',k) if t<=0 or t>3600000 then return -1 end if v=='claimed' then return false end if v~='pending' then return -1 end return redis.call('SET',k,'claimed','XX','KEEPTTL')"
+    guard let program = resp2BulkArgument(script, 8192) else { nil }
+    guard let slot = resp2BulkArgument(Bytes("recovery:" + env("RECOVERY_NAMESPACE") + ":inbox"), 8192) else { nil }
+    guard let command = concatBytes(b"*4\r\n$4\r\nEVAL\r\n", program, 8192) else { nil }
+    guard let prefix = concatBytes(command, b"$1\r\n1\r\n", 8192) else { nil }
+    concatBytes(prefix, slot, 8192)
+}
+
+func claimRecovery(_ connection: TcpConnection, _ request: Bytes) -> i32 {
+    let initialized = redisInitialize(connection, Bytes(env("REDIS_USERNAME")),
+        Bytes(env("REDIS_PASSWORD")), parseInt(env("REDIS_DATABASE")).or(-1))
+    guard redisInitializeSucceeded(initialized) else { -1 }
+    let result = redisLocalAofExecute(connection, request)
+    redisReplayAofFinish(connection, result)
+}
+
+route POST "/recovery/claim" {
+    guard dispatchConfigured() else { return 503 }
+    guard dispatchAllowed() else { return 403 }
+    guard let request = dispatchRequest() else { return 503 }
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { return 503 }
+    let status = claimRecovery(connection, request)
+    guard status >= 0 else { return 503 }
+    guard status == 1 else { return response(404, headers: {"Cache-Control": "no-store"}) }
+    return response(204, headers: {"Cache-Control": "no-store"})
+}
+
+route "/" { return 404 }

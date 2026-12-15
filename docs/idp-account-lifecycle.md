@@ -161,3 +161,8 @@ its keying, denial response, availability, recovery and multi-node semantics.
 Neither that control nor its interaction with generic receipts is implemented
 or tested by these fixtures. Rut's general route limits are not automatically
 an account-level limit for the IdP's form body.
+
+The optional [separate recovery entry point](account-recovery.md) replaces
+the public built-in form for a single configured account. It uses a shared
+cooldown and a private delivery worker. The direct-form observations above
+still apply when deploying Keycloak's own public reset endpoint.
