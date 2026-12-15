@@ -607,4 +607,77 @@ inline void unevaluated_noexcept_and_requires(SlicePool& pool) {
     p[0] = 2;
 }
 
+// Rebinding a connection pointer after copying keeps the new target live when the old target is
+// closed, while branch joins still flag paths where the old target may remain.
+inline void conn_pointer_rebind_preserves_new_target(FakeLoop* loop,
+                                                     Connection* current,
+                                                     Connection* current2,
+                                                     Connection* current3,
+                                                     Connection& replacement,
+                                                     bool flag) {
+    Connection* old = current;
+    current = &replacement;
+    loop->close_conn(*old);
+    current->fd = 1;
+
+    Connection* old2 = current2;
+    current2 = loop->resolve_conn(7);
+    loop->close_conn(*old2);
+    current2->fd = 2;
+    loop->close_conn(*current2);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    current2->fd = 3;
+
+    Connection* old3 = current3;
+    if (flag) current3 = &replacement;
+    loop->close_conn(*old3);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    current3->fd = 4;
+}
+
+// Nullness checks through a dangling pointer reference still read freed storage and warn, while
+// direct pointer variables remain exempt.
+inline void null_checks_through_pointer_reference_diagnosed(SlicePool& pool) {
+    SliceLease lease{nullptr};
+    u8*& ref = *lease.as<u8*>();
+    lease.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    const bool a = (ref != nullptr);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    const bool b = !ref;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    const bool c = bool(ref);
+    (void)a;
+    (void)b;
+    (void)c;
+
+    SliceLease lease2{nullptr};
+    u8* p = lease2.data();
+    lease2.release(pool);
+    if (p != nullptr) {
+    }
+    if (!p) {
+    }
+    if (p) {
+    }
+}
+
+// Pointer pre/post increment, decrement, and compound +=/-= preserve lease/slot provenance.
+inline void pointer_inc_dec_preserves_provenance(SlicePool& pool, Connection& c) {
+    u8* p = c.recv_slice.data();
+    u8* q = p++;
+    u8* r = ++p;
+    u8* s = --p;
+    u8* t = (p += 4);
+    c.recv_slice.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    q[0] = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    r[0] = 2;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    s[0] = 3;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    t[0] = 4;
+}
+
 }  // namespace rut
