@@ -18,6 +18,8 @@
 
 namespace rut {
 namespace {
+using AllowedAddressSlots = checked_index_range<RemoteJwks::kMaxDnsAddresses>;
+
 template <size_t Capacity>
 [[nodiscard]] Str ctext(const char (&text)[Capacity]) {
     using Length = range_int<0, Capacity>;
@@ -173,14 +175,17 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             if (document.nodes[entry].kind != json::Kind::Array) return false;
             for (i64 n = document.nodes[entry].child; n != json::kNone;
                  n = document.nodes[n].next) {
-                if (next.allowed_count == 8) return false;
-                auto& address = next.allowed_addresses[next.allowed_count++];
+                AllowedAddressSlots::index_type slot;
+                if (!slot.try_set(next.allowed_count)) return false;
+                auto& address = slot.at(next.allowed_addresses);
+                next.allowed_count =
+                    (slot + range_constant<1>()).to<decltype(next.allowed_count)>();
                 json::Writer value{address, sizeof(address) - 1};
-                if (!document.string(n, value) || !value.ok || !value.len) return false;
-                address[value.len] = 0;
-                StrLength value_length;
-                if (!value_length.try_set(value.len) || strlen(address) != value_length.to_u64())
+                range_int<1, sizeof(address)> value_length;
+                if (!document.string(n, value) || !value.ok || !value_length.try_set(value.len))
                     return false;
+                address[value_length.index()] = 0;
+                if (strlen(address) != value_length.to_u64()) return false;
             }
             fields |= 256;
             continue;
@@ -365,13 +370,15 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
     if ((fields & (256 | 512 | 4096 | 8192 | 262144 | kDnsTrustMask | 2097152 | kDnsHttpsMask)) ||
         next.dns_cache_seconds || next.dns_timeout_seconds) {
         sockaddr_storage resolver{};
-        if (!(fields & 256) || !(fields & 512) || !next.allowed_count ||
+        AllowedAddressSlots allowed;
+        if (!(fields & 256) || !(fields & 512) ||
+            !AllowedAddressSlots::try_make(next.allowed_count, &allowed) || allowed.size() == 0 ||
             !platform::ip_socket_address(next.dns_address, next.dns_port, resolver))
             return false;
         bool has_ipv4 = false;
         bool has_ipv6 = false;
-        for (u32 i = 0; i < next.allowed_count; ++i) {
-            auto& address = next.allowed_addresses[i];
+        for (const auto slot : allowed) {
+            auto& address = slot.at(next.allowed_addresses);
             // Scope IDs are unsupported throughout endpoint and allowlist parsing.
             if (strchr(address, '%')) return false;
             if (next.dns_aaaa || (next.dns_dual_stack && strchr(address, ':'))) {
@@ -385,8 +392,10 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
                 if (inet_pton(AF_INET, address, &ipv4) != 1) return false;
                 has_ipv4 = true;
             }
-            for (u32 j = 0; j < i; ++j)
-                if (strcmp(address, next.allowed_addresses[j]) == 0) return false;
+            for (const auto prior : allowed) {
+                if (prior == slot.value()) break;
+                if (strcmp(address, prior.at(next.allowed_addresses)) == 0) return false;
+            }
         }
         if (next.dns_dual_stack && !(has_ipv4 && has_ipv6)) return false;
     }
@@ -687,8 +696,9 @@ bool jwks_dns_answer(Str packet,
     constexpr i64 kMaxAnswers = 8;
     static_assert(kMaxAnswers <= range_constant<RemoteJwks::kMaxDnsAddresses>().value());
     range_int<1, kMaxAnswers + 1> answers;
+    AllowedAddressSlots allowed_addresses;
     if (!answers.try_set(read16(bytes + 6)) ||
-        configuration.allowed_count > RemoteJwks::kMaxDnsAddresses)
+        !AllowedAddressSlots::try_make(configuration.allowed_count, &allowed_addresses))
         return false;
     const auto query_tail = query_size - range_int<4, 5>{};
     const u16 kRecordType = read16(bytes + query_tail.index());
@@ -752,8 +762,9 @@ bool jwks_dns_answer(Str packet,
                     family, bytes + record_data.index(), record.address, sizeof(record.address)))
                 return false;
             bool allowed = false;
-            for (u32 n = 0; n < configuration.allowed_count; ++n)
-                allowed |= ctext(record.address).eq(ctext(configuration.allowed_addresses[n]));
+            for (const auto slot : allowed_addresses)
+                allowed |=
+                    ctext(record.address).eq(ctext(slot.at(configuration.allowed_addresses)));
             if (!allowed) return false;
             offset = end.value();
         } else {

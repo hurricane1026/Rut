@@ -501,6 +501,49 @@ void rejected(rut::test::TestCase* _tc, const DnsPacket& packet, RemoteJwks& con
 }
 }  // namespace
 
+TEST(remote_jwks_metadata, dns_allowlist_terminal_slot_and_count_boundaries) {
+    constexpr auto kLastSlot = range_constant<RemoteJwks::kMaxDnsAddresses - 1>();
+    const char* const base =
+        R"({"address":"192.0.2.1","port":443,"serverName":"issuer.example","ca":"ca.pem",)"
+        R"("path":"/keys","refreshSeconds":1,"maxAgeSeconds":3,"timeoutSeconds":1,)"
+        R"("dnsAddress":"192.0.2.53")";
+    json::Document document;
+    char input[1024];
+    const auto prepare = [&](const char* allowlist) {
+        const i64 size =
+            snprintf(input, sizeof(input), "%s,\"allowedAddresses\":%s}", base, allowlist);
+        return size > 0 && size < i64{sizeof(input)} && document.parse({input, size});
+    };
+
+    RemoteJwks configuration;
+    REQUIRE(prepare(
+        R"(["192.0.2.1","192.0.2.2","192.0.2.3","192.0.2.4","192.0.2.5","192.0.2.6","192.0.2.7","192.0.2.8"])"));
+    REQUIRE(configuration.load(document, 0));
+    CHECK_EQ(configuration.allowed_count, RemoteJwks::kMaxDnsAddresses);
+    CHECK_EQ(strcmp(kLastSlot.at(configuration.allowed_addresses), "192.0.2.8"), 0);
+
+    DnsPacket packet;
+    packet.a(nullptr, 8);
+    JwksDnsAddresses addresses;
+    REQUIRE(accepts(packet, configuration, addresses));
+    CHECK_EQ(addresses.count, 1u);
+    CHECK_EQ(strcmp(addresses.values[0], "192.0.2.8"), 0);
+
+    configuration.allowed_count = kLastSlot.to<u32>();
+    rejected(_tc, packet, configuration);
+    configuration.allowed_count = RemoteJwks::kMaxDnsAddresses + 1;
+    addresses = {{"unchanged"}, 1, 60};
+    CHECK_FALSE(accepts(packet, configuration, addresses));
+    CHECK_EQ(addresses.count, 1u);
+    CHECK_EQ(strcmp(addresses.values[0], "unchanged"), 0);
+    CHECK_EQ(addresses.ttl_seconds, 60u);
+
+    REQUIRE(prepare(
+        R"(["192.0.2.1","192.0.2.2","192.0.2.3","192.0.2.4","192.0.2.5","192.0.2.6","192.0.2.7","192.0.2.8","192.0.2.9"])"));
+    CHECK_FALSE(configuration.load(document, 0));
+    CHECK_EQ(configuration.allowed_count, 0u);
+}
+
 TEST(remote_jwks_metadata, cname_chain_literal_compressed_reordered_and_limits) {
     auto configuration = policy();
     strcpy(configuration.allowed_addresses[1], "192.0.2.2");
@@ -1142,4 +1185,8 @@ TEST(remote_jwks_metadata, dual_stack_allowlist_requires_both_families) {
     CHECK(!load(R"(["::1"])", policy));
     CHECK(!load(R"(["192.0.2.1","::ffff:192.0.2.2"])", policy));
     CHECK(!load(R"(["192.0.2.1","::1","0:0:0:0:0:0:0:1"])", policy));
+    CHECK_FALSE(load(
+        R"(["::1","192.0.2.1","192.0.2.2","192.0.2.3","192.0.2.4","192.0.2.5","192.0.2.6","0:0:0:0:0:0:0:1"])",
+        policy));
+    CHECK_EQ(policy.allowed_count, 0u);
 }
