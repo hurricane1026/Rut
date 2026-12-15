@@ -2009,6 +2009,68 @@ TEST(response_policy, upstream_header_order_config_copy_is_owned_and_spec_valid_
     CHECK_EQ(untouched.response_policy_bytes_used, 0u);
 }
 
+TEST(response_policy, response_serializers_validate_header_count_before_writing) {
+    ForwardResponsePolicySpec synthesized{};
+    synthesized.version = ResponsePolicyVersion::Http11;
+    synthesized.framing = ResponsePolicyFraming::ContentLength;
+    synthesized.connection = ResponsePolicyConnection::Request;
+    synthesized.date = ResponsePolicyDate::Current;
+    synthesized.server = lit_str("server");
+    auto upstream = synthesized;
+    upstream.header_order = ResponsePolicyHeaderOrder::Upstream;
+    upstream.header_names = ResponsePolicyHeaderNames::Lowercase;
+    upstream.connection_header = ResponsePolicyConnectionHeader::CloseOnly;
+    upstream.status_reason = ResponsePolicyStatusReason::Canonical;
+    upstream.date = ResponsePolicyDate::PreserveOrCurrent;
+
+    rut::test::RouteConfigFixture config_owner;
+    REQUIRE(config_owner.config);
+    auto& config = *config_owner.config;
+    const auto synthesized_id = config.add_response_policy(synthesized);
+    const auto upstream_id = config.add_response_policy(upstream);
+    REQUIRE_NE(synthesized_id, 0u);
+    REQUIRE_NE(upstream_id, 0u);
+
+    std::string raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
+    for (u32 i = 0; i < kMaxHeaders - 2; ++i) raw += "X-Filler: keep\r\n";
+    raw += "X-Last: stored\r\n\r\nhi";
+    HttpResponseParser parser{};
+    parser.reset();
+    ParsedResponse response{};
+    REQUIRE_EQ(parser.parse(reinterpret_cast<const u8*>(raw.data()), raw.size(), &response),
+               ParseStatus::Complete);
+    REQUIRE_EQ(response.header_count, kMaxHeaders);
+    REQUIRE_FALSE(response.headers_truncated);
+
+    u8 storage[SlicePool::kSliceSize]{};
+    Connection conn{};
+    conn.reset();
+    conn.response_header_slice = storage;
+    conn.response_header_buf.bind(storage, sizeof(storage));
+    conn.keep_alive = conn.req_client_keep_alive = true;
+    for (const auto id : {synthesized_id, upstream_id}) {
+        conn.response_policy_id = id;
+        response.header_count = kMaxHeaders;
+        response.headers_truncated = false;
+        REQUIRE(build_strict_response_headers(conn, config, response));
+        const char* last = id == synthesized_id ? "X-Last: stored\r\n" : "x-last: stored\r\n";
+        CHECK(buf_has(conn.response_header_buf.data(), conn.response_header_buf.len(), last));
+
+        for (const u32 count : {kMaxHeaders, kMaxHeaders + 1, UINT32_MAX}) {
+            response.header_count = count;
+            response.headers_truncated = count == kMaxHeaders;
+            static constexpr u8 kCanary[] = {'p', 'r', 'i', 'o', 'r'};
+            conn.response_header_buf.reset();
+            memset(storage, 0xA5, sizeof(storage));
+            REQUIRE_EQ(conn.response_header_buf.write(kCanary, sizeof(kCanary)), sizeof(kCanary));
+            CHECK_FALSE(build_strict_response_headers(conn, config, response));
+            CHECK_EQ(conn.response_header_buf.len(), sizeof(kCanary));
+            CHECK_EQ(memcmp(storage, kCanary, sizeof(kCanary)), 0);
+            CHECK_EQ(storage[sizeof(kCanary)], 0xA5u);
+        }
+    }
+}
+
 // Codex review: `hide_headers` naming `Content-Length` must not suppress the
 // sole framing field `header_order: .upstream` admits -- the body is still
 // streamed byte for byte, so removing the header would leave a keep-alive

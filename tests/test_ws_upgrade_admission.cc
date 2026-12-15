@@ -604,21 +604,35 @@ TEST(websocket_upgrade_admission, validated_101_pending_send_close_retires_owned
                sizeof(kRequest) - 1);
     conn->req_header_end = sizeof(kRequest) - 1;
     REQUIRE(ws_prepare_handshake_before_forward(&loop, *conn));
-    static constexpr char kResponse[] =
+    static constexpr char kResponseStart[] =
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
-        "Upgrade: websocket\r\n"
-        "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+        "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n";
+    static constexpr char kFiller[] = "X-Filler: a\r\n";
+    static constexpr char kUpgrade[] = "Upgrade: websocket\r\n\r\n";
+    char response[sizeof(kResponseStart) + (kMaxHeaders - 3) * (sizeof(kFiller) - 1) +
+                  sizeof(kUpgrade) - 1];
+    u32 response_len = sizeof(kResponseStart) - 1;
+    memcpy(response, kResponseStart, response_len);
+    for (u32 i = 3; i < kMaxHeaders; ++i) {
+        memcpy(response + response_len, kFiller, sizeof(kFiller) - 1);
+        response_len += sizeof(kFiller) - 1;
+    }
+    memcpy(response + response_len, kUpgrade, sizeof(kUpgrade));
+    response_len += sizeof(kUpgrade) - 1;
     ParsedResponse parsed_response{};
-    REQUIRE(parse_response(kResponse, &parsed_response));
+    REQUIRE(parse_response(response, &parsed_response));
+    REQUIRE_EQ(parsed_response.header_count, kMaxHeaders);
+    REQUIRE_FALSE(parsed_response.headers_truncated);
+    REQUIRE(parsed_response.headers[kMaxHeaders - 1].name.eq(lit_str("Upgrade")));
     REQUIRE(ws_handshake_response_matches(
         parsed_response, conn->ws_handshake_slice.data(), conn->ws_handshake_offers_len));
-    REQUIRE_EQ(conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kResponse),
-                                             sizeof(kResponse) - 1),
-               sizeof(kResponse) - 1);
+    REQUIRE_EQ(conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(response), response_len),
+               response_len);
 
     on_upstream_response<SmallLoop>(
-        &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, sizeof(kResponse) - 1));
+        &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, response_len));
     CHECK_EQ(conn->ws_handshake_phase, WsHandshakePhase::Validated);
+    CHECK(conn->resp_upgrade_is_websocket);
     REQUIRE(conn->ws_handshake_slice.data() != nullptr);
     CHECK(loop.ws_terminate_in_use);
     CHECK(conn->ws_c2u_msg.data() != nullptr);

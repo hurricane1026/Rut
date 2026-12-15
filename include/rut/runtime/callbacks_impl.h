@@ -2,6 +2,7 @@
 
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
@@ -16003,11 +16004,16 @@ inline bool build_upstream_order_response_headers(
     // src/runtime/http_parser.cc), so `on_upstream_response`'s upstream
     // pooling decision already honors a `close` token regardless of how many
     // `Connection` fields carried it.
+    checked_index_range<kMaxHeaders> headers;
+    checked_index_range<kEnvoyInlineResponseHeaderCount> inline_headers;
+    if (!decltype(headers)::try_make(resp.header_count, &headers) ||
+        !decltype(inline_headers)::try_make(kEnvoyInlineResponseHeaderCount, &inline_headers))
+        return false;
     bool seen_inline[kEnvoyInlineResponseHeaderCount] = {};
-    for (u32 i = 0; i < resp.header_count; i++) {
-        const Str name = resp.headers[i].name;
-        for (u32 t = 0; t < kEnvoyInlineResponseHeaderCount; t++) {
-            const Str inline_name = kEnvoyInlineResponseHeaders[t];
+    for (const auto i : headers) {
+        const Str name = i.at(resp.headers).name;
+        for (const auto t : inline_headers) {
+            const Str inline_name = t.at(kEnvoyInlineResponseHeaders);
             if (name.len.value() != inline_name.len.value() ||
                 !http_header_name_eq_ci(
                     name.ptr, name.len.value(), inline_name.ptr, inline_name.len.value()))
@@ -16016,8 +16022,8 @@ inline bool build_upstream_order_response_headers(
                                         response_policy_name_eq(name, "upgrade") ||
                                         response_policy_name_eq(name, "proxy-connection");
             if (!always_dropped && !response_policy_hides_header(policy, name)) {
-                if (seen_inline[t]) return false;
-                seen_inline[t] = true;
+                if (t.at(seen_inline)) return false;
+                t.at(seen_inline) = true;
             }
         }
         // `resp.chunked` (rejected above) is only set when the Transfer-Encoding
@@ -16057,8 +16063,8 @@ inline bool build_upstream_order_response_headers(
         return false;
     bool seen_date = false;
     bool seen_server = false;
-    for (u32 i = 0; i < resp.header_count; i++) {
-        const Header& h = resp.headers[i];
+    for (const auto i : headers) {
+        const Header& h = i.at(resp.headers);
         const Str name = h.name;
         // Content-Length is the sole framing field this profile admits (see
         // the precondition above: exactly one, and it must be present). It
@@ -16183,11 +16189,13 @@ inline bool build_strict_response_headers(
         const u8 c = byte_value(resp.reason.ptr[i]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
+    checked_index_range<kMaxHeaders> headers;
+    if (!decltype(headers)::try_make(resp.header_count, &headers)) return false;
     decltype(resp.header_count) connection_count = 0;
     decltype(resp.header_count) content_type_count = 0;
     Str content_type{};
-    for (decltype(resp.header_count) i = 0; i < resp.header_count; i++) {
-        const Header& header = resp.headers[i];
+    for (const auto i : headers) {
+        const Header& header = i.at(resp.headers);
         const Str name = header.name;
         if (response_policy_name_eq(name, "connection")) {
             // The policy always synthesizes the sole downstream Connection
@@ -16250,8 +16258,8 @@ inline bool build_strict_response_headers(
     const bool effective_keep_alive = conn.keep_alive && policy_keep_alive;
     conn.keep_alive = effective_keep_alive;
     if (!put_lit(effective_keep_alive ? "keep-alive\r\n" : "close\r\n")) return false;
-    for (decltype(resp.header_count) i = 0; i < resp.header_count; i++) {
-        const Header& h = resp.headers[i];
+    for (const auto i : headers) {
+        const Header& h = i.at(resp.headers);
         if (response_policy_name_eq(h.name, "connection") ||
             response_policy_name_eq(h.name, "date") || response_policy_name_eq(h.name, "server") ||
             response_policy_name_eq(h.name, "content-length") ||
@@ -17387,6 +17395,11 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             loop->close_conn(conn);
             return;
         }
+        checked_index_range<kMaxHeaders> headers;
+        if (!decltype(headers)::try_make(resp.header_count, &headers)) {
+            loop->close_conn(conn);
+            return;
+        }
 #if RUT_ENABLE_WEBSOCKET
         if (conn.is_ws_terminate_route) {
             if (conn.ws_handshake_phase != WsHandshakePhase::Prepared ||
@@ -17407,9 +17420,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         // client receives its own accepted offer in retained header storage.
         conn.resp_upgrade_is_websocket = false;
         bool resp_has_ws_ext = false;
-        for (u32 i = 0; i < resp.header_count; i++) {
-            const Str nm = resp.headers[i].name;
-            const Str vl = resp.headers[i].value;
+        for (const auto i : headers) {
+            const auto& header = i.at(resp.headers);
+            const Str nm = header.name;
+            const Str vl = header.value;
             if (ws_value_has_token(nm.ptr, nm.len.value(), "upgrade", 7)) {
                 if (ws_value_has_token(vl.ptr, vl.len.value(), "websocket", 9))
                     conn.resp_upgrade_is_websocket = true;
