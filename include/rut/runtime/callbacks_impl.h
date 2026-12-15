@@ -2060,7 +2060,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev);
 #if RUT_ENABLE_WEBSOCKET
 template <typename Loop>
 bool ws_retire_handshake_storage(Loop* loop, Connection& conn) {
-    if (conn.ws_handshake_slice == nullptr) {
+    if (conn.ws_handshake_slice.empty()) {
         if (conn.ws_handshake_phase != WsHandshakePhase::None ||
             conn.ws_handshake_offers_len != 0) {
             loop->close_conn(conn);
@@ -2071,8 +2071,8 @@ bool ws_retire_handshake_storage(Loop* loop, Connection& conn) {
     if constexpr (requires(Loop* candidate, u8* slice) {
                       candidate->free_ws_handshake_slice(slice);
                   }) {
-        loop->free_ws_handshake_slice(conn.ws_handshake_slice);
-        conn.ws_handshake_slice = nullptr;
+        loop->free_ws_handshake_slice(conn.ws_handshake_slice.data());
+        conn.ws_handshake_slice = {};
         conn.ws_handshake_offers_len = 0;
         conn.ws_handshake_phase = WsHandshakePhase::None;
         return true;
@@ -2086,7 +2086,7 @@ bool ws_retire_handshake_storage(Loop* loop, Connection& conn) {
 template <typename Loop>
 bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
     if (!conn.is_ws_terminate_route) return true;
-    if (conn.ws_handshake_phase != WsHandshakePhase::None || conn.ws_handshake_slice != nullptr ||
+    if (conn.ws_handshake_phase != WsHandshakePhase::None || !conn.ws_handshake_slice.empty() ||
         conn.ws_handshake_offers_len != 0) {
         loop->close_conn(conn);
         return false;
@@ -2208,7 +2208,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
         if (conn.ws_subprotocol.len.value() != 0) {
             const u32 kOldHeader = conn.req_header_end;
             const i64 new_header_length = ws_restrict_subprotocol(
-                conn.recv_slice, kOldHeader, conn.recv_buf.len(), conn.ws_subprotocol);
+                conn.recv_slice.data(), kOldHeader, conn.recv_buf.len(), conn.ws_subprotocol);
             decltype(conn.req_header_end) new_header = 0;
             if (new_header_length <= 0 || new_header_length > kOldHeader ||
                 !range_int{new_header_length}.to(&new_header)) {
@@ -2230,7 +2230,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             reply(503, false);
             return false;
         }
-        conn.ws_handshake_slice = slice;
+        conn.ws_handshake_slice = SliceSlot::from_raw(slice, SlicePool::kSliceSize);
         conn.ws_handshake_offers_len =
             bounded_offers.template to<decltype(conn.ws_handshake_offers_len)>();
         conn.ws_handshake_phase = WsHandshakePhase::Prepared;
@@ -7706,7 +7706,7 @@ void resume_request_body_tls_overflow(Loop* loop, Connection& conn) {
 inline bool rewrite_request_line_path(Connection& conn) {
     if (!conn.req_path_overridden) return true;
     if (!forward_target_valid(conn.req_path_override)) return false;
-    u8* buf = conn.recv_slice;
+    u8* buf = conn.recv_slice.data();
     const i64 total = range_int{conn.recv_buf.len()}.value();
     range_int<0> bounded_initial;
     if (buf == nullptr || total == 0 || !bounded_initial.try_set(conn.req_initial_send_len) ||
@@ -7781,7 +7781,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_body_override_failed) return false;
     if (conn.req_header_override_count == 0 && !conn.req_header_override_overflow) return true;
     if (conn.req_header_override_overflow) return false;
-    u8* buf = conn.recv_slice;
+    u8* buf = conn.recv_slice.data();
     if (buf == nullptr) return false;
 
     // Validate every resulting extent before moving any bytes. The buffer may
@@ -7946,7 +7946,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
 // be failed. Same in-place mechanics as rewrite_request_line_path: the header sits in the
 // buffered request, so trailing bytes shift up and the forward length / header_end shrink.
 inline void strip_ws_extensions(Connection& conn) {
-    u8* buf = conn.recv_slice;
+    u8* buf = conn.recv_slice.data();
     if (buf == nullptr) return;
     static constexpr char kHdr[] = "sec-websocket-extensions:";
     static constexpr i64 kHdrLen = sizeof(kHdr) - 1;
@@ -8108,7 +8108,7 @@ inline void strip_ws_extensions(Connection& conn) {
         conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow)
         return false;
 
-    u8* data = conn.recv_slice;
+    u8* data = conn.recv_slice.data();
     const auto total = range_int{conn.recv_buf.len()};
     if (data == nullptr || conn.recv_buf.data() != data || total.value() == 0) return false;
 
@@ -8585,8 +8585,8 @@ inline i32 request_policy_inline_request_header_index(const u8* p, u32 n) {
 inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn, u16 policy_id) {
     if (policy_id == 0 || !request_policy_is_supported(policy_id) ||
         conn.protocol == ConnProtocol::Http2 ||
-        conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
-        conn.recv_slice == nullptr || conn.send_slice == nullptr)
+        conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+        conn.recv_slice.empty() || conn.send_slice.empty())
         return RequestPolicyBodyState::Invalid;
     // ID4 targets Envoy's cleartext (non-TLS) listener profile only (see the
     // `apply_preserve_host_lowercase_request_policy` guard and the
@@ -10094,7 +10094,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
     if (conn.is_ws_terminate_route && conn.req_wants_upgrade && conn.retry_req_send_len == 0) {
         const auto kOldHeader = range_int{conn.req_header_end};
         const i64 kOldTotal = conn.recv_buf.len();
-        const i64 kNewHeader = ws_rewrite_extensions(conn.recv_slice,
+        const i64 kNewHeader = ws_rewrite_extensions(conn.recv_slice.data(),
                                                      kOldHeader.value(),
                                                      kOldTotal,
                                                      conn.recv_buf.capacity(),
@@ -11060,8 +11060,8 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         if (remaining.value() > 0 && conn.upstream_recv_slice)
-            __builtin_memmove(conn.upstream_recv_slice,
-                              conn.upstream_recv_slice + range_int{kHdrEnd}.index(),
+            __builtin_memmove(conn.upstream_recv_slice.data(),
+                              conn.upstream_recv_slice.data() + range_int{kHdrEnd}.index(),
                               remaining.to_u64());
         conn.upstream_recv_buf.reset();
         if (remaining.value() > 0) {
@@ -11785,11 +11785,12 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
             proxy_body_complete(conn) || !loop->upstream_body_relay_eligible(conn) ||
             !loop->alloc_upstream_relay_slice(conn))
             return false;
-        u8* const sending = conn.upstream_recv_slice;
+        const SliceSlot sending = conn.upstream_recv_slice;
         u8* const next = loop->take_relay_recv_buffer(conn);
-        conn.upstream_recv_slice = next;
+        const auto next_cap = loop->relay_buffer_capacity(next);
+        conn.upstream_recv_slice = SliceSlot::from_raw(next, range_int{next_cap}.value());
         conn.upstream_relay_slice = sending;
-        conn.upstream_recv_buf.bind(next, loop->relay_buffer_capacity(next));
+        conn.upstream_recv_buf.bind(next, next_cap);
         conn.upstream_relay_send_len = send_len;
         if (range_int{send_len}.template to<i64>() > INT64_MAX - conn.resp_body_sent) {
             close_conn_if_live(loop, conn);
@@ -11799,7 +11800,7 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
         conn.state = ConnState::Sending;
         conn.set_slots(
             nullptr, &on_response_body_sent<Loop>, &on_response_body_recvd<Loop>, nullptr);
-        if (!client_send(loop, conn, sending, send_len)) {
+        if (!client_send(loop, conn, sending.data(), send_len)) {
             close_conn_if_live(loop, conn);
             return true;
         }
@@ -13157,9 +13158,9 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
         const WsInspectStatus st = ws_inspect(conn.ws_c2u,
                                               conn.recv_buf.data(),
                                               conn.recv_buf.len(),
-                                              conn.ws_c2u_out,
+                                              conn.ws_c2u_out.data(),
                                               conn.ws_buffer_capacity(),
-                                              conn.ws_c2u_msg,
+                                              conn.ws_c2u_msg.data(),
                                               message_cap.value(),
                                               conn.ws_handler,
                                               &conn,
@@ -13183,7 +13184,7 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
                                                   conn.ws_c2u.echo_close_reason()))
                     return false;
             }
-            if (!loop->submit_send_upstream(conn, conn.ws_c2u_out, produced)) return false;
+            if (!loop->submit_send_upstream(conn, conn.ws_c2u_out.data(), produced)) return false;
             conn.ws_client_send_pending = true;
             conn.ws_client_send_len = produced;
             if (conn.ws_closing)
@@ -13251,9 +13252,9 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         const WsInspectStatus st = ws_inspect(conn.ws_u2c,
                                               conn.upstream_recv_buf.data(),
                                               conn.upstream_recv_buf.len(),
-                                              conn.ws_u2c_out,
+                                              conn.ws_u2c_out.data(),
                                               conn.ws_buffer_capacity(),
-                                              conn.ws_u2c_msg,
+                                              conn.ws_u2c_msg.data(),
                                               message_cap.value(),
                                               conn.ws_handler,
                                               &conn,
@@ -13276,7 +13277,7 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
                                                   conn.ws_u2c.echo_close_reason()))
                     return false;
             }
-            if (!client_send(loop, conn, conn.ws_u2c_out, produced)) return false;
+            if (!client_send(loop, conn, conn.ws_u2c_out.data(), produced)) return false;
             conn.ws_upstream_send_pending = true;
             conn.ws_upstream_send_len = produced;
             if (conn.ws_closing)
@@ -13628,7 +13629,7 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
 #if RUT_ENABLE_WEBSOCKET
     if (conn.is_ws_terminate_route) {
         if (conn.ws_handshake_phase != WsHandshakePhase::Validated ||
-            conn.ws_handshake_slice == nullptr || !conn.req_wants_upgrade ||
+            conn.ws_handshake_slice.empty() || !conn.req_wants_upgrade ||
             !conn.req_upgrade_is_websocket || !conn.resp_upgrade_is_websocket ||
             !ws_retire_handshake_storage(loop, conn) || !ws_arm_terminate(loop, conn)) {
             close_conn_if_live(loop, conn);
@@ -15681,8 +15682,8 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
                                                         i64* out_query_len,
                                                         RedirectAuthorityView* out_authority) {
     if (out_req == nullptr || out_target_start == nullptr || out_path_len == nullptr ||
-        out_query_len == nullptr || out_authority == nullptr || conn.recv_slice == nullptr ||
-        conn.recv_buf.data() != conn.recv_slice || conn.recv_buf.len() == 0 ||
+        out_query_len == nullptr || out_authority == nullptr || conn.recv_slice.empty() ||
+        conn.recv_buf.data() != conn.recv_slice.data() || conn.recv_buf.len() == 0 ||
         conn.req_body_mode != BodyMode::None || conn.req_body_remaining != 0 ||
         conn.req_header_end == 0 || conn.recv_buf.len() != conn.req_header_end)
         return false;
@@ -17504,9 +17505,9 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 #if RUT_ENABLE_WEBSOCKET
         if (conn.is_ws_terminate_route) {
             if (conn.ws_handshake_phase != WsHandshakePhase::Prepared ||
-                conn.ws_handshake_slice == nullptr ||
+                conn.ws_handshake_slice.empty() ||
                 !ws_handshake_response_matches(resp,
-                                               conn.ws_handshake_slice,
+                                               conn.ws_handshake_slice.data(),
                                                conn.ws_handshake_offers_len,
                                                conn.ws_subprotocol,
                                                &conn.ws_upstream_deflate)) {
@@ -17576,7 +17577,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 loop->close_conn(conn);
                 return;
             }
-            const i64 kRewritten = ws_rewrite_extensions(conn.response_header_slice,
+            const i64 kRewritten = ws_rewrite_extensions(conn.response_header_slice.data(),
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.len(),
                                                          conn.response_header_buf.capacity(),

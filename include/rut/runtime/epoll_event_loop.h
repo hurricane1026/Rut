@@ -634,7 +634,7 @@ public:
     }
 
     bool proxy_header_size_allowed(const Connection& c, ParseStatus status, u32 header_end) const {
-        if (!pool.is_bulk(c.upstream_recv_slice)) return true;
+        if (!pool.is_bulk(c.upstream_recv_slice.data())) return true;
         if (status == ParseStatus::Complete) return header_end <= SlicePool::kSliceSize;
         if (status == ParseStatus::Incomplete)
             return c.upstream_recv_buf.len() <= SlicePool::kSliceSize;
@@ -643,19 +643,19 @@ public:
 
     bool alloc_upstream_buf(ConnectionBase& c) {
         if (c.upstream_recv_slice) return true;
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.upstream_recv_slice = s;
-        c.upstream_recv_buf.bind(s, SlicePool::kSliceSize);
+        c.upstream_recv_slice.store_into_empty(s.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
     bool alloc_response_header_buf(ConnectionBase& c) {
         if (c.response_header_slice) return true;
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.response_header_slice = s;
-        c.response_header_buf.bind(s, SlicePool::kSliceSize);
+        c.response_header_slice.store_into_empty(s.transfer());
+        c.response_header_buf.bind(c.response_header_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
@@ -701,9 +701,8 @@ public:
         conns[id].listener_context = this->listener_context;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
         conns[id].json_arena.backend.pool = &pool;
-        u8* const send_ptr = ss.release_ownership();
-        conns[id].send_slice = send_ptr;
-        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
+        conns[id].send_slice.store_into_empty(ss.transfer());
+        conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
         if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
@@ -723,23 +722,25 @@ public:
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
         timer.remove(&c);
-        free_ws_handshake_slice(c.ws_handshake_slice);
-        c.ws_handshake_slice = nullptr;
+        free_ws_handshake_slice(c.ws_handshake_slice.data());
+        c.ws_handshake_slice = {};
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         // Sync backend: kernel is done with buffers. Free immediately.
-        if (c.recv_slice) pool.free(c.recv_slice);
-        if (c.send_slice) pool.free(c.send_slice);
-        if (pool.is_bulk(c.upstream_recv_slice))
-            pool.free_bulk_after_overwrite(c.upstream_recv_slice);
-        else if (c.upstream_recv_slice)
-            pool.free(c.upstream_recv_slice);
-        if (c.response_header_slice) pool.free(c.response_header_slice);
+        c.recv_slice.release(pool);
+        c.send_slice.release(pool);
+        if (pool.is_bulk(c.upstream_recv_slice.data())) {
+            pool.free_bulk_after_overwrite(c.upstream_recv_slice.data());
+            c.upstream_recv_slice = {};
+        } else {
+            c.upstream_recv_slice.release(pool);
+        }
+        c.response_header_slice.release(pool);
         c.free_ws_codecs(pool);
-        if (c.ws_c2u_msg) pool.free(c.ws_c2u_msg);
-        if (c.ws_u2c_msg) pool.free(c.ws_u2c_msg);
-        if (c.ws_c2u_out) pool.free(c.ws_c2u_out);
-        if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
+        c.ws_c2u_msg.release(pool);
+        c.ws_u2c_msg.release(pool);
+        c.ws_c2u_out.release(pool);
+        c.ws_u2c_out.release(pool);
         if (Http2Conn* h2 = c.h2.resolve(h2_pool)) h2_clear_outbound(*h2);
         c.h2.release(h2_pool);
         backend.quarantine_upstream_episode_on_slot_release(cid);
@@ -963,7 +964,7 @@ public:
     static constexpr u32 kBulkRelayMinRemaining = 128 * 1024;
 
     void upgrade_upstream_recv_to_bulk(Connection& c) {
-        u8* current = c.upstream_recv_slice;
+        u8* current = c.upstream_recv_slice.data();
         if (current == nullptr || pool.is_bulk(current) || c.tls_active ||
             c.resp_body_mode != BodyMode::ContentLength ||
             c.resp_body_remaining < kBulkRelayMinRemaining || c.id >= connection_capacity ||
@@ -973,8 +974,9 @@ public:
         if (bulk == nullptr) return;
         const u32 buffered = c.upstream_recv_buf.len();
         if (buffered != 0) __builtin_memcpy(bulk, c.upstream_recv_buf.data(), buffered);
-        c.upstream_recv_slice = bulk;
-        c.upstream_recv_buf.bind(bulk, pool.bulk_buffer_size());
+        const i64 bulk_cap = pool.bulk_buffer_size();
+        c.upstream_recv_slice = SliceSlot::from_raw(bulk, bulk_cap);
+        c.upstream_recv_buf.bind(bulk, bulk_cap);
         c.upstream_recv_buf.commit(buffered);
         pool.free(current);
     }
@@ -982,14 +984,15 @@ public:
     // Do not retain a bulk buffer on an idle keep-alive connection. Ordinary
     // pool exhaustion is harmless: close or a later response boundary retries.
     void release_upstream_relay_slice(Connection& c) {
-        u8* bulk = c.upstream_recv_slice;
+        u8* bulk = c.upstream_recv_slice.data();
         if (!pool.is_bulk(bulk) || c.upstream_recv_buf.len() != 0 || c.id >= connection_capacity ||
             backend.send_state[c.id].remaining != 0)
             return;
-        u8* ordinary = pool.alloc();
-        if (ordinary == nullptr) return;
-        c.upstream_recv_slice = ordinary;
-        c.upstream_recv_buf.bind(ordinary, SlicePool::kSliceSize);
+        SliceLease ordinary = pool.alloc_lease();
+        if (!ordinary) return;
+        c.upstream_recv_slice = {};
+        c.upstream_recv_slice.store_into_empty(ordinary.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
         pool.free_bulk_after_overwrite(bulk);
     }
 

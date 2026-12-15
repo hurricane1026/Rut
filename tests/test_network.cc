@@ -1916,7 +1916,7 @@ TEST(response_policy, upstream_header_order_hide_headers_cannot_suppress_content
     u8 header_storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     conn.response_policy_id = 1;
     conn.keep_alive = true;
@@ -1961,7 +1961,7 @@ TEST(response_policy, upstream_header_order_accepts_empty_upstream_reason) {
     u8 header_storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     conn.response_policy_id = 1;
     conn.keep_alive = true;
@@ -2011,7 +2011,7 @@ TEST(response_policy, upstream_header_order_trims_trailing_ows) {
     u8 header_storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     conn.response_policy_id = 1;
     conn.keep_alive = true;
@@ -2064,7 +2064,7 @@ TEST(response_policy, upstream_header_order_replaces_hidden_server_in_place) {
     u8 header_storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     conn.response_policy_id = 1;
     conn.keep_alive = true;
@@ -2131,7 +2131,7 @@ TEST(response_policy, upstream_header_order_rejects_non_chunked_transfer_encodin
         u8 header_storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         conn.response_policy_id = 1;
         conn.keep_alive = true;
@@ -2189,7 +2189,7 @@ TEST(response_policy, upstream_header_order_rejects_duplicate_inline_headers) {
         u8 header_storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         conn.response_policy_id = 1;
         conn.keep_alive = true;
@@ -2214,7 +2214,7 @@ TEST(response_policy, upstream_header_order_rejects_duplicate_inline_headers) {
     u8 header_storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     conn.response_policy_id = 1;
     conn.keep_alive = true;
@@ -2272,7 +2272,7 @@ TEST(response_policy, upstream_header_order_rejects_duplicate_of_every_inline_he
         u8 header_storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         conn.response_policy_id = 1;
         conn.keep_alive = true;
@@ -2353,7 +2353,7 @@ TEST(response_policy, upstream_header_order_accepts_duplicate_of_hidden_inline_h
         u8 header_storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         conn.response_policy_id = 1;
         conn.keep_alive = true;
@@ -2400,7 +2400,7 @@ TEST(response_policy, upstream_header_order_accepts_duplicate_of_hidden_inline_h
         u8 header_storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         conn.response_policy_id = 1;
         conn.keep_alive = true;
@@ -2569,7 +2569,7 @@ TEST(response_policy, upstream_header_order_forwards_te_and_trailer_response_fie
     u8 header_storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     conn.response_policy_id = 1;
     conn.keep_alive = true;
@@ -2700,7 +2700,7 @@ TEST(response_policy, upstream_header_order_canonical_reason_covers_admitted_dom
         u8 header_storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         conn.response_policy_id = 1;
         conn.keep_alive = true;
@@ -2967,7 +2967,7 @@ TEST(response_policy, upstream_header_order_advertises_close_when_draining) {
         u8 header_storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         conn.response_policy_id = 1;
         conn.keep_alive = true;
@@ -2995,7 +2995,7 @@ TEST(response_policy, upstream_header_order_advertises_close_when_draining) {
         u8 header_storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         conn.response_policy_id = 1;
         conn.keep_alive = true;
@@ -5281,8 +5281,8 @@ TEST(request_policy, preserve_host_lowercase_rejects_tls_connection) {
     endpoint.sin_port = htons(9000);
 
     conn.reset();
-    conn.recv_slice = recv;
-    conn.send_slice = send;
+    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     conn.bind_request_receive_buffer(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
     static constexpr char kWire[] = "GET /tls-smoke HTTP/1.1\r\nHost: client.example\r\n\r\n";
@@ -5301,8 +5301,8 @@ TEST(request_policy, preserve_host_lowercase_rejects_tls_connection) {
     // admitted and rewritten normally -- this profile is not disabled
     // outright, only rejected specifically on TLS connections.
     conn.reset();
-    conn.recv_slice = recv;
-    conn.send_slice = send;
+    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     conn.bind_request_receive_buffer(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
     REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(kWire), sizeof(kWire) - 1),
@@ -5343,8 +5343,8 @@ TEST(request_policy, preserve_host_lowercase_tls_rejects_before_waiting_for_body
 
     auto prepare = [&]() {
         conn.reset();
-        conn.recv_slice = recv;
-        conn.send_slice = send;
+        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.bind_request_receive_buffer(recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         REQUIRE_EQ(conn.recv_buf.write(partial, sizeof(partial)), sizeof(partial));
@@ -5391,8 +5391,8 @@ TEST(request_policy, preserve_host_lowercase_invalid_host_rejects_before_waiting
 
     auto prepare = [&](const char* header) {
         conn.reset();
-        conn.recv_slice = recv;
-        conn.send_slice = send;
+        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.bind_request_receive_buffer(recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         const u32 header_len = static_cast<u32>(strlen(header));
@@ -5490,8 +5490,8 @@ TEST(request_policy, preserve_host_lowercase_header_only_rejections_reject_befor
 
     auto prepare = [&](const char* header) {
         conn.reset();
-        conn.recv_slice = recv;
-        conn.send_slice = send;
+        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.bind_request_receive_buffer(recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         const u32 header_len = static_cast<u32>(strlen(header));
@@ -5542,8 +5542,8 @@ TEST(request_policy, body_response_admitted_accepts_preserve_host_lowercase) {
     u8 recv[64]{};
     u8 send[64]{};
     conn.reset();
-    conn.recv_slice = recv;
-    conn.send_slice = send;
+    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     conn.bind_request_receive_buffer(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
     static constexpr char kBody[] = "abcd";
@@ -5596,8 +5596,8 @@ TEST(request_policy, content_length_after_host_exact_wire_and_fail_closed_bounda
 
     auto prepare = [&](const u8* wire, u32 len) {
         conn.reset();
-        conn.recv_slice = recv;
-        conn.send_slice = send;
+        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.bind_request_receive_buffer(recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         REQUIRE_EQ(conn.recv_buf.write(wire, len), len);
@@ -5790,8 +5790,8 @@ TEST(request_policy, content_length_after_host_exact_wire_and_fail_closed_bounda
         Connection tight{};
         u8 recv[128]{};
         u8 send[128]{};
-        tight.recv_slice = recv;
-        tight.send_slice = send;
+        tight.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        tight.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         tight.bind_request_receive_buffer(recv, recv_capacity);
         tight.send_buf.bind(send, send_capacity);
         REQUIRE_EQ(tight.recv_buf.write(reinterpret_cast<const u8*>(kExactCapacityRequest), 63u),
@@ -5862,8 +5862,8 @@ TEST(request_policy, preserve_host_lowercase_wire_and_fail_closed_host) {
 
     auto prepare = [&](const char* wire) {
         conn.reset();
-        conn.recv_slice = recv;
-        conn.send_slice = send;
+        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.bind_request_receive_buffer(recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         const u32 len = static_cast<u32>(strlen(wire));
@@ -6906,8 +6906,8 @@ TEST(request_policy, preserve_host_lowercase_xfp_synthesis_fits_near_capacity_wi
     endpoint.sin_port = htons(9000);
 
     conn.reset();
-    conn.recv_slice = recv;
-    conn.send_slice = send;
+    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     conn.bind_request_receive_buffer(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
 
@@ -6960,8 +6960,8 @@ TEST(request_policy, preserve_host_lowercase_xfp_synthesis_fails_closed_with_no_
     endpoint.sin_port = htons(9000);
 
     conn.reset();
-    conn.recv_slice = recv;
-    conn.send_slice = send;
+    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     conn.bind_request_receive_buffer(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
 
@@ -7015,8 +7015,8 @@ static void check_preserve_host_lowercase_exact_boundary(rut::test::TestCase* _t
         std::vector<u8> recv(expected.size());
         std::vector<u8> send(expected.size());
         conn.reset();
-        conn.recv_slice = recv.data();
-        conn.send_slice = send.data();
+        conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
         conn.bind_request_receive_buffer(recv.data(), static_cast<u32>(recv.size()));
         conn.send_buf.bind(send.data(), static_cast<u32>(send.size()));
         REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(wire.data()),
@@ -7034,8 +7034,8 @@ static void check_preserve_host_lowercase_exact_boundary(rut::test::TestCase* _t
         std::vector<u8> recv(short_cap);
         std::vector<u8> send(short_cap);
         conn.reset();
-        conn.recv_slice = recv.data();
-        conn.send_slice = send.data();
+        conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
         conn.bind_request_receive_buffer(recv.data(), short_cap);
         conn.send_buf.bind(send.data(), short_cap);
         REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(wire.data()),
@@ -7082,8 +7082,8 @@ TEST(request_policy, preserve_host_lowercase_many_colon_no_space_fields_with_sla
     endpoint.sin_addr.s_addr = htonl(0x7f000001u);
     endpoint.sin_port = htons(9000);
     conn.reset();
-    conn.recv_slice = recv.data();
-    conn.send_slice = send.data();
+    conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
     conn.bind_request_receive_buffer(recv.data(), static_cast<u32>(recv.size()));
     conn.send_buf.bind(send.data(), static_cast<u32>(send.size()));
     REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(wire.data()),
@@ -8855,8 +8855,8 @@ TEST(pool, reset_clears_fields) {
     CHECK_EQ(loop.conns[cid].keep_alive, false);
     CHECK_EQ(loop.conns[cid].downstream_req_size, 0u);
     CHECK_EQ(loop.conns[cid].req_size, 0u);
-    CHECK_EQ(loop.conns[cid].recv_slice, nullptr);
-    CHECK_EQ(loop.conns[cid].send_slice, nullptr);
+    CHECK_EQ(loop.conns[cid].recv_slice.data(), nullptr);
+    CHECK_EQ(loop.conns[cid].send_slice.data(), nullptr);
     CHECK_EQ(loop.conns[cid].recv_buf.write_avail(), 0u);
     CHECK_EQ(loop.conns[cid].send_buf.write_avail(), 0u);
 }
@@ -10247,12 +10247,12 @@ TEST(legacy_loop, accessors_and_free_release_slices) {
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
     REQUIRE(loop->alloc_upstream_buf(*c));
-    REQUIRE(c->recv_slice != nullptr);
-    REQUIRE(c->upstream_recv_slice != nullptr);
+    REQUIRE(c->recv_slice.data() != nullptr);
+    REQUIRE(c->upstream_recv_slice.data() != nullptr);
     c->fd = -1;
     loop->free_conn(*c);  // must return the pooled slices
-    CHECK_EQ(c->recv_slice, nullptr);
-    CHECK_EQ(c->upstream_recv_slice, nullptr);
+    CHECK_EQ(c->recv_slice.data(), nullptr);
+    CHECK_EQ(c->upstream_recv_slice.data(), nullptr);
     loop->shutdown();
 }
 
@@ -10383,10 +10383,11 @@ struct ScopedTlsRawSendPool {
             if (conn.tls_engine.ssl) tls_engine_free(conn.tls_engine);
             loop->free_tls_in_buf(conn);
             loop->free_tls_out_buf(conn);
-            if (conn.recv_slice) loop->pool.free(conn.recv_slice);
-            if (conn.send_slice) loop->pool.free(conn.send_slice);
-            if (conn.upstream_recv_slice) loop->pool.free(conn.upstream_recv_slice);
-            if (conn.response_header_slice) loop->pool.free(conn.response_header_slice);
+            if (conn.recv_slice.data()) loop->pool.free(conn.recv_slice.data());
+            if (conn.send_slice.data()) loop->pool.free(conn.send_slice.data());
+            if (conn.upstream_recv_slice.data()) loop->pool.free(conn.upstream_recv_slice.data());
+            if (conn.response_header_slice.data())
+                loop->pool.free(conn.response_header_slice.data());
             if (conn.fd >= 0) ::close(conn.fd);
             if (conn.upstream_fd >= 0) ::close(conn.upstream_fd);
             conn.reset();
@@ -13492,8 +13493,8 @@ TEST(connection_base, set_slots_redirects_recv_slot_for_iouring_tls) {
     conn.id = 77;
     conn.tls_active = true;
     conn.tls_engine.ssl = reinterpret_cast<SSL*>(0x1);
-    conn.tls_in_slice = tls_in_storage;
-    conn.tls_out_slice = tls_out_storage;
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
+    conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
 
     g_tls_set_slots_recv_called = false;
     conn.set_slots(&tls_set_slots_recv_probe, &tls_set_slots_send_probe, nullptr, nullptr);
@@ -15215,20 +15216,20 @@ TEST(tls_iouring, websocket_shutdown_cancel_keeps_alert_until_both_completions) 
         REQUIRE(loop.submit_ws_tls_shutdown(conn));
         REQUIRE(conn.tls_out_inflight);
         const u32 generation = conn.tls_out_inflight_generation;
-        const u8* const output = conn.tls_out_slice;
+        const u8* const output = conn.tls_out_slice.data();
         guard.sq_head = guard.sq_tail;
         loop.backend.pending = 0;
         loop.close_conn(conn);
         REQUIRE_EQ(conn.pending_ops, 2u);
-        CHECK_EQ(conn.tls_out_slice, output);
+        CHECK_EQ(conn.tls_out_slice.data(), output);
         const IoEvent target = tls_send_event(0, -ECANCELED, generation);
         const IoEvent cancel = tls_send_event(0, 0, generation | kNonUpstreamSendCancelBit);
         loop.dispatch(cancel_first ? cancel : target);
         CHECK_EQ(conn.pending_ops, 1u);
-        CHECK_EQ(conn.tls_out_slice, output);
+        CHECK_EQ(conn.tls_out_slice.data(), output);
         loop.dispatch(cancel_first ? target : cancel);
         CHECK_EQ(conn.pending_ops, 0u);
-        CHECK_EQ(conn.tls_out_slice, nullptr);
+        CHECK_EQ(conn.tls_out_slice.data(), nullptr);
     }
 }
 
@@ -15641,11 +15642,11 @@ TEST(tls_iouring, f_more_transfers_raw_generation_to_close_ledger_in_either_drai
             conn.fd = dup(STDERR_FILENO);
             REQUIRE_GE(conn.fd, 0);
             loop.free_top = 0;
-            conn.tls_out_slice = tls_out_mapping.data;
+            conn.tls_out_slice = SliceSlot::from_raw(tls_out_mapping.data, SlicePool::kSliceSize);
             conn.tls_out_buf.bind(tls_out_mapping.data, IoUringEventLoop::kTlsOutBufCap);
             REQUIRE_EQ(conn.tls_out_buf.write(kCiphertext, sizeof(kCiphertext)),
                        sizeof(kCiphertext));
-            const u8* const owned_ciphertext = conn.tls_out_slice;
+            const u8* const owned_ciphertext = conn.tls_out_slice.data();
             u8 response_storage[128]{};
             u8 upstream_storage[128]{};
             StrictTlsResponseFrame frame{};
@@ -15700,7 +15701,7 @@ TEST(tls_iouring, f_more_transfers_raw_generation_to_close_ledger_in_either_drai
             Connection& closed = loop.conns[0];
             REQUIRE_EQ(closed.fd, -1);
             REQUIRE_EQ(closed.pending_ops, 2u);  // target plus its close cancellation
-            CHECK_EQ(closed.tls_out_slice, owned_ciphertext);
+            CHECK_EQ(closed.tls_out_slice.data(), owned_ciphertext);
             CHECK_EQ(owned_ciphertext[0], kCiphertext[0]);
             REQUIRE_EQ(closed.response_read_deadline_send_close_generation, raw_generation);
             REQUIRE(closed.response_read_deadline_send_close_target_owned);
@@ -15726,13 +15727,13 @@ TEST(tls_iouring, f_more_transfers_raw_generation_to_close_ledger_in_either_drai
             loop.dispatch(cancel_first ? cancel : target);
             CHECK_EQ(loop.conns[0].pending_ops, 1u);
             CHECK_EQ(loop.free_top, 0u);
-            CHECK_EQ(closed.tls_out_slice, owned_ciphertext);
+            CHECK_EQ(closed.tls_out_slice.data(), owned_ciphertext);
             CHECK_EQ(owned_ciphertext[0], kCiphertext[0]);
             loop.dispatch(cancel_first ? target : cancel);
             CHECK_EQ(loop.conns[0].pending_ops, 0u);
             CHECK_EQ(loop.pending_free_count, 0u);
             CHECK_EQ(loop.free_top, 1u);
-            const bool slice_released = closed.tls_out_slice == nullptr;
+            const bool slice_released = closed.tls_out_slice.data() == nullptr;
             tls_out_mapping.relinquish();  // reclaim_slot already munmapped the owned slice
             CHECK(slice_released);
             const u32 free_after_drain = loop.free_top;
@@ -20967,7 +20968,7 @@ TEST(response_policy, upstream_header_order_accepts_duplicate_connection_header)
     u8 header_storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     conn.response_policy_id = 1;
     conn.keep_alive = true;
@@ -21461,8 +21462,8 @@ TEST(slice_conn, alloc_binds_slices) {
     loop.setup();
     Connection* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
-    CHECK(c->recv_slice != nullptr);
-    CHECK(c->send_slice != nullptr);
+    CHECK(c->recv_slice.data() != nullptr);
+    CHECK(c->send_slice.data() != nullptr);
     CHECK(c->recv_buf.valid());
     CHECK(c->send_buf.valid());
     CHECK_EQ(c->recv_buf.write_avail(), SmallLoop::kBufSize);
@@ -21478,8 +21479,8 @@ TEST(slice_conn, free_clears_slices) {
     u32 cid = c->id;
     loop.free_conn(*c);
     // Sync backend: slices freed immediately, pointers cleared by reset.
-    CHECK_EQ(loop.conns[cid].recv_slice, nullptr);
-    CHECK_EQ(loop.conns[cid].send_slice, nullptr);
+    CHECK_EQ(loop.conns[cid].recv_slice.data(), nullptr);
+    CHECK_EQ(loop.conns[cid].send_slice.data(), nullptr);
     CHECK_EQ(loop.conns[cid].recv_buf.write_avail(), 0u);
     CHECK_EQ(loop.conns[cid].send_buf.write_avail(), 0u);
 }
@@ -21489,8 +21490,8 @@ TEST(slice_conn, slice_reuse_after_free) {
     loop.setup();
     Connection* c1 = loop.alloc_conn();
     REQUIRE(c1 != nullptr);
-    u8* r1 = c1->recv_slice;
-    u8* s1 = c1->send_slice;
+    u8* r1 = c1->recv_slice.data();
+    u8* s1 = c1->send_slice.data();
     // Write data then free
     c1->recv_buf.write(reinterpret_cast<const u8*>("hello"), 5);
     loop.free_conn(*c1);
@@ -21499,8 +21500,8 @@ TEST(slice_conn, slice_reuse_after_free) {
     Connection* c2 = loop.alloc_conn();
     REQUIRE(c2 != nullptr);
     // SmallLoop uses per-slot inline arrays; same slot ⇒ same storage.
-    CHECK(c2->recv_slice == r1);
-    CHECK(c2->send_slice == s1);
+    CHECK(c2->recv_slice.data() == r1);
+    CHECK(c2->send_slice.data() == s1);
     // Buffer should be fresh (reset by bind)
     CHECK_EQ(c2->recv_buf.len(), 0u);
     loop.free_conn(*c2);
@@ -21599,9 +21600,9 @@ TEST(slice_conn, real_eventloop_idle_slots_hold_no_buffers) {
     CHECK_EQ(loop->pool.in_use(), 0u);
     CHECK_EQ(loop->pool.count, 0u);
     for (u32 i = 0; i < RealLoop::kMaxConns; i++) {
-        CHECK_EQ(loop->conns[i].recv_slice, nullptr);
-        CHECK_EQ(loop->conns[i].send_slice, nullptr);
-        CHECK_EQ(loop->conns[i].upstream_recv_slice, nullptr);
+        CHECK_EQ(loop->conns[i].recv_slice.data(), nullptr);
+        CHECK_EQ(loop->conns[i].send_slice.data(), nullptr);
+        CHECK_EQ(loop->conns[i].upstream_recv_slice.data(), nullptr);
         CHECK_EQ(loop->conns[i].recv_buf.write_avail(), 0u);
         CHECK_EQ(loop->conns[i].send_buf.write_avail(), 0u);
         CHECK_EQ(loop->conns[i].upstream_recv_buf.write_avail(), 0u);
@@ -21612,15 +21613,15 @@ TEST(slice_conn, real_eventloop_idle_slots_hold_no_buffers) {
     u32 cid = c->id;
     CHECK_EQ(loop->active_count(), 1u);
     CHECK_EQ(loop->pool.in_use(), 2u);
-    CHECK(c->recv_slice != nullptr);
-    CHECK(c->send_slice != nullptr);
+    CHECK(c->recv_slice.data() != nullptr);
+    CHECK(c->send_slice.data() != nullptr);
 
     loop->free_conn(*c);
     CHECK_EQ(loop->active_count(), 0u);
     CHECK_EQ(loop->pool.in_use(), 0u);
     CHECK_EQ(loop->pool.available(), loop->pool.count);
-    CHECK_EQ(loop->conns[cid].recv_slice, nullptr);
-    CHECK_EQ(loop->conns[cid].send_slice, nullptr);
+    CHECK_EQ(loop->conns[cid].recv_slice.data(), nullptr);
+    CHECK_EQ(loop->conns[cid].send_slice.data(), nullptr);
     CHECK_EQ(loop->conns[cid].recv_buf.write_avail(), 0u);
     CHECK_EQ(loop->conns[cid].send_buf.write_avail(), 0u);
 
@@ -21640,16 +21641,16 @@ TEST(slice_conn, real_eventloop_upstream_slice_returns_on_free) {
     CHECK_EQ(loop->pool.in_use(), 2u);
 
     REQUIRE(loop->alloc_upstream_buf(*c));
-    CHECK(c->upstream_recv_slice != nullptr);
+    CHECK(c->upstream_recv_slice.data() != nullptr);
     CHECK_EQ(loop->pool.in_use(), 3u);
     CHECK_EQ(c->upstream_recv_buf.write_avail(), SlicePool::kSliceSize);
 
     loop->free_conn(*c);
     CHECK_EQ(loop->pool.in_use(), 0u);
     CHECK_EQ(loop->pool.available(), loop->pool.count);
-    CHECK_EQ(loop->conns[cid].recv_slice, nullptr);
-    CHECK_EQ(loop->conns[cid].send_slice, nullptr);
-    CHECK_EQ(loop->conns[cid].upstream_recv_slice, nullptr);
+    CHECK_EQ(loop->conns[cid].recv_slice.data(), nullptr);
+    CHECK_EQ(loop->conns[cid].send_slice.data(), nullptr);
+    CHECK_EQ(loop->conns[cid].upstream_recv_slice.data(), nullptr);
     CHECK_EQ(loop->conns[cid].upstream_recv_buf.write_avail(), 0u);
 
     loop->shutdown();
@@ -25063,10 +25064,12 @@ TEST(pre_route_local_response,
         u8 send_storage[1024]{};
         u8 upstream_storage[128]{};
         u8 response_storage[128]{};
-        candidate->recv_slice = recv_storage;
-        candidate->send_slice = send_storage;
-        candidate->upstream_recv_slice = upstream_storage;
-        candidate->response_header_slice = response_storage;
+        candidate->recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+        candidate->send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
+        candidate->upstream_recv_slice =
+            SliceSlot::from_raw(upstream_storage, SlicePool::kSliceSize);
+        candidate->response_header_slice =
+            SliceSlot::from_raw(response_storage, SlicePool::kSliceSize);
         candidate->recv_buf.bind(recv_storage, sizeof(recv_storage));
         candidate->send_buf.bind(send_storage, sizeof(send_storage));
         candidate->upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
@@ -26271,10 +26274,10 @@ TEST(exact_local_response,
     Connection forged{};
     u8 recv[512]{}, send[512]{}, upstream[512]{}, response[512]{};
     forged.reset();
-    forged.recv_slice = recv;
-    forged.send_slice = send;
-    forged.upstream_recv_slice = upstream;
-    forged.response_header_slice = response;
+    forged.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    forged.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
+    forged.upstream_recv_slice = SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
+    forged.response_header_slice = SliceSlot::from_raw(response, SlicePool::kSliceSize);
     forged.recv_buf.bind(recv, sizeof(recv));
     forged.send_buf.bind(send, sizeof(send));
     forged.upstream_recv_buf.bind(upstream, sizeof(upstream));
@@ -26949,10 +26952,10 @@ TEST(exact_local_response,
         forged.upstream_episode = 1;
         forged.upstream_retiring_episode = 0;
         forged.upstream_episode_quarantined = false;
-        forged.recv_slice = recv;
-        forged.send_slice = send;
-        forged.upstream_recv_slice = upstream;
-        forged.response_header_slice = response;
+        forged.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        forged.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
+        forged.upstream_recv_slice = SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
+        forged.response_header_slice = SliceSlot::from_raw(response, SlicePool::kSliceSize);
         forged.recv_buf.bind(recv, sizeof(recv));
         forged.send_buf.bind(send, sizeof(send));
         forged.upstream_recv_buf.bind(upstream, sizeof(upstream));
@@ -27208,10 +27211,10 @@ TEST(exact_local_response, provenance_half_set_and_stale_combinations_fail_close
     Connection conn{};
     u8 recv[512]{}, send[512]{}, upstream[512]{}, response[512]{};
     conn.reset();
-    conn.recv_slice = recv;
-    conn.send_slice = send;
-    conn.upstream_recv_slice = upstream;
-    conn.response_header_slice = response;
+    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
+    conn.upstream_recv_slice = SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
+    conn.response_header_slice = SliceSlot::from_raw(response, SlicePool::kSliceSize);
     conn.recv_buf.bind(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
     conn.upstream_recv_buf.bind(upstream, sizeof(upstream));
@@ -28108,8 +28111,8 @@ TEST(unmatched_local_response, envoy_header_order_survives_config_copy_and_502_s
 TEST(unmatched_local_response, generic_serializer_preserves_failure_policy_wire) {
     Connection conn{};
     u8 recv[64]{}, send[1024]{};
-    conn.recv_slice = recv;
-    conn.send_slice = send;
+    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     conn.recv_buf.bind(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
     conn.keep_alive = true;
@@ -28458,8 +28461,8 @@ TEST(unmatched_local_response,
 
     Connection serializer_conn{};
     u8 recv[64]{}, send[256]{};
-    serializer_conn.recv_slice = recv;
-    serializer_conn.send_slice = send;
+    serializer_conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    serializer_conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     serializer_conn.recv_buf.bind(recv, sizeof(recv));
     serializer_conn.send_buf.bind(send, sizeof(send));
     serializer_conn.req_method = static_cast<u8>(LogHttpMethod::Get);
@@ -29969,7 +29972,7 @@ TEST(buffer_isolation, lazy_alloc_no_proxy) {
     CHECK_EQ(conn->on_send, &on_response_sent<SmallLoop>);
 
     // No upstream slice should have been allocated for a direct response.
-    CHECK(conn->upstream_recv_slice == nullptr);
+    CHECK(conn->upstream_recv_slice.data() == nullptr);
 }
 
 // Proxy connections allocate upstream_recv_slice on upstream connect.
@@ -29981,7 +29984,7 @@ TEST(buffer_isolation, lazy_alloc_on_proxy) {
 
     // setup_proxy_conn goes through on_upstream_connected which calls
     // alloc_upstream_buf. The slice should now be allocated.
-    CHECK(conn->upstream_recv_slice != nullptr);
+    CHECK(conn->upstream_recv_slice.data() != nullptr);
     CHECK_GT(conn->upstream_recv_buf.write_avail(), 0u);
 }
 
@@ -29995,7 +29998,7 @@ TEST(buffer_isolation, persists_across_keepalive) {
     REQUIRE(conn != nullptr);
 
     // Record the slice pointer before the proxy response cycle completes.
-    u8* slice_before = conn->upstream_recv_slice;
+    u8* slice_before = conn->upstream_recv_slice.data();
     CHECK(slice_before != nullptr);
 
     // Complete the proxy cycle: inject upstream response, then complete
@@ -30010,8 +30013,8 @@ TEST(buffer_isolation, persists_across_keepalive) {
     CHECK_EQ(conn->on_recv, &on_header_received<SmallLoop>);
 
     // Upstream recv slice must still be allocated (not freed on keep-alive).
-    CHECK(conn->upstream_recv_slice != nullptr);
-    CHECK_EQ(conn->upstream_recv_slice, slice_before);
+    CHECK(conn->upstream_recv_slice.data() != nullptr);
+    CHECK_EQ(conn->upstream_recv_slice.data(), slice_before);
 }
 
 // Closing a connection resets upstream_recv_slice to nullptr.
@@ -30020,7 +30023,7 @@ TEST(buffer_isolation, freed_on_close) {
     loop.setup();
     auto* conn = setup_proxy_conn(loop);
     REQUIRE(conn != nullptr);
-    CHECK(conn->upstream_recv_slice != nullptr);
+    CHECK(conn->upstream_recv_slice.data() != nullptr);
 
     u32 cid = conn->id;
 
@@ -30028,7 +30031,7 @@ TEST(buffer_isolation, freed_on_close) {
     loop.close_conn(*conn);
 
     // After close + free, the connection slot is reset.
-    CHECK(loop.conns[cid].upstream_recv_slice == nullptr);
+    CHECK(loop.conns[cid].upstream_recv_slice.data() == nullptr);
 }
 
 // Client EOF during proxy upstream wait closes the connection.
@@ -31204,7 +31207,7 @@ TEST(streaming, upstream_connected_alloc_fail_closes) {
     u32 cid = c->id;
     c->id = SmallLoop::kMaxConns + 1;  // out of range → alloc_upstream_buf fails
     // Need to also have upstream_recv_slice = null so alloc is attempted
-    c->upstream_recv_slice = nullptr;
+    c->upstream_recv_slice = {};
     loop.inject_and_dispatch(make_ev(cid, IoEventType::UpstreamConnect, 0));
     // Connection should be closed
     CHECK_EQ(loop.conns[cid].fd, -1);
@@ -31888,7 +31891,7 @@ TEST(access_request_size,
     loop.backend.clear_ops();
     handle_jit_outcome<SmallLoop>(&loop, *conn, outcome, nullptr, false);
 
-    CHECK(conn->response_header_slice != nullptr);
+    CHECK(conn->response_header_slice.data() != nullptr);
     REQUIRE_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
     REQUIRE_EQ(conn->recv_buf.len(), kUpstreamRequestLen);
     CHECK_EQ(__builtin_memcmp(conn->recv_buf.data(), kUpstreamRequest, kUpstreamRequestLen), 0);
@@ -33225,7 +33228,7 @@ TEST(raw_request_target_witness, reset_shift_recover_and_successor_episodes_do_n
     c.reset();
     u8 recv[512]{}, send[512]{};
     c.bind_request_receive_buffer(recv, sizeof(recv));
-    c.send_slice = send;
+    c.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     c.send_buf.bind(send, sizeof(send));
     static constexpr char kFirst[] = "GET /first?x=1 HTTP/1.1\r\nHost: x\r\n\r\n";
     static constexpr char kSecond[] = "GET /second//path?y=%2F HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -33447,8 +33450,8 @@ TEST(epoll_loop, alloc_free_conn) {
     REQUIRE(res.has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
-    CHECK(c->recv_slice != nullptr);
-    CHECK(c->send_slice != nullptr);
+    CHECK(c->recv_slice.data() != nullptr);
+    CHECK(c->send_slice.data() != nullptr);
     CHECK_EQ(loop->active_count(), 1u);
     loop->free_conn(*c);
     CHECK_EQ(loop->active_count(), 0u);
@@ -33885,9 +33888,9 @@ TEST(epoll_loop, alloc_upstream_buf_lazy) {
     REQUIRE(res.has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
-    CHECK_EQ(c->upstream_recv_slice, nullptr);
+    CHECK_EQ(c->upstream_recv_slice.data(), nullptr);
     CHECK(loop->alloc_upstream_buf(*c));
-    CHECK(c->upstream_recv_slice != nullptr);
+    CHECK(c->upstream_recv_slice.data() != nullptr);
     // Second call is a no-op
     CHECK(loop->alloc_upstream_buf(*c));
     loop->free_conn(*c);
@@ -36749,7 +36752,7 @@ TEST(epoll_loop, callbacks_upstream_connected_and_send_error_paths) {
     CHECK_EQ(armed->state, ConnState::Proxying);
     CHECK_EQ(armed->on_upstream_recv, &on_early_upstream_recvd_send_inflight<EpollEventLoop>);
     CHECK_EQ(armed->on_upstream_send, &on_upstream_request_sent<EpollEventLoop>);
-    CHECK(armed->upstream_recv_slice != nullptr);
+    CHECK(armed->upstream_recv_slice.data() != nullptr);
 
     armed->upstream_recv_armed = true;
     armed->upstream_recv_buf.reset();
@@ -39229,7 +39232,7 @@ TEST(legacy_loop, alloc_upstream_buf) {
     REQUIRE(c != nullptr);
 
     CHECK(loop->alloc_upstream_buf(*c));
-    CHECK(c->upstream_recv_slice != nullptr);
+    CHECK(c->upstream_recv_slice.data() != nullptr);
     CHECK(loop->alloc_upstream_buf(*c));
 
     loop->free_conn(*c);
@@ -39244,19 +39247,19 @@ TEST(legacy_loop, lazy_aux_buffers_handle_exhaustion_atomically) {
 
     // Lazy buffers bind exactly once and are released with the connection.
     CHECK(loop->alloc_response_header_buf(*c));
-    u8* response_headers = c->response_header_slice;
+    u8* response_headers = c->response_header_slice.data();
     REQUIRE(response_headers != nullptr);
     CHECK(loop->alloc_response_header_buf(*c));
-    CHECK_EQ(c->response_header_slice, response_headers);
+    CHECK_EQ(c->response_header_slice.data(), response_headers);
 
     CHECK(loop->alloc_ws_terminate_bufs(*c));
-    u8* ws_c2u = c->ws_c2u_msg;
-    u8* ws_u2c = c->ws_u2c_msg;
+    u8* ws_c2u = c->ws_c2u_msg.data();
+    u8* ws_u2c = c->ws_u2c_msg.data();
     REQUIRE(ws_c2u != nullptr);
     REQUIRE(ws_u2c != nullptr);
     CHECK(loop->alloc_ws_terminate_bufs(*c));
-    CHECK_EQ(c->ws_c2u_msg, ws_c2u);
-    CHECK_EQ(c->ws_u2c_msg, ws_u2c);
+    CHECK_EQ(c->ws_c2u_msg.data(), ws_c2u);
+    CHECK_EQ(c->ws_u2c_msg.data(), ws_u2c);
 
     c->fd = -1;
     loop->free_conn(*c);
@@ -39272,10 +39275,10 @@ TEST(legacy_loop, lazy_aux_buffers_handle_exhaustion_atomically) {
     for (u32 remaining = 3; remaining > 0; --remaining) {
         REQUIRE_EQ(loop->pool.available(), remaining);
         CHECK(!loop->alloc_ws_terminate_bufs(*c));
-        CHECK_EQ(c->ws_c2u_msg, nullptr);
-        CHECK_EQ(c->ws_u2c_msg, nullptr);
-        CHECK_EQ(c->ws_c2u_out, nullptr);
-        CHECK_EQ(c->ws_u2c_out, nullptr);
+        CHECK_EQ(c->ws_c2u_msg.data(), nullptr);
+        CHECK_EQ(c->ws_u2c_msg.data(), nullptr);
+        CHECK_EQ(c->ws_c2u_out.data(), nullptr);
+        CHECK_EQ(c->ws_u2c_out.data(), nullptr);
         CHECK_EQ(loop->pool.available(), remaining);
         if (remaining > 1) held.push_back(loop->pool.alloc());
     }
@@ -39311,10 +39314,10 @@ TEST(legacy_loop, ws_arm_terminate_rejects_invalid_limits_before_allocating) {
         conn->ws_max_message_size = size;
         CHECK_FALSE(ws_arm_terminate(loop, *conn));
         CHECK_EQ(loop->pool.available(), available);
-        CHECK_EQ(conn->ws_c2u_msg, nullptr);
-        CHECK_EQ(conn->ws_u2c_msg, nullptr);
-        CHECK_EQ(conn->ws_c2u_out, nullptr);
-        CHECK_EQ(conn->ws_u2c_out, nullptr);
+        CHECK_EQ(conn->ws_c2u_msg.data(), nullptr);
+        CHECK_EQ(conn->ws_u2c_msg.data(), nullptr);
+        CHECK_EQ(conn->ws_c2u_out.data(), nullptr);
+        CHECK_EQ(conn->ws_u2c_out.data(), nullptr);
     }
     conn->ws_max_message_size = kWsTerminateMessageCapacity;
     REQUIRE(ws_arm_terminate(loop, *conn));
@@ -39340,14 +39343,14 @@ TEST(legacy_async_loop, immediate_free_releases_all_lazy_buffers) {
     c->fd = -1;
     c->pending_ops = 0;
     loop->free_conn(*c);
-    CHECK_EQ(c->recv_slice, nullptr);
-    CHECK_EQ(c->send_slice, nullptr);
-    CHECK_EQ(c->upstream_recv_slice, nullptr);
-    CHECK_EQ(c->response_header_slice, nullptr);
-    CHECK_EQ(c->ws_c2u_msg, nullptr);
-    CHECK_EQ(c->ws_u2c_msg, nullptr);
-    CHECK_EQ(c->ws_c2u_out, nullptr);
-    CHECK_EQ(c->ws_u2c_out, nullptr);
+    CHECK_EQ(c->recv_slice.data(), nullptr);
+    CHECK_EQ(c->send_slice.data(), nullptr);
+    CHECK_EQ(c->upstream_recv_slice.data(), nullptr);
+    CHECK_EQ(c->response_header_slice.data(), nullptr);
+    CHECK_EQ(c->ws_c2u_msg.data(), nullptr);
+    CHECK_EQ(c->ws_u2c_msg.data(), nullptr);
+    CHECK_EQ(c->ws_c2u_out.data(), nullptr);
+    CHECK_EQ(c->ws_u2c_out.data(), nullptr);
     loop->shutdown();
 }
 
@@ -39357,19 +39360,19 @@ TEST(legacy_async_loop, websocket_output_waits_for_pending_io) {
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
     REQUIRE(loop->alloc_ws_terminate_bufs(*c));
-    u8* c2u = c->ws_c2u_out;
-    u8* u2c = c->ws_u2c_out;
+    u8* c2u = c->ws_c2u_out.data();
+    u8* u2c = c->ws_u2c_out.data();
     c->fd = -1;
     c->pending_ops = 1;
     loop->free_conn(*c);
-    CHECK_EQ(c->ws_c2u_out, c2u);
-    CHECK_EQ(c->ws_u2c_out, u2c);
+    CHECK_EQ(c->ws_c2u_out.data(), c2u);
+    CHECK_EQ(c->ws_u2c_out.data(), u2c);
     loop->reclaim_pending();
-    CHECK_EQ(c->ws_c2u_out, c2u);
+    CHECK_EQ(c->ws_c2u_out.data(), c2u);
     c->pending_ops = 0;
     loop->reclaim_pending();
-    CHECK_EQ(c->ws_c2u_out, nullptr);
-    CHECK_EQ(c->ws_u2c_out, nullptr);
+    CHECK_EQ(c->ws_c2u_out.data(), nullptr);
+    CHECK_EQ(c->ws_u2c_out.data(), nullptr);
     loop->shutdown();
 }
 
@@ -39758,8 +39761,8 @@ TEST(legacy_loop, async_reclaim_pending_reclaims_ready_slots) {
     CHECK_EQ(loop->pending_free_count, 1u);
     CHECK_EQ(loop->pending_free[0], busy_id);
     CHECK_EQ(loop->free_top, EventLoop<AsyncMockBackend>::kMaxConns - 1);
-    CHECK_EQ(loop->conns[ready_id].recv_slice, nullptr);
-    CHECK_EQ(loop->conns[ready_id].send_slice, nullptr);
+    CHECK_EQ(loop->conns[ready_id].recv_slice.data(), nullptr);
+    CHECK_EQ(loop->conns[ready_id].send_slice.data(), nullptr);
 
     busy->pending_ops = 0;
     loop->reclaim_pending();
@@ -39936,8 +39939,8 @@ TEST(legacy_loop, async_dispatch_stale_cqe_reclaims_slot) {
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, EventLoop<AsyncMockBackend>::kMaxConns);
     CHECK_EQ(loop->conns[cid].pending_ops, 0u);
-    CHECK_EQ(loop->conns[cid].recv_slice, nullptr);
-    CHECK_EQ(loop->conns[cid].send_slice, nullptr);
+    CHECK_EQ(loop->conns[cid].recv_slice.data(), nullptr);
+    CHECK_EQ(loop->conns[cid].send_slice.data(), nullptr);
     loop->shutdown();
 }
 
@@ -43751,9 +43754,9 @@ struct StagedLocalSendFixture {
         conn->reset();
         conn->id = 0;
         conn->fd = 42;
-        conn->send_slice = send_storage;
+        conn->send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
         conn->send_buf.bind(send_storage, sizeof(send_storage));
-        conn->response_header_slice = response_storage;
+        conn->response_header_slice = SliceSlot::from_raw(response_storage, SlicePool::kSliceSize);
         conn->response_header_buf.bind(response_storage, sizeof(response_storage));
         if (conn->response_header_buf.write(bytes, len) != len) return false;
         return true;
@@ -44291,7 +44294,7 @@ struct ScopedOneShotSelectorResources {
             conn->upstream_recv_armed = false;
             if (conn->fd >= 0)
                 loop->close_conn(*conn);
-            else if (conn->recv_slice != nullptr)
+            else if (conn->recv_slice.data() != nullptr)
                 loop->free_conn(*conn);
         }
         if (peer_fd >= 0) close(peer_fd);
@@ -44629,7 +44632,7 @@ struct OneShotRecvFixture {
             conn->upstream_recv_terminal_stale = false;
             if (conn->fd >= 0)
                 loop->close_conn(*conn);
-            else if (conn->recv_slice != nullptr)
+            else if (conn->recv_slice.data() != nullptr)
                 loop->free_conn(*conn);
         }
         conn = nullptr;
@@ -44830,7 +44833,7 @@ TEST(iouring_upstream_response,
 
     CHECK_EQ(conn->resp_status, kStatusInternalServerError);
     CHECK_EQ(conn->upstream_fd, -1);
-    CHECK_EQ(conn->response_header_slice, nullptr);
+    CHECK_EQ(conn->response_header_slice.data(), nullptr);
     CHECK_FALSE(conn->upstream_connect_armed);
     CHECK_EQ(conn->state, ConnState::Sending);
     CHECK(conn->send_armed);
@@ -45437,7 +45440,7 @@ TEST(iouring_upstream_relay, sends_one_slice_while_next_recv_fills_the_other) {
     OneShotRecvFixture fixture;
     REQUIRE(stage_relay_body(fixture, loop, kSlice, 3u * kSlice));
     Connection& conn = *fixture.conn;
-    u8* const first = conn.upstream_recv_slice;
+    u8* const first = conn.upstream_recv_slice.data();
     const u32 tail0 = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
 
     on_response_body_recvd<IoUringEventLoop>(loop, conn, relay_upstream_event(conn, kSlice));
@@ -45445,11 +45448,11 @@ TEST(iouring_upstream_relay, sends_one_slice_while_next_recv_fills_the_other) {
     // The full slice is sent while the next recv targets the other, empty slice.
     CHECK_GE(conn.fd, 0);
     CHECK_EQ(conn.upstream_relay_send_len, kSlice);
-    CHECK_EQ(conn.upstream_relay_slice, first);
-    REQUIRE(conn.upstream_recv_slice != nullptr);
-    CHECK(conn.upstream_recv_slice != first);
+    CHECK_EQ(conn.upstream_relay_slice.data(), first);
+    REQUIRE(conn.upstream_recv_slice.data() != nullptr);
+    CHECK(conn.upstream_recv_slice.data() != first);
     CHECK_EQ(conn.upstream_recv_buf.len(), 0u);
-    CHECK_EQ(conn.upstream_recv_buf.data(), conn.upstream_recv_slice);
+    CHECK_EQ(conn.upstream_recv_buf.data(), conn.upstream_recv_slice.data());
     CHECK_EQ(conn.resp_body_remaining, 2u * kSlice);
     CHECK_EQ(conn.resp_body_sent, kSlice);
     CHECK(conn.on_send == &on_response_body_sent<IoUringEventLoop>);
@@ -45484,11 +45487,11 @@ TEST(iouring_upstream_relay, sends_one_slice_while_next_recv_fills_the_other) {
 
     // The send drains: the buffered chunk is relayed from the current slice and
     // the freed first slice becomes the receive slice again.
-    u8* const second = conn.upstream_recv_slice;
+    u8* const second = conn.upstream_recv_slice.data();
     on_response_body_sent<IoUringEventLoop>(loop, conn, relay_send_event(conn, kSlice));
     CHECK_EQ(conn.upstream_relay_send_len, kNext);
-    CHECK_EQ(conn.upstream_relay_slice, second);
-    CHECK_EQ(conn.upstream_recv_slice, first);
+    CHECK_EQ(conn.upstream_relay_slice.data(), second);
+    CHECK_EQ(conn.upstream_recv_slice.data(), first);
     CHECK_EQ(conn.resp_body_remaining, 2u * kSlice - kNext);
     REQUIRE_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail1 + 2u);
     const auto& replay_send = loop->backend.sq_entries[tail1 & mask];
@@ -45515,7 +45518,7 @@ TEST(iouring_upstream_relay, large_body_relays_through_bulk_buffers_and_returns_
     conn.req_body_mode = BodyMode::None;
     conn.request_upload_complete = true;
     SlicePool& pool = loop->pool;
-    u8* const first = conn.upstream_recv_slice;
+    u8* const first = conn.upstream_recv_slice.data();
     const u32 bulk_before = pool.bulk_available();
     const u32 tail0 = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
 
@@ -45524,8 +45527,8 @@ TEST(iouring_upstream_relay, large_body_relays_through_bulk_buffers_and_returns_
     // Enough body remains: the idle relay slice was traded for a bulk buffer
     // and the recv goes straight into it (direct recv, Part A), not through a
     // provided-buffer ring.
-    REQUIRE_EQ(conn.upstream_relay_slice, first);
-    u8* const bulk_a = conn.upstream_recv_slice;
+    REQUIRE_EQ(conn.upstream_relay_slice.data(), first);
+    u8* const bulk_a = conn.upstream_recv_slice.data();
     CHECK(pool.is_bulk(bulk_a));
     CHECK_EQ(conn.upstream_recv_buf.capacity(), kBulk);
     CHECK_EQ(pool.bulk_available(), bulk_before - 1u);
@@ -45549,8 +45552,8 @@ TEST(iouring_upstream_relay, large_body_relays_through_bulk_buffers_and_returns_
     const u32 tail1 = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     on_response_body_sent<IoUringEventLoop>(loop, conn, relay_send_event(conn, kSlice));
     CHECK_EQ(conn.upstream_relay_send_len, kBulk);
-    CHECK_EQ(conn.upstream_relay_slice, bulk_a);
-    u8* const bulk_b = conn.upstream_recv_slice;
+    CHECK_EQ(conn.upstream_relay_slice.data(), bulk_a);
+    u8* const bulk_b = conn.upstream_recv_slice.data();
     CHECK(pool.is_bulk(bulk_b));
     CHECK(bulk_b != bulk_a);
     CHECK_EQ(pool.bulk_available(), bulk_before - 2u);
@@ -45570,20 +45573,21 @@ TEST(iouring_upstream_relay, large_body_relays_through_bulk_buffers_and_returns_
     // slice (bulk_a — never a recv target) but must refuse to trade bulk_b
     // back for a plain slice while that terminal CQE hasn't been consumed.
     REQUIRE(conn.upstream_recv_direct_armed);
-    u8* const pinned_recv_slice = conn.upstream_recv_slice;
+    u8* const pinned_recv_slice = conn.upstream_recv_slice.data();
     loop->release_upstream_relay_slice(conn);
-    CHECK_EQ(conn.upstream_relay_slice, nullptr);           // bulk_a freed: not the pinned target
-    CHECK_EQ(conn.upstream_recv_slice, pinned_recv_slice);  // bulk_b: untouched, still pinned
-    CHECK(pool.is_bulk(conn.upstream_recv_slice));
+    CHECK_EQ(conn.upstream_relay_slice.data(), nullptr);  // bulk_a freed: not the pinned target
+    CHECK_EQ(conn.upstream_recv_slice.data(),
+             pinned_recv_slice);  // bulk_b: untouched, still pinned
+    CHECK(pool.is_bulk(conn.upstream_recv_slice.data()));
     CHECK_EQ(pool.bulk_available(), bulk_before - 1u);
     // The bulk recv's terminal CQE (which real wait() processing would have
     // consumed already) must be observed before the buffer can be traded
     // back — this is what unpins it.
     conn.upstream_recv_direct_armed = false;
     loop->release_upstream_relay_slice(conn);
-    CHECK_EQ(conn.upstream_relay_slice, nullptr);
-    REQUIRE(conn.upstream_recv_slice != nullptr);
-    CHECK_FALSE(pool.is_bulk(conn.upstream_recv_slice));
+    CHECK_EQ(conn.upstream_relay_slice.data(), nullptr);
+    REQUIRE(conn.upstream_recv_slice.data() != nullptr);
+    CHECK_FALSE(pool.is_bulk(conn.upstream_recv_slice.data()));
     CHECK_EQ(conn.upstream_recv_buf.capacity(), kSlice);
     CHECK_EQ(pool.bulk_available(), bulk_before);
     fixture.cleanup();
@@ -45606,16 +45610,16 @@ TEST(iouring_upstream_relay, serialized_pump_moves_buffered_bytes_into_a_bulk_bu
     // A direct recv physically targeting the current (still slice-sized)
     // buffer pins it: the kernel may be mid-write, so the swap must not
     // free/rebind that memory out from under it.
-    u8* const still_slice = conn.upstream_recv_slice;
+    u8* const still_slice = conn.upstream_recv_slice.data();
     conn.upstream_recv_direct_armed = true;
     loop->upgrade_upstream_recv_to_bulk(conn);
-    CHECK_EQ(conn.upstream_recv_slice, still_slice);
-    CHECK_FALSE(pool.is_bulk(conn.upstream_recv_slice));
+    CHECK_EQ(conn.upstream_recv_slice.data(), still_slice);
+    CHECK_FALSE(pool.is_bulk(conn.upstream_recv_slice.data()));
     CHECK_EQ(pool.bulk_available(), bulk_before);
     conn.upstream_recv_direct_armed = false;  // simulates the terminal CQE draining
 
     loop->upgrade_upstream_recv_to_bulk(conn);
-    REQUIRE(pool.is_bulk(conn.upstream_recv_slice));
+    REQUIRE(pool.is_bulk(conn.upstream_recv_slice.data()));
     CHECK_EQ(conn.upstream_recv_buf.capacity(), SlicePool::kBulkSliceSize);
     CHECK_EQ(conn.upstream_recv_buf.len(), 100u);
     for (u32 i = 0; i < 100; i++)
@@ -45623,18 +45627,18 @@ TEST(iouring_upstream_relay, serialized_pump_moves_buffered_bytes_into_a_bulk_bu
     CHECK_EQ(pool.bulk_available(), bulk_before - 1u);
 
     // Already bulk: a second call changes nothing.
-    u8* const bulk = conn.upstream_recv_slice;
+    u8* const bulk = conn.upstream_recv_slice.data();
     loop->upgrade_upstream_recv_to_bulk(conn);
-    CHECK_EQ(conn.upstream_recv_slice, bulk);
+    CHECK_EQ(conn.upstream_recv_slice.data(), bulk);
 
     // A short remainder never upgrades.
     conn.upstream_recv_buf.reset();
     loop->release_upstream_relay_slice(conn);
-    CHECK_FALSE(pool.is_bulk(conn.upstream_recv_slice));
+    CHECK_FALSE(pool.is_bulk(conn.upstream_recv_slice.data()));
     CHECK_EQ(pool.bulk_available(), bulk_before);
     conn.resp_body_remaining = IoUringEventLoop::kBulkRelayMinRemaining - 1u;
     loop->upgrade_upstream_recv_to_bulk(conn);
-    CHECK_FALSE(pool.is_bulk(conn.upstream_recv_slice));
+    CHECK_FALSE(pool.is_bulk(conn.upstream_recv_slice.data()));
     settle_relay_ops(conn);
     fixture.cleanup();
 }
@@ -45676,15 +45680,15 @@ TEST(iouring_upstream_relay, final_and_ineligible_chunks_keep_the_serialized_pum
         REQUIRE(stage_relay_body(fixture, loop, kSlice, remaining));
         Connection& conn = *fixture.conn;
         if (variant == 1) conn.throttle_down_bps = 1u << 30;
-        u8* const slice = conn.upstream_recv_slice;
+        u8* const slice = conn.upstream_recv_slice.data();
         on_response_body_recvd<IoUringEventLoop>(loop, conn, relay_upstream_event(conn, kSlice));
         if (variant == 2) {
             // Surplus bytes beyond the declared length are unchanged behavior.
             CHECK_EQ(conn.upstream_relay_send_len, 0u);
         } else {
             CHECK_EQ(conn.upstream_relay_send_len, 0u);
-            CHECK_EQ(conn.upstream_relay_slice, nullptr);
-            CHECK_EQ(conn.upstream_recv_slice, slice);
+            CHECK_EQ(conn.upstream_relay_slice.data(), nullptr);
+            CHECK_EQ(conn.upstream_recv_slice.data(), slice);
             CHECK_EQ(conn.upstream_send_len, kSlice);
             CHECK(conn.on_upstream_recv == nullptr);
             CHECK_FALSE(conn.upstream_recv_armed);
@@ -45734,13 +45738,13 @@ TEST(iouring_upstream_relay, slices_outlive_an_inflight_relay_send) {
         REQUIRE(stage_relay_body(fixture, loop, kSlice, 2u * kSlice));
         Connection& conn = *fixture.conn;
         on_response_body_recvd<IoUringEventLoop>(loop, conn, relay_upstream_event(conn, kSlice));
-        u8* const relay = conn.upstream_relay_slice;
-        u8* const recv = conn.upstream_recv_slice;
+        u8* const relay = conn.upstream_relay_slice.data();
+        u8* const recv = conn.upstream_recv_slice.data();
         REQUIRE(relay != nullptr);
 
         // A response boundary never frees a slice a send still reads.
         loop->release_upstream_relay_slice(conn);
-        CHECK_EQ(conn.upstream_relay_slice, relay);
+        CHECK_EQ(conn.upstream_relay_slice.data(), relay);
 
         // Closing with the send in flight keeps both upstream slices attached
         // to the slot, like every other kernel-referenced slice.
@@ -45748,8 +45752,8 @@ TEST(iouring_upstream_relay, slices_outlive_an_inflight_relay_send) {
         fixture.restore_ring();
         REQUIRE_GT(conn.pending_ops, 0u);
         loop->close_conn(conn);
-        CHECK_EQ(loop->conns[cid].upstream_relay_slice, relay);
-        CHECK_EQ(loop->conns[cid].upstream_recv_slice, recv);
+        CHECK_EQ(loop->conns[cid].upstream_relay_slice.data(), relay);
+        CHECK_EQ(loop->conns[cid].upstream_recv_slice.data(), recv);
         fixture.conn = nullptr;
         fixture.cleanup();
     }
@@ -46082,8 +46086,9 @@ TEST(iouring_upstream_recv, ring_full_closes_initial_incomplete_and_tls_low_wate
                                     -1,
                                     0);
                 REQUIRE(region != MAP_FAILED);
-                conn.tls_out_slice = static_cast<u8*>(region);
-                conn.tls_out_buf.bind(conn.tls_out_slice, IoUringEventLoop::kTlsOutBufCap);
+                conn.tls_out_slice =
+                    SliceSlot::from_raw(reinterpret_cast<u8*>(region), SlicePool::kSliceSize);
+                conn.tls_out_buf.bind(conn.tls_out_slice.data(), IoUringEventLoop::kTlsOutBufCap);
                 static constexpr u8 kCiphertext = 0x17;
                 REQUIRE_EQ(conn.tls_out_buf.write(&kCiphertext, 1), 1u);
                 conn.tls_recv_paused_hw = true;
@@ -51218,7 +51223,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         loop->backend.send_state[id] = {};
         loop->conns[id].recv_armed = false;
         loop->conns[id].pending_ops = 0;
-        if (loop->conns[id].recv_slice != nullptr) loop->reclaim_slot(id);
+        if (loop->conns[id].recv_slice.data() != nullptr) loop->reclaim_slot(id);
         close(downstream[1]);
     }
 }
@@ -51736,11 +51741,11 @@ struct PipelineGenerationFoundationFixture {
         conn.reset();
         conn.id = 0;
         conn.fd = 42;
-        conn.recv_slice = recv_storage;
+        conn.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
         conn.recv_buf.bind(recv_storage, sizeof(recv_storage));
-        conn.send_slice = send_storage;
+        conn.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
         conn.send_buf.bind(send_storage, sizeof(send_storage));
-        conn.upstream_recv_slice = upstream_storage;
+        conn.upstream_recv_slice = SliceSlot::from_raw(upstream_storage, SlicePool::kSliceSize);
         conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
         static constexpr u8 kKeepAliveRequest[] =
             "GET /one HTTP/1.1\r\nHost: client.example\r\n\r\n";
@@ -54843,7 +54848,7 @@ TEST(iouring_connect_completion_failure,
         closed.upstream_retirement_cancel_owned = 0;
         closed.upstream_retirement_cancel_retry = 0;
         closed.pending_ops = 0;
-        if (closed.recv_slice != nullptr && closed.fd < 0) loop->reclaim_slot(id);
+        if (closed.recv_slice.data() != nullptr && closed.fd < 0) loop->reclaim_slot(id);
         close(fixture.peer_fd);
     }
 }
@@ -55023,7 +55028,7 @@ TEST(iouring_connect_completion_failure,
     CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
     u8 byte = 0;
     CHECK_EQ(recv(fixture.peer_fd, &byte, 1, MSG_DONTWAIT), 0);
-    if (loop->conns[id].recv_slice != nullptr) {
+    if (loop->conns[id].recv_slice.data() != nullptr) {
         loop->conns[id].pending_ops = 0;
         loop->reclaim_slot(id);
     }
@@ -56081,7 +56086,7 @@ TEST(iouring_preconnect_failure, forged_connect_submit_owners_fail_closed_withou
         loop->backend.pending = fixture.backend_pending;
         loop->backend.send_state[id] = {};
         loop->backend.upstream_send_state[id] = {};
-        if (closed.recv_slice != nullptr) {
+        if (closed.recv_slice.data() != nullptr) {
             if (closed.fd >= 0) {
                 closed.recv_armed = false;
                 closed.pending_ops = 0;
@@ -57139,7 +57144,7 @@ TEST(iouring_prebuilt, invalid_preflight_and_header_error_never_claim_completion
     loop->backend.pending = fixture.backend_pending_before;
     // The retired response source and header slice remain pinned while exact
     // target/cancel ownership is outstanding after close/reset.
-    CHECK(conn.response_header_slice != nullptr);
+    CHECK(conn.response_header_slice.data() != nullptr);
     CHECK_EQ(conn.upstream_retirement_target_owned, kUpstreamOpRecv);
     CHECK_EQ(conn.upstream_retirement_cancel_owned, kUpstreamOpRecv);
     CHECK_EQ(conn.pending_ops, 4u);
@@ -57443,8 +57448,8 @@ TEST(iouring_prebuilt, close_after_header_bookkeeping_pins_retired_send_sources)
     Connection& conn = *fixture.conn;
     const u32 id = conn.id;
     const u8* retired_source = loop->backend.upstream_send_state[id].src.data();
-    const u8* recv_slice = conn.recv_slice;
-    const u8* header_slice = conn.response_header_slice;
+    const u8* recv_slice = conn.recv_slice.data();
+    const u8* header_slice = conn.response_header_slice.data();
     REQUIRE_EQ(retired_source, recv_slice);
     complete_prebuilt_d2_header(loop, conn);
     REQUIRE(conn.epoch_held);
@@ -57468,8 +57473,8 @@ TEST(iouring_prebuilt, close_after_header_bookkeeping_pins_retired_send_sources)
     CHECK_EQ(metrics.requests_active, 0u);
     CHECK_FALSE(closed.epoch_held);
     CHECK_EQ(closed.http1_prebuilt_disposition, Http1RequestBufferDisposition::None);
-    CHECK_EQ(closed.recv_slice, recv_slice);
-    CHECK_EQ(closed.response_header_slice, header_slice);
+    CHECK_EQ(closed.recv_slice.data(), recv_slice);
+    CHECK_EQ(closed.response_header_slice.data(), header_slice);
     CHECK_EQ(loop->backend.upstream_send_state[id].src.data(), retired_source);
     CHECK_EQ(closed.pending_ops, 4u);
     CHECK_EQ(loop->pending_free_count, 1u);
@@ -57480,8 +57485,8 @@ TEST(iouring_prebuilt, close_after_header_bookkeeping_pins_retired_send_sources)
     loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before);
-    CHECK_EQ(loop->conns[id].recv_slice, nullptr);
-    CHECK_EQ(loop->conns[id].response_header_slice, nullptr);
+    CHECK_EQ(loop->conns[id].recv_slice.data(), nullptr);
+    CHECK_EQ(loop->conns[id].response_header_slice.data(), nullptr);
     close(fixture.peer_fd);
     fixture.peer_fd = -1;
     fixture.conn = nullptr;
@@ -60041,8 +60046,8 @@ TEST(response_read_deadline,
         CHECK_EQ(closed.fd, -1);
         CHECK_EQ(closed.upstream_fd, -1);
         CHECK_EQ(closed.response_read_deadline_state, ResponseReadDeadlineState::None);
-        CHECK_EQ(closed.recv_slice, nullptr);
-        CHECK_EQ(closed.send_slice, nullptr);
+        CHECK_EQ(closed.recv_slice.data(), nullptr);
+        CHECK_EQ(closed.send_slice.data(), nullptr);
         CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
         CHECK_EQ(loop->backend.upstream_send_state[id].remaining, 0u);
         CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before);
@@ -63998,7 +64003,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
         closed.recv_armed = false;
         closed.upstream_connect_armed = false;
         closed.pending_ops = 0;
-        if (closed.recv_slice != nullptr) loop->reclaim_slot(id);
+        if (closed.recv_slice.data() != nullptr) loop->reclaim_slot(id);
         close(fixture.peer_fd);
         fixture.peer_fd = -1;
         fixture.conn = nullptr;
@@ -64070,7 +64075,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
         loop->backend.pending = fixture.backend_pending_before;
         closed.recv_armed = false;
         closed.pending_ops = 0;
-        if (closed.recv_slice != nullptr) loop->reclaim_slot(id);
+        if (closed.recv_slice.data() != nullptr) loop->reclaim_slot(id);
         close(fixture.peer_fd);
     }
 
@@ -70394,7 +70399,7 @@ TEST(response_buffering_runtime, coherent_single_range_206_raw_and_pinned_tuple_
         Connection conn{};
         conn.reset();
         conn.upstream_recv_buf.bind(upstream, sizeof(upstream));
-        conn.response_header_slice = pinned;
+        conn.response_header_slice = SliceSlot::from_raw(pinned, SlicePool::kSliceSize);
         conn.response_header_buf.bind(pinned, sizeof(pinned));
         conn.request_config.set_borrowed(&config);
         conn.response_policy_id = 1;
@@ -70427,14 +70432,14 @@ TEST(response_buffering_runtime, coherent_single_range_206_raw_and_pinned_tuple_
             const size_t at = locate(
                 conn.response_header_buf.data(), conn.response_header_buf.len(), "bytes 0-3/12");
             REQUIRE_NE(at, std::string::npos);
-            conn.response_header_slice[at + sizeof("bytes ") - 1u] = static_cast<u8>('1');
-            conn.response_header_slice[at + sizeof("bytes 0-") - 1u] = static_cast<u8>('4');
+            conn.response_header_slice.data()[at + sizeof("bytes ") - 1u] = u8{'1'};
+            conn.response_header_slice.data()[at + sizeof("bytes 0-") - 1u] = u8{'4'};
         } else if (mutation == Mutation::PinnedStatus) {
             const size_t at = locate(conn.response_header_buf.data(),
                                      conn.response_header_buf.len(),
                                      "HTTP/1.1 206 Partial Content");
             REQUIRE_EQ(at, 0u);
-            conn.response_header_slice[sizeof("HTTP/1.1 20") - 1u] = static_cast<u8>('0');
+            conn.response_header_slice.data()[sizeof("HTTP/1.1 20") - 1u] = u8{'0'};
         }
         CHECK_EQ(complete_content_length_raw_origin_matches_pinned(
                      conn, parser.header_end, response.content_length),
@@ -70470,8 +70475,8 @@ TEST(response_buffering_runtime,
                               conn.response_header_buf.len());
     const size_t at = headers.find("bytes 0-3/12");
     REQUIRE_NE(at, std::string::npos);
-    conn.response_header_slice[at + sizeof("bytes ") - 1u] = static_cast<u8>('1');
-    conn.response_header_slice[at + sizeof("bytes 0-") - 1u] = static_cast<u8>('4');
+    conn.response_header_slice.data()[at + sizeof("bytes ") - 1u] = u8{'1'};
+    conn.response_header_slice.data()[at + sizeof("bytes 0-") - 1u] = u8{'4'};
     CHECK_FALSE(response_read_deadline_post_commit_is_stable(conn));
     cleanup_prebuilt_d2(loop, fixture);
 }
@@ -70732,10 +70737,10 @@ TEST(response_buffering_runtime,
         REQUIRE_EQ(conn.response_read_deadline_send_kind, ResponseReadDeadlineSendKind::Combined);
         REQUIRE(response_read_deadline_post_commit_is_stable(conn));
         const u32 header_len = conn.response_header_buf.len();
-        const u8 saved_body = conn.response_header_slice[header_len];
-        conn.response_header_slice[header_len] ^= 1u;
+        const u8 saved_body = conn.response_header_slice.data()[header_len];
+        conn.response_header_slice.data()[header_len] ^= 1u;
         CHECK_FALSE(response_read_deadline_post_commit_is_stable(conn));
-        conn.response_header_slice[header_len] = saved_body;
+        conn.response_header_slice.data()[header_len] = saved_body;
         CHECK(response_read_deadline_post_commit_is_stable(conn));
         cleanup_prebuilt_d2(loop, fixture);
     }
@@ -71196,7 +71201,7 @@ TEST(response_buffering_runtime, coherent_single_range_206_expiry_rejects_mutate
                            conn.upstream_recv_buf.len());
     const size_t range = wire.find("bytes 0-4/12");
     REQUIRE_NE(range, std::string::npos);
-    conn.upstream_recv_slice[range + sizeof("bytes 0-4/") - 1u] = static_cast<u8>('3');
+    conn.upstream_recv_slice.data()[range + sizeof("bytes 0-4/") - 1u] = u8{'3'};
     conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
     const IoEvent timer =
         inert_response_read_timer_event(conn.id, conn.response_read_timer_owner_generation);
@@ -71659,9 +71664,9 @@ TEST(response_buffering_runtime,
             const size_t at = wire.find("bytes 0-4/12");
             REQUIRE_NE(at, std::string::npos);
             if (mutation == Mutation::RawHeader)
-                conn.upstream_recv_slice[at + sizeof("bytes ") - 1u] = static_cast<u8>('1');
+                conn.upstream_recv_slice.data()[at + sizeof("bytes ") - 1u] = u8{'1'};
             else
-                conn.response_header_slice[at + sizeof("bytes ") - 1u] = static_cast<u8>('1');
+                conn.response_header_slice.data()[at + sizeof("bytes ") - 1u] = u8{'1'};
         }
         const u32 id = conn.id;
         const IoEvent eof{id, 0, 0, 0, IoEventType::UpstreamRecv, 0, 0, conn.upstream_episode};
@@ -72376,7 +72381,7 @@ TEST(response_read_deadline_get_304_metadata,
     u8 header_storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     conn.response_policy_id = 1;
     conn.keep_alive = true;
@@ -73558,14 +73563,14 @@ TEST(response_buffering_runtime,
         u8 storage[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = storage;
+        conn.response_header_slice = SliceSlot::from_raw(storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(storage, capacity);
         conn.response_policy_id = 1;
         conn.keep_alive = true;
         conn.req_client_keep_alive = false;
         result.ok = build_strict_response_headers(conn, config, response);
         if (!result.ok) return result;
-        if (!normalize_strict_imf_fixdate_header(conn.response_header_slice,
+        if (!normalize_strict_imf_fixdate_header(conn.response_header_slice.data(),
                                                  conn.response_header_buf.len())) {
             result.ok = false;
             return result;
@@ -73696,7 +73701,7 @@ TEST(response_buffering_runtime,
         Connection conn{};
         conn.reset();
         conn.upstream_recv_buf.bind(upstream, sizeof(upstream));
-        conn.response_header_slice = pinned;
+        conn.response_header_slice = SliceSlot::from_raw(pinned, SlicePool::kSliceSize);
         conn.response_header_buf.bind(pinned, sizeof(pinned));
         conn.request_config.set_borrowed(&config);
         conn.response_policy_id = 1;
@@ -73765,7 +73770,7 @@ TEST(response_buffering_runtime,
         u8 pinned[SlicePool::kSliceSize]{};
         Connection conn{};
         conn.reset();
-        conn.response_header_slice = pinned;
+        conn.response_header_slice = SliceSlot::from_raw(pinned, SlicePool::kSliceSize);
         conn.response_header_buf.bind(pinned, sizeof(pinned));
         conn.response_policy_id = 1;
         HttpResponseParser parser;
@@ -73837,7 +73842,7 @@ TEST(response_buffering_runtime,
             REQUIRE(response_read_deadline_post_commit_is_stable(conn));
             const u32 raw_header_end = first_len - 2u;
             REQUIRE_GT(raw_header_end, 0u);
-            __builtin_memset(conn.upstream_recv_slice, 0xa5, raw_header_end);
+            __builtin_memset(conn.upstream_recv_slice.data(), 0xa5, raw_header_end);
             REQUIRE(response_read_deadline_post_commit_is_stable(conn));
 
             if (fragmented) {
@@ -73936,22 +73941,22 @@ TEST(response_buffering_runtime,
                    mutation == Mutation::ScalarAndPinnedStatus) {
             REQUIRE_GT(conn.response_header_buf.len(), kStatusLast);
             REQUIRE_EQ(conn.response_header_buf.data()[kStatusLast], static_cast<u8>('2'));
-            conn.response_header_slice[kStatusLast] =
+            conn.response_header_slice.data()[kStatusLast] =
                 mutation == Mutation::PinnedStatus ? static_cast<u8>('1') : static_cast<u8>('0');
             if (mutation == Mutation::ScalarAndPinnedStatus) conn.resp_status = 200u;
         } else if (mutation == Mutation::PinnedReason) {
             REQUIRE_GT(conn.response_header_buf.len(), kReasonFirst);
             REQUIRE_EQ(conn.response_header_buf.data()[kReasonFirst], static_cast<u8>('A'));
-            conn.response_header_slice[kReasonFirst] = static_cast<u8>('X');
+            conn.response_header_slice.data()[kReasonFirst] = u8{'X'};
         } else if (mutation == Mutation::RawStatus) {
             REQUIRE_EQ(conn.upstream_recv_buf.data()[kStatusLast], static_cast<u8>('2'));
-            conn.upstream_recv_slice[kStatusLast] = static_cast<u8>('1');
+            conn.upstream_recv_slice.data()[kStatusLast] = u8{'1'};
         } else if (mutation == Mutation::RawReason) {
             REQUIRE_EQ(conn.upstream_recv_buf.data()[kReasonFirst], static_cast<u8>('A'));
-            conn.upstream_recv_slice[kReasonFirst] = static_cast<u8>('X');
+            conn.upstream_recv_slice.data()[kReasonFirst] = u8{'X'};
         } else if (mutation == Mutation::RawContentLength) {
             REQUIRE_EQ(conn.upstream_recv_buf.data()[kContentLengthDigit], static_cast<u8>('4'));
-            conn.upstream_recv_slice[kContentLengthDigit] = static_cast<u8>('5');
+            conn.upstream_recv_slice.data()[kContentLengthDigit] = u8{'5'};
         } else if (mutation == Mutation::RawHeaderBoundary) {
             REQUIRE_GT(raw_header_end, 1u);
             --raw_header_end;
@@ -74396,9 +74401,9 @@ TEST(response_buffering_runtime,
         const u32 header_len = conn.response_header_buf.len();
         const u32 raw_header_end = conn.response_read_deadline_post_commit_raw_header_end;
         if (mutation == Mutation::StagedBody)
-            conn.response_header_slice[header_len] ^= 1u;
+            conn.response_header_slice.data()[header_len] ^= 1u;
         else
-            conn.upstream_recv_slice[raw_header_end] ^= 1u;
+            conn.upstream_recv_slice.data()[raw_header_end] ^= 1u;
 
         const IoEvent terminal = exact_response_deadline_send_event(loop, conn);
         loop->dispatch_batch(&terminal, 1);
@@ -74437,7 +74442,7 @@ TEST(response_buffering_runtime,
         if (mutation == Mutation::RawFrameLength) {
             ++conn.response_read_deadline_post_commit_raw_header_end;
         } else {
-            conn.response_header_slice[0] ^= 1u;
+            conn.response_header_slice.data()[0] ^= 1u;
         }
 
         const u32 begin = conn.upstream_recv_buf.len();
@@ -74569,7 +74574,7 @@ TEST(response_buffering_runtime, combined_send_short_terminal_results_never_cons
         REQUIRE_EQ(conn.response_read_deadline_send_kind, ResponseReadDeadlineSendKind::Combined);
         const u32 header_len = conn.response_header_buf.len();
         const u32 total_len = conn.response_read_deadline_send_len;
-        const u8* const origin_slice = conn.upstream_recv_slice;
+        const u8* const origin_slice = conn.upstream_recv_slice.data();
         REQUIRE(origin_slice != nullptr);
         REQUIRE_EQ(conn.resp_body_sent, total_len);
         const u32 sent = before_header_end == 0   ? header_len - 1u
@@ -74586,14 +74591,14 @@ TEST(response_buffering_runtime, combined_send_short_terminal_results_never_cons
         CHECK_EQ(closed.fd, -1);
         CHECK_EQ(closed.pending_ops, 2u);  // downstream recv target plus close cancel
         CHECK_EQ(loop->pending_free_count, 1u);
-        CHECK_EQ(closed.upstream_recv_slice, origin_slice);
+        CHECK_EQ(closed.upstream_recv_slice.data(), origin_slice);
         CHECK_EQ(memcmp(origin_slice, kResponse, origin_len), 0);
         CHECK_EQ(metrics.requests_total, 0u);
         __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail_before, __ATOMIC_RELEASE);
         loop->backend.pending = fixture.backend_pending_before;
         loop->dispatch({conn.id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
         CHECK_EQ(closed.pending_ops, 1u);
-        CHECK_EQ(closed.upstream_recv_slice, origin_slice);
+        CHECK_EQ(closed.upstream_recv_slice.data(), origin_slice);
         CHECK_EQ(memcmp(origin_slice, kResponse, origin_len), 0);
         loop->dispatch({conn.id, 1, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux});
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns);
@@ -74622,7 +74627,7 @@ TEST(response_buffering_runtime,
     // Leave only ten bytes in the receive slice.  The CQE completes the
     // header and carries a body suffix, forcing the suffix into the chain.
     static constexpr u8 kPrefix[] = "HTTP/1.1 200 OK\r\nContent-Length: 18";
-    conn.upstream_recv_buf.bind(conn.upstream_recv_slice, sizeof(kPrefix) - 1u + 10u);
+    conn.upstream_recv_buf.bind(conn.upstream_recv_slice.data(), sizeof(kPrefix) - 1u + 10u);
     static constexpr u8 kOverflow[] = "\r\n\r\nabcdefghijkl";
 
     auto& backend = loop->backend;
@@ -74759,7 +74764,7 @@ TEST(response_buffering_runtime, backend_wait_overflow_allocation_failure_is_ato
     conn.response_read_deadline_upload.request_policy_id = conn.request_policy_id;
     REQUIRE(arm_staged_response_read_deadline(loop, fixture));
     static constexpr u8 kPrefix[] = "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n";
-    conn.upstream_recv_buf.bind(conn.upstream_recv_slice, sizeof(kPrefix) - 1u + 10u);
+    conn.upstream_recv_buf.bind(conn.upstream_recv_slice.data(), sizeof(kPrefix) - 1u + 10u);
     static constexpr u8 kOverflow[] = "\r\n\r\nabcdefghijkl";
     REQUIRE_EQ(conn.upstream_recv_buf.write(kPrefix, sizeof(kPrefix) - 1u), sizeof(kPrefix) - 1u);
     // Consume only the already committed free entries and cap growth at the
@@ -74917,8 +74922,8 @@ TEST(response_buffering_runtime,
         const u32 header_len = conn.response_header_buf.len();
         const u32 total_len = conn.response_read_deadline_send_len;
         const u32 generation = conn.response_read_deadline_send_owner_generation;
-        const u8* const staged_header = conn.response_header_slice;
-        const u8* const origin_slice = conn.upstream_recv_slice;
+        const u8* const staged_header = conn.response_header_slice.data();
+        const u8* const origin_slice = conn.upstream_recv_slice.data();
         REQUIRE(staged_header != nullptr);
         REQUIRE(origin_slice != nullptr);
         const bool original_timer_armed = backend.timer_read_armed;
@@ -74979,9 +74984,9 @@ TEST(response_buffering_runtime,
         CHECK_EQ(closed.pending_ops, 2u);  // downstream recv target + its close cancel CQE
         CHECK_EQ(loop->pending_free_count, 1u);
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns - 1u);
-        CHECK_EQ(closed.response_header_slice, staged_header);
+        CHECK_EQ(closed.response_header_slice.data(), staged_header);
         CHECK_EQ(memcmp(staged_header + header_len, "abcd", 4u), 0);
-        CHECK_EQ(closed.upstream_recv_slice, origin_slice);
+        CHECK_EQ(closed.upstream_recv_slice.data(), origin_slice);
         CHECK_EQ(memcmp(origin_slice, kResponse, origin_len), 0);
         CHECK_EQ(metrics.requests_total, 0u);
         loop->dispatch_batch(&failure, 1);  // duplicate terminal owns no second count
@@ -74996,9 +75001,9 @@ TEST(response_buffering_runtime,
         loop->dispatch(target);
         CHECK_EQ(closed.pending_ops, 1u);
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns - 1u);
-        CHECK_EQ(closed.response_header_slice, staged_header);
+        CHECK_EQ(closed.response_header_slice.data(), staged_header);
         CHECK_EQ(memcmp(staged_header + header_len, "abcd", 4u), 0);
-        CHECK_EQ(closed.upstream_recv_slice, origin_slice);
+        CHECK_EQ(closed.upstream_recv_slice.data(), origin_slice);
         CHECK_EQ(memcmp(origin_slice, kResponse, origin_len), 0);
         loop->dispatch(cancel);
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns);
@@ -76286,7 +76291,7 @@ TEST(response_read_deadline_get_positive_cl,
                    ResponseReadDeadlinePostCommitPhase::CombinedSend);
         REQUIRE_EQ(conn.response_read_deadline_send_kind, ResponseReadDeadlineSendKind::Combined);
         REQUIRE_EQ(conn.response_read_deadline_send_len, conn.response_header_buf.len() + 1u);
-        const u8* const staged_header = conn.response_header_slice;
+        const u8* const staged_header = conn.response_header_slice.data();
         const u32 staged_header_len = conn.response_header_buf.len();
         REQUIRE(staged_header != nullptr);
         CHECK_EQ(staged_header[staged_header_len], static_cast<u8>('x'));
@@ -76300,7 +76305,7 @@ TEST(response_read_deadline_get_positive_cl,
         loop->close_conn(conn);
         Connection& closed = loop->conns[id];
         REQUIRE_EQ(closed.fd, -1);
-        CHECK_EQ(closed.response_header_slice, staged_header);
+        CHECK_EQ(closed.response_header_slice.data(), staged_header);
         CHECK_EQ(memcmp(staged_header + staged_header_len, "x", 1u), 0);
         CHECK_EQ(metrics.requests_total, 0u);
         REQUIRE_EQ(closed.response_read_deadline_send_close_generation, generation);
@@ -76317,7 +76322,7 @@ TEST(response_read_deadline_get_positive_cl,
         loop->dispatch(cancel_first ? cancel : target);
         CHECK_EQ(loop->conns[id].pending_ops, 1u);
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns - 1u);
-        CHECK_EQ(loop->conns[id].response_header_slice, staged_header);
+        CHECK_EQ(loop->conns[id].response_header_slice.data(), staged_header);
         CHECK_EQ(staged_header[staged_header_len], static_cast<u8>('x'));
         loop->dispatch(cancel_first ? target : cancel);
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns);
@@ -76360,7 +76365,7 @@ TEST(response_read_deadline_get_positive_cl,
                    ResponseReadDeadlinePostCommitPhase::CombinedSend);
         REQUIRE_EQ(conn.response_read_deadline_send_kind, ResponseReadDeadlineSendKind::Combined);
         REQUIRE_EQ(conn.response_read_deadline_send_len, conn.response_header_buf.len() + 1u);
-        const u8* const staged_header = conn.response_header_slice;
+        const u8* const staged_header = conn.response_header_slice.data();
         const u32 staged_header_len = conn.response_header_buf.len();
         REQUIRE(staged_header != nullptr);
         CHECK_EQ(staged_header[staged_header_len], static_cast<u8>('x'));
@@ -76380,7 +76385,7 @@ TEST(response_read_deadline_get_positive_cl,
         loop->dispatch(invalid_more);
         Connection& closed = loop->conns[id];
         REQUIRE_EQ(closed.fd, -1);
-        CHECK_EQ(closed.response_header_slice, staged_header);
+        CHECK_EQ(closed.response_header_slice.data(), staged_header);
         CHECK_EQ(memcmp(staged_header + staged_header_len, "x", 1u), 0);
         CHECK_EQ(metrics.requests_total, 0u);
         REQUIRE_EQ(closed.pending_ops, 2u);
@@ -76397,7 +76402,7 @@ TEST(response_read_deadline_get_positive_cl,
         loop->dispatch(cancel_first ? cancel : target);
         CHECK_EQ(loop->conns[id].pending_ops, 1u);
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns - 1u);
-        CHECK_EQ(loop->conns[id].response_header_slice, staged_header);
+        CHECK_EQ(loop->conns[id].response_header_slice.data(), staged_header);
         CHECK_EQ(staged_header[staged_header_len], static_cast<u8>('x'));
         loop->dispatch(cancel_first ? target : cancel);
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns);
@@ -77021,7 +77026,7 @@ TEST(iouring_timeout_policy, unsupported_read_phases_close_before_any_header_sen
                 config.failure_policies[1].head_mode = FailurePolicyHeadMode::Reject;
                 break;
             case Mutant::HeaderCapacity:
-                conn.response_header_buf.bind(conn.response_header_slice, 8);
+                conn.response_header_buf.bind(conn.response_header_slice.data(), 8);
                 break;
             case Mutant::InvalidEpisode:
                 conn.upstream_episode = 0;
@@ -78572,8 +78577,8 @@ TEST(iouring_retirement, downstream_close_preserves_owners_and_reclaims_once) {
     CHECK(retiring.upstream_retirement_target_owned & kUpstreamOpRecv);
     CHECK(retiring.upstream_retirement_cancel_owned);
     CHECK_EQ(retiring.pending_ops, 2u);
-    CHECK(retiring.recv_slice != nullptr);
-    CHECK(retiring.send_slice != nullptr);
+    CHECK(retiring.recv_slice.data() != nullptr);
+    CHECK(retiring.send_slice.data() != nullptr);
 
     const IoEvent target_final{
         conn_id, -ECANCELED, 0, 0, IoEventType::UpstreamRecv, 0, 0, kRetiringEpisode};
@@ -78594,8 +78599,8 @@ TEST(iouring_retirement, downstream_close_preserves_owners_and_reclaims_once) {
     CHECK_FALSE(retiring.upstream_retirement_active);
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before + 1u);
-    CHECK_EQ(retiring.recv_slice, nullptr);
-    CHECK_EQ(retiring.send_slice, nullptr);
+    CHECK_EQ(retiring.recv_slice.data(), nullptr);
+    CHECK_EQ(retiring.send_slice.data(), nullptr);
 
     // A duplicate after reclamation sees no pending_free ownership and cannot
     // push the slot a second time or steal any accounting.
@@ -78649,9 +78654,9 @@ TEST(iouring_retirement, completed_tombstone_isolates_downstream_pending_owner) 
     close(conn->upstream_fd);
     conn->upstream_fd = -1;
     conn->upstream_recv_armed = false;
-    u8* recv_slice = conn->recv_slice;
-    u8* send_slice = conn->send_slice;
-    u8* upstream_recv_slice = conn->upstream_recv_slice;
+    u8* recv_slice = conn->recv_slice.data();
+    u8* send_slice = conn->send_slice.data();
+    u8* upstream_recv_slice = conn->upstream_recv_slice.data();
     loop->free_conn(*conn);
     Connection& deferred = loop->conns[conn_id];
     REQUIRE_EQ(loop->pending_free_count, 1u);
@@ -78661,9 +78666,9 @@ TEST(iouring_retirement, completed_tombstone_isolates_downstream_pending_owner) 
     REQUIRE_EQ(deferred.upstream_retiring_episode, kRetiringEpisode);
     REQUIRE_EQ(deferred.upstream_episode, kRetiringEpisode + 1u);
     REQUIRE_FALSE(deferred.upstream_retirement_active);
-    REQUIRE_EQ(deferred.recv_slice, recv_slice);
-    REQUIRE_EQ(deferred.send_slice, send_slice);
-    REQUIRE_EQ(deferred.upstream_recv_slice, upstream_recv_slice);
+    REQUIRE_EQ(deferred.recv_slice.data(), recv_slice);
+    REQUIRE_EQ(deferred.send_slice.data(), send_slice);
+    REQUIRE_EQ(deferred.upstream_recv_slice.data(), upstream_recv_slice);
     REQUIRE_EQ(deferred.on_recv, nullptr);
     g_callback_invoked = false;
 
@@ -78679,9 +78684,9 @@ TEST(iouring_retirement, completed_tombstone_isolates_downstream_pending_owner) 
         CHECK_EQ(deferred.upstream_episode, kRetiringEpisode + 1u);
         CHECK_FALSE(deferred.upstream_retirement_active);
         CHECK_FALSE(g_callback_invoked);
-        CHECK_EQ(deferred.recv_slice, recv_slice);
-        CHECK_EQ(deferred.send_slice, send_slice);
-        CHECK_EQ(deferred.upstream_recv_slice, upstream_recv_slice);
+        CHECK_EQ(deferred.recv_slice.data(), recv_slice);
+        CHECK_EQ(deferred.send_slice.data(), send_slice);
+        CHECK_EQ(deferred.upstream_recv_slice.data(), upstream_recv_slice);
         CHECK_EQ(loop->free_top, free_before);
         CHECK_EQ(loop->pending_free_count, 1u);
         CHECK_EQ(loop->pending_free[0], conn_id);
@@ -78694,9 +78699,9 @@ TEST(iouring_retirement, completed_tombstone_isolates_downstream_pending_owner) 
     CHECK_EQ(deferred.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before + 1u);
-    CHECK_EQ(deferred.recv_slice, nullptr);
-    CHECK_EQ(deferred.send_slice, nullptr);
-    CHECK_EQ(deferred.upstream_recv_slice, nullptr);
+    CHECK_EQ(deferred.recv_slice.data(), nullptr);
+    CHECK_EQ(deferred.send_slice.data(), nullptr);
+    CHECK_EQ(deferred.upstream_recv_slice.data(), nullptr);
 
     loop->dispatch(downstream_final);
     loop->dispatch(downstream_final);
@@ -88666,7 +88671,8 @@ TEST(response_headers, committed_mutations_rewrite_forwarded_h1_headers) {
     u8 upstream_storage[1024]{};
     u8 response_header_storage[1024]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = response_header_storage;
+    conn.response_header_slice =
+        SliceSlot::from_raw(response_header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(response_header_storage, sizeof(response_header_storage));
     static const char response[] =
         "HTTP/1.1 200 OK\r\n"
@@ -88712,7 +88718,7 @@ TEST(response_headers, forwarded_mutations_fold_in_source_order) {
     u8 upstream_storage[512]{};
     u8 header_storage[512]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] = "HTTP/1.1 200 OK\r\nX-Set: origin\r\nX-Gone: origin\r\n\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
@@ -88746,7 +88752,7 @@ TEST(response_headers, forwarded_header_growth_does_not_need_upstream_body_headr
     u8 upstream_storage[128]{};
     u8 header_storage[256]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char prefix[] = "HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(prefix), sizeof(prefix) - 1);
@@ -88771,7 +88777,7 @@ TEST(response_headers, forwarded_mutations_keep_drain_close_signal) {
     u8 upstream_storage[256]{};
     u8 header_storage[256]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] =
         "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n";
@@ -88799,7 +88805,7 @@ TEST(response_headers, force_downstream_close_rewrites_unmutated_origin_header) 
         u8 upstream_storage[256]{};
         u8 header_storage[256]{};
         conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         const u32 response_len = static_cast<u32>(strlen(response));
         REQUIRE_EQ(
@@ -88866,7 +88872,7 @@ TEST(response_headers, forwarded_mutations_reject_runtime_header_injection) {
     u8 upstream_storage[256]{};
     u8 header_storage[256]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
@@ -88886,7 +88892,7 @@ TEST(response_headers, forwarded_mutations_reject_framing_headers) {
         u8 upstream_storage[256]{};
         u8 header_storage[256]{};
         conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         static const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody";
         conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
@@ -88911,7 +88917,7 @@ TEST(response_headers, forwarded_mutations_remove_matching_connection_nomination
     u8 upstream_storage[512]{};
     u8 header_storage[512]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] =
         "HTTP/1.1 200 OK\r\n"
@@ -88940,7 +88946,7 @@ TEST(response_headers, forwarded_empty_connection_and_header_values) {
     u8 upstream_storage[512]{};
     u8 header_storage[512]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] =
         "HTTP/1.1 200 OK\r\n"
@@ -88967,7 +88973,7 @@ TEST(response_headers, forwarded_remove_strips_stale_connection_nomination) {
     u8 upstream_storage[512]{};
     u8 header_storage[512]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] =
         "HTTP/1.1 200 OK\r\n"
@@ -88993,7 +88999,7 @@ TEST(response_headers, forwarded_add_drops_upstream_connection_nominated_field) 
     u8 upstream_storage[512]{};
     u8 header_storage[512]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] =
         "HTTP/1.1 200 OK\r\n"
@@ -89022,7 +89028,7 @@ TEST(response_headers, forwarded_connection_nomination_preserves_body_framing) {
     u8 upstream_storage[512]{};
     u8 header_storage[512]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] =
         "HTTP/1.1 200 OK\r\n"
@@ -89053,7 +89059,7 @@ TEST(response_headers, forwarded_101_unrelated_mutation_preserves_upgrade_handsh
     u8 upstream_storage[512]{};
     u8 header_storage[512]{};
     conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-    conn.response_header_slice = header_storage;
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] =
         "HTTP/1.1 101 Switching Protocols\r\n"
@@ -89082,7 +89088,7 @@ TEST(response_headers, forwarded_101_rejects_destructive_handshake_mutations) {
         u8 upstream_storage[256]{};
         u8 header_storage[256]{};
         conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
-        conn.response_header_slice = header_storage;
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         static const char response[] =
             "HTTP/1.1 101 Switching Protocols\r\n"
@@ -89111,7 +89117,7 @@ TEST(response_headers, stabilization_copies_only_mutations_that_survive_folding)
     Connection conn;
     conn.reset();
     u8 stable_storage[4]{};
-    conn.response_header_slice = stable_storage;
+    conn.response_header_slice = SliceSlot::from_raw(stable_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(stable_storage, sizeof(stable_storage));
     static const char source[] = "discardedkept";
     conn.resp_header_mutations[0] = {
@@ -89339,7 +89345,8 @@ TEST(http2, new_request_reset_clears_connection_wide_mutations) {
     Connection conn;
     conn.reset();
     u8 response_header_storage[64]{};
-    conn.response_header_slice = response_header_storage;
+    conn.response_header_slice =
+        SliceSlot::from_raw(response_header_storage, SlicePool::kSliceSize);
     conn.response_header_buf.bind(response_header_storage, sizeof(response_header_storage));
     conn.response_header_buf.write(reinterpret_cast<const u8*>("stale"), 5);
     conn.req_path_overridden = true;
@@ -91691,24 +91698,24 @@ TEST(epoll_response_sized_relay, only_current_response_promotes_and_send_pins_ar
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
     REQUIRE(loop->alloc_upstream_buf(*c));
-    u8* ordinary = c->upstream_recv_slice;
+    u8* ordinary = c->upstream_recv_slice.data();
     c->resp_body_remaining = 1024u * 1024u;
     c->resp_body_mode = BodyMode::Chunked;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     c->resp_body_mode = BodyMode::ContentLength;
     c->tls_active = true;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     c->tls_active = false;
     c->upstream_recv_buf.write(reinterpret_cast<const u8*>("pending"), 7);
     loop->backend.send_state[c->id].src = View::Borrowed::from(ordinary, 0);
     loop->backend.send_state[c->id].remaining = 7;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     loop->backend.clear_send_state(c->id);
     loop->upgrade_upstream_recv_to_bulk(*c);
-    REQUIRE(loop->pool.is_bulk(c->upstream_recv_slice));
+    REQUIRE(loop->pool.is_bulk(c->upstream_recv_slice.data()));
     CHECK_EQ(c->upstream_recv_buf.capacity(), EpollEventLoop::kLargeRelayBufferSize);
     CHECK_EQ(c->upstream_recv_buf.len(), 7u);
     CHECK_EQ(memcmp(c->upstream_recv_buf.data(), "pending", 7), 0);
@@ -91721,7 +91728,7 @@ TEST(epoll_response_sized_relay, only_current_response_promotes_and_send_pins_ar
         c->resp_body_mode = BodyMode::ContentLength;
         c->resp_body_remaining = 1024u * 1024u;
         loop->upgrade_upstream_recv_to_bulk(*c);
-        REQUIRE(loop->pool.is_bulk(c->upstream_recv_slice));
+        REQUIRE(loop->pool.is_bulk(c->upstream_recv_slice.data()));
         loop->release_upstream_relay_slice(*c);
     }
     c->resp_body_remaining = 4096;
@@ -91747,10 +91754,10 @@ TEST(epoll_response_sized_relay, allocation_failure_preserves_existing_receive_s
     REQUIRE(loop->alloc_upstream_buf(*c));
     c->resp_body_mode = BodyMode::ContentLength;
     c->resp_body_remaining = 1024u * 1024u;
-    u8* ordinary = c->upstream_recv_slice;
+    u8* ordinary = c->upstream_recv_slice.data();
     loop->pool.bulk_map_failed = true;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     CHECK_EQ(c->upstream_recv_buf.capacity(), SlicePool::kSliceSize);
     loop->pool.bulk_map_failed = false;
     loop->close_conn(*c);
@@ -91768,9 +91775,10 @@ TEST(epoll_response_sized_relay, large_receive_preserves_the_original_header_bou
     REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, fds), 0);
     c->fd = fds[0];
     REQUIRE(loop->backend.add_recv(c->fd, c->id));
-    c->upstream_recv_slice = loop->pool.alloc_bulk_for_overwrite();
-    REQUIRE(c->upstream_recv_slice != nullptr);
-    c->upstream_recv_buf.bind(c->upstream_recv_slice, loop->pool.bulk_buffer_size());
+    c->upstream_recv_slice =
+        SliceSlot::from_raw(loop->pool.alloc_bulk_for_overwrite(), SlicePool::kSliceSize);
+    REQUIRE(c->upstream_recv_slice.data() != nullptr);
+    c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), loop->pool.bulk_buffer_size());
     constexpr char prefix[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Large: ";
     c->upstream_recv_buf.write(reinterpret_cast<const u8*>(prefix), sizeof(prefix) - 1);
     __builtin_memset(c->upstream_recv_buf.write_ptr(), 'a', SlicePool::kSliceSize);
@@ -91795,9 +91803,10 @@ TEST(epoll_response_sized_relay, large_receive_preserves_the_original_header_bou
 
     c = loop->alloc_conn();
     REQUIRE(c != nullptr);
-    c->upstream_recv_slice = loop->pool.alloc_bulk_for_overwrite();
-    REQUIRE(c->upstream_recv_slice != nullptr);
-    c->upstream_recv_buf.bind(c->upstream_recv_slice, loop->pool.bulk_buffer_size());
+    c->upstream_recv_slice =
+        SliceSlot::from_raw(loop->pool.alloc_bulk_for_overwrite(), SlicePool::kSliceSize);
+    REQUIRE(c->upstream_recv_slice.data() != nullptr);
+    c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), loop->pool.bulk_buffer_size());
     constexpr char head[] = "HTTP/1.1 200 OK\r\nContent-Length: 32768\r\n\r\n";
     c->upstream_recv_buf.write(reinterpret_cast<const u8*>(head), sizeof(head) - 1);
     __builtin_memset(c->upstream_recv_buf.write_ptr(), 'x', 20u * 1024u);
@@ -91824,9 +91833,10 @@ TEST(epoll_response_sized_relay, one_shot_completion_releases_bulk_before_keepal
     c->fd = fds[0];
     REQUIRE(loop->backend.add_recv(c->fd, c->id));
     const u32 available = loop->pool.bulk_available();
-    c->upstream_recv_slice = loop->pool.alloc_bulk_for_overwrite();
-    REQUIRE(c->upstream_recv_slice != nullptr);
-    c->upstream_recv_buf.bind(c->upstream_recv_slice, loop->pool.bulk_buffer_size());
+    c->upstream_recv_slice =
+        SliceSlot::from_raw(loop->pool.alloc_bulk_for_overwrite(), SlicePool::kSliceSize);
+    REQUIRE(c->upstream_recv_slice.data() != nullptr);
+    c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), loop->pool.bulk_buffer_size());
     __builtin_memset(c->upstream_recv_buf.write_ptr(), 'x', 4096);
     c->upstream_recv_buf.commit(4096);
     c->upstream_send_len = 4096;
@@ -91853,31 +91863,31 @@ TEST(epoll_bulk_body, preserves_bytes_and_releases_idle_bulk) {
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
-    c->upstream_recv_slice = loop->pool.alloc();
-    REQUIRE(c->upstream_recv_slice != nullptr);
-    c->upstream_recv_buf.bind(c->upstream_recv_slice, SlicePool::kSliceSize);
+    c->upstream_recv_slice = SliceSlot::from_raw(loop->pool.alloc(), SlicePool::kSliceSize);
+    REQUIRE(c->upstream_recv_slice.data() != nullptr);
+    c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), SlicePool::kSliceSize);
     for (u32 i = 0; i < 127; ++i) c->upstream_recv_buf.write_ptr()[i] = static_cast<u8>(i);
     c->upstream_recv_buf.commit(127);
     c->resp_body_mode = BodyMode::ContentLength;
     c->resp_body_remaining = 1024 * 1024;
     const u32 available = loop->pool.bulk_available();
     loop->upgrade_upstream_recv_to_bulk(*c);
-    REQUIRE(loop->pool.is_bulk(c->upstream_recv_slice));
+    REQUIRE(loop->pool.is_bulk(c->upstream_recv_slice.data()));
     CHECK_EQ(c->upstream_recv_buf.capacity(), loop->pool.bulk_buffer_size());
     CHECK_EQ(c->upstream_recv_buf.len(), 127u);
     for (u32 i = 0; i < 127; ++i) CHECK_EQ(c->upstream_recv_buf.data()[i], static_cast<u8>(i));
     CHECK_EQ(loop->pool.bulk_available(), available - 1);
-    u8* const bulk = c->upstream_recv_slice;
+    u8* const bulk = c->upstream_recv_slice.data();
     loop->release_upstream_relay_slice(*c);
-    CHECK_EQ(c->upstream_recv_slice, bulk);  // unread bytes prohibit release
+    CHECK_EQ(c->upstream_recv_slice.data(), bulk);  // unread bytes prohibit release
     c->upstream_recv_buf.reset();
     loop->backend.send_state[c->id].src = View::Borrowed::from(bulk, 0);
     loop->backend.send_state[c->id].remaining = 64;
     loop->release_upstream_relay_slice(*c);
-    CHECK_EQ(c->upstream_recv_slice, bulk);  // partial send retains its source
+    CHECK_EQ(c->upstream_recv_slice.data(), bulk);  // partial send retains its source
     loop->backend.clear_send_state(c->id);
     loop->release_upstream_relay_slice(*c);
-    CHECK_FALSE(loop->pool.is_bulk(c->upstream_recv_slice));
+    CHECK_FALSE(loop->pool.is_bulk(c->upstream_recv_slice.data()));
     CHECK_EQ(c->upstream_recv_buf.capacity(), SlicePool::kSliceSize);
     CHECK_EQ(loop->pool.bulk_available(), available);
     loop->close_conn(*c);
@@ -91911,36 +91921,36 @@ TEST(epoll_bulk_body, refuses_ineligible_and_pinned_buffers_and_falls_back) {
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
-    c->upstream_recv_slice = loop->pool.alloc();
-    REQUIRE(c->upstream_recv_slice != nullptr);
-    c->upstream_recv_buf.bind(c->upstream_recv_slice, SlicePool::kSliceSize);
-    u8* const ordinary = c->upstream_recv_slice;
+    c->upstream_recv_slice = SliceSlot::from_raw(loop->pool.alloc(), SlicePool::kSliceSize);
+    REQUIRE(c->upstream_recv_slice.data() != nullptr);
+    c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), SlicePool::kSliceSize);
+    u8* const ordinary = c->upstream_recv_slice.data();
     c->resp_body_mode = BodyMode::ContentLength;
     c->resp_body_remaining = EpollEventLoop::kBulkRelayMinRemaining - 1;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     c->resp_body_remaining = 1024 * 1024;
     c->resp_body_mode = BodyMode::Chunked;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     c->resp_body_mode = BodyMode::ContentLength;
     c->tls_active = true;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     c->tls_active = false;
     loop->backend.send_state[c->id].src = View::Borrowed::from(ordinary, 0);
     loop->backend.send_state[c->id].remaining = 64;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     loop->backend.clear_send_state(c->id);
     loop->pool.bulk_map_failed = true;
     loop->upgrade_upstream_recv_to_bulk(*c);
-    CHECK_EQ(c->upstream_recv_slice, ordinary);
+    CHECK_EQ(c->upstream_recv_slice.data(), ordinary);
     CHECK_EQ(c->upstream_recv_buf.capacity(), SlicePool::kSliceSize);
     loop->pool.bulk_map_failed = false;
     const u32 available = loop->pool.bulk_available();
     loop->upgrade_upstream_recv_to_bulk(*c);
-    REQUIRE(loop->pool.is_bulk(c->upstream_recv_slice));
+    REQUIRE(loop->pool.is_bulk(c->upstream_recv_slice.data()));
     loop->close_conn(*c);  // aborting a large response returns the bulk slot
     CHECK_EQ(loop->pool.bulk_available(), available);
     loop->shutdown();
@@ -92350,7 +92360,7 @@ TEST(http2, buffered_upload_during_send_preserves_headroom_and_send_owner) {
     loop->backend.clear_ops();
     loop->handle_unhandled_recv(*conn, make_ev(conn->id, IoEventType::Recv, sizeof(bytes)));
     REQUIRE(conn->fd >= 0);
-    CHECK(loop->pool.is_bulk(conn->recv_slice));
+    CHECK(loop->pool.is_bulk(conn->recv_slice.data()));
     CHECK_EQ(conn->recv_buf.len(), sizeof(bytes));
     CHECK_EQ(__builtin_memcmp(conn->recv_buf.data(), bytes, sizeof(bytes)), 0);
     CHECK_EQ(conn->on_send, callback);
@@ -93064,8 +93074,8 @@ TEST(request_policy, preserve_host_connection_proto_uses_transport) {
     sockaddr_in endpoint{};
     auto check = [&](bool tls, const char* wire, const char* expected) {
         conn.reset();
-        conn.recv_slice = recv;
-        conn.send_slice = send;
+        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.bind_request_receive_buffer(recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         const u32 len = static_cast<u32>(strlen(wire));

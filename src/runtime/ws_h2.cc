@@ -63,7 +63,7 @@ bool fill_closes(WsH2Session& session) {
     for (u32 index = 0; index < 2; ++index) {
         bool& needed = index == 0 ? c.ws_close_upstream_need : c.ws_close_client_need;
         if (!needed || session.output_length[index]) continue;
-        u8* output = index == 0 ? c.ws_c2u_out : c.ws_u2c_out;
+        u8* output = index == 0 ? c.ws_c2u_out.data() : c.ws_u2c_out.data();
         u64& rng = index == 0 ? c.ws_c2u.mask_rng : c.ws_u2c.mask_rng;
         const i64 kN = ws_emit_close_payload(
             output, session.output_capacity(), index == 0, rng, c.ws_close_payload);
@@ -119,11 +119,11 @@ void ws_h2_destroy(SlicePool& pool, WsH2Session* session) {
     }
     c.json_arena.destroy();
     c.free_ws_codecs(pool);
-    if (c.ws_c2u_msg) pool.free(c.ws_c2u_msg);
-    if (c.ws_u2c_msg) pool.free(c.ws_u2c_msg);
-    if (c.ws_c2u_out) pool.free(c.ws_c2u_out);
-    if (c.ws_u2c_out) pool.free(c.ws_u2c_out);
-    if (c.response_header_slice) pool.free(c.response_header_slice);
+    c.ws_c2u_msg.release(pool);
+    c.ws_u2c_msg.release(pool);
+    c.ws_c2u_out.release(pool);
+    c.ws_u2c_out.release(pool);
+    c.response_header_slice.release(pool);
     session->~WsH2Session();
     pool.free(reinterpret_cast<u8*>(session));
 }
@@ -170,17 +170,18 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     if (c.ws_subprotocol.len.value() && !selected.eq(c.ws_subprotocol)) return false;
     if (selected.len.value()) {
         if (selected.len.value() > SlicePool::kSliceSize) return false;
-        c.response_header_slice = pool.alloc();
-        if (!c.response_header_slice) return false;
-        __builtin_memcpy(c.response_header_slice, selected.ptr, selected.len.to_u64());
-        c.ws_negotiated_subprotocol = {reinterpret_cast<const char*>(c.response_header_slice),
-                                       selected.len.value()};
+        SliceLease header_lease = pool.alloc_lease();
+        if (!header_lease) return false;
+        c.response_header_slice.store(pool, header_lease.transfer());
+        __builtin_memcpy(c.response_header_slice.data(), selected.ptr, selected.len.to_u64());
+        c.ws_negotiated_subprotocol = {
+            reinterpret_cast<const char*>(c.response_header_slice.data()), selected.len.value()};
     }
     if (!c.alloc_ws_buffers(pool)) return false;
-    const i64 output_capacity = pool.capacity_of(c.ws_c2u_out);
+    const i64 output_capacity = pool.capacity_of(c.ws_c2u_out.data());
     if ((output_capacity != SlicePool::kSliceSize &&
          output_capacity != SlicePool::kBulkSliceSize) ||
-        output_capacity != pool.capacity_of(c.ws_u2c_out))
+        output_capacity != range_int{pool.capacity_of(c.ws_u2c_out.data())}.value())
         return false;
     session.output_capacity_ = output_capacity;
     session.message_capacity_ = message_cap.value();
@@ -253,7 +254,8 @@ bool ws_h2_open(GrpcExchange& exchange) {
     if (session.output_capacity() != SlicePool::kSliceSize &&
         session.output_capacity() != SlicePool::kBulkSliceSize)
         return false;
-    const u8* buffer = index == 0 ? session.callback.ws_c2u_out : session.callback.ws_u2c_out;
+    const u8* buffer =
+        index == 0 ? session.callback.ws_c2u_out.data() : session.callback.ws_u2c_out.data();
     return offset >= 0 && length >= offset && length <= session.output_capacity() &&
            (length == 0 || buffer != nullptr);
 }
@@ -279,9 +281,9 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2
         const auto kStatus = ws_inspect(inspector,
                                         input,
                                         parser_length,
-                                        from_client ? c.ws_c2u_out : c.ws_u2c_out,
+                                        from_client ? c.ws_c2u_out.data() : c.ws_u2c_out.data(),
                                         session.output_capacity(),
-                                        from_client ? c.ws_c2u_msg : c.ws_u2c_msg,
+                                        from_client ? c.ws_c2u_msg.data() : c.ws_u2c_msg.data(),
                                         message_cap.value(),
                                         c.ws_handler,
                                         &c,
@@ -312,12 +314,13 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2
             return false;
         if (kStatus == WsClosingRead::Ping) {
             u64& rng = from_client ? c.ws_u2c.mask_rng : c.ws_c2u.mask_rng;
-            const i64 kProduced = ws_emit_pong_frame(from_client ? c.ws_u2c_out : c.ws_c2u_out,
-                                                     session.output_capacity(),
-                                                     !from_client,
-                                                     rng,
-                                                     ping,
-                                                     ping_length);
+            const i64 kProduced =
+                ws_emit_pong_frame(from_client ? c.ws_u2c_out.data() : c.ws_c2u_out.data(),
+                                   session.output_capacity(),
+                                   !from_client,
+                                   rng,
+                                   ping,
+                                   ping_length);
             if (!kProduced) return false;
             session.output_length[kReply] = kProduced;
             session.output_offset[kReply] = 0;
@@ -370,7 +373,7 @@ const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, i64* length) {
         *length = 0;
         return nullptr;
     }
-    return (from_client ? session.callback.ws_c2u_out : session.callback.ws_u2c_out) +
+    return (from_client ? session.callback.ws_c2u_out.data() : session.callback.ws_u2c_out.data()) +
            position.index();
 }
 

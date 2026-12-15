@@ -468,8 +468,8 @@ TEST(iouring_idle_trim, idle_keepalive_trimmed_once_then_serves_next_request) {
     REQUIRE(r.wait_idle());
     Connection* c = r.live_conn();
     REQUIRE(c != nullptr);
-    u8* const recv_slice = c->recv_slice;
-    u8* const send_slice = c->send_slice;
+    u8* const recv_slice = c->recv_slice.data();
+    u8* const send_slice = c->send_slice.data();
     // Serving a request dirtied pages in both bound slices.
     CHECK_GE(resident_pages(recv_slice, SlicePool::kSliceSize), 1u);
     CHECK_GE(resident_pages(send_slice, SlicePool::kSliceSize), 1u);
@@ -487,7 +487,7 @@ TEST(iouring_idle_trim, idle_keepalive_trimmed_once_then_serves_next_request) {
     CHECK_EQ(resident_pages(recv_slice, SlicePool::kSliceSize), 0u);
     CHECK_EQ(resident_pages(send_slice, SlicePool::kSliceSize), 0u);
     // Bindings are untouched.
-    CHECK(c->recv_slice == recv_slice && c->send_slice == send_slice);
+    CHECK(c->recv_slice.data() == recv_slice && c->send_slice.data() == send_slice);
     CHECK(c->recv_buf.data() == recv_slice && c->send_buf.data() == send_slice);
     CHECK_EQ(c->recv_buf.capacity(), SlicePool::kSliceSize);
     CHECK_EQ(c->send_buf.capacity(), SlicePool::kSliceSize);
@@ -647,8 +647,8 @@ Connection* stage_idle(TrimRig& r, i32 fake_fd) {
     c->on_recv = &on_header_received<IoUringEventLoop>;
     c->recv_armed = true;
     c->pending_ops = 1;  // the multishot recv: all an idle connection has outstanding
-    c->recv_slice[0] = 1;
-    c->send_slice[0] = 1;
+    c->recv_slice.data()[0] = 1;
+    c->send_slice.data()[0] = 1;
     r.loop->timer.add(c, r.loop->keepalive_timeout);
     return c;
 }
@@ -689,17 +689,20 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     // Fault in every host page of both slices. mincore reports all pages that
     // back the range (including any huge-page-backed pages), not only byte zero.
     const u32 page_size = SlicePool::kSliceSize / expected_resident_pages;
-    touch_slice_pages(sample->recv_slice, page_size);
-    touch_slice_pages(sample->send_slice, page_size);
-    const u32 recv_resident_pages = resident_pages(sample->recv_slice, SlicePool::kSliceSize);
-    const u32 send_resident_pages = resident_pages(sample->send_slice, SlicePool::kSliceSize);
+    touch_slice_pages(sample->recv_slice.data(), page_size);
+    touch_slice_pages(sample->send_slice.data(), page_size);
+    const auto recv_resident_pages =
+        resident_pages(sample->recv_slice.data(), SlicePool::kSliceSize);
+    const auto send_resident_pages =
+        resident_pages(sample->send_slice.data(), SlicePool::kSliceSize);
     if (recv_resident_pages != expected_resident_pages ||
         send_resident_pages != expected_resident_pages) {
         std::cerr << "idle-trim baseline residency: page_size=" << page_size
                   << " expected=" << expected_resident_pages << " recv=" << recv_resident_pages
                   << " send=" << send_resident_pages
-                  << " recv_ptr=" << static_cast<const void*>(sample->recv_slice)
-                  << " send_ptr=" << static_cast<const void*>(sample->send_slice) << '\n';
+                  << " recv_ptr=" << reinterpret_cast<const void*>(sample->recv_slice.data())
+                  << " send_ptr=" << reinterpret_cast<const void*>(sample->send_slice.data())
+                  << '\n';
     }
     CHECK_EQ(recv_resident_pages, expected_resident_pages);
     CHECK_EQ(send_resident_pages, expected_resident_pages);
@@ -731,8 +734,8 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
                  (kLive + IoUringEventLoop::kIdleTrimMaxTrims - 1) /
                      IoUringEventLoop::kIdleTrimMaxTrims -
                  1);
-    CHECK_EQ(resident_pages(sample->recv_slice, SlicePool::kSliceSize), 0u);
-    CHECK_EQ(resident_pages(sample->send_slice, SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(sample->recv_slice.data(), SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(sample->send_slice.data(), SlicePool::kSliceSize), 0u);
     // Further ticks (well before the 60 s expiry) examine nothing at all.
     for (u32 t = 0; t < 20; t++) CHECK_EQ(tick_delta(r).examined, 0u);
 }
@@ -824,8 +827,8 @@ TEST(iouring_idle_trim, stalled_loop_ticking_several_times_at_once_still_trims) 
     REQUIRE(b != nullptr);
     r.tick(9);  // stall: a is 12, b is 9 old — both inside the window in one go
     CHECK_EQ(r.loop->idle_trim_conns, 2u);
-    CHECK_EQ(resident_pages(a->recv_slice, SlicePool::kSliceSize), 0u);
-    CHECK_EQ(resident_pages(b->send_slice, SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(a->recv_slice.data(), SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(b->send_slice.data(), SlicePool::kSliceSize), 0u);
     r.tick(20);
     CHECK_EQ(r.loop->idle_trim_examined, 2u);
 }
@@ -839,8 +842,8 @@ TEST(iouring_idle_trim, wheel_cursor_wraps_and_each_idle_period_trims_once) {
         for (u32 t = 0; t < 40; t++) r.tick();
         CHECK_EQ(r.loop->idle_trim_conns, static_cast<u64>(period));
         CHECK_EQ(r.loop->idle_trim_madvise, 2ull * period);
-        c->recv_slice[0] = 1;  // dirty again, as a served request would
-        c->send_slice[0] = 1;
+        c->recv_slice.data()[0] = 1;  // dirty again, as a served request would
+        c->send_slice.data()[0] = 1;
         r.loop->timer.refresh(c, r.loop->keepalive_timeout);  // ...and re-arm
     }
     CHECK_GT(r.loop->timer.cursor, TimerWheel::Tick{2 * TimerWheel::kSlots});
@@ -913,10 +916,10 @@ TEST(iouring_idle_trim, discard_failure_does_not_mark_or_count_the_connection) {
     // Rebind both buffers to memory the pool does not own: eligible (the binding is
     // consistent) but discard_bound() refuses every slice.
     alignas(4096) static u8 foreign[2][SlicePool::kSliceSize];
-    u8* const real_recv = c->recv_slice;
-    u8* const real_send = c->send_slice;
-    c->recv_slice = foreign[0];
-    c->send_slice = foreign[1];
+    u8* const real_recv = c->recv_slice.data();
+    u8* const real_send = c->send_slice.data();
+    c->recv_slice = SliceSlot::from_raw(foreign[0], SlicePool::kSliceSize);
+    c->send_slice = SliceSlot::from_raw(foreign[1], SlicePool::kSliceSize);
     c->recv_buf.bind(foreign[0], SlicePool::kSliceSize);
     c->send_buf.bind(foreign[1], SlicePool::kSliceSize);
     REQUIRE(loop.idle_trim_eligible(*c));
@@ -924,8 +927,8 @@ TEST(iouring_idle_trim, discard_failure_does_not_mark_or_count_the_connection) {
     CHECK_EQ(loop.idle_trim_examined, 1u);
     CHECK_EQ(loop.idle_trim_madvise, 0u);
     CHECK_EQ(loop.idle_trim_conns, 0u);  // not counted as trimmed
-    c->recv_slice = real_recv;
-    c->send_slice = real_send;
+    c->recv_slice = SliceSlot::from_raw(real_recv, SlicePool::kSliceSize);
+    c->send_slice = SliceSlot::from_raw(real_send, SlicePool::kSliceSize);
     c->recv_buf.bind(real_recv, SlicePool::kSliceSize);
     c->send_buf.bind(real_send, SlicePool::kSliceSize);
 }
@@ -1011,8 +1014,10 @@ TEST(iouring_idle_trim, every_non_whitelisted_state_is_ineligible) {
          [](auto&, auto& c) { c.tls_active = true; },
          [](auto&, auto& c) { c.tls_active = false; }},
         {"tls mid-handshake",
-         [](auto&, auto& c) { c.tls_in_slice = const_cast<u8*>(&kByte); },
-         [](auto&, auto& c) { c.tls_in_slice = nullptr; }},
+         [](auto&, auto& c) {
+             c.tls_in_slice = SliceSlot::from_raw(const_cast<u8*>(&kByte), SlicePool::kSliceSize);
+         },
+         [](auto&, auto& c) { c.tls_in_slice = {}; }},
         {"ws tunnel",
          [](auto&, auto& c) { c.is_ws_tunnel = true; },
          [](auto&, auto& c) { c.is_ws_tunnel = false; }},
@@ -1125,7 +1130,7 @@ TEST(iouring_idle_trim, upstream_recv_slice_is_trimmed_only_when_quiet) {
     REQUIRE(c != nullptr);
     u8* up = loop.pool.alloc();
     REQUIRE(up != nullptr);
-    c->upstream_recv_slice = up;
+    c->upstream_recv_slice = SliceSlot::from_raw(up, SlicePool::kSliceSize);
     c->upstream_recv_buf.bind(up, SlicePool::kSliceSize);
     up[0] = 1;
     static const u8 kByte = 0;
@@ -1168,7 +1173,7 @@ TEST(iouring_idle_trim, upstream_recv_slice_is_trimmed_only_when_quiet) {
     CHECK_EQ(resident_pages(up, SlicePool::kSliceSize), 1u);
     c->upstream_recv_direct_armed = false;
     c->upstream_recv_buf.bind(nullptr, 0);
-    c->upstream_recv_slice = nullptr;
+    c->upstream_recv_slice = {};
     loop.pool.free(up);
 }
 
@@ -1187,8 +1192,8 @@ TEST(iouring_idle_trim, non_empty_send_buffer_keeps_its_slice_untouched) {
     for (u32 i = 0; i < 12; i++) r.tick();
     CHECK_EQ(loop.idle_trim_conns, 1u);
     CHECK_EQ(loop.idle_trim_madvise, 1u);  // recv slice only
-    CHECK_EQ(resident_pages(c->recv_slice, SlicePool::kSliceSize), 0u);
-    CHECK_EQ(resident_pages(c->send_slice, SlicePool::kSliceSize), 1u);
+    CHECK_EQ(resident_pages(c->recv_slice.data(), SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(c->send_slice.data(), SlicePool::kSliceSize), 1u);
     CHECK_EQ(memcmp(c->send_buf.data(), kStale, sizeof(kStale) - 1), 0);
 }
 
@@ -1205,7 +1210,7 @@ Connection* stage_idle_with_upstream(TrimRig& r, i32 fake_fd) {
     if (c == nullptr) return nullptr;
     u8* up = r.loop->pool.alloc();
     if (up == nullptr) return nullptr;
-    c->upstream_recv_slice = up;
+    c->upstream_recv_slice = SliceSlot::from_raw(up, SlicePool::kSliceSize);
     c->upstream_recv_buf.bind(up, SlicePool::kSliceSize);
     up[0] = 1;
     return c;
@@ -1279,7 +1284,11 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // adds 8 bytes in either build without adding alignment padding.
     // Replacing TlsEngine's raw ciphertext in/out pointers with checked View
     // and Buffer slots increases TlsEngine from 72 to 88 bytes (+16 bytes).
-    CHECK_EQ(sizeof(Connection), 6776u);
+    // Replacing the remaining raw ConnectionBase RCU config (4 PinnedConfigSlot,
+    // +32), borrowed byte-slice (5 View::Borrowed, +40), and slice ownership
+    // (12 SliceSlot, +96) pointers adds 168 bytes in either build without
+    // adding alignment padding.
+    CHECK_EQ(sizeof(Connection), 6944u);
 }
 
 TEST(iouring_idle_trim,
@@ -1330,8 +1339,8 @@ TEST(iouring_idle_trim, batched_tick_advises_everything_in_one_call_up_to_the_ch
         CHECK_EQ(r.loop->idle_trim_batches, 1u);
         CHECK_EQ(r.loop->idle_trim_fallback, 0u);
         CHECK_EQ(r.loop->idle_trim_madvise, static_cast<u64>(kChunk));
-        CHECK_EQ(resident_pages(first->recv_slice, SlicePool::kSliceSize), 0u);
-        CHECK_EQ(resident_pages(lastc->send_slice, SlicePool::kSliceSize), 0u);
+        CHECK_EQ(resident_pages(first->recv_slice.data(), SlicePool::kSliceSize), 0u);
+        CHECK_EQ(resident_pages(lastc->send_slice.data(), SlicePool::kSliceSize), 0u);
     }
     // The cap: every connection contributes three ranges, so the largest batch is
     // kIdleTrimMaxRanges = one full chunk plus a remainder, in two calls.
@@ -1359,10 +1368,10 @@ TEST(iouring_idle_trim, batched_tick_advises_everything_in_one_call_up_to_the_ch
         r.tick();
         CHECK_EQ(r.loop->idle_trim_conns, static_cast<u64>(kConns));
         // Pages of both ends of the array (first and last chunk) are really gone.
-        CHECK_EQ(resident_pages(c0->recv_slice, SlicePool::kSliceSize), 0u);
-        CHECK_EQ(resident_pages(c0->upstream_recv_slice, SlicePool::kSliceSize), 0u);
-        CHECK_EQ(resident_pages(clast->send_slice, SlicePool::kSliceSize), 0u);
-        CHECK_EQ(resident_pages(clast->upstream_recv_slice, SlicePool::kSliceSize), 0u);
+        CHECK_EQ(resident_pages(c0->recv_slice.data(), SlicePool::kSliceSize), 0u);
+        CHECK_EQ(resident_pages(c0->upstream_recv_slice.data(), SlicePool::kSliceSize), 0u);
+        CHECK_EQ(resident_pages(clast->send_slice.data(), SlicePool::kSliceSize), 0u);
+        CHECK_EQ(resident_pages(clast->upstream_recv_slice.data(), SlicePool::kSliceSize), 0u);
     }
 }
 
@@ -1389,8 +1398,8 @@ TEST(iouring_idle_trim, short_batch_return_falls_back_to_per_slice_for_the_remai
                  2ull * kConns - static_cast<u64>(allowed < 0 ? 0 : allowed));
         CHECK_EQ(r.loop->idle_trim_batches, 1u);  // attempted calls, injected or real
         CHECK(r.loop->idle_trim_pidfd >= 0);      // a soft failure keeps the feature on
-        CHECK_EQ(resident_pages(first->recv_slice, SlicePool::kSliceSize), 0u);
-        CHECK_EQ(resident_pages(lastc->send_slice, SlicePool::kSliceSize), 0u);
+        CHECK_EQ(resident_pages(first->recv_slice.data(), SlicePool::kSliceSize), 0u);
+        CHECK_EQ(resident_pages(lastc->send_slice.data(), SlicePool::kSliceSize), 0u);
         g_batch_allowed = -1;
     }
 }
@@ -1420,10 +1429,10 @@ TEST(iouring_idle_trim, short_return_inside_the_second_chunk_advises_the_tail_pe
     CHECK_EQ(r.loop->idle_trim_madvise, static_cast<u64>(kTotal));
     CHECK_EQ(r.loop->idle_trim_fallback, static_cast<u64>(kTotal - 20));
     // The last connection's ranges are in the second chunk's per-slice remainder.
-    CHECK_EQ(resident_pages(clast->recv_slice, SlicePool::kSliceSize), 0u);
-    CHECK_EQ(resident_pages(clast->send_slice, SlicePool::kSliceSize), 0u);
-    CHECK_EQ(resident_pages(clast->upstream_recv_slice, SlicePool::kSliceSize), 0u);
-    CHECK_EQ(resident_pages(c0->recv_slice, SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(clast->recv_slice.data(), SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(clast->send_slice.data(), SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(clast->upstream_recv_slice.data(), SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(c0->recv_slice.data(), SlicePool::kSliceSize), 0u);
 }
 
 TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feature_off) {
@@ -1443,19 +1452,19 @@ TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feat
     CHECK_EQ(loop.idle_trim_conns, static_cast<u64>(kConns));
     CHECK_EQ(loop.idle_trim_madvise, 2ull * kConns);
     CHECK_EQ(loop.idle_trim_fallback, 2ull * kConns);
-    CHECK_EQ(resident_pages(c[3]->recv_slice, SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(c[3]->recv_slice.data(), SlicePool::kSliceSize), 0u);
     // ...and the feature is now off for good: nothing is examined or written again.
     CHECK_EQ(loop.idle_trim_pidfd, -1);
     g_batch_allowed = -1;
     const u64 batches = loop.idle_trim_batches;
     const u64 examined = loop.idle_trim_examined;
     loop.timer.refresh(c[0], loop.keepalive_timeout);
-    c[0]->recv_slice[0] = 1;
+    c[0]->recv_slice.data()[0] = 1;
     for (u32 t = 0; t < 12; t++) r.tick();
     CHECK_EQ(loop.idle_trim_examined, examined);
     CHECK_EQ(loop.idle_trim_batches, batches);
     CHECK(!c[0]->idle_trim_examined);
-    CHECK_EQ(resident_pages(c[0]->recv_slice, SlicePool::kSliceSize), 1u);
+    CHECK_EQ(resident_pages(c[0]->recv_slice.data(), SlicePool::kSliceSize), 1u);
     // A transient failure (EAGAIN) is retried on the next tick instead.
     TrimRig r2;
     if (!r2.init(kConns + 8, false)) SKIP("io_uring or process_madvise unavailable");
@@ -1466,11 +1475,11 @@ TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feat
     CHECK(r2.loop->idle_trim_pidfd >= 0);
     g_batch_allowed = -1;
     r2.loop->timer.refresh(d, r2.loop->keepalive_timeout);
-    d->recv_slice[0] = 1;
+    d->recv_slice.data()[0] = 1;
     const u64 b2 = r2.loop->idle_trim_batches;
     for (u32 t = 0; t < kMinIdleTicks + 1; t++) r2.tick();
     CHECK_EQ(r2.loop->idle_trim_batches, b2 + 1);
-    CHECK_EQ(resident_pages(d->recv_slice, SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(d->recv_slice.data(), SlicePool::kSliceSize), 0u);
 }
 
 TEST(iouring_idle_trim, connection_counts_only_if_a_slice_was_really_advised) {
@@ -1487,27 +1496,27 @@ TEST(iouring_idle_trim, connection_counts_only_if_a_slice_was_really_advised) {
     // madvise (not counted, its pages stay), connection 4 only its send slice (still
     // counted: one of its slices was advised).
     g_batch_allowed = -2;
-    g_fail_slice_a = c[1]->recv_slice;
-    g_fail_slice_b = c[1]->send_slice;
+    g_fail_slice_a = c[1]->recv_slice.data();
+    g_fail_slice_b = c[1]->send_slice.data();
     tick_to_first_trim(r);
     CHECK_EQ(r.loop->idle_trim_conns, static_cast<u64>(kConns - 1));
     CHECK_EQ(r.loop->idle_trim_madvise, 2ull * (kConns - 1));
-    CHECK_EQ(resident_pages(c[1]->recv_slice, SlicePool::kSliceSize), 1u);
-    CHECK_EQ(resident_pages(c[1]->send_slice, SlicePool::kSliceSize), 1u);
-    CHECK_EQ(resident_pages(c[0]->recv_slice, SlicePool::kSliceSize), 0u);
-    CHECK_EQ(resident_pages(c[5]->send_slice, SlicePool::kSliceSize), 0u);
-    g_fail_slice_a = c[4]->send_slice;
+    CHECK_EQ(resident_pages(c[1]->recv_slice.data(), SlicePool::kSliceSize), 1u);
+    CHECK_EQ(resident_pages(c[1]->send_slice.data(), SlicePool::kSliceSize), 1u);
+    CHECK_EQ(resident_pages(c[0]->recv_slice.data(), SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(c[5]->send_slice.data(), SlicePool::kSliceSize), 0u);
+    g_fail_slice_a = c[4]->send_slice.data();
     g_fail_slice_b = nullptr;
     r.loop->timer.refresh(c[4], r.loop->keepalive_timeout);  // a fresh idle period
-    c[4]->recv_slice[0] = 1;
-    c[4]->send_slice[0] = 1;
+    c[4]->recv_slice.data()[0] = 1;
+    c[4]->send_slice.data()[0] = 1;
     const u64 conns_before = r.loop->idle_trim_conns;
     const u64 madvise_before = r.loop->idle_trim_madvise;
     for (u32 t = 0; t < kMinIdleTicks + 1; t++) r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, conns_before + 1);
     CHECK_EQ(r.loop->idle_trim_madvise, madvise_before + 1);
-    CHECK_EQ(resident_pages(c[4]->recv_slice, SlicePool::kSliceSize), 0u);
-    CHECK_EQ(resident_pages(c[4]->send_slice, SlicePool::kSliceSize), 1u);
+    CHECK_EQ(resident_pages(c[4]->recv_slice.data(), SlicePool::kSliceSize), 0u);
+    CHECK_EQ(resident_pages(c[4]->send_slice.data(), SlicePool::kSliceSize), 1u);
 }
 
 TEST(iouring_idle_trim, probe_failure_turns_the_feature_off_entirely) {
@@ -1530,8 +1539,8 @@ TEST(iouring_idle_trim, probe_failure_turns_the_feature_off_entirely) {
         CHECK_EQ(loop.idle_trim_madvise, 0u);
         CHECK_EQ(loop.idle_trim_batches, 0u);
         CHECK(!c->idle_trim_examined);  // no connection field was written
-        CHECK_EQ(resident_pages(c->recv_slice, SlicePool::kSliceSize), 1u);
-        CHECK_EQ(resident_pages(c->send_slice, SlicePool::kSliceSize), 1u);
+        CHECK_EQ(resident_pages(c->recv_slice.data(), SlicePool::kSliceSize), 1u);
+        CHECK_EQ(resident_pages(c->send_slice.data(), SlicePool::kSliceSize), 1u);
         // The probe can succeed later (capability restored): the feature comes back.
         g_fail_point = -1;
         const bool can = loop.probe_idle_trim();
@@ -1669,14 +1678,14 @@ TEST(iouring_idle_trim, proxied_connection_is_trimmed_and_serves_the_next_proxie
     REQUIRE(r.wait_idle());
     Connection* c = r.live_conn();
     REQUIRE(c != nullptr);
-    u8* const recv_slice = c->recv_slice;
-    u8* const send_slice = c->send_slice;
+    u8* const recv_slice = c->recv_slice.data();
+    u8* const send_slice = c->send_slice.data();
     CHECK_GE(resident_pages(recv_slice, SlicePool::kSliceSize), 1u);
     for (u32 t = 0; t < 12 && r.loop->idle_trim_conns == 0; t++) r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 1u);
     CHECK_EQ(resident_pages(recv_slice, SlicePool::kSliceSize), 0u);
     CHECK_EQ(resident_pages(send_slice, SlicePool::kSliceSize), 0u);
-    CHECK(c->recv_slice == recv_slice && c->send_slice == send_slice);  // still bound
+    CHECK(c->recv_slice.data() == recv_slice && c->send_slice.data() == send_slice);  // still bound
     // The next proxied request on the same connection is served byte-exact, and the
     // upstream saw exactly one more request.
     std::string second;

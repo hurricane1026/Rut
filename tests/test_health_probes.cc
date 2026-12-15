@@ -317,7 +317,7 @@ void timeout_and_reclaim(rut::test::TestCase* _tc) {
     if constexpr (requires { rig.loop->pending_free_count; }) {
         CHECK(probe_in_flight(0, 0));
         CHECK(probe->pending_ops > 0);
-        CHECK(probe->upstream_recv_slice != nullptr);
+        CHECK(probe->upstream_recv_slice.data() != nullptr);
         CHECK_FALSE(start_health_probe(rig.loop, 0, 0));
     }
     REQUIRE(rig.until([&] { return !probe_in_flight(0, 0); }));
@@ -876,7 +876,7 @@ void tcp_health_and_recovery(rut::test::TestCase* _tc) {
         REQUIRE(probe);
         CHECK(probe->health_probe_tcp);
         CHECK_EQ(probe->recv_buf.len(), 0u);
-        CHECK_EQ(probe->upstream_recv_slice, nullptr);
+        CHECK_EQ(probe->upstream_recv_slice.data(), nullptr);
         CHECK_FALSE(probe->h1_tls_transport);
         CHECK(probe->h2.empty());
         Socket peer;
@@ -1061,7 +1061,7 @@ TEST(health_probe, iouring_cancel_retries_after_sq_pressure) {
     backend.disable_full_sq_flush = false;
     *backend.sq_tail = kOriginalTail;
     CHECK(probe_in_flight(0, 0));
-    CHECK(probe->upstream_recv_slice != nullptr);
+    CHECK(probe->upstream_recv_slice.data() != nullptr);
     CHECK_EQ(probe->upstream_retirement_cancel_retry, kUpstreamOpRecv);
     CHECK_EQ(rig.loop->upstream_retirement_retry_count, 1u);
     CHECK_FALSE(start_health_probe(rig.loop, 0, 0));
@@ -1963,9 +1963,9 @@ void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first)
     c->resp_body_mode = BodyMode::ContentLength;
     c->resp_body_remaining = 2;
     c->proxy_resp_started = true;
-    c->upstream_recv_slice = rig.loop->pool.alloc();
-    REQUIRE(c->upstream_recv_slice);
-    c->upstream_recv_buf.bind(c->upstream_recv_slice, SlicePool::kSliceSize);
+    c->upstream_recv_slice = SliceSlot::from_raw(rig.loop->pool.alloc(), SlicePool::kSliceSize);
+    REQUIRE(c->upstream_recv_slice.data());
+    c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), SlicePool::kSliceSize);
     c->set_slots(nullptr, nullptr, &on_response_body_recvd<Loop>, nullptr);
     rig.loop->epoch_enter();
     if constexpr (requires { rig.loop->backend.active_upstream_episode[c->id]; })

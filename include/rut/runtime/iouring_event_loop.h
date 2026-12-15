@@ -1752,8 +1752,9 @@ private:
                 if (!late.try_set((range_int{c.recv_buf.len()} - range_int{prefix}).value()))
                     return false;
                 if (late.value() != 0)
-                    __builtin_memmove(
-                        c.recv_slice, c.recv_buf.data() + range_int{prefix}.index(), late.to_u64());
+                    __builtin_memmove(c.recv_slice.data(),
+                                      c.recv_buf.data() + range_int{prefix}.index(),
+                                      late.to_u64());
                 c.clear_raw_request_target_witness();
                 c.recv_buf.set_len(late.value());
                 return true;
@@ -3174,19 +3175,19 @@ public:
     // never pay the cost. Returns false if SlicePool is exhausted.
     bool alloc_upstream_buf(ConnectionBase& c) {
         if (c.upstream_recv_slice) return true;  // already allocated
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.upstream_recv_slice = s;
-        c.upstream_recv_buf.bind(s, SlicePool::kSliceSize);
+        c.upstream_recv_slice.store_into_empty(s.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
     bool alloc_response_header_buf(ConnectionBase& c) {
         if (c.response_header_slice) return true;
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.response_header_slice = s;
-        c.response_header_buf.bind(s, SlicePool::kSliceSize);
+        c.response_header_slice.store_into_empty(s.transfer());
+        c.response_header_buf.bind(c.response_header_slice.data(), SlicePool::kSliceSize);
         return true;
     }
 
@@ -3226,9 +3227,9 @@ public:
             return false;
         }
         u8* out = static_cast<u8*>(out_region);
-        c.tls_in_slice = in;
+        c.tls_in_slice = SliceSlot::from_raw(in, kTlsInputSize);
         c.tls_in_buf.bind(in, kTlsInputSize);
-        c.tls_out_slice = out;
+        c.tls_out_slice = SliceSlot::from_raw(out, kTlsOutBufCap);
         c.tls_out_buf.bind(out, kTlsOutBufCap);
         c.tls_active = true;
         c.tls_handshake_complete = false;
@@ -3242,31 +3243,33 @@ public:
     // application frames; the existing mmap ownership remains unchanged.
     bool grow_h2_tls_input(Connection& c) {
         if (c.tls_in_buf.capacity() >= SlicePool::kBulkSliceSize) return true;
-        u8* region = pool.alloc_bulk();
+        SliceLease region = pool.alloc_bulk_lease();
         if (!region) return false;
-        const u32 n = c.tls_in_buf.len();
-        __builtin_memcpy(region, c.tls_in_buf.data(), n);
-        munmap(c.tls_in_slice, c.tls_in_buf.capacity());
-        c.tls_in_slice = region;
-        c.tls_in_buf.bind(c.tls_in_slice, SlicePool::kBulkSliceSize);
+        const auto n = c.tls_in_buf.len();
+        __builtin_memcpy(region.data(), c.tls_in_buf.data(), n);
+        munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
+        c.tls_in_slice = {};
+        c.tls_in_slice.store_into_empty(region.transfer());
+        c.tls_in_buf.bind(c.tls_in_slice.data(), SlicePool::kBulkSliceSize);
         c.tls_in_buf.commit(n);
         return true;
     }
 
     void free_tls_in_buf(ConnectionBase& c) {
-        if (!c.tls_in_slice) return;
-        if (pool.is_bulk(c.tls_in_slice))
-            pool.free(c.tls_in_slice);
-        else
-            munmap(c.tls_in_slice, c.tls_in_buf.capacity());
-        c.tls_in_slice = nullptr;
+        if (c.tls_in_slice.empty()) return;
+        if (pool.is_bulk(c.tls_in_slice.data())) {
+            c.tls_in_slice.release(pool);
+        } else {
+            munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
+            c.tls_in_slice = {};
+        }
         c.tls_in_buf.bind(nullptr, 0);
     }
 
     void free_tls_out_buf(ConnectionBase& c) {
-        if (!c.tls_out_slice) return;  // tls_out_slice is the mmap base (see tls_setup)
-        munmap(c.tls_out_slice, kTlsOutBufCap);
-        c.tls_out_slice = nullptr;
+        if (c.tls_out_slice.empty()) return;  // tls_out_slice is the mmap base (see tls_setup)
+        munmap(c.tls_out_slice.data(), kTlsOutBufCap);
+        c.tls_out_slice = {};
         c.tls_out_buf.bind(nullptr, 0);
     }
 
@@ -3329,34 +3332,15 @@ public:
             RUT_TRAP("IoUringEventLoop::finalize_quiescent_slot proof/slot mismatch");
         if (c.is_health_probe || c.health_probe_guard_inherited) release_health_probe_guard(c);
         if (c.recv_slice) {
-            pool.free(c.recv_slice);
-            c.recv_slice = nullptr;
+            c.recv_slice.release(pool);
             c.recv_slice_capacity = 0;
         }
-        if (c.send_slice) {
-            pool.free(c.send_slice);
-            c.send_slice = nullptr;
-        }
-        if (c.upstream_recv_slice) {
-            pool.free(c.upstream_recv_slice);
-            c.upstream_recv_slice = nullptr;
-        }
-        if (c.upstream_relay_slice) {
-            pool.free(c.upstream_relay_slice);
-            c.upstream_relay_slice = nullptr;
-        }
-        if (c.response_header_slice) {
-            pool.free(c.response_header_slice);
-            c.response_header_slice = nullptr;
-        }
-        if (c.ws_c2u_out) {
-            pool.free(c.ws_c2u_out);
-            c.ws_c2u_out = nullptr;
-        }
-        if (c.ws_u2c_out) {
-            pool.free(c.ws_u2c_out);
-            c.ws_u2c_out = nullptr;
-        }
+        c.send_slice.release(pool);
+        c.upstream_recv_slice.release(pool);
+        c.upstream_relay_slice.release(pool);
+        c.response_header_slice.release(pool);
+        c.ws_c2u_out.release(pool);
+        c.ws_u2c_out.release(pool);
         close_response_splice_pipe(c);
         release_deferred_epoch(c);
         c.response_body_tail.release();
@@ -3467,9 +3451,8 @@ public:
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
-        u8* const send_ptr = ss.release_ownership();
-        conns[id].send_slice = send_ptr;
-        conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
+        conns[id].send_slice.store_into_empty(ss.transfer());
+        conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
         if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
@@ -3485,8 +3468,8 @@ public:
     void free_conn_impl(Connection& c) {
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
-        free_ws_handshake_slice(c.ws_handshake_slice);
-        c.ws_handshake_slice = nullptr;
+        free_ws_handshake_slice(c.ws_handshake_slice.data());
+        c.ws_handshake_slice = {};
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         timer.remove(&c);
@@ -3506,14 +3489,8 @@ public:
         // kernel op), so reclaim them now. Output slices can be owned by a send and
         // are reclaimed only after pending operations drain.
         c.free_ws_codecs(pool);
-        if (c.ws_c2u_msg) {
-            pool.free(c.ws_c2u_msg);
-            c.ws_c2u_msg = nullptr;
-        }
-        if (c.ws_u2c_msg) {
-            pool.free(c.ws_u2c_msg);
-            c.ws_u2c_msg = nullptr;
-        }
+        c.ws_c2u_msg.release(pool);
+        c.ws_u2c_msg.release(pool);
         // Reclaim immediately only when FlightLedger proves every ordinary op,
         // independent kernel owner, deadline send close ledger, and batch reuse
         // pin have drained and accounting is not quarantined.
@@ -3528,20 +3505,20 @@ public:
             return;
         }
         // Kernel ownership remains: defer until its CQEs drain.
-        u8* ws_c2u_out = c.ws_c2u_out;
-        u8* ws_u2c_out = c.ws_u2c_out;
-        u8* rs = c.recv_slice;
-        u8* ss = c.send_slice;
+        const SliceSlot ws_c2u_out = c.ws_c2u_out;
+        const SliceSlot ws_u2c_out = c.ws_u2c_out;
+        const SliceSlot rs = c.recv_slice;
+        const SliceSlot ss = c.send_slice;
         auto response_body_tail = c.response_body_tail;
         const auto chain_direct_recv_owner = c.chain_direct_recv_owner;
         const auto relay_owner = c.relay_owner;
         const bool upstream_recv_direct_armed = c.upstream_recv_direct_armed;
-        u8* us = c.upstream_recv_slice;
-        u8* relay = c.upstream_relay_slice;
-        u8* hs = c.response_header_slice;
-        u8* tin = c.tls_in_slice;
+        const SliceSlot us = c.upstream_recv_slice;
+        const SliceSlot relay = c.upstream_relay_slice;
+        const SliceSlot hs = c.response_header_slice;
+        const SliceSlot tin = c.tls_in_slice;
         const i64 tin_capacity = c.tls_in_buf.capacity();
-        u8* tout = c.tls_out_slice;
+        const SliceSlot tout = c.tls_out_slice;
         u32 ops = c.pending_ops;
         const u8 allocated_shard = c.shard_id;
         const u32 retiring_episode = c.upstream_retiring_episode;
@@ -3578,7 +3555,7 @@ public:
         conns[cid].ws_c2u_out = ws_c2u_out;
         conns[cid].ws_u2c_out = ws_u2c_out;
         conns[cid].recv_slice = rs;
-        conns[cid].recv_slice_capacity = rs != nullptr ? SlicePool::kSliceSize : 0;
+        conns[cid].recv_slice_capacity = !rs.empty() ? SlicePool::kSliceSize : 0;
         conns[cid].send_slice = ss;
         conns[cid].response_body_tail = response_body_tail;
         conns[cid].chain_direct_recv_owner = chain_direct_recv_owner;
@@ -3588,7 +3565,7 @@ public:
         conns[cid].upstream_relay_slice = relay;
         conns[cid].response_header_slice = hs;
         conns[cid].tls_in_slice = tin;
-        if (tin) conns[cid].tls_in_buf.bind(tin, tin_capacity);
+        if (tin) conns[cid].tls_in_buf.bind(tin.data(), tin_capacity);
         conns[cid].tls_out_slice = tout;
         conns[cid].pending_ops = ops;
         conns[cid].upstream_retiring_episode = retiring_episode;
@@ -4217,9 +4194,9 @@ public:
 
     bool alloc_upstream_relay_slice(Connection& c) {
         if (c.upstream_relay_slice) return true;
-        u8* s = pool.alloc();
+        SliceLease s = pool.alloc_lease();
         if (!s) return false;
-        c.upstream_relay_slice = s;
+        c.upstream_relay_slice.store_into_empty(s.transfer());
         return true;
     }
 
@@ -4772,7 +4749,7 @@ public:
     // regardless of whether a direct recv is currently armed into the
     // *other* buffer (c.upstream_recv_slice) — they're never the same one.
     u8* take_relay_recv_buffer(Connection& c) {
-        u8* idle = c.upstream_relay_slice;
+        u8* idle = c.upstream_relay_slice.data();
         if (idle == nullptr || pool.is_bulk(idle) || c.resp_body_remaining < kBulkRelayMinRemaining)
             return idle;
         u8* bulk = pool.alloc_bulk();
@@ -4797,27 +4774,25 @@ public:
     // kernel memory; the next opportunity (or release_upstream_relay_slice)
     // retries it once the recv is no longer armed direct.
     void upgrade_upstream_recv_to_bulk(Connection& c) {
-        u8* cur = c.upstream_recv_slice;
+        u8* cur = c.upstream_recv_slice.data();
         if (cur == nullptr || pool.is_bulk(cur) || c.resp_body_mode != BodyMode::ContentLength ||
             c.resp_body_remaining < kBulkRelayMinRemaining || c.upstream_recv_direct_armed)
             return;
-        u8* bulk = pool.alloc_bulk();
-        if (bulk == nullptr) return;
-        const u32 kBuffered = c.upstream_recv_buf.len();
-        if (kBuffered != 0) __builtin_memcpy(bulk, c.upstream_recv_buf.data(), kBuffered);
-        c.upstream_recv_slice = bulk;
-        c.upstream_recv_buf.bind(bulk, SlicePool::kBulkSliceSize);
+        SliceLease bulk = pool.alloc_bulk_lease();
+        if (!bulk) return;
+        const auto kBuffered = c.upstream_recv_buf.len();
+        if (kBuffered != 0) __builtin_memcpy(bulk.data(), c.upstream_recv_buf.data(), kBuffered);
+        c.upstream_recv_slice.store(pool, bulk.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kBulkSliceSize);
         c.upstream_recv_buf.commit(kBuffered);
-        pool.free(cur);
     }
 
     // Response boundary: return the relay slice unless a send still reads it,
     // and trade a bulk recv buffer back for an ordinary slice so an idle
     // keep-alive connection never pins one.
     void release_upstream_relay_slice(Connection& c) {
-        if (c.upstream_relay_slice != nullptr && c.upstream_relay_send_len == 0) {
-            pool.free(c.upstream_relay_slice);
-            c.upstream_relay_slice = nullptr;
+        if (!c.upstream_relay_slice.empty() && c.upstream_relay_send_len == 0) {
+            c.upstream_relay_slice.release(pool);
         }
         // A still-armed provided-buffer recv copies into whatever buffer is
         // bound when its CQE is processed, so the swap is normally safe with
@@ -4827,14 +4802,13 @@ public:
         // this boundary rather than free/rebind live kernel memory; an idle
         // keep-alive connection that stays pinned this way is a correctness
         // requirement, not just an optimization (see add_recv_upstream_direct).
-        u8* bulk = c.upstream_recv_slice;
+        u8* bulk = c.upstream_recv_slice.data();
         if (!pool.is_bulk(bulk) || c.upstream_recv_buf.len() != 0 || c.upstream_recv_direct_armed)
             return;
-        u8* s = pool.alloc();
-        if (s == nullptr) return;  // keep it; close or the next boundary returns it
-        pool.free(bulk);
-        c.upstream_recv_slice = s;
-        c.upstream_recv_buf.bind(s, SlicePool::kSliceSize);
+        SliceLease s = pool.alloc_lease();
+        if (!s) return;  // keep it; close or the next boundary returns it
+        c.upstream_recv_slice.store(pool, s.transfer());
+        c.upstream_recv_buf.bind(c.upstream_recv_slice.data(), SlicePool::kSliceSize);
     }
 
     // A provided-buffer multishot recv can complete several 4 KiB CQEs in one
@@ -4948,7 +4922,7 @@ public:
         if (one_shot) {
             const auto available = range_int{c.upstream_recv_buf.write_avail()};
             if (available.value() == 0) return false;
-            if (pool.is_bulk(c.upstream_recv_slice)) {
+            if (pool.is_bulk(c.upstream_recv_slice.data())) {
                 // The destination is a bulk relay buffer: recv straight into
                 // it (Part A/B) instead of through a provided-buffer ring, so
                 // a 256 KiB chunk costs one CQE and no ring-to-buffer copy.
@@ -8442,15 +8416,15 @@ public:
             return false;
         // Protocol / transport: HTTP/1.1 plaintext only.
         if (c.protocol != ConnProtocol::Http11 || c.tls_active || c.tls_engine.ssl != nullptr ||
-            c.tls_in_slice != nullptr || c.tls_out_slice != nullptr || !c.h2.empty() ||
+            !c.tls_in_slice.empty() || !c.tls_out_slice.empty() || !c.h2.empty() ||
             c.is_ws_tunnel || c.is_ws_terminate)
             return false;
         // Buffers: bound as allocated, nothing received, no live View, no stash or
         // retry snapshot. (send_buf's own length is checked per slice at trim time.)
         // is_released() first: Buffer::data() traps while a View is alive.
         if (c.recv_buf.is_released() || c.send_buf.is_released()) return false;
-        if (c.recv_slice == nullptr || c.send_slice == nullptr ||
-            c.recv_buf.data() != c.recv_slice || c.send_buf.data() != c.send_slice ||
+        if (c.recv_slice.empty() || c.send_slice.empty() ||
+            c.recv_buf.data() != c.recv_slice.data() || c.send_buf.data() != c.send_slice.data() ||
             c.recv_buf.len() != 0 || c.pipeline_stash_len != 0 || c.retry_req_send_len != 0 ||
             c.pipeline_depth != 0 || c.send_progress != 0)
             return false;
@@ -8501,7 +8475,7 @@ public:
             c.upstream_recv_idle_stale_bytes || c.upstream_recv_close_quarantine ||
             c.upstream_retirement_active || c.upstream_close_target_owned != 0 ||
             c.upstream_close_cancel_owned != 0 || c.upstream_close_pause_cancel_owned ||
-            c.response_header_slice != nullptr || c.response_body_tail.size != 0 ||
+            !c.response_header_slice.empty() || c.response_body_tail.size != 0 ||
             c.throttle_pending_len != 0 || c.resp_fully_buffered)
             return false;
         return true;
@@ -8514,11 +8488,11 @@ public:
     // large relay is refused by SlicePool::bound_slice_valid; the relay slice is never
     // touched and its presence (possible in-flight source) skips this slice too.
     [[nodiscard]] static bool idle_trim_upstream_slice_quiet(const Connection& c) {
-        if (c.upstream_recv_slice == nullptr || c.upstream_relay_slice != nullptr ||
+        if (c.upstream_recv_slice.empty() || !c.upstream_relay_slice.empty() ||
             c.upstream_relay_send_len != 0 || c.upstream_send_len != 0 ||
             c.upstream_recv_buf.is_released())
             return false;
-        return c.upstream_recv_buf.data() == c.upstream_recv_slice &&
+        return c.upstream_recv_buf.data() == c.upstream_recv_slice.data() &&
                c.upstream_recv_buf.len() == 0;
     }
 
@@ -8529,14 +8503,15 @@ public:
         if (!idle_trim_eligible(c)) return false;
         const u32 first = idle_trim_nranges;
         u32 n = first;
-        if (pool.bound_slice_valid(c.recv_slice)) queue_trim_range(n++, c.recv_slice);
+        if (pool.bound_slice_valid(c.recv_slice.data())) queue_trim_range(n++, c.recv_slice.data());
         // A proxied request on a reused upstream socket leaves its retry-snapshot
         // bytes in send_buf after completion (length kept, nothing will replay
         // them); a non-empty send_buf is never touched, so that slice stays as is.
-        if (c.send_buf.len() == 0 && pool.bound_slice_valid(c.send_slice))
-            queue_trim_range(n++, c.send_slice);
-        if (idle_trim_upstream_slice_quiet(c) && pool.bound_slice_valid(c.upstream_recv_slice))
-            queue_trim_range(n++, c.upstream_recv_slice);
+        if (c.send_buf.len() == 0 && pool.bound_slice_valid(c.send_slice.data()))
+            queue_trim_range(n++, c.send_slice.data());
+        if (idle_trim_upstream_slice_quiet(c) &&
+            pool.bound_slice_valid(c.upstream_recv_slice.data()))
+            queue_trim_range(n++, c.upstream_recv_slice.data());
         if (n == first) return false;
         idle_trim_first[idle_trim_queued++] = static_cast<u16>(first);
         idle_trim_nranges = n;

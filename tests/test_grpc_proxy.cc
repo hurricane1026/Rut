@@ -2280,7 +2280,7 @@ TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
     Connection upstream;
     upstream.reset();
     u8 send[SlicePool::kSliceSize];
-    upstream.send_slice = send;
+    upstream.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     upstream.send_buf.bind(send, sizeof(send));
     Http2Conn up_h2;
     up_h2.init_client();
@@ -2399,7 +2399,7 @@ TEST(grpc_proxy, deadline_releases_upstream_while_downstream_send_is_pending) {
     Connection upstream;
     upstream.reset();
     u8 up_storage[SlicePool::kSliceSize];
-    upstream.send_slice = up_storage;
+    upstream.send_slice = SliceSlot::from_raw(up_storage, SlicePool::kSliceSize);
     upstream.send_buf.bind(up_storage, sizeof(up_storage));
     Http2Conn up_h2;
     up_h2.init_client();
@@ -2453,9 +2453,9 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     upstream.reset();
     u8 upstream_send[SlicePool::kSliceSize];
     u8 upstream_recv[SlicePool::kSliceSize];
-    upstream.send_slice = upstream_send;
+    upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = upstream_recv;
+    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_slice_capacity = sizeof(upstream_recv);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
@@ -2471,7 +2471,7 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     downstream.reset();
     u8 downstream_send[SlicePool::kSliceSize];
     u8 downstream_recv[SlicePool::kSliceSize];
-    downstream.send_slice = downstream_send;
+    downstream.send_slice = SliceSlot::from_raw(downstream_send, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send, sizeof(downstream_send));
     downstream.bind_request_receive_buffer(downstream_recv, sizeof(downstream_recv));
     Http2Conn downstream_h2;
@@ -2532,7 +2532,7 @@ TEST(grpc_proxy, client_reset_restores_keepalive_after_grpc_release) {
         downstream.reset();
         u8 send[SlicePool::kSliceSize];
         u8 recv[SlicePool::kSliceSize];
-        downstream.send_slice = send;
+        downstream.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         downstream.send_buf.bind(send, sizeof(send));
         downstream.bind_request_receive_buffer(recv, sizeof(recv));
         Http2Conn h2;
@@ -2584,7 +2584,7 @@ TEST(grpc_proxy, backend_reset_releases_slot_while_downstream_send_is_pending) {
     upstream.reset();
     u8 upstream_send[SlicePool::kSliceSize];
     u8 upstream_recv[SlicePool::kSliceSize];
-    upstream.send_slice = upstream_send;
+    upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
     upstream.bind_request_receive_buffer(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
@@ -2600,7 +2600,7 @@ TEST(grpc_proxy, backend_reset_releases_slot_while_downstream_send_is_pending) {
     downstream.reset();
     u8 downstream_send[SlicePool::kSliceSize];
     u8 downstream_recv[SlicePool::kSliceSize];
-    downstream.send_slice = downstream_send;
+    downstream.send_slice = SliceSlot::from_raw(downstream_send, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send, sizeof(downstream_send));
     downstream.bind_request_receive_buffer(downstream_recv, sizeof(downstream_recv));
     downstream.on_send = &pending_send;
@@ -2682,7 +2682,7 @@ TEST(grpc_proxy, grpc_pump_is_not_blocked_by_ordinary_outbound_window) {
     downstream.reset();
     u8 send[SlicePool::kSliceSize];
     u8 recv[SlicePool::kSliceSize];
-    downstream.send_slice = send;
+    downstream.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     downstream.send_buf.bind(send, sizeof(send));
     downstream.bind_request_receive_buffer(recv, sizeof(recv));
     Http2Conn h2;
@@ -2723,7 +2723,7 @@ TEST(grpc_proxy, pooled_session_respects_peer_stream_limit_while_exchange_retire
     Connection upstream;
     upstream.reset();
     u8 send_storage[SlicePool::kSliceSize];
-    upstream.send_slice = send_storage;
+    upstream.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
     upstream.send_buf.bind(send_storage, sizeof(send_storage));
     Http2Conn h2;
     h2.init();
@@ -3055,7 +3055,7 @@ TEST(grpc_proxy, upstream_session_close_releases_slots_with_blocked_downstream) 
     downstream.reset();
     u8 downstream_send[SlicePool::kSliceSize];
     u8 downstream_recv[SlicePool::kSliceSize];
-    downstream.send_slice = downstream_send;
+    downstream.send_slice = SliceSlot::from_raw(downstream_send, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send, sizeof(downstream_send));
     downstream.bind_request_receive_buffer(downstream_recv, sizeof(downstream_recv));
     downstream.on_send = &pending_send;
@@ -3106,7 +3106,7 @@ TEST(grpc_proxy, terminal_response_releases_slot_while_downstream_send_is_blocke
     Connection downstream;
     downstream.reset();
     u8 downstream_send[SlicePool::kSliceSize];
-    downstream.send_slice = downstream_send;
+    downstream.send_slice = SliceSlot::from_raw(downstream_send, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send, sizeof(downstream_send));
     downstream.on_send = &pending_send;
     Http2Conn upstream_h2;
@@ -3451,10 +3451,10 @@ TEST(grpc_proxy, h2_receive_promotion_replaces_full_ordinary_slice) {
     REQUIRE(ordinary < kDefaultMaxFrameSize + kFrameHeaderSize);
     for (u32 i = 0; i < ordinary; i++) conn->recv_buf.write_ptr()[i] = static_cast<u8>(i);
     conn->recv_buf.commit(ordinary);
-    u8* old = conn->recv_slice;
+    u8* old = conn->recv_slice.data();
     REQUIRE(grpc_grow_recv(&loop, *conn));
-    CHECK(conn->recv_slice != old);
-    CHECK(loop.pool.is_bulk(conn->recv_slice));
+    CHECK(conn->recv_slice.data() != old);
+    CHECK(loop.pool.is_bulk(conn->recv_slice.data()));
     CHECK_EQ(conn->recv_buf.len(), ordinary);
     loop.force_close_all();
     loop.shutdown();
@@ -3597,10 +3597,10 @@ TEST(grpc_proxy, encoded_goaway_detaches_rejected_exchange_before_client_wakeup)
     Connection upstream;
     upstream.reset();
     u8 send_storage[512]{};
-    upstream.send_slice = send_storage;
+    upstream.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
     upstream.send_buf.bind(send_storage, sizeof(send_storage));
     u8 recv_storage[64]{};
-    upstream.recv_slice = recv_storage;
+    upstream.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
     upstream.recv_buf.bind(recv_storage, sizeof(recv_storage));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -3612,7 +3612,7 @@ TEST(grpc_proxy, encoded_goaway_detaches_rejected_exchange_before_client_wakeup)
     Connection downstream;
     downstream.reset();
     u8 downstream_send_storage[512]{};
-    downstream.send_slice = downstream_send_storage;
+    downstream.send_slice = SliceSlot::from_raw(downstream_send_storage, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send_storage, sizeof(downstream_send_storage));
     Http2Conn downstream_h2;
     downstream_h2.init_client();
@@ -3646,10 +3646,10 @@ TEST(grpc_proxy, encoded_reset_skips_stale_downstream_snapshot_after_sync_close)
     Connection upstream;
     upstream.reset();
     u8 send_storage[512]{};
-    upstream.send_slice = send_storage;
+    upstream.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
     upstream.send_buf.bind(send_storage, sizeof(send_storage));
     u8 recv_storage[64]{};
-    upstream.recv_slice = recv_storage;
+    upstream.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
     upstream.recv_buf.bind(recv_storage, sizeof(recv_storage));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -3663,7 +3663,7 @@ TEST(grpc_proxy, encoded_reset_skips_stale_downstream_snapshot_after_sync_close)
     u8 downstream_send_storage[512]{};
     auto* downstream_recv_storage = loop.pool.alloc();
     REQUIRE(downstream_recv_storage != nullptr);
-    downstream.send_slice = downstream_send_storage;
+    downstream.send_slice = SliceSlot::from_raw(downstream_send_storage, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send_storage, sizeof(downstream_send_storage));
     downstream.bind_request_receive_buffer(downstream_recv_storage, SlicePool::kSliceSize);
     Http2Conn downstream_h2;
@@ -3697,9 +3697,9 @@ TEST(grpc_proxy, deadline_cascade_handles_upstream_sync_close_safely) {
     upstream.reset();
     u8 upstream_send[512]{};
     u8 upstream_recv[512]{};
-    upstream.send_slice = upstream_send;
+    upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = upstream_recv;
+    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -3713,7 +3713,7 @@ TEST(grpc_proxy, deadline_cascade_handles_upstream_sync_close_safely) {
     u8 down_send[2][512]{};
     for (u32 i = 0; i < 2; i++) {
         downs[i].reset();
-        downs[i].send_slice = down_send[i];
+        downs[i].send_slice = SliceSlot::from_raw(down_send[i], SlicePool::kSliceSize);
         downs[i].send_buf.bind(down_send[i], sizeof(down_send[i]));
         auto* recv = loop.pool.alloc();
         REQUIRE(recv != nullptr);
@@ -3759,9 +3759,9 @@ TEST(grpc_proxy, timer_arm_failure_cascade_handles_upstream_sync_close_safely) {
     upstream.reset();
     u8 upstream_send[512]{};
     u8 upstream_recv[512]{};
-    upstream.send_slice = upstream_send;
+    upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = upstream_recv;
+    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -3775,7 +3775,7 @@ TEST(grpc_proxy, timer_arm_failure_cascade_handles_upstream_sync_close_safely) {
     u8 down_send[2][512]{};
     for (u32 i = 0; i < 2; i++) {
         downs[i].reset();
-        downs[i].send_slice = down_send[i];
+        downs[i].send_slice = SliceSlot::from_raw(down_send[i], SlicePool::kSliceSize);
         downs[i].send_buf.bind(down_send[i], sizeof(down_send[i]));
         auto* recv = loop.pool.alloc();
         REQUIRE(recv != nullptr);
@@ -4322,7 +4322,7 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
     u8 recv[512]{};
     u8 send[512]{};
     upstream.bind_request_receive_buffer(recv, sizeof(recv));
-    upstream.send_slice = send;
+    upstream.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     upstream.send_buf.bind(send, sizeof(send));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -4335,7 +4335,7 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
     Connection downstream;
     downstream.reset();
     u8 downstream_send[512]{};
-    downstream.send_slice = downstream_send;
+    downstream.send_slice = SliceSlot::from_raw(downstream_send, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send, sizeof(downstream_send));
     Http2Conn downstream_h2;
     downstream_h2.init_client();
@@ -4405,7 +4405,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
         REQUIRE(len <= sizeof(recv));
         for (u32 i = 0; i < len; i++) recv[i] = bytes[i];
         conn.bind_request_receive_buffer(recv, sizeof(recv));
-        conn.send_slice = send;
+        conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.send_buf.bind(send, sizeof(send));
         conn.recv_buf.commit(len);
         Http2Conn h2;
@@ -4478,7 +4478,7 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
         u8 recv[128]{};
         u8 send[512]{};
         conn.bind_request_receive_buffer(recv, sizeof(recv));
-        conn.send_slice = send;
+        conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.send_buf.bind(send, sizeof(send));
         const i64 settings_len = write_settings_frame(recv, settings).value();
         conn.recv_buf.commit(settings_len);
@@ -4773,28 +4773,29 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     REQUIRE(conn != nullptr);
     void* region = mmap(nullptr, 17408, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(region != MAP_FAILED);
-    conn->tls_in_slice = static_cast<u8*>(region);
-    conn->tls_in_buf.bind(conn->tls_in_slice, 17408);
+    conn->tls_in_slice = SliceSlot::from_raw(reinterpret_cast<u8*>(region), SlicePool::kSliceSize);
+    conn->tls_in_buf.bind(conn->tls_in_slice.data(), 17408);
     for (u32 i = 0; i < 64; i++) conn->tls_in_buf.write_ptr()[i] = static_cast<u8>(i ^ 0x5a);
     conn->tls_in_buf.commit(64);
     const u32 before = loop.pool.bulk_available();
     REQUIRE_GT(before, 0u);
     REQUIRE(loop.grow_h2_tls_input(*conn));
-    CHECK(loop.pool.is_bulk(conn->tls_in_slice));
+    CHECK(loop.pool.is_bulk(conn->tls_in_slice.data()));
     CHECK_EQ(loop.pool.bulk_available(), before - 1);
     CHECK_EQ(conn->tls_in_buf.len(), 64u);
     for (u32 i = 0; i < 64; i++) CHECK_EQ(conn->tls_in_buf.data()[i], static_cast<u8>(i ^ 0x5a));
     loop.free_tls_in_buf(*conn);
     CHECK_EQ(loop.pool.bulk_available(), before);
-    CHECK(conn->tls_in_slice == nullptr);
+    CHECK(conn->tls_in_slice.data() == nullptr);
 
     Connection exhausted;
     exhausted.reset();
     void* original =
         mmap(nullptr, 17408, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(original != MAP_FAILED);
-    exhausted.tls_in_slice = static_cast<u8*>(original);
-    exhausted.tls_in_buf.bind(exhausted.tls_in_slice, 17408);
+    exhausted.tls_in_slice =
+        SliceSlot::from_raw(reinterpret_cast<u8*>(original), SlicePool::kSliceSize);
+    exhausted.tls_in_buf.bind(exhausted.tls_in_slice.data(), 17408);
     exhausted.tls_in_buf.write_ptr()[0] = 0xa7;
     exhausted.tls_in_buf.commit(1);
     static u8* loans[65536];
@@ -4802,11 +4803,11 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     while (loop.pool.bulk_available() != 0 && loan_count < 65536)
         loans[loan_count++] = loop.pool.alloc_bulk();
     CHECK_FALSE(loop.grow_h2_tls_input(exhausted));
-    CHECK_EQ(exhausted.tls_in_slice, static_cast<u8*>(original));
+    CHECK_EQ(exhausted.tls_in_slice.data(), reinterpret_cast<u8*>(original));
     CHECK_EQ(exhausted.tls_in_buf.capacity(), 17408u);
     CHECK_EQ(exhausted.tls_in_buf.data()[0], 0xa7u);
     munmap(original, 17408);
-    exhausted.tls_in_slice = nullptr;
+    exhausted.tls_in_slice = {};
     exhausted.tls_in_buf.bind(nullptr, 0);
     for (u32 i = 0; i < loan_count; i++) loop.pool.free(loans[i]);
     loop.force_close_all();
@@ -4822,8 +4823,9 @@ TEST(grpc_proxy, io_uring_deferred_tls_reclaim_preserves_input_capacity) {
     void* normal_region =
         mmap(nullptr, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(normal_region != MAP_FAILED);
-    normal->tls_in_slice = static_cast<u8*>(normal_region);
-    normal->tls_in_buf.bind(normal->tls_in_slice, 16384);
+    normal->tls_in_slice =
+        SliceSlot::from_raw(reinterpret_cast<u8*>(normal_region), SlicePool::kSliceSize);
+    normal->tls_in_buf.bind(normal->tls_in_slice.data(), 16384);
     normal->pending_ops = 1;
     normal->fd = -1;
     const u32 normal_id = normal->id;
@@ -4848,7 +4850,7 @@ TEST(grpc_proxy, io_uring_deferred_tls_reclaim_preserves_input_capacity) {
     REQUIRE(bulk != nullptr);
     u8* bulk_region = loop.pool.alloc_bulk();
     REQUIRE(bulk_region != nullptr);
-    bulk->tls_in_slice = bulk_region;
+    bulk->tls_in_slice = SliceSlot::from_raw(bulk_region, SlicePool::kSliceSize);
     bulk->tls_in_buf.bind(bulk_region, SlicePool::kBulkSliceSize);
     bulk->pending_ops = 1;
     bulk->fd = -1;
@@ -5353,9 +5355,9 @@ TEST(grpc_proxy, timer_arm_failure_during_websocket_upload_detaches_safely) {
     upstream.reset();
     u8 upstream_send[512]{};
     u8 upstream_recv[512]{};
-    upstream.send_slice = upstream_send;
+    upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = upstream_recv;
+    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -5407,9 +5409,9 @@ TEST(http2_websocket, h1_receive_returns_after_pending_send_timer_close) {
     upstream.reset();
     u8 upstream_send[512]{};
     u8 upstream_recv[512]{};
-    upstream.send_slice = upstream_send;
+    upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = upstream_recv;
+    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();

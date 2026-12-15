@@ -243,7 +243,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = upstream_recv_storage[id];
+        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }
@@ -251,7 +251,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     bool alloc_response_header_buf(ConnectionBase& c) {
         if (fail_response_header_alloc) return false;
         if (c.response_header_slice) return true;
-        c.response_header_slice = response_header_storage[c.id];
+        c.response_header_slice = SliceSlot::from_raw(response_header_storage[c.id], kBufSize);
         c.response_header_buf.bind(response_header_storage[c.id], kBufSize);
         return true;
     }
@@ -274,10 +274,10 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         if (ws_terminate_in_use || c.ws_buffer_capacity() != SlicePool::kSliceSize) return false;
         if (c.ws_downstream_deflate.enabled || c.ws_upstream_deflate.enabled) return false;
         if (c.ws_c2u_msg || c.ws_u2c_msg || c.ws_c2u_out || c.ws_u2c_out) return false;
-        c.ws_c2u_msg = ws_terminate_storage[0];
-        c.ws_u2c_msg = ws_terminate_storage[1];
-        c.ws_c2u_out = ws_terminate_storage[2];
-        c.ws_u2c_out = ws_terminate_storage[3];
+        c.ws_c2u_msg = SliceSlot::from_raw(ws_terminate_storage[0], SlicePool::kSliceSize);
+        c.ws_u2c_msg = SliceSlot::from_raw(ws_terminate_storage[1], SlicePool::kSliceSize);
+        c.ws_c2u_out = SliceSlot::from_raw(ws_terminate_storage[2], SlicePool::kSliceSize);
+        c.ws_u2c_out = SliceSlot::from_raw(ws_terminate_storage[3], SlicePool::kSliceSize);
         ws_terminate_owner_id = c.id;
         ws_terminate_in_use = true;
         return true;
@@ -285,13 +285,15 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
 
     void free_ws_terminate_bufs(ConnectionBase& c) {
         if (!ws_terminate_in_use || c.id != ws_terminate_owner_id) return;
-        if (c.ws_c2u_msg != ws_terminate_storage[0] || c.ws_u2c_msg != ws_terminate_storage[1] ||
-            c.ws_c2u_out != ws_terminate_storage[2] || c.ws_u2c_out != ws_terminate_storage[3])
+        if (c.ws_c2u_msg.data() != ws_terminate_storage[0] ||
+            c.ws_u2c_msg.data() != ws_terminate_storage[1] ||
+            c.ws_c2u_out.data() != ws_terminate_storage[2] ||
+            c.ws_u2c_out.data() != ws_terminate_storage[3])
             RUT_TRAP("Test fixture WebSocket buffer ownership mismatch");
-        c.ws_c2u_msg = nullptr;
-        c.ws_u2c_msg = nullptr;
-        c.ws_c2u_out = nullptr;
-        c.ws_u2c_out = nullptr;
+        c.ws_c2u_msg = {};
+        c.ws_u2c_msg = {};
+        c.ws_c2u_out = {};
+        c.ws_u2c_out = {};
         ws_terminate_in_use = false;
     }
 
@@ -304,9 +306,10 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         conns[id].id = id;
         conns[id].listener_context = this->listener_context;
         conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
-        conns[id].send_slice = send_storage[id];
+        conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
-        conns[id].response_header_slice = response_header_storage[id];
+        conns[id].response_header_slice =
+            SliceSlot::from_raw(response_header_storage[id], kBufSize);
         conns[id].response_header_buf.bind(response_header_storage[id], kBufSize);
         if (capture_ring) conns[id].capture_buf = &capture_storage[id];
         return &conns[id];
@@ -316,8 +319,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         timer.remove(&c);
         // MockBackend::kAsyncIo == false: sync backend, free immediately.
         free_ws_terminate_bufs(c);
-        free_ws_handshake_slice(c.ws_handshake_slice);
-        c.ws_handshake_slice = nullptr;
+        free_ws_handshake_slice(c.ws_handshake_slice.data());
+        c.ws_handshake_slice = {};
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         unbind_h2(c);
@@ -708,7 +711,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = upstream_recv_storage[id];
+        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }
@@ -716,7 +719,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     bool alloc_response_header_buf(ConnectionBase& c) {
         if (fail_response_header_alloc) return false;
         if (c.response_header_slice) return true;
-        c.response_header_slice = response_header_storage[c.id];
+        c.response_header_slice = SliceSlot::from_raw(response_header_storage[c.id], kBufSize);
         c.response_header_buf.bind(response_header_storage[c.id], kBufSize);
         return true;
     }
@@ -758,9 +761,10 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         conns[id].reset();
         conns[id].id = id;
         conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
-        conns[id].send_slice = send_storage[id];
+        conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
-        conns[id].response_header_slice = response_header_storage[id];
+        conns[id].response_header_slice =
+            SliceSlot::from_raw(response_header_storage[id], kBufSize);
         conns[id].response_header_buf.bind(response_header_storage[id], kBufSize);
         return &conns[id];
     }
@@ -775,13 +779,13 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             if (!exhausted) free_stack[free_top++] = cid;
         } else {
             // Defer until CQEs drain pending_ops to 0.
-            u8* rs = c.recv_slice;
-            u8* ss = c.send_slice;
-            u8* us = c.upstream_recv_slice;
+            const SliceSlot rs = c.recv_slice;
+            const SliceSlot ss = c.send_slice;
+            const SliceSlot us = c.upstream_recv_slice;
             u32 ops = c.pending_ops;
             c.reset();
             conns[cid].recv_slice = rs;
-            conns[cid].recv_slice_capacity = rs != nullptr ? kBufSize : 0;
+            conns[cid].recv_slice_capacity = !rs.empty() ? kBufSize : 0;
             conns[cid].send_slice = ss;
             conns[cid].upstream_recv_slice = us;
             conns[cid].pending_ops = ops;
@@ -1082,14 +1086,14 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = upstream_recv_storage[id];
+        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }
 
     bool alloc_response_header_buf(ConnectionBase& c) {
         if (c.response_header_slice) return true;
-        c.response_header_slice = response_header_storage[c.id];
+        c.response_header_slice = SliceSlot::from_raw(response_header_storage[c.id], kBufSize);
         c.response_header_buf.bind(response_header_storage[c.id], kBufSize);
         return true;
     }
@@ -1124,9 +1128,10 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
         conns[id].reset();
         conns[id].id = id;
         conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
-        conns[id].send_slice = send_storage[id];
+        conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
-        conns[id].response_header_slice = response_header_storage[id];
+        conns[id].response_header_slice =
+            SliceSlot::from_raw(response_header_storage[id], kBufSize);
         conns[id].response_header_buf.bind(response_header_storage[id], kBufSize);
         return &conns[id];
     }

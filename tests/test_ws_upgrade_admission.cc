@@ -439,7 +439,7 @@ TEST(websocket_upgrade_admission, handshake_slice_is_owned_and_retired_once) {
     conn->req_header_end = sizeof(kRequest) - 1;
 
     REQUIRE(ws_prepare_handshake_before_forward(&loop, *conn));
-    CHECK(conn->ws_handshake_slice == loop.ws_handshake_storage);
+    CHECK(conn->ws_handshake_slice.data() == loop.ws_handshake_storage);
     CHECK_EQ(conn->ws_handshake_phase, WsHandshakePhase::Prepared);
     CHECK_EQ(loop.ws_handshake_free_calls, 0u);
     CHECK(ws_retire_handshake_storage(&loop, *conn));
@@ -506,7 +506,7 @@ TEST(websocket_upgrade_admission, handshake_slice_pool_exhaustion_returns_503_be
 
     CHECK_FALSE(ws_prepare_handshake_before_forward(&loop, *conn));
     CHECK_EQ(conn->resp_status, 503u);
-    CHECK(conn->ws_handshake_slice == nullptr);
+    CHECK(conn->ws_handshake_slice.data() == nullptr);
     CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
     CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
     loop.close_conn(*conn);
@@ -576,7 +576,7 @@ TEST(websocket_upgrade_admission, validated_101_pending_send_close_retires_owned
     ParsedResponse parsed_response{};
     REQUIRE(parse_response(kResponse, &parsed_response));
     REQUIRE(ws_handshake_response_matches(
-        parsed_response, conn->ws_handshake_slice, conn->ws_handshake_offers_len));
+        parsed_response, conn->ws_handshake_slice.data(), conn->ws_handshake_offers_len));
     REQUIRE_EQ(conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kResponse),
                                              sizeof(kResponse) - 1),
                sizeof(kResponse) - 1);
@@ -584,27 +584,27 @@ TEST(websocket_upgrade_admission, validated_101_pending_send_close_retires_owned
     on_upstream_response<SmallLoop>(
         &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, sizeof(kResponse) - 1));
     CHECK_EQ(conn->ws_handshake_phase, WsHandshakePhase::Validated);
-    REQUIRE(conn->ws_handshake_slice != nullptr);
+    REQUIRE(conn->ws_handshake_slice.data() != nullptr);
     CHECK(loop.ws_terminate_in_use);
-    CHECK(conn->ws_c2u_msg != nullptr);
-    CHECK(conn->ws_u2c_msg != nullptr);
-    CHECK(conn->ws_c2u_out != nullptr);
-    CHECK(conn->ws_u2c_out != nullptr);
+    CHECK(conn->ws_c2u_msg.data() != nullptr);
+    CHECK(conn->ws_u2c_msg.data() != nullptr);
+    CHECK(conn->ws_c2u_out.data() != nullptr);
+    CHECK(conn->ws_u2c_out.data() != nullptr);
     Connection* const unrelated = loop.alloc_conn();
     REQUIRE(unrelated != nullptr);
     loop.close_conn(*unrelated);
     CHECK(loop.ws_terminate_in_use);
-    CHECK(conn->ws_c2u_msg != nullptr);
+    CHECK(conn->ws_c2u_msg.data() != nullptr);
     const MockOp* handshake_send = loop.backend.last_op(MockOp::Send);
     REQUIRE(handshake_send != nullptr);
     REQUIRE(handshake_send->send_len > 1);
 
     loop.close_conn(*conn);
     CHECK_FALSE(loop.ws_terminate_in_use);
-    CHECK(conn->ws_c2u_msg == nullptr);
-    CHECK(conn->ws_u2c_msg == nullptr);
-    CHECK(conn->ws_c2u_out == nullptr);
-    CHECK(conn->ws_u2c_out == nullptr);
+    CHECK(conn->ws_c2u_msg.data() == nullptr);
+    CHECK(conn->ws_u2c_msg.data() == nullptr);
+    CHECK(conn->ws_c2u_out.data() == nullptr);
+    CHECK(conn->ws_u2c_out.data() == nullptr);
     CHECK_EQ(loop.ws_handshake_free_calls, 1u);
     CHECK_FALSE(loop.ws_handshake_in_use);
     CHECK_EQ(conn->fd, -1);

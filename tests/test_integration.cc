@@ -96,8 +96,8 @@ struct TestConn {
         conn.reset();
         conn.id = id;
         conn.fd = fd;
-        conn.recv_slice = recv_storage;
-        conn.send_slice = send_storage;
+        conn.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+        conn.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
         conn.recv_buf.bind(recv_storage, kTestBufSize);
         conn.send_buf.bind(send_storage, kTestBufSize);
     }
@@ -9651,9 +9651,9 @@ TEST(tls_iouring, connect_owner_overflow_preserves_tls_request_prefix) {
     conn.id = 0;
     conn.fd = 42;
     conn.tls_active = true;
-    conn.tls_in_slice = tls_in_storage;
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
-    conn.recv_slice = loop.recv_storage[0];
+    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     static constexpr char kRequest[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\nNEXT";
     REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1),
@@ -9685,12 +9685,12 @@ TEST(tls_iouring, late_recv_after_body_overflow_preserves_413_send) {
     conn.fd = 42;
     conn.req_body_overflow_rejected = true;
     u8 tls_in_storage[64];
-    conn.tls_in_slice = tls_in_storage;
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.send_armed = true;
     conn.recv_armed = true;
     conn.pending_ops = 1;
-    conn.send_slice = loop.send_storage[0];
+    conn.send_slice = SliceSlot::from_raw(loop.send_storage[0], SlicePool::kSliceSize);
     conn.send_buf.bind(loop.send_storage[0], sizeof(loop.send_storage[0]));
     static constexpr char k413[] = "HTTP/1.1 413 Payload Too Large\r\n\r\n";
     REQUIRE_EQ(conn.send_buf.write(reinterpret_cast<const u8*>(k413), sizeof(k413) - 1),
@@ -9716,12 +9716,12 @@ TEST(tls_iouring, overflow_owned_recv_error_closes_but_unowned_late_input_is_ign
     conn.tls_active = true;
     conn.req_body_overflow_rejected = true;
     u8 tls_in_storage[64];
-    conn.tls_in_slice = tls_in_storage;
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.send_armed = true;
     conn.recv_armed = true;
     conn.pending_ops = 1;
-    conn.send_slice = loop.send_storage[0];
+    conn.send_slice = SliceSlot::from_raw(loop.send_storage[0], SlicePool::kSliceSize);
     conn.send_buf.bind(loop.send_storage[0], sizeof(loop.send_storage[0]));
     static constexpr char k413[] = "HTTP/1.1 413 Payload Too Large\r\n\r\n";
     REQUIRE_EQ(conn.send_buf.write(reinterpret_cast<const u8*>(k413), sizeof(k413) - 1),
@@ -9750,7 +9750,7 @@ TEST(tls_iouring, abandoned_late_recv_discards_ciphertext_and_clears_want_read) 
     conn.tls_active = true;
     conn.req_body_abandoned = true;
     conn.on_recv = &tls_recv<TlsIouringHarness>;
-    conn.tls_in_slice = tls_in_storage;
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.send_armed = true;
     conn.recv_armed = true;
@@ -9799,13 +9799,14 @@ TEST(tls_iouring, early_response_abandons_parked_overflow_prefix) {
     conn.upstream_fd = 43;
     conn.state = ConnState::Proxying;
     conn.tls_active = true;
-    conn.tls_in_slice = tls_in_storage;
-    conn.tls_out_slice = tls_out_storage;
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
+    conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.send_buf.bind(loop.send_storage[0], sizeof(loop.send_storage[0]));
-    conn.upstream_recv_slice = loop.upstream_recv_storage[0];
+    conn.upstream_recv_slice =
+        SliceSlot::from_raw(loop.upstream_recv_storage[0], SlicePool::kSliceSize);
     conn.upstream_recv_buf.bind(loop.upstream_recv_storage[0],
                                 sizeof(loop.upstream_recv_storage[0]));
     conn.on_recv = &tls_recv<TlsIouringHarness>;
@@ -10334,9 +10335,9 @@ TEST(tls_iouring, tls13_key_update_with_request_is_observed_and_reciprocated) {
     conn.fd = 42;
     conn.tls_active = true;
     conn.keep_alive = true;
-    conn.recv_slice = loop.recv_storage[0];
-    conn.tls_in_slice = tls_in_storage;
-    conn.tls_out_slice = tls_out_storage;
+    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
+    conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
@@ -10510,9 +10511,9 @@ TEST(tls_iouring, want_read_resume_state_preserves_pipelined_plaintext_until_raw
     conn.id = 0;
     conn.fd = 42;
     conn.tls_active = true;
-    conn.recv_slice = loop.recv_storage[0];
-    conn.tls_in_slice = tls_in_storage;
-    conn.tls_out_slice = tls_out_storage;
+    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
+    conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
@@ -10632,9 +10633,9 @@ TEST(tls_iouring, abandoned_positive_want_read_discards_real_tls_plaintext) {
     conn.fd = 42;
     conn.tls_active = true;
     conn.req_body_abandoned = true;
-    conn.recv_slice = loop.recv_storage[0];
-    conn.tls_in_slice = tls_in_storage;
-    conn.tls_out_slice = tls_out_storage;
+    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
+    conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
@@ -10762,9 +10763,9 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
     conn.id = 0;
     conn.fd = 42;
     conn.tls_active = true;
-    conn.recv_slice = loop.recv_storage[0];
-    conn.tls_in_slice = tls_in_storage;
-    conn.tls_out_slice = tls_out_storage;
+    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
+    conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
@@ -11024,9 +11025,9 @@ TEST(tls_iouring, need_room_retry_drains_multiple_ciphertext_targets_before_one_
     conn.id = 0;
     conn.fd = 42;
     conn.tls_active = true;
-    conn.recv_slice = loop.recv_storage[0];
-    conn.tls_in_slice = tls_in_storage;
-    conn.tls_out_slice = tls_out_storage;
+    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
+    conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
@@ -11372,9 +11373,9 @@ TEST(tls_iouring, close_notify_with_plaintext_disables_keepalive) {
     conn.fd = 42;
     conn.tls_active = true;
     conn.keep_alive = true;
-    conn.recv_slice = recv_storage;
-    conn.tls_in_slice = tls_in_storage;
-    conn.tls_out_slice = tls_out_storage;
+    conn.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+    conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
+    conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(recv_storage, sizeof(recv_storage));
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
@@ -21821,8 +21822,9 @@ TEST(websocket_terminate_mock, json_number_text_output_is_owned_until_pending_se
     conn->ws_c2u.max_message_size = 128;
     conn->ws_c2u.forward_text = {{"<", 1}, {">", 1}, {"/n", 2}, WsTextSource::JsonNumberText};
     u8 ws_out[SlicePool::kSliceSize];
-    conn->ws_c2u_out = ws_out;
-    conn->ws_c2u_msg = loop.upstream_recv_storage[conn->id];
+    conn->ws_c2u_out = SliceSlot::from_raw(ws_out, SlicePool::kSliceSize);
+    conn->ws_c2u_msg =
+        SliceSlot::from_raw(loop.upstream_recv_storage[conn->id], SlicePool::kSliceSize);
     const char json_payload[] = R"({"n":1.2300e+999})";
     u8 frame[64];
     const u32 header_len =
@@ -21834,7 +21836,7 @@ TEST(websocket_terminate_mock, json_number_text_output_is_owned_until_pending_se
     REQUIRE(ws_try_send_client_to_upstream(&loop, *conn));
     const MockOp* send = loop.backend.last_op(MockOp::Send);
     REQUIRE(send != nullptr);
-    CHECK(send->send_buf == conn->ws_c2u_out);
+    CHECK(send->send_buf == conn->ws_c2u_out.data());
     const Str expected{"<1.2300e+999>", 13};
     REQUIRE_EQ(send->send_len, expected.len.value() + 2);
     CHECK(memcmp(send->send_buf + 2, expected.ptr, expected.len.value()) == 0);
@@ -21845,7 +21847,7 @@ TEST(websocket_terminate_mock, json_number_text_output_is_owned_until_pending_se
     CHECK(ws_json_number_text_at_path(reinterpret_cast<const u8*>(scratch_overwrite),
                                       sizeof(scratch_overwrite) - 1,
                                       lit_str("/n")));
-    memset(conn->ws_c2u_msg, 0xa5, kWsTerminateMessageCapacity);
+    memset(conn->ws_c2u_msg.data(), 0xa5, kWsTerminateMessageCapacity);
     CHECK(memcmp(send->send_buf, queued_copy, send->send_len) == 0);
     CHECK(conn->ws_client_send_pending);
     conn->on_upstream_send = &on_ws_client_to_upstream_sent<SmallLoop>;
@@ -21877,8 +21879,9 @@ TEST(websocket_terminate_mock, json_stringify_output_is_owned_until_pending_send
     conn->ws_c2u.max_message_size = 128;
     conn->ws_c2u.forward_text = {{"<", 1}, {">", 1}, {"/value", 6}, WsTextSource::JsonStringify};
     u8 ws_out[SlicePool::kSliceSize];
-    conn->ws_c2u_out = ws_out;
-    conn->ws_c2u_msg = loop.upstream_recv_storage[conn->id];
+    conn->ws_c2u_out = SliceSlot::from_raw(ws_out, SlicePool::kSliceSize);
+    conn->ws_c2u_msg =
+        SliceSlot::from_raw(loop.upstream_recv_storage[conn->id], SlicePool::kSliceSize);
     const char json_payload[] = R"({"value":{"escaped":"\b","n":1.2300e+999}})";
     u8 frame[128];
     const u32 header_len =
@@ -21890,14 +21893,14 @@ TEST(websocket_terminate_mock, json_stringify_output_is_owned_until_pending_send
     REQUIRE(ws_try_send_client_to_upstream(&loop, *conn));
     const MockOp* send = loop.backend.last_op(MockOp::Send);
     REQUIRE(send != nullptr);
-    CHECK(send->send_buf == conn->ws_c2u_out);
+    CHECK(send->send_buf == conn->ws_c2u_out.data());
     const char expected[] = R"(<{"escaped":"\u0008","n":1.2300e+999}>)";
     REQUIRE_EQ(send->send_len, sizeof(expected) - 1 + 2);
     CHECK(memcmp(send->send_buf + 2, expected, sizeof(expected) - 1) == 0);
     u8 queued_copy[128];
     memcpy(queued_copy, send->send_buf, send->send_len);
 
-    memset(conn->ws_c2u_msg, 0xa5, kWsTerminateMessageCapacity);
+    memset(conn->ws_c2u_msg.data(), 0xa5, kWsTerminateMessageCapacity);
     const char workspace_overwrite[] = R"({"other":{"nested":"replace scratch","ok":true}})";
     CHECK(ws_json_stringify_matches_at_path(reinterpret_cast<const u8*>(workspace_overwrite),
                                             sizeof(workspace_overwrite) - 1,
@@ -21935,8 +21938,9 @@ TEST(websocket_terminate_mock, json_rewrite_output_is_owned_until_pending_send_c
     conn->ws_c2u.max_message_size = 128;
     conn->ws_c2u.forward_text = {{"<", 1}, {">", 1}, {"/name", 5}, WsTextSource::JsonString};
     u8 ws_out[SlicePool::kSliceSize];
-    conn->ws_c2u_out = ws_out;
-    conn->ws_c2u_msg = loop.upstream_recv_storage[conn->id];
+    conn->ws_c2u_out = SliceSlot::from_raw(ws_out, SlicePool::kSliceSize);
+    conn->ws_c2u_msg =
+        SliceSlot::from_raw(loop.upstream_recv_storage[conn->id], SlicePool::kSliceSize);
     const char json_payload[] = R"({"name":"queued\u0000\u20ac"})";
     u8 frame[64];
     const u32 header_len =
@@ -21948,7 +21952,7 @@ TEST(websocket_terminate_mock, json_rewrite_output_is_owned_until_pending_send_c
     REQUIRE(ws_try_send_client_to_upstream(&loop, *conn));
     const MockOp* send = loop.backend.last_op(MockOp::Send);
     REQUIRE(send != nullptr);
-    CHECK(send->send_buf == conn->ws_c2u_out);
+    CHECK(send->send_buf == conn->ws_c2u_out.data());
     const Str expected{"<queued\0\xe2\x82\xac>", 12};
     REQUIRE_EQ(send->send_len, expected.len.value() + 2);
     CHECK(memcmp(send->send_buf + 2, expected.ptr, expected.len.value()) == 0);

@@ -304,9 +304,9 @@ route POST "/echo" {
     auto* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
     conn->json_arena.backend.pool = &pool;
-    u8* original_recv_slice = conn->recv_slice;
+    u8* original_recv_slice = conn->recv_slice.data();
     const u32 original_recv_capacity = conn->recv_slice_capacity;
-    u8* original_send_slice = conn->send_slice;
+    u8* original_send_slice = conn->send_slice.data();
     const u32 original_send_capacity = SmallLoop::kBufSize;
     u8 request_buffer[SlicePool::kSliceSize];
     conn->bind_request_receive_buffer(request_buffer, sizeof(request_buffer));

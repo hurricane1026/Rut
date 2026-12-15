@@ -562,7 +562,7 @@ struct ConnectionBase {
     // Lazy slice used to serialize mutated forwarded response headers separately
     // from upstream_recv_buf. Keeping the header block independent lets a full
     // upstream body buffer stream normally even when mutations grow the headers.
-    u8* response_header_slice;
+    SliceSlot response_header_slice;
     SliceBuffer response_header_buf;
 
     // Evaluate both fields unconditionally so a failed name still clears a dangling value.
@@ -732,7 +732,7 @@ struct ConnectionBase {
     bool is_ws_terminate;        // active: 101 seen + inspection buffers acquired
     // Opening handshake facts are connection-owned across upstream I/O. The slice
     // is CPU-only scratch and is never submitted to a kernel operation.
-    u8* ws_handshake_slice = nullptr;
+    SliceSlot ws_handshake_slice{};
     u32 ws_handshake_offers_len = 0;
     WsHandshakePhase ws_handshake_phase = WsHandshakePhase::None;
     Str ws_subprotocol{};             // immutable route-owned policy, pinned with request_config
@@ -777,10 +777,10 @@ struct ConnectionBase {
     WsInspector ws_u2c;  // upstream->client inspection state (unmasked)
     // Separate reassembly and output slices per direction. Output remains stable while
     // an asynchronous send is in flight; consumed input is compacted on completion.
-    u8* ws_c2u_msg = nullptr;  // client->upstream reassembly slice
-    u8* ws_u2c_msg = nullptr;  // upstream->client reassembly slice
-    u8* ws_c2u_out = nullptr;  // client->upstream output, retained until send completion
-    u8* ws_u2c_out = nullptr;  // upstream->client output, retained until send completion
+    SliceSlot ws_c2u_msg{};  // client->upstream reassembly slice
+    SliceSlot ws_u2c_msg{};  // upstream->client reassembly slice
+    SliceSlot ws_c2u_out{};  // client->upstream output, retained until send completion
+    SliceSlot ws_u2c_out{};  // upstream->client output, retained until send completion
     [[nodiscard]] i64 ws_buffer_capacity() const {
         return ws_max_message_size > kWsTerminateMessageCapacity ? SlicePool::kBulkSliceSize
                                                                  : SlicePool::kSliceSize;
@@ -810,10 +810,10 @@ struct ConnectionBase {
 #endif
         if (ws_c2u_msg || ws_u2c_msg || ws_c2u_out || ws_u2c_out)
             return kCodecsMatch && ws_c2u_msg && ws_u2c_msg && ws_c2u_out && ws_u2c_out &&
-                   pool.capacity_of(ws_c2u_msg) == kCapacity &&
-                   pool.capacity_of(ws_u2c_msg) == kCapacity &&
-                   pool.capacity_of(ws_c2u_out) == kCapacity &&
-                   pool.capacity_of(ws_u2c_out) == kCapacity;
+                   range_int{pool.capacity_of(ws_c2u_msg.data())}.value() == kCapacity &&
+                   range_int{pool.capacity_of(ws_u2c_msg.data())}.value() == kCapacity &&
+                   range_int{pool.capacity_of(ws_c2u_out.data())}.value() == kCapacity &&
+                   range_int{pool.capacity_of(ws_u2c_out.data())}.value() == kCapacity;
         if (ws_downstream_codec || ws_upstream_codec) return false;
         // Allocate all four WebSocket slices via linear leases so every
         // rollback path is statically checked by Clang -Werror=consumed.
@@ -860,10 +860,10 @@ struct ConnectionBase {
         ws_downstream_codec = kDownstreamCodec;
         ws_upstream_codec = kUpstreamCodec;
 #endif
-        ws_c2u_msg = c2u_msg.release_ownership();
-        ws_u2c_msg = u2c_msg.release_ownership();
-        ws_c2u_out = c2u_out.release_ownership();
-        ws_u2c_out = u2c_out.release_ownership();
+        ws_c2u_msg.store_into_empty(c2u_msg.transfer());
+        ws_u2c_msg.store_into_empty(u2c_msg.transfer());
+        ws_c2u_out.store_into_empty(c2u_out.transfer());
+        ws_u2c_out.store_into_empty(u2c_out.transfer());
         return true;
     }
     void free_ws_codecs(SlicePool& pool) {
@@ -1548,9 +1548,9 @@ struct ConnectionBase {
     // the event-loop layer. These fields are unused by the epoll path (it uses
     // `tls` above); io_uring leaves `tls` null and uses `tls_engine`.
     TlsEngine tls_engine;
-    u8* tls_in_slice;  // ciphertext arriving from the network (recv lands here)
+    SliceSlot tls_in_slice;  // ciphertext arriving from the network (recv lands here)
     SliceBuffer tls_in_buf;
-    u8* tls_out_slice;  // ciphertext to send: handshake flights + encrypted app data
+    SliceSlot tls_out_slice;  // ciphertext to send: handshake flights + encrypted app data
     SliceBuffer tls_out_buf;
     // A tls_out_buf send is in flight; the buffer cannot be reused until its CQE.
     bool tls_out_inflight;
@@ -1752,7 +1752,7 @@ struct ConnectionBase {
 
         const u32 capacity = recv_buf.capacity_u32();
         const u32 count = recv_buf.len();
-        if (recv_slice == nullptr || recv_slice_capacity == 0 || capacity != recv_slice_capacity ||
+        if (recv_slice.empty() || recv_slice_capacity == 0 || capacity != recv_slice_capacity ||
             count > capacity || req_header_end > count || req_initial_send_len > count ||
             req_raw_target_offset >= req_header_end)
             return invalid;
@@ -1766,7 +1766,7 @@ struct ConnectionBase {
         const u8* base = recv_buf.data();
         const uintptr_t address = reinterpret_cast<uintptr_t>(base);
         uintptr_t address_end = 0;
-        if (base != recv_slice || address < 4096 ||
+        if (base != recv_slice.data() || address < 4096 ||
             !raw_byte_span_address_end(base, capacity, &address_end))
             return invalid;
 
@@ -2109,10 +2109,10 @@ struct ConnectionBase {
     // Slices are allocated in EventLoop::alloc_conn_impl() and freed in free_conn_impl().
     // Free connections hold nullptr; a live idle connection keeps its slices bound
     // (the io_uring loop trims their dirty pages once idle for a few seconds).
-    u8* recv_slice;
+    SliceSlot recv_slice;
     // Last actual origin write, used only by the opt-in upload idle timeout.
     i64 upstream_write_idle_progress_us = 0;
-    u8* send_slice;
+    SliceSlot send_slice;
     SliceBuffer recv_buf;
     SliceBuffer send_buf;
     // JSON results own slices until the request completes. Never point a
@@ -2139,7 +2139,7 @@ struct ConnectionBase {
     // 2. Stale UpstreamRecv CQEs corrupting client request parsing
     // 3. Client Recv during response streaming polluting upstream body data
     // Lazy-allocated: only proxy connections pay the cost.
-    u8* upstream_recv_slice;
+    SliceSlot upstream_recv_slice;
     SliceBuffer upstream_recv_buf;
     ResponseBodyChain response_body_tail{};
     ChainDirectRecvOwner chain_direct_recv_owner{};
@@ -2211,7 +2211,7 @@ struct ConnectionBase {
     // io_uring plaintext body relay: the second upstream receive slice. While
     // a client send reads one slice, the next upstream recv fills the other.
     // Owned like the other slices: freed only once no kernel op references it.
-    u8* upstream_relay_slice;
+    SliceSlot upstream_relay_slice;
     u32 upstream_relay_send_len;  // bytes of upstream_relay_slice in flight; 0 = none
     // Nonzero while TLS overflow classification is deferred; also records the
     // copied prefix length. The high bit marks deferred classification.
@@ -2243,7 +2243,7 @@ struct ConnectionBase {
 
     void bind_request_receive_buffer(u8* slice, u32 capacity) {
         clear_raw_request_target_witness();
-        recv_slice = slice;
+        recv_slice = SliceSlot::from_raw(slice, range_int{capacity}.value());
         recv_slice_capacity = capacity;
         recv_buf.bind(slice, capacity);
     }
@@ -2261,7 +2261,7 @@ struct ConnectionBase {
 
     void reset() {
         // Loop retirement must release this CPU-only slice before slot reuse.
-        if (ws_handshake_slice != nullptr || ws_handshake_phase != WsHandshakePhase::None)
+        if (!ws_handshake_slice.empty() || ws_handshake_phase != WsHandshakePhase::None)
             RUT_TRAP("Connection %u reset before releasing its WebSocket handshake slice", id);
         json_arena.destroy();
         jit_response_body = {};
@@ -2344,7 +2344,7 @@ struct ConnectionBase {
         resp_header_mutation_pending_overflow = false;
         resp_header_mutation_count = 0;
         resp_header_mutation_overflow = false;
-        response_header_slice = nullptr;
+        response_header_slice = {};
         response_header_buf.bind(nullptr, 0);
         upstream_slot_held = false;
         upstream_slot_uid = 0;
@@ -2373,7 +2373,7 @@ struct ConnectionBase {
         ws_shutdown_started_tick = {};
         is_ws_terminate_route = false;
         is_ws_terminate = false;
-        ws_handshake_slice = nullptr;
+        ws_handshake_slice = {};
         ws_handshake_offers_len = 0;
         ws_handshake_phase = WsHandshakePhase::None;
         ws_subprotocol = {};
@@ -2409,10 +2409,10 @@ struct ConnectionBase {
         ws_u2c.reset();
         ws_c2u.message_len = {};
         ws_u2c.message_len = {};
-        ws_c2u_msg = nullptr;
-        ws_u2c_msg = nullptr;
-        ws_c2u_out = nullptr;
-        ws_u2c_out = nullptr;
+        ws_c2u_msg = {};
+        ws_u2c_msg = {};
+        ws_c2u_out = {};
+        ws_u2c_out = {};
         ws_c2u_consumed = 0;
         ws_u2c_consumed = 0;
         ws_closing = false;
@@ -2480,9 +2480,9 @@ struct ConnectionBase {
         tls_engine.in_off = {};
         tls_engine.out.bind(nullptr, 0);
         tls_engine.handshake_done = false;
-        tls_in_slice = nullptr;
+        tls_in_slice = {};
         tls_in_buf.bind(nullptr, 0);
-        tls_out_slice = nullptr;
+        tls_out_slice = {};
         tls_out_buf.bind(nullptr, 0);
         visit_tls_raw_send_owner_fields(
             *this, [](auto& value, const auto& reset_value) { value = reset_value; });
@@ -2602,9 +2602,9 @@ struct ConnectionBase {
         epoch_held = false;
         epoch_leave_deferred = false;
         pending_ops = 0;
-        recv_slice = nullptr;
+        recv_slice = {};
         recv_slice_capacity = 0;
-        send_slice = nullptr;
+        send_slice = {};
         recv_buf.bind(nullptr, 0);
         send_buf.bind(nullptr, 0);
         send_progress = 0;
@@ -2614,10 +2614,10 @@ struct ConnectionBase {
         local_body_file_fd = -1;
         local_body_base = {};
         local_response_size = 0;
-        upstream_recv_slice = nullptr;
+        upstream_recv_slice = {};
         upstream_recv_buf.bind(nullptr, 0);
         direct_write_completion_pending = false;
-        upstream_relay_slice = nullptr;
+        upstream_relay_slice = {};
         upstream_relay_send_len = 0;
     }
 };

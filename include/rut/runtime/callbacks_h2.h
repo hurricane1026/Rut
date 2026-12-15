@@ -101,7 +101,7 @@ inline void h2_release_completed_jit_json(Connection& conn) {
     range_int<0, __int128_t{UINT32_MAX} + 1> header_end;
     if (header_end_wide == 0 || !header_end.try_set(header_end_wide)) return false;
 
-    u8* saved_slice = conn.recv_slice;
+    const SliceSlot saved_slice = conn.recv_slice;
     const u32 saved_slice_capacity = conn.recv_slice_capacity;
     SliceBuffer saved_buf = conn.recv_buf.take();
     const u32 saved_header_end = conn.req_header_end;

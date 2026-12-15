@@ -21,10 +21,10 @@ struct Buffers {
     Buffers() { conn.reset(); }
     ~Buffers() {
         conn.free_ws_codecs(pool);
-        if (conn.ws_c2u_msg) pool.free(conn.ws_c2u_msg);
-        if (conn.ws_u2c_msg) pool.free(conn.ws_u2c_msg);
-        if (conn.ws_c2u_out) pool.free(conn.ws_c2u_out);
-        if (conn.ws_u2c_out) pool.free(conn.ws_u2c_out);
+        if (conn.ws_c2u_msg.data()) pool.free(conn.ws_c2u_msg.data());
+        if (conn.ws_u2c_msg.data()) pool.free(conn.ws_u2c_msg.data());
+        if (conn.ws_c2u_out.data()) pool.free(conn.ws_c2u_out.data());
+        if (conn.ws_u2c_out.data()) pool.free(conn.ws_u2c_out.data());
         pool.destroy();
     }
 };
@@ -62,16 +62,16 @@ TEST(ws_bulk, allocation_is_atomic_and_never_falls_back_to_a_smaller_limit) {
         CHECK_EQ(owner.pool.available(), kOrdinary);
         CHECK_EQ(owner.pool.bulk_available(), budget == 4u ? 0u : budget);
         if (!kAllocated) {
-            CHECK(owner.conn.ws_c2u_msg == nullptr);
-            CHECK(owner.conn.ws_u2c_msg == nullptr);
-            CHECK(owner.conn.ws_c2u_out == nullptr);
-            CHECK(owner.conn.ws_u2c_out == nullptr);
+            CHECK(owner.conn.ws_c2u_msg.data() == nullptr);
+            CHECK(owner.conn.ws_u2c_msg.data() == nullptr);
+            CHECK(owner.conn.ws_c2u_out.data() == nullptr);
+            CHECK(owner.conn.ws_u2c_out.data() == nullptr);
         } else {
             CHECK_EQ(owner.conn.ws_buffer_capacity(), SlicePool::kBulkSliceSize);
-            CHECK(owner.pool.is_bulk(owner.conn.ws_c2u_msg));
-            CHECK(owner.pool.is_bulk(owner.conn.ws_u2c_msg));
-            CHECK(owner.pool.is_bulk(owner.conn.ws_c2u_out));
-            CHECK(owner.pool.is_bulk(owner.conn.ws_u2c_out));
+            CHECK(owner.pool.is_bulk(owner.conn.ws_c2u_msg.data()));
+            CHECK(owner.pool.is_bulk(owner.conn.ws_u2c_msg.data()));
+            CHECK(owner.pool.is_bulk(owner.conn.ws_c2u_out.data()));
+            CHECK(owner.pool.is_bulk(owner.conn.ws_u2c_out.data()));
             CHECK(owner.conn.alloc_ws_buffers(owner.pool));
             CHECK_EQ(owner.pool.bulk_available(), 0u);
             // Existing send storage cannot be rebound under a live owner.
@@ -93,8 +93,8 @@ TEST(ws_bulk, negotiated_codecs_join_atomic_bulk_admission_and_reject_live_param
         CHECK_EQ(admitted, budget == 6u);
         if (!admitted) {
             CHECK_EQ(owner.pool.bulk_available(), budget);
-            CHECK(owner.conn.ws_c2u_msg == nullptr);
-            CHECK(owner.conn.ws_u2c_out == nullptr);
+            CHECK(owner.conn.ws_c2u_msg.data() == nullptr);
+            CHECK(owner.conn.ws_u2c_out.data() == nullptr);
             CHECK(owner.conn.ws_downstream_codec == nullptr);
             CHECK(owner.conn.ws_upstream_codec == nullptr);
         } else {
@@ -120,7 +120,7 @@ TEST(ws_bulk, default_storage_remains_ordinary_and_invalid_limits_do_not_allocat
     CHECK_EQ(owner.conn.ws_buffer_capacity(), SlicePool::kSliceSize);
     CHECK_EQ(owner.pool.available(), 12u);
     CHECK_EQ(owner.pool.bulk_available(), 4u);
-    CHECK_FALSE(owner.pool.is_bulk(owner.conn.ws_c2u_msg));
+    CHECK_FALSE(owner.pool.is_bulk(owner.conn.ws_c2u_msg.data()));
 }
 
 TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_truncation) {
@@ -167,9 +167,9 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                         const auto kStatus = ws_inspect(inspector,
                                                         wire.data() + offset,
                                                         kTake,
-                                                        owner.conn.ws_c2u_out,
+                                                        owner.conn.ws_c2u_out.data(),
                                                         owner.conn.ws_buffer_capacity(),
-                                                        owner.conn.ws_c2u_msg,
+                                                        owner.conn.ws_c2u_msg.data(),
                                                         size,
                                                         inspect_payload,
                                                         &probe,
@@ -186,14 +186,15 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                     CHECK_EQ(probe.calls, 1u);
                     CHECK(probe.valid);
                     WsFrameHeader header{};
-                    REQUIRE(ws_parse_header(owner.conn.ws_c2u_out, produced, client, &header) ==
-                            ParseStatus::Complete);
+                    REQUIRE(
+                        ws_parse_header(owner.conn.ws_c2u_out.data(), produced, client, &header) ==
+                        ParseStatus::Complete);
                     CHECK(header.opcode == kOpcode);
                     CHECK(header.fin);
                     CHECK_EQ(header.payload_len, size);
                     CHECK_EQ(produced, header.header_len + size);
                     std::vector<u8> actual(size);
-                    memcpy(actual.data(), owner.conn.ws_c2u_out + header.header_len, size);
+                    memcpy(actual.data(), owner.conn.ws_c2u_out.data() + header.header_len, size);
                     if (client) ws_unmask(actual.data(), size, header.mask_key);
                     CHECK(actual == payload);
                 }
