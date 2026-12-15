@@ -4748,14 +4748,16 @@ public:
     // of relay eligibility) nor a recv target, so it can be released here
     // regardless of whether a direct recv is currently armed into the
     // *other* buffer (c.upstream_recv_slice) — they're never the same one.
-    u8* take_relay_recv_buffer(Connection& c) {
-        u8* idle = c.upstream_relay_slice.data();
-        if (idle == nullptr || pool.is_bulk(idle) || c.resp_body_remaining < kBulkRelayMinRemaining)
-            return idle;
-        u8* bulk = pool.alloc_bulk();
-        if (bulk == nullptr) return idle;
-        pool.free(idle);
-        return bulk;
+    [[nodiscard]] SliceLease take_relay_recv_buffer(Connection& c) {
+        SliceLease idle = c.upstream_relay_slice.take();
+        if (!idle) return SliceLease{};
+        if (pool.is_bulk(idle.data()) ||
+            c.resp_body_remaining < range_constant<kBulkRelayMinRemaining>().value())
+            return idle.transfer();
+        SliceLease bulk = pool.alloc_bulk_lease();
+        if (!bulk) return idle.transfer();
+        idle.release(pool);
+        return bulk.transfer();
     }
 
     [[nodiscard]] u32 relay_buffer_capacity(const u8* buffer) const {
