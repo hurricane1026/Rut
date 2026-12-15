@@ -151,36 +151,49 @@ inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
         return;
     }
 }
+using GrpcDecimalDigit = range_int<0, 10>;
+
+[[nodiscard]] constexpr bool grpc_decimal_digit(char byte, GrpcDecimalDigit* digit) {
+    return digit->try_set((range_int{byte} - range_constant<'0'>()).value());
+}
+
 [[nodiscard]] inline bool grpc_timeout(Str value, u64* micros) {
-    if (value.len.value() < 2 || value.len.value() > 9) return false;
-    i64 n = 0;
-    for (i64 i = 0; i + 1 < value.len.value(); i++) {
-        if (value.ptr[i] < '0' || value.ptr[i] > '9') return false;
-        n = n * 10 + range_int{value.ptr[i]}.template to<i64>() - range_int{'0'}.template to<i64>();
+    range_int<2, 10> value_len;
+    if (!value_len.try_set(value.len.value())) return false;
+    const auto digit_len = value_len - range_constant<1>();
+    const char* cursor = value.ptr;
+    const char* const end = cursor + digit_len.index();
+    range_int<0, 100'000'000> parsed;
+    while (cursor != end) {
+        GrpcDecimalDigit digit;
+        if (!grpc_decimal_digit(*cursor++, &digit)) return false;
+        const auto next = parsed.scaled_by<10>() + digit;
+        if (!parsed.try_set(next.value())) return false;
     }
-    switch (value.ptr[(value.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()]) {
+    u64 result = 0;
+    switch (value.ptr[digit_len.index()]) {
         case 'H':
-            n *= 3600000000ll;
+            result = parsed.scaled_by<3'600'000'000>().to_u64();
             break;
         case 'M':
-            n *= 60000000ll;
+            result = parsed.scaled_by<60'000'000>().to_u64();
             break;
         case 'S':
-            n *= 1000000ll;
+            result = parsed.scaled_by<1'000'000>().to_u64();
             break;
         case 'm':
-            n *= 1000;
+            result = parsed.scaled_by<1000>().to_u64();
             break;
         case 'u':
+            result = parsed.to_u64();
             break;
         case 'n':
-            n = (n + 999) / 1000;
+            result = (parsed + range_constant<999>()).divided_by<1000>().to_u64();
             break;
         default:
             return false;
     }
-    if (n < 0) return false;
-    *micros = static_cast<u64>(n);
+    *micros = result;
     return true;
 }
 [[nodiscard]] inline i64 grpc_error_headers(u8* out, i64 cap, u32 sid, u8 code, bool started) {
@@ -486,12 +499,6 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
         if (hs[i].name.eq({"grpc-status", 11})) return true;
     return false;
 }
-using GrpcDecimalDigit = range_int<0, 10>;
-
-[[nodiscard]] constexpr bool grpc_decimal_digit(char byte, GrpcDecimalDigit* digit) {
-    return digit->try_set(range_int{byte}.template to<i64>() - '0');
-}
-
 // Invalid or duplicate status metadata is reported as UNKNOWN in telemetry;
 // forwarding remains opaque and does not rewrite backend trailers.
 [[nodiscard]] inline u8 grpc_observed_status(const hpack::Header* hs, i64 n) {

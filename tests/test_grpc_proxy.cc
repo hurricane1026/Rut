@@ -36,6 +36,37 @@
 
 using namespace rut;
 
+TEST(grpc_proxy, grpc_timeout_parser_typed_units_and_failures) {
+    auto expect = [&](const char* text, i64 length, u64 expected) {
+        u64 parsed = UINT64_MAX;
+        REQUIRE(grpc_timeout({text, length}, &parsed));
+        CHECK_EQ(parsed, expected);
+    };
+    expect("0S", 2, 0);
+    expect("1S", 2, 1'000'000);
+    expect("99999999S", 9, 99'999'999'000'000);
+    expect("1n", 2, 1);
+    expect("999n", 4, 1);
+    expect("1000n", 5, 1);
+    expect("1001n", 5, 2);
+    expect("2m", 2, 2'000);
+    expect("3u", 2, 3);
+    expect("5M", 2, 300'000'000);
+    expect("4H", 2, 14'400'000'000ull);
+    expect("99999999H", 9, 359'999'996'400'000'000ull);
+
+    for (const Str invalid : {Str{"", 0},
+                              Str{"1", 1},
+                              Str{"123456789S", 10},
+                              Str{"1x", 2},
+                              Str{"xS", 2},
+                              Str{"1SS", 3}}) {
+        u64 parsed = 0x123456789abcdef0ull;
+        CHECK_FALSE(grpc_timeout(invalid, &parsed));
+        CHECK_EQ(parsed, 0x123456789abcdef0ull);
+    }
+}
+
 TEST(grpc_accounting, overflow_leaves_the_last_exact_total) {
     u64 bytes = 0;
     CHECK(grpc_count_bytes(&bytes, u64{UINT32_MAX} + 1));
