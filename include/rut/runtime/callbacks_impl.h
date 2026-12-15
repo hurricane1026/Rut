@@ -4474,14 +4474,16 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
         // Plaintext local bodies are immutable RouteConfig storage and can be
         // submitted as one remaining span. TLS still feeds the existing
         // bounded chunks so its record/output path is unchanged.
-        constexpr u32 kMaxDirectBodySend = 64 * 1024;
-        const u32 n = conn.tls_active ? (conn.local_body_remaining < kMaxDirectBodySend
-                                             ? conn.local_body_remaining
-                                             : kMaxDirectBodySend)
-                                      : conn.local_body_remaining;
-        conn.local_body_remaining =
-            wrapping_sub(range_int{conn.local_body_remaining}.template to<u32>(),
-                         range_int{n}.template to<u32>());
+        const auto remaining = range_int{conn.local_body_remaining};
+        u32 n = remaining.template to<u32>();
+        if (conn.tls_active) {
+            constexpr auto kMaxDirectBodySend = range_constant<64 * 1024>();
+            n = remaining.min(kMaxDirectBodySend).template to<u32>();
+            conn.local_body_remaining =
+                (remaining - kMaxDirectBodySend).max(range_constant<0>()).template to<u32>();
+        } else {
+            conn.local_body_remaining = 0;
+        }
         conn.local_body_send_len = n;
         conn.transition_to_sending(&on_response_sent<Loop>);
         if constexpr (requires(Loop* l, Connection& c) { l->submit_send_file(c, 0, 0u, 0u); }) {
@@ -5259,19 +5261,19 @@ void handle_jit_outcome(Loop* loop,
                 const auto& body =
                     cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
                                          1];
-                const u32 n = direct_file_body ? 0
-                                               : (body.len < conn.send_buf.write_avail()
-                                                      ? body.len
-                                                      : conn.send_buf.write_avail());
+                const auto body_length = range_int{body.len};
+                const auto writable =
+                    range_int{direct_file_body ? u32{0} : conn.send_buf.write_avail()};
+                const auto prefix = body_length.min(writable);
                 conn.local_response_size =
                     wrapping_add(range_int{conn.send_buf.len()}.template to<u32>(),
                                  range_int{body.len}.template to<u32>());
-                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(body.data), n);
+                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(body.data),
+                                                    prefix.value());
+                const auto remaining = (body_length - prefix).max(range_constant<0>());
                 conn.local_body_cursor = View::Borrowed::from(
-                    reinterpret_cast<const u8*>(body.data) + range_int{n}.template to<i64>(),
-                    (range_int{body.len} - range_int{n}).max(range_int<0, 1>{}).value());
-                conn.local_body_remaining = wrapping_sub(range_int{body.len}.template to<u32>(),
-                                                         range_int{n}.template to<u32>());
+                    reinterpret_cast<const u8*>(body.data) + prefix.index(), remaining.value());
+                conn.local_body_remaining = remaining.template to<u32>();
                 conn.local_body_base =
                     View::Borrowed::from(reinterpret_cast<const u8*>(body.data), body.len);
                 conn.local_body_file_fd = body.file_fd();

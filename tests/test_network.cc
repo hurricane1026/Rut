@@ -89434,22 +89434,31 @@ TEST(response_headers, tls_large_config_body_keeps_bounded_continuation_chunk) {
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
 
-    static constexpr u8 kBody[131072] = {};
+    constexpr u32 kChunk = 64 * 1024;
+    static constexpr u8 kBody[2 * kChunk + 1] = {};
     conn->tls_active = true;
     conn->keep_alive = true;
     conn->local_body_cursor = View::Borrowed::from(kBody, 0);
-    conn->local_body_remaining = sizeof(kBody) - 64 * 1024;
-    conn->local_body_send_len = 64 * 1024;
+    conn->local_body_remaining = kChunk + 1;
+    conn->local_body_send_len = kChunk;
     conn->transition_to_sending(&on_response_sent<SmallLoop>);
-    REQUIRE(loop.submit_send(*conn, kBody, 64 * 1024));
+    REQUIRE(loop.submit_send(*conn, kBody, kChunk));
 
-    on_response_sent<SmallLoop>(&loop, *conn, make_ev(conn->id, IoEventType::Send, 64 * 1024));
+    on_response_sent<SmallLoop>(&loop, *conn, make_ev(conn->id, IoEventType::Send, kChunk));
     auto* send = loop.backend.last_op(MockOp::Send);
     REQUIRE(send != nullptr);
-    CHECK_EQ(send->send_buf, kBody + 64 * 1024);
-    CHECK_EQ(send->send_len, 64 * 1024u);
+    CHECK_EQ(send->send_buf, kBody + kChunk);
+    CHECK_EQ(send->send_len, kChunk);
+    CHECK_EQ(conn->local_body_remaining, 1u);
+    CHECK_EQ(conn->local_body_send_len, kChunk);
+
+    on_response_sent<SmallLoop>(&loop, *conn, make_ev(conn->id, IoEventType::Send, kChunk));
+    send = loop.backend.last_op(MockOp::Send);
+    REQUIRE(send != nullptr);
+    CHECK_EQ(send->send_buf, kBody + 2 * kChunk);
+    CHECK_EQ(send->send_len, 1u);
     CHECK_EQ(conn->local_body_remaining, 0u);
-    CHECK_EQ(conn->local_body_send_len, 64 * 1024u);
+    CHECK_EQ(conn->local_body_send_len, 1u);
 }
 
 TEST(response_headers, committed_after_header_preserves_status_reason_body) {
