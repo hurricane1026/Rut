@@ -18,8 +18,9 @@ struct UpstreamTlsSpec {
     range_int<0, 64> label;
     char previous = 0;
     bool has_nonnumeric = false;
-    range_int<0, 254> i;
-    while (i.value() < name_length.value()) {
+    const auto last_byte = name_length - range_constant<1>();
+    range_int<0, 253> i;
+    do {
         const char c = name.ptr[i.index()];
         if ((c < '0' || c > '9') && c != '.') has_nonnumeric = true;
         if (c == '.') {
@@ -34,48 +35,41 @@ struct UpstreamTlsSpec {
             if (!label.try_set(next_label.value())) return false;
         }
         previous = c;
-        if (!i.try_set((i + range_constant<1>()).value())) return false;
-    }
+    } while (i.try_set_at_most(i + range_constant<1>(), last_byte));
     return label != 0 && label <= 63 && previous != '-' && has_nonnumeric;
 }
 inline bool valid_upstream_tls(const UpstreamTlsSpec& spec) {
     if (!spec.enabled) return true;
-    const auto kLiteral = [](const char* value, u32 capacity, bool required, u32* length) {
-        range_int<0, 257> bounded_capacity;
-        if (!bounded_capacity.try_set(capacity)) return false;
-        range_int<0, 257> i;
-        while (i.value() < bounded_capacity.value()) {
-            const u8 kByte = byte_value(value[i.index()]);
+    const auto kLiteral = []<size_t Capacity>(
+                              const char (&value)[Capacity], bool required, StrLength* length) {
+        range_int<0, Capacity> i;
+        do {
+            const u8 kByte = byte_value(i.at(value));
             if (!kByte) {
                 if (i == 0 && required) return false;
-                if (length) *length = i.to<u32>();
+                if (length) *length = i;
                 return true;
             }
             if (kByte < 32 || kByte == 127 || kByte == '\\') return false;
-            if (!i.try_set((i + range_constant<1>()).value())) return false;
-        }
+        } while (i.try_set((i + range_constant<1>()).value()));
         return false;
     };
-    u32 server_name_length = 0;
-    u32 cert_length = 0;
-    u32 key_length = 0;
-    if (!kLiteral(spec.ca, sizeof(spec.ca), true, nullptr) ||
-        !kLiteral(spec.server_name, sizeof(spec.server_name), true, &server_name_length) ||
-        !kLiteral(spec.cert, sizeof(spec.cert), false, &cert_length) ||
-        !kLiteral(spec.key, sizeof(spec.key), false, &key_length) ||
+    StrLength server_name_length, cert_length, key_length;
+    if (!kLiteral(spec.ca, true, nullptr) ||
+        !kLiteral(spec.server_name, true, &server_name_length) ||
+        !kLiteral(spec.cert, false, &cert_length) || !kLiteral(spec.key, false, &key_length) ||
         ((cert_length != 0) != (key_length != 0)))
         return false;
-    range_int<0, 255> validated_server_name_length;
-    if (!validated_server_name_length.try_set(server_name_length)) return false;
-    range_int<0, 255> server_name_index;
-    while (server_name_index.value() < validated_server_name_length.value()) {
-        const char kChar = spec.server_name[server_name_index.index()];
+    range_int<1, sizeof(spec.server_name)> validated_server_name_length;
+    if (!validated_server_name_length.try_set(server_name_length.value())) return false;
+    const auto last_byte = validated_server_name_length - range_constant<1>();
+    range_int<0, sizeof(spec.server_name)> server_name_index;
+    do {
+        const char kChar = server_name_index.at(spec.server_name);
         if (!((kChar >= 'a' && kChar <= 'z') || (kChar >= 'A' && kChar <= 'Z') ||
               (kChar >= '0' && kChar <= '9') || kChar == '.' || kChar == '-'))
             return false;
-        if (!server_name_index.try_set((server_name_index + range_constant<1>()).value()))
-            return false;
-    }
+    } while (server_name_index.try_set_at_most(server_name_index + range_constant<1>(), last_byte));
     return true;
 }
 }  // namespace rut
