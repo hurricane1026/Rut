@@ -17,37 +17,35 @@ struct Tokens {
     Str values[kMaxHttpTokenListItems];
     range_int<0, __int128_t{kMaxHttpTokenListItems} + 1> count;
 };
+
+[[nodiscard]] const char* skip_ows(const char* cursor, const char* end) {
+    while (cursor != end && (*cursor == ' ' || *cursor == '\t')) ++cursor;
+    return cursor;
+}
+
 bool parse_tokens(Str text, Tokens& tokens) {
     TokenPosition length;
     if (!length.try_set(text.len.value()) || (length != 0 && !text.ptr)) return false;
-    TokenPosition offset;
-    while (offset < length.value() &&
-           (text.ptr[offset.index()] == ' ' || text.ptr[offset.index()] == '\t')) {
-        if (!offset.try_set_at_most(offset + range_constant<1>(), length)) return false;
-    }
-    if (offset == length.value()) return true;
-    while (offset < length.value()) {
-        const auto start = offset;
-        while (offset < length.value() && is_http_tchar(byte_value(text.ptr[offset.index()]))) {
-            if (!offset.try_set_at_most(offset + range_constant<1>(), length)) return false;
+    if (length == 0) return true;
+    const auto* end = text.ptr + length.index();
+    const auto* cursor = skip_ows(text.ptr, end);
+    while (cursor != end) {
+        const auto* start = cursor;
+        for (; cursor < end; ++cursor) {
+            if (!is_http_tchar(byte_value(*cursor))) break;
         }
         range_int<0, kMaxHttpTokenListItems> slot;
-        if (offset == start.value() || !slot.try_set(tokens.count.value())) return false;
-        slot.at(tokens.values) = text.slice(start.value(), offset.value());
-        tokens.count = slot + range_constant<1>();
-        while (offset < length.value() &&
-               (text.ptr[offset.index()] == ' ' || text.ptr[offset.index()] == '\t')) {
-            if (!offset.try_set_at_most(offset + range_constant<1>(), length)) return false;
-        }
-        if (offset == length.value()) return true;
-        const char delimiter = text.ptr[offset.index()];
-        if (!offset.try_set_at_most(offset + range_constant<1>(), length) || delimiter != ',')
+        TokenPosition token_length;
+        if (cursor == start || !slot.try_set(tokens.count.value()) ||
+            !token_length.try_set(cursor - start))
             return false;
-        while (offset < length.value() &&
-               (text.ptr[offset.index()] == ' ' || text.ptr[offset.index()] == '\t')) {
-            if (!offset.try_set_at_most(offset + range_constant<1>(), length)) return false;
-        }
-        if (offset == length.value()) return false;
+        slot.at(tokens.values) = {start, token_length};
+        tokens.count = slot + range_constant<1>();
+        cursor = skip_ows(cursor, end);
+        if (cursor == end) return true;
+        if (*cursor != ',') return false;
+        cursor = skip_ows(cursor + 1, end);
+        if (cursor == end) return false;
     }
     return true;
 }
@@ -62,64 +60,57 @@ bool valid_origin(Str origin) {
     if (length.value() > 8 && Str{origin.ptr, 8}.eq(lit_str("https://")))
         start = range_constant<8>();
     if (start == 0) return false;
-    auto end = start;
-    if (origin.ptr[start.index()] == '[') {
-        while (end < length.value() && origin.ptr[end.index()] != ']') {
-            if (!end.try_set_at_most(end + range_constant<1>(), length)) return false;
-        }
-        if (end == length.value()) return false;
-        if (!start.try_set_at_most(start + range_constant<1>(), length)) return false;
-        const Str literal = origin.slice(start.value(), end.value());
-        if (literal.empty() || literal.len.value() >= INET6_ADDRSTRLEN) return false;
-        range_int<0, INET6_ADDRSTRLEN> index;
-        while (index < literal.len.value()) {
-            const char kC = literal.ptr[index.index()];
-            const bool kHex =
-                (kC >= '0' && kC <= '9') || (kC >= 'a' && kC <= 'f') || (kC >= 'A' && kC <= 'F');
-            if (!kHex && kC != ':' && kC != '.') return false;
-            if (!index.try_set((index + range_constant<1>()).value())) return false;
+    const auto* host = origin.ptr + start.index();
+    const auto* end = origin.ptr + length.index();
+    const auto* cursor = host;
+    if (*cursor == '[') {
+        const auto* literal = cursor + 1;
+        OriginPosition remaining;
+        if (!remaining.try_set(end - literal)) return false;
+        const auto* close =
+            reinterpret_cast<const char*>(__builtin_memchr(literal, ']', remaining.to_u64()));
+        range_int<1, INET6_ADDRSTRLEN> literal_length;
+        if (!close || !literal_length.try_set(close - literal)) return false;
+        for (auto* byte = literal; byte != close; ++byte) {
+            const char c = *byte;
+            const bool hex =
+                (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex && c != ':' && c != '.') return false;
         }
         char address[INET6_ADDRSTRLEN]{};
-        __builtin_memcpy(address, literal.ptr, literal.len.to_u64());
+        __builtin_memcpy(address, literal, literal_length.to_u64());
         in6_addr parsed{};
         if (inet_pton(AF_INET6, address, &parsed) != 1) return false;
-        if (!end.try_set_at_most(end + range_constant<1>(), length)) return false;
+        cursor = close + 1;
     } else {
-        auto label_start = start;
-        while (end < length.value() && origin.ptr[end.index()] != ':') {
-            const char kC = origin.ptr[end.index()];
-            if (kC == '.') {
-                range_int<1, 2049> position;
-                if (end == label_start.value() || !position.try_set(end.value()) ||
-                    origin.ptr[(position - range_constant<1>()).index()] == '-')
-                    return false;
-                if (!label_start.try_set_at_most(end + range_constant<1>(), length)) return false;
-            } else {
-                const bool kAlnum = (kC >= 'a' && kC <= 'z') || (kC >= 'A' && kC <= 'Z') ||
-                                    (kC >= '0' && kC <= '9');
-                if (!kAlnum && (kC != '-' || end == label_start.value())) return false;
+        const auto* label_start = cursor;
+        while (cursor != end && *cursor != ':') {
+            const char c = *cursor;
+            const auto folded = byte_value(c) | 0x20;
+            if ((folded >= 'a' && folded <= 'z') || (c >= '0' && c <= '9')) {
+                ++cursor;
+                continue;
             }
-            if (!end.try_set_at_most(end + range_constant<1>(), length)) return false;
+            if (c == '.') {
+                if (cursor == label_start || cursor[-1] == '-') return false;
+                label_start = cursor + 1;
+            } else if (c != '-' || cursor == label_start) {
+                return false;
+            }
+            ++cursor;
         }
-        if (end == start.value() || end == label_start.value()) return false;
-        range_int<1, 2049> position;
-        if (!position.try_set(end.value()) ||
-            origin.ptr[(position - range_constant<1>()).index()] == '-')
-            return false;
+        if (cursor == label_start || cursor[-1] == '-') return false;
     }
-    if (end == length.value()) return true;
-    if (origin.ptr[end.index()] != ':') return false;
-    if (!end.try_set_at_most(end + range_constant<1>(), length) || end == length.value())
-        return false;
+    if (cursor == end) return true;
+    if (*cursor != ':') return false;
+    ++cursor;
+    if (cursor == end) return false;
     range_int<0, 65536> port;
-    while (end < length.value()) {
-        using Digit = range_int<0, 10>;
-        Digit digit;
-        const auto byte = range_int{byte_value(origin.ptr[end.index()])};
-        if (!digit.try_set((byte - range_constant<'0'>()).value()) ||
-            !port.try_set((port.scaled_by<10>() + digit).value()))
+    for (; cursor != end; ++cursor) {
+        range_int<'0', '9' + 1> digit;
+        if (!digit.try_set(byte_value(*cursor)) ||
+            !port.try_set((port.scaled_by<10>() + (digit - range_constant<'0'>())).value()))
             return false;
-        if (!end.try_set_at_most(end + range_constant<1>(), length)) return false;
     }
     return true;
 }
@@ -156,37 +147,30 @@ bool http_origin_list_allows(Str allowed, Str origin, bool credentials) {
     if (origin.len.value() && !valid_origin(origin)) return false;
     if (allowed.eq(lit_str("*"))) return !credentials;
     bool found = origin.len.value() == 0;
-    TokenPosition offset;
+    const auto* end = allowed.ptr + length.index();
+    const auto* cursor = allowed.ptr;
     range_int<0, 33> count;
-    while (offset < length.value()) {
-        while (offset < length.value() &&
-               (allowed.ptr[offset.index()] == ' ' || allowed.ptr[offset.index()] == '\t')) {
-            if (!offset.try_set_at_most(offset + range_constant<1>(), length)) return false;
-        }
-        const auto start = offset;
-        const auto remaining = (length - offset).max(range_constant<0>());
-        const auto* comma = reinterpret_cast<const char*>(
-            __builtin_memchr(allowed.ptr + offset.index(), ',', remaining.to_u64()));
-        if (comma) {
-            if (!offset.try_set(comma - allowed.ptr)) return false;
-        } else {
-            offset = length;
-        }
-        auto end = offset;
-        while (end > start.value()) {
-            const auto previous = end.max(range_constant<1>()) - range_constant<1>();
-            const char last = allowed.ptr[previous.index()];
+    while (cursor != end) {
+        const auto* start = skip_ows(cursor, end);
+        TokenPosition remaining;
+        if (!remaining.try_set(end - start)) return false;
+        const auto* comma =
+            reinterpret_cast<const char*>(__builtin_memchr(start, ',', remaining.to_u64()));
+        auto* trimmed_end = comma ? comma : end;
+        while (trimmed_end != start) {
+            const char last = trimmed_end[-1];
             if (last != ' ' && last != '\t') break;
-            end = previous;
+            --trimmed_end;
         }
-        const Str kItem = allowed.slice(start.value(), end.value());
-        if (!count.try_set((count + range_constant<1>()).value()) || !valid_origin(kItem))
+        TokenPosition item_length;
+        if (!item_length.try_set(trimmed_end - start)) return false;
+        const Str item{start, item_length};
+        if (!count.try_set((count + range_constant<1>()).value()) || !valid_origin(item))
             return false;
-        found |= kItem.eq(origin);
-        if (offset == length.value()) return found;
-        if (!offset.try_set_at_most(offset + range_constant<1>(), length) ||
-            offset == length.value())
-            return false;
+        found |= item.eq(origin);
+        if (!comma) return found;
+        cursor = comma + 1;
+        if (cursor == end) return false;
     }
     return false;
 }
