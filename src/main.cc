@@ -1,4 +1,5 @@
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/platform/socket.h"
@@ -907,16 +908,22 @@ template <typename EventLoopType>
                     write_str(" drops=");
                     write_u64(loop.study_small_phase_drops);
                     write_str("\n");
-                    for (u32 kind = 0; kind < 4; ++kind) {
+                    checked_index_range<4> small_phase_kinds;
+                    if (!checked_index_range<4>::try_make(4, &small_phase_kinds))
+                        RUT_TRAP("small phase kind range invariant violated");
+                    checked_index_range<32> histogram_bins;
+                    if (!checked_index_range<32>::try_make(32, &histogram_bins))
+                        RUT_TRAP("small phase bin range invariant violated");
+                    for (const auto kind : small_phase_kinds) {
                         write_str("RUT_SMALL_PHASE kind=");
-                        write_u32(kind);
+                        write_u32(kind.to<u32>());
                         write_str(" sum_us=");
-                        write_u64(loop.study_small_phase_sum_us[kind]);
+                        write_u64(kind.at(loop.study_small_phase_sum_us));
                         write_str(" max_us=");
-                        write_u64(loop.study_small_phase_max_us[kind]);
+                        write_u64(kind.at(loop.study_small_phase_max_us));
                         write_str(" hist=");
-                        for (u32 bin = 0; bin < 32; ++bin) {
-                            write_u64(loop.study_small_phase_hist[kind][bin]);
+                        for (const auto bin : histogram_bins) {
+                            write_u64(bin.at(kind.at(loop.study_small_phase_hist)));
                             write_str(",");
                         }
                         write_str("\n");
@@ -950,26 +957,32 @@ template <typename EventLoopType>
                     write_str(" budget_write_polls=");
                     write_u64(loop.study_write_budget_polls);
                     write_str("\n");
-                    for (u32 kind = 0; kind < 3; ++kind) {
+                    checked_index_range<3> wait_kinds;
+                    if (!checked_index_range<3>::try_make(3, &wait_kinds))
+                        RUT_TRAP("wait kind range invariant violated");
+                    for (const auto kind : wait_kinds) {
                         write_str("RUT_WAIT_STATS kind=");
-                        write_u32(kind);
+                        write_u32(kind.to<u32>());
                         write_str(" sum_ns=");
-                        write_u64(loop.study_wait_sum_ns[kind]);
+                        write_u64(kind.at(loop.study_wait_sum_ns));
                         write_str(" max_ns=");
-                        write_u64(loop.study_wait_max_ns[kind]);
+                        write_u64(kind.at(loop.study_wait_max_ns));
                         write_str(" hist=");
-                        for (u32 bin = 0; bin < 32; ++bin) {
-                            write_u64(loop.study_wait_hist[kind][bin]);
+                        for (const auto bin : histogram_bins) {
+                            write_u64(bin.at(kind.at(loop.study_wait_hist)));
                             write_str(",");
                         }
                         write_str("\n");
                     }
-                    for (u32 kind = 0; kind < 2; ++kind) {
+                    checked_index_range<2> syscall_kinds;
+                    if (!checked_index_range<2>::try_make(2, &syscall_kinds))
+                        RUT_TRAP("syscall kind range invariant violated");
+                    for (const auto kind : syscall_kinds) {
                         write_str("RUT_SYSCALL_STATS kind=");
-                        write_u32(kind);
+                        write_u32(kind.to<u32>());
                         write_str(" hist=");
-                        for (u32 bin = 0; bin < 32; ++bin) {
-                            write_u64(loop.study_syscall_hist[kind][bin]);
+                        for (const auto bin : histogram_bins) {
+                            write_u64(bin.at(kind.at(loop.study_syscall_hist)));
                             write_str(",");
                         }
                         write_str("\n");
@@ -985,8 +998,13 @@ template <typename EventLoopType>
                     write_str(" inspected=");
                     write_u64(loop.study_cq_entries);
                     write_str(" types=");
-                    for (u32 j = 0; j <= static_cast<u32>(IoEventType::Count); ++j) {
-                        write_u64(loop.study_yield_types[j]);
+                    constexpr i64 kYieldTypeSlots = static_cast<i64>(IoEventType::Count) + 1;
+                    checked_index_range<kYieldTypeSlots> yield_types;
+                    if (!checked_index_range<kYieldTypeSlots>::try_make(kYieldTypeSlots,
+                                                                        &yield_types))
+                        RUT_TRAP("yield type range invariant violated");
+                    for (const auto type : yield_types) {
+                        write_u64(type.at(loop.study_yield_types));
                         write_str(",");
                     }
                     write_str("\n");
