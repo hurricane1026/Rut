@@ -91,18 +91,28 @@ TEST(ec_public_key, rfc7515_signature_and_independent_workspace_ownership) {
 
 TEST(ec_public_key, wrong_curve_algorithm_private_or_malformed_coordinates_reject) {
     char changed[2048];
+    constexpr auto kCoordinate = lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU");
+    constexpr auto kShortCoordinate = lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVE");
+    constexpr auto kInvalidAlphabetCoordinate =
+        lit_str("+83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU");
+    static_assert(kShortCoordinate.len.value() == 42);
+    static_assert(kInvalidAlphabetCoordinate.len.value() == 43);
     const Str from[] = {lit_str("\"EC\""),
                         lit_str("\"ES256\""),
                         lit_str("\"P-256\""),
-                        lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"),
-                        lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"),
-                        lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU")};
+                        kCoordinate,
+                        kCoordinate,
+                        kCoordinate,
+                        kCoordinate,
+                        kCoordinate};
     const Str to[] = {lit_str("\"RSA\""),
                       lit_str("\"RS256\""),
                       lit_str("\"P-384\""),
                       lit_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
                       lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEV"),
-                      lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU=")};
+                      lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU="),
+                      kShortCoordinate,
+                      kInvalidAlphabetCoordinate};
     for (u32 i = 0; i < sizeof(from) / sizeof(from[0]); ++i) {
         EcP256PublicKey key;
         REQUIRE(!replace(changed, kEs256Jwk, from[i], to[i]).empty());

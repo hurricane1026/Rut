@@ -2,6 +2,7 @@
 
 #include "crypto_ec_math_internal.h"
 #include "crypto_rsa_math_internal.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/runtime/json.h"
 
@@ -24,12 +25,17 @@ struct ErrorScope {
 // A P-256 coordinate is exactly 32 octets, including leading zero bytes;
 // RFC 7518 6.2.1.2/3 uses base64url, not RSA's minimal Base64urlUInt profile.
 bool coordinate(Str input, u8 (&output)[32]) {
-    if (!input.ptr || input.len.value() != 43) return false;
+    constexpr auto kEncodedSize = range_constant<43>();
+    constexpr auto kOutputSize = range_constant<sizeof(output)>();
+    checked_index_range<kEncodedSize.value()> characters;
+    if (!input.ptr || !decltype(characters)::try_make(input.len.value(), &characters) ||
+        characters.size() != kEncodedSize.value())
+        return false;
     u64 accumulator = 0;
-    i64 bits = 0;
-    i64 length = 0;
-    for (i64 i = 0; i < input.len.value(); ++i) {
-        const char kC = input.ptr[i];
+    range_int<0, 8> pending;
+    range_int<0, kOutputSize.value() + 1> written;
+    for (const auto i : characters) {
+        const char kC = input.ptr[i.index()];
         u32 value;
         const i64 ch = range_int{kC}.value();
         range_int<'A', 'Z' + 1> upper;
@@ -48,14 +54,17 @@ bool coordinate(Str input, u8 (&output)[32]) {
         else
             return false;
         accumulator = (accumulator << 6) | value;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (length == range_constant<sizeof(output)>().value()) return false;
-            output[length++] = bounded_remainder<256>(accumulator >> bits).to<u8>();
+        const auto appended = pending + range_constant<6>();
+        pending = bounded_remainder<8>(appended.to_u64());
+        if (appended >= 8) {
+            range_int<0, kOutputSize.value()> index;
+            if (!index.try_set(written.value())) return false;
+            output[index.index()] =
+                bounded_remainder<256>(accumulator >> pending.to_u64()).to<u8>();
+            written = index + range_constant<1>();
         }
     }
-    return length == range_constant<sizeof(output)>().value() && (accumulator & 3u) == 0;
+    return written == kOutputSize.value() && (accumulator & 3u) == 0;
 }
 }  // namespace
 
