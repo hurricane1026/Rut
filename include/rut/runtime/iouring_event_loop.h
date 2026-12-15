@@ -4585,7 +4585,7 @@ public:
             c.relay_owner.initial_declined = false;
             return false;
         }
-        ++relay_admissions;
+        relay_admissions = wrapping_add(relay_admissions, u64{1});
         // Once the pipe has been admitted, the response is owned by the relay
         // state machine even if the first synchronous attempt completes it or
         // closes the connection.  Returning false here would make the caller

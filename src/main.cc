@@ -911,9 +911,9 @@ template <typename EventLoopType>
                 u64 pulled = 0;
                 u64 written = 0;
                 for (u32 i = 0; i < shard_count; ++i) {
-                    admissions += shards[i].loop->relay_admissions;
-                    pulled += shards[i].loop->relay_pulled_bytes;
-                    written += shards[i].loop->relay_written_bytes;
+                    admissions = wrapping_add(admissions, shards[i].loop->relay_admissions);
+                    pulled = wrapping_add(pulled, shards[i].loop->relay_pulled_bytes);
+                    written = wrapping_add(written, shards[i].loop->relay_written_bytes);
                 }
                 write_str("RUT_RELAY_STATS admissions=");
                 write_u64(admissions);
