@@ -713,15 +713,20 @@ template <typename EventLoopType>
         return {RunShardsOutcomeKind::Failure};
     }
 
+    const auto shutdown_all_initialized = [&]() {
+        for (const auto slot : shard_slots) slot.at(shards).shutdown();
+    };
+
     // Wire the cross-shard metrics registry so any shard can serve an
     // aggregated GET /metrics. Done after all shards init (loops valid) and
     // before spawn (threads see a fully-built registry).
     if (serve_metrics) {
-        for (u32 i = 0; i < shard_count; i++) metrics_ptrs[i] = &shards[i].shard_metrics;
-        for (u32 i = 0; i < shard_count; i++) {
-            if constexpr (requires { shards[i].loop->all_shard_metrics; }) {
-                shards[i].loop->all_shard_metrics = metrics_ptrs;
-                shards[i].loop->shard_metrics_count = shard_count;
+        for (const auto slot : shard_slots) slot.at(metrics_ptrs) = &slot.at(shards).shard_metrics;
+        for (const auto slot : shard_slots) {
+            auto* loop = slot.at(shards).loop;
+            if constexpr (requires { loop->all_shard_metrics; }) {
+                loop->all_shard_metrics = metrics_ptrs;
+                loop->shard_metrics_count = shard_count;
             }
         }
         write_str("Metrics: built-in GET /metrics enabled (reserved path — shadows user routes)\n");
@@ -729,12 +734,12 @@ template <typename EventLoopType>
 
     if ((access_log_path || access_log_syslog) && source_live_fd) {
         write_str("Conflicting legacy and SourceLive access log modes\n");
-        for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+        shutdown_all_initialized();
         return {RunShardsOutcomeKind::Failure};
     }
     if (source_live_fd != nullptr && !*source_live_fd) {
         write_str("Invalid SourceLive access log descriptor\n");
-        for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+        shutdown_all_initialized();
         return {RunShardsOutcomeKind::Failure};
     }
 
@@ -748,7 +753,7 @@ template <typename EventLoopType>
                 open_access_log_syslog(access_log_syslog, access_log_syslog_format, destination);
             if (!fd) {
                 write_error("Invalid or unavailable access log syslog endpoint", fd.error());
-                for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+                shutdown_all_initialized();
                 return {RunShardsOutcomeKind::Failure};
             }
             access_log_fd = fd.value();
@@ -759,18 +764,18 @@ template <typename EventLoopType>
             write_str("Failed to open access log: ");
             write_str(access_log_path);
             write_str("\n");
-            for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+            shutdown_all_initialized();
             return {RunShardsOutcomeKind::Failure};
         }
         // Allocate per-shard access log rings.
-        for (u32 i = 0; i < shard_count; i++) {
-            auto rc = shards[i].init_access_log(access_log_path_only);
+        for (const auto slot : shard_slots) {
+            auto rc = slot.at(shards).init_access_log(access_log_path_only);
             if (!rc) {
                 write_str("Failed to init access log ring for shard ");
-                write_u32(i);
+                write_u32(slot.to<u32>());
                 write_error("", rc.error());
                 close(access_log_fd);
-                for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+                shutdown_all_initialized();
                 return {RunShardsOutcomeKind::Failure};
             }
         }
@@ -778,9 +783,7 @@ template <typename EventLoopType>
             log_flusher.init_syslog(access_log_fd, destination);
         else
             log_flusher.init(access_log_fd, access_log_compress, access_log_level);
-        for (u32 i = 0; i < shard_count; i++) {
-            log_flusher.add_ring(shards[i].log_ring);
-        }
+        for (const auto slot : shard_slots) log_flusher.add_ring(slot.at(shards).log_ring);
     }
 
     SourceLiveAccessLogSession source_live_session;
@@ -812,14 +815,11 @@ template <typename EventLoopType>
     const auto fail_source_live_startup = [&]() -> RunShardsOutcome {
         if (!release_source_live_rings())
             write_str("SourceLive access log startup cleanup was incomplete\n");
-        for (u32 i = 0; i < shard_count; i++) shards[i].shutdown();
+        shutdown_all_initialized();
         return {RunShardsOutcomeKind::Failure};
     };
     if (source_live_fd != nullptr) {
-        checked_index_range<kMaxShards> rings;
-        if (!decltype(rings)::try_make(shard_count, &rings))
-            RUT_TRAP("SourceLive shard count outside capacity");
-        for (const auto i : rings) {
+        for (const auto i : shard_slots) {
             const auto next_count = i + range_constant<1>();
             auto& shard = i.at(shards);
             auto ring = shard.init_live_access_log_ring();
@@ -874,13 +874,15 @@ template <typename EventLoopType>
             return fail_source_live_startup();
         }
         source_live_started = true;
-        for (u32 i = 0; i < shard_count; i++) {
+        for (const auto slot : shard_slots) {
+            auto& shard = slot.at(shards);
+            const auto shard_id = slot.to<u32>();
             auto attached = source_live_host_profile
-                                ? shards[i].attach_live_access_log_host(&source_live_session, i)
-                                : shards[i].attach_live_access_log(&source_live_session, i);
+                                ? shard.attach_live_access_log_host(&source_live_session, shard_id)
+                                : shard.attach_live_access_log(&source_live_session, shard_id);
             if (!attached) {
                 write_str("Failed to attach SourceLive access log producer for shard ");
-                write_u32(i);
+                write_u32(shard_id);
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(attached.error()));
                 write_str(")\n");
