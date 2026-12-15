@@ -1,6 +1,7 @@
 #include "rut/compiler/rir_printer.h"
 
 #include "rut/common/range_int.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/route_method.h"
 
 #include <errno.h>
@@ -64,7 +65,35 @@ void PrintBuf::put(char c) {
 }
 
 void PrintBuf::put_str(const char* s, i64 n) {
-    for (i64 i = 0; i < n; i++) put(s[i]);
+    if (n <= 0) return;
+    using Length = range_int<0, kI64ExclusiveEnd>;
+    Length total;
+    if (!total.try_set(n)) {
+        overflow = true;
+        return;
+    }
+    Length remaining = total;
+    while (remaining > 0) {
+        range_int<1, kI64ExclusiveEnd> body;
+        if (!body.try_set(remaining.value())) {
+            overflow = true;
+            return;
+        }
+        const auto next = body - range_constant<1>();
+        Length next_remaining;
+        if (!next_remaining.try_set(next.value())) {
+            overflow = true;
+            return;
+        }
+        const auto offset_wide = total - remaining;
+        Length offset;
+        if (!offset.try_set(offset_wide.value())) {
+            overflow = true;
+            return;
+        }
+        put(s[offset.index()]);
+        remaining = next_remaining;
+    }
 }
 
 void PrintBuf::put_cstr(const char* s) {
@@ -72,92 +101,17 @@ void PrintBuf::put_cstr(const char* s) {
 }
 
 void PrintBuf::put_u32(u32 val) {
-    if (val == 0) {
-        put('0');
-        return;
-    }
-    char tmp[10];
-    range_int<0, 11> i;
-    while (val > 0) {
-        range_int<1, 11> next;
-        if (!next.try_set_at_most(i + range_constant<1>(), range_constant<10>())) {
-            overflow = true;
-            return;
-        }
-        (next - range_constant<1>()).at(tmp) =
-            (range_constant<'0'>() + bounded_remainder<10>(val)).to<char>();
-        i = next;
-        val /= 10;
-    }
-    while (i > 0) {
-        const auto index = i.max(range_constant<1>()) - range_constant<1>();
-        put(index.at(tmp));
-        i = index;
-    }
+    char tmp[kFormatIntegerBufferSize];
+    put_str(format_unsigned_integer(val, tmp));
 }
 
 void PrintBuf::put_i32(i32 val) {
-    if (val < 0) {
-        put('-');
-        // Handle INT_MIN safely.
-        put_u32(static_cast<u32>(-(val + 1)) + 1);
-    } else {
-        put_u32(static_cast<u32>(val));
-    }
+    put_i64(static_cast<i64>(val));
 }
 
 void PrintBuf::put_i64(i64 val) {
-    if (val < 0) {
-        put('-');
-        u64 abs = static_cast<u64>(-(val + 1)) + 1;
-        // Recursively print u64.
-        if (abs == 0) {
-            put('0');
-            return;
-        }
-        char tmp[20];
-        range_int<0, 21> i;
-        while (abs > 0) {
-            range_int<1, 21> next;
-            if (!next.try_set_at_most(i + range_constant<1>(), range_constant<20>())) {
-                overflow = true;
-                return;
-            }
-            (next - range_constant<1>()).at(tmp) =
-                (range_constant<'0'>() + bounded_remainder<10>(abs)).to<char>();
-            i = next;
-            abs /= 10;
-        }
-        while (i > 0) {
-            const auto index = i.max(range_constant<1>()) - range_constant<1>();
-            put(index.at(tmp));
-            i = index;
-        }
-    } else {
-        u64 v = static_cast<u64>(val);
-        if (v == 0) {
-            put('0');
-            return;
-        }
-        char tmp[20];
-        range_int<0, 21> i;
-        while (v > 0) {
-            range_int<1, 21> next;
-            if (!next.try_set_at_most(i + range_constant<1>(), range_constant<20>())) {
-                overflow = true;
-                return;
-            }
-            (next - range_constant<1>()).at(tmp) =
-                (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
-            i = next;
-            v /= 10;
-        }
-        while (i > 0) {
-            const auto index = i.max(range_constant<1>()) - range_constant<1>();
-            put(index.at(tmp));
-            i = index;
-        }
-    }
+    char tmp[kFormatIntegerBufferSize];
+    put_str(format_integer(val, tmp));
 }
 
 void PrintBuf::indent(u32 level) {
@@ -675,20 +629,23 @@ void print_opcode(PrintBuf& buf, Opcode op) {
 static void print_int128(PrintBuf& buf, __int128 value) {
     if (value < 0) buf.put('-');
     char digits[40];
-    i64 count = 0;
+    range_int<0, 41> count;
     __int128 cur = value;
     do {
         range_int<0, 40> checked_count{};
-        if (!checked_count.try_set(count)) break;
+        if (!checked_count.try_set(count.value())) break;
         digits[checked_count.index()] = digit_char_from_remainder(cur % 10);
-        if (!(checked_count + range_constant<1>()).to(&count)) break;
+        if (!count.try_set((checked_count + range_constant<1>()).value())) break;
         cur /= 10;
     } while (cur != 0);
     while (count > 0) {
         range_int<1, 41> checked_count{};
-        if (!checked_count.try_set(count)) break;
-        if (!(checked_count - range_constant<1>()).to(&count)) break;
-        buf.put(digits[count]);
+        if (!checked_count.try_set(count.value())) break;
+        const auto next = checked_count - range_constant<1>();
+        range_int<0, 41> next_count;
+        if (!next_count.try_set(next.value())) break;
+        buf.put(digits[next.index()]);
+        count = next_count;
     }
 }
 

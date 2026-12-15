@@ -734,6 +734,28 @@ TEST(RirPrinter, DecimalScratchBoundariesAndOutputOverflow) {
     CHECK_EQ(printer.len, 3u);
     CHECK((Str{small, printer.len}).eq(lit_str("-92")));
     CHECK_EQ(small[3], 'z');
+
+    char text[8]{};
+    printer.init(text, sizeof(text), -1);
+    printer.put_str(nullptr, -1);
+    printer.put_str(nullptr, 0);
+    printer.put_str("first", 5);
+    CHECK_FALSE(printer.overflow);
+    CHECK((Str{text, printer.len}).eq(lit_str("first")));
+}
+
+TEST(RirPrinter, WideIntegerRangePrintsExactLimits) {
+    constexpr __int128 kMin = canonical_int_min(IntStorage::Int);
+    constexpr __int128 kMax = canonical_int_max(IntStorage::Int);
+    Type type{TypeKind::Int, nullptr, nullptr, make_int_range(kMin, kMax, IntStorage::Int), true};
+    char output[128]{};
+    PrintBuf printer;
+    printer.init(output, sizeof(output), -1);
+    print_type(printer, &type);
+    CHECK(
+        (Str{output, printer.len}.eq(lit_str("int<-170141183460469231731687303715884105728..."
+                                             "170141183460469231731687303715884105727>"))));
+    CHECK_FALSE(printer.overflow);
 }
 
 TEST(RirPrinter, OpcodeNames) {
