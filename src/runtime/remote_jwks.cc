@@ -979,29 +979,37 @@ bool JwksFetch::start(u64 now,
     __builtin_memset(query_, 0, sizeof(query_));
     query_[2] = 1;
     query_[5] = 1;
+    using HostBytes = checked_index_range<sizeof(configuration_.endpoint.tls.server_name) - 1>;
+    const Str host = ctext(configuration_.endpoint.tls.server_name);
+    HostBytes host_bytes;
+    if (!HostBytes::try_make(host.len.value(), &host_bytes)) return fail();
+
     using QueryLength = range_int<0, sizeof(query_) + 1>;
-    QueryLength query_length;
-    if (!query_length.try_set(12)) return fail();
-    const char* host = configuration_.endpoint.tls.server_name;
-    i64 begin = 0;
-    for (i64 end = 0;; ++end) {
-        if (host[end] && host[end] != '.') continue;
+    QueryLength query_length = range_constant<12>();
+    QueryLength final_length;
+    HostBytes::count_type label_begin;
+    auto append_label = [&] [[nodiscard]] (HostBytes::count_type label_end) {
         using LabelLength = range_int<1, 64>;
         LabelLength label;
         QueryLength next;
-        const auto label_start = query_length + range_int<1, 2>{};
-        if (!label.try_set(end - begin) || !next.try_set((label_start + label).value()) ||
-            (next + range_int<5, 6>{}).to_u64() > sizeof(query_))
-            return fail();
+        const auto label_start = query_length + range_constant<1>();
+        if (!label.try_set((label_end - label_begin).value()) ||
+            !next.try_set((label_start + label).value()) ||
+            !final_length.try_set((next + range_constant<5>()).value()))
+            return false;
         query_[query_length.index()] = label.to<u8>();
-        __builtin_memcpy(query_ + label_start.index(), host + begin, label.to_u64());
+        __builtin_memcpy(
+            query_ + label_start.index(), host.ptr + label_begin.index(), label.to_u64());
         query_length = next;
-        if (!host[end]) break;
-        begin = end + 1;
+        return true;
+    };
+    for (const auto offset : host_bytes) {
+        if (host.ptr[offset.index()] != '.') continue;
+        if (!append_label(offset)) return fail();
+        label_begin = offset + range_constant<1>();
     }
+    if (!append_label(host_bytes.size())) return fail();
     const auto kTailStart = query_length;
-    QueryLength final_length;
-    if (!final_length.try_set((kTailStart + range_int<5, 6>{}).value())) return fail();
     query_[kTailStart.index()] = 0;
     query_[(kTailStart + range_int<1, 2>{}).index()] = 0;
     query_[(kTailStart + range_int<2, 3>{}).index()] = 0;
