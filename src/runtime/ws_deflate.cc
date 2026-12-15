@@ -96,13 +96,13 @@ WsDeflateStatus inflate_bytes(
 }
 }  // namespace
 
-WsDeflateCodec* ws_deflate_create(SlicePool& pool, WsDeflateOptions options) {
+[[nodiscard]] WsDeflateCodec* ws_deflate_create(SlicePool& pool, WsDeflateOptions options) {
     if (options.receive_window < 8 || options.receive_window > 15 || options.send_window < 8 ||
         options.send_window > 15)
         return nullptr;
-    u8* const kStorage = pool.alloc_bulk();
-    if (!kStorage) return nullptr;
-    auto* codec = new (kStorage) WsDeflateCodec{};
+    SliceLease storage = pool.alloc_bulk_lease();
+    if (!storage) return nullptr;
+    auto* codec = new (storage.data()) WsDeflateCodec{};
     codec->options = options;
     codec->decoder.zalloc = codec_alloc;
     codec->decoder.zfree = codec_free;
@@ -114,7 +114,7 @@ WsDeflateCodec* ws_deflate_create(SlicePool& pool, WsDeflateOptions options) {
     const int kReceiveWindow = options.receive_window;
     const int kDecode = inflateInit2(&codec->decoder, -kReceiveWindow);
     if (kDecode != Z_OK) {
-        pool.free(kStorage);
+        storage.release(pool);
         return nullptr;
     }
     // zlib's encoder needs at least a 9-bit window. At negotiated 8 bits,
@@ -124,10 +124,10 @@ WsDeflateCodec* ws_deflate_create(SlicePool& pool, WsDeflateOptions options) {
     if (deflateInit2(&codec->encoder, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -kWindow, 5, kStrategy) !=
         Z_OK) {
         inflateEnd(&codec->decoder);
-        pool.free(kStorage);
+        storage.release(pool);
         return nullptr;
     }
-    return codec;
+    return storage.release_ownership_as<WsDeflateCodec>();
 }
 
 void ws_deflate_destroy(SlicePool& pool, WsDeflateCodec* codec) {
@@ -135,7 +135,9 @@ void ws_deflate_destroy(SlicePool& pool, WsDeflateCodec* codec) {
     deflateEnd(&codec->encoder);
     inflateEnd(&codec->decoder);
     codec->~WsDeflateCodec();
-    pool.free(reinterpret_cast<u8*>(codec));
+    SliceLease lease =
+        SliceLease::adopt_raw(reinterpret_cast<u8*>(codec), SlicePool::kBulkSliceSize);
+    if (lease) lease.release(pool);
 }
 
 i64 ws_deflate_storage_used(const WsDeflateCodec& codec) {

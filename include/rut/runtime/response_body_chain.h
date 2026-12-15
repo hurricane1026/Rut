@@ -125,12 +125,15 @@ struct ResponseBodyChain {
             // has proven: once it outgrew `bulk_after` (or this append alone
             // needs more than one slice), prefer one bulk node over slices.
             SlicePool::BulkDirtyLength previous_dirty;
-            u8* raw = (missing > kPayload || size >= bulk_after)
-                          ? pool.alloc_response_body_bulk(&previous_dirty)
-                          : nullptr;
-            if (!raw) raw = pool.alloc();
-            auto* node = reinterpret_cast<Node*>(raw);
-            if (!node) {
+            auto alloc_node = [&]() -> SliceLease {
+                if (missing > range_int{kPayload}.value() || size >= bulk_after) {
+                    SliceLease bulk = pool.alloc_response_body_bulk_lease(&previous_dirty);
+                    if (bulk) return bulk.transfer();
+                }
+                return pool.alloc_lease();
+            };
+            SliceLease node_lease = alloc_node();
+            if (!node_lease) {
                 while (first) {
                     Node* next = first->next;
                     const i64 extent =
@@ -140,6 +143,7 @@ struct ResponseBodyChain {
                 }
                 return false;
             }
+            Node* node = node_lease.release_ownership_as<Node>();
             node->next = nullptr;
             node->len = node->offset = 0;
             node->dirty_end = (previous_dirty - range_constant<kHeader>())
@@ -226,18 +230,25 @@ struct ResponseBodyChain {
         }
         const bool reuse = size >= bulk_after && recycled != nullptr;
         SlicePool::BulkDirtyLength previous_dirty;
-        u8* raw = reuse                ? reinterpret_cast<u8*>(recycled)
-                  : size >= bulk_after ? pool.alloc_response_body_bulk(&previous_dirty)
-                                       : nullptr;
-        if (!raw) raw = pool.alloc();
-        auto* node = reinterpret_cast<Node*>(raw);
-        if (!node) return false;
-        if (reuse)
+        Node* node = nullptr;
+        if (reuse) {
+            node = recycled;
             recycled = nullptr;
-        else
+        } else {
+            auto alloc_node = [&]() -> SliceLease {
+                if (size >= bulk_after) {
+                    SliceLease bulk = pool.alloc_response_body_bulk_lease(&previous_dirty);
+                    if (bulk) return bulk.transfer();
+                }
+                return pool.alloc_lease();
+            };
+            SliceLease node_lease = alloc_node();
+            if (!node_lease) return false;
+            node = node_lease.release_ownership_as<Node>();
             node->dirty_end = (previous_dirty - range_constant<kHeader>())
                                   .max(range_constant<0>())
                                   .to<decltype(node->dirty_end)>();
+        }
         node->next = nullptr;
         node->len = node->offset = 0;
         if (tail)

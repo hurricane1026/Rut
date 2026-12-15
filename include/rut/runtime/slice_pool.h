@@ -570,6 +570,13 @@ private:
         return alloc_bulk_impl(previous_dirty);
     }
 
+    [[nodiscard]] SliceLease alloc_response_body_bulk_lease(BulkDirtyLength* previous_dirty) {
+        u8* ptr = alloc_response_body_bulk(previous_dirty);
+        constexpr i64 kCap = kBulkSliceSize;
+        constexpr i64 kZero = 0;
+        return SliceLease{ptr, ptr != nullptr ? kCap : kZero};
+    }
+
     void free_response_body_written(u8* ptr, i64 written) {
         if (!study_body_pool_reuse) {
             free_written(ptr, written);
