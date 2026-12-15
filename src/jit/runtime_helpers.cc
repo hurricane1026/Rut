@@ -3783,7 +3783,7 @@ namespace {
     if (cap < 0 || (cap && !out) || (in.len.value() && !in.ptr)) return false;
     if (in.len.value() % 4 == 1) return false;
     u32 acc = 0;
-    u32 bits = 0;
+    range_int<0, 8> bits;
     for (i64 i = 0; i < in.len.value(); ++i) {
         const char c = in.ptr[i];
         u32 value = 0;
@@ -3803,17 +3803,19 @@ namespace {
         else
             return false;
         acc = (acc << 6) | value;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
+        const auto accumulated = bits + range_constant<6>();
+        if (accumulated >= 8) {
+            bits = accumulated.max(range_constant<8>()) - range_constant<8>();
             if (*out_len == cap) return false;
-            const u8 byte = bounded_remainder<256>(acc >> bits).to<u8>();
+            const u8 byte = bounded_remainder<256>(acc >> bits.to<u32>()).to<u8>();
             __builtin_memcpy(out + *out_len, &byte, 1);
             ++*out_len;
+        } else {
+            bits = accumulated.min(range_constant<7>());
         }
     }
     // A canonical unpadded base64url tail has its unused low bits cleared.
-    if (bits != 0 && (acc & ((1u << bits) - 1u)) != 0) return false;
+    if (bits != 0 && (acc & ((1u << bits.to<u32>()) - 1u)) != 0) return false;
     return true;
 }
 
