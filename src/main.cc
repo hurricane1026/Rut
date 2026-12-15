@@ -338,20 +338,15 @@ static void report_io_uring_enomem(u32 failed_shard,
     // shards start, so the advertised startup minimum includes that overlap.
     const u64 required_per_shard_bytes = io_uring_shard_required_locked_bytes(
         sizes.sq_entries, sizes.cq_entries, kProvidedBufCount, page_bytes);
-    const u64 required_per_shard_kib = required_per_shard_bytes / 1024;
-    const u64 per_shard_kib = io_uring_shard_locked_bytes(sizes.sq_entries,
-                                                          sizes.cq_entries,
-                                                          kProvidedBufCount,
-                                                          kLargeProvidedBufCount,
-                                                          page_bytes) /
-                              1024;
+    const auto required_per_shard_kib = bounded_quotient<1024>(required_per_shard_bytes);
+    const auto per_shard_kib = bounded_quotient<1024>(io_uring_shard_locked_bytes(
+        sizes.sq_entries, sizes.cq_entries, kProvidedBufCount, kLargeProvidedBufCount, page_bytes));
     const u64 optional_per_shard_bytes =
         io_uring_pbuf_ring_locked_bytes(kLargeProvidedBufCount, page_bytes);
-    const u64 required_total_kib =
-        io_uring_startup_min_locked_bytes(
-            shard_count, required_per_shard_bytes, optional_per_shard_bytes) /
-        1024;
-    const u64 total_kib = per_shard_kib * shard_count;
+    const auto required_total_kib = bounded_quotient<1024>(io_uring_startup_min_locked_bytes(
+        shard_count, required_per_shard_bytes, optional_per_shard_bytes));
+    const u64 total_kib =
+        iouring_memlock_detail::saturating_mul(per_shard_kib.to_u64(), shard_count);
     write_str("io_uring ring creation failed with ENOMEM at shard ");
     write_u32(failed_shard);
     write_str("; ");
@@ -375,15 +370,15 @@ static void report_io_uring_enomem(u32 failed_shard,
         write_str("\n");
     }
     write_str("  io_uring needs at least ");
-    write_u64(required_total_kib);
+    write_u64(required_total_kib.to_u64());
     write_str(" KiB for ");
     write_u32(shard_count);
     write_str(" shard(s) to start (");
-    write_u64(required_per_shard_kib);
+    write_u64(required_per_shard_kib.to_u64());
     write_str(" KiB per shard), ");
     write_u64(total_kib);
     write_str(" KiB (");
-    write_u64(per_shard_kib);
+    write_u64(per_shard_kib.to_u64());
     write_str(" KiB per shard: SQ ");
     write_u32(sizes.sq_entries);
     write_str(" / CQ ");
@@ -401,7 +396,7 @@ static void report_io_uring_enomem(u32 failed_shard,
         write_str(" (KiB, in the launching shell); systemd LimitMEMLOCK=");
         write_u64(total_kib);
         write_str("K; container --ulimit memlock=");
-        write_u64(total_kib * 1024);
+        write_u64(iouring_memlock_detail::saturating_mul(total_kib, 1024));
         write_str("\n");
         if (have_limit && rl.rlim_cur != rl.rlim_max) {
             write_str("  (the soft limit can be raised up to the hard limit without privileges)\n");
