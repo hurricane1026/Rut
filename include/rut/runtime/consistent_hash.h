@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/load_balance.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/hash.h"
@@ -118,41 +119,43 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
                                                 const u16* weights,
                                                 i64 count,
                                                 u8 eligible) {
-    range_int<0, 9> bounded_count;
-    if (spec.hash_status != 1 || !addresses || !weights || !bounded_count.try_set(count))
-        return count;
-    auto best = bounded_count;
+    if (spec.hash_status != 1 || !addresses || !weights) return count;
+    using BackendSlots = checked_index_range<8>;
+    BackendSlots backends;
+    if (!BackendSlots::try_make(count, &backends)) return count;
+    BackendSlots::index_type best;
     ConsistentHashCost best_cost;
-    range_int<0, 9> i;
-    while (i.value() < bounded_count.value()) {
-        if (addresses[i.index()].sin_family != AF_INET || addresses[i.index()].sin_port == 0)
-            return count;
-        range_int<0, 9> j;
-        while (j.value() < i.value()) {
-            if (addresses[i.index()].sin_addr.s_addr == addresses[j.index()].sin_addr.s_addr &&
-                addresses[i.index()].sin_port == addresses[j.index()].sin_port)
+    bool found = false;
+    for (const auto slot : backends) {
+        const auto& address = addresses[slot.index()];
+        if (address.sin_family != AF_INET || address.sin_port == 0) return count;
+        BackendSlots previous;
+        if (!BackendSlots::try_make(slot.value(), &previous)) return count;
+        for (const auto prior : previous) {
+            const auto& prior_address = addresses[prior.index()];
+            if (address.sin_addr.s_addr == prior_address.sin_addr.s_addr &&
+                address.sin_port == prior_address.sin_port)
                 return count;
-            if (!j.try_set((j + range_constant<1>()).value())) return count;
         }
-        if (weights[i.index()] && (eligible & (1u << i.index()))) {
-            ConsistentHashCost cost;
-            if (!consistent_hash_score(spec.hash_digest, addresses[i.index()], cost)) return count;
-            if (best == bounded_count.value()) {
-                best = i;
-                best_cost = cost;
-            } else {
-                const auto candidate = cost * range_int<0, 65536>{weights[best.index()]};
-                const auto incumbent = best_cost * range_int<0, 65536>{weights[i.index()]};
-                if (candidate.value() < incumbent.value() ||
-                    (candidate.value() == incumbent.value() &&
-                     consistent_hash_endpoint_less(addresses[i.index()], addresses[best.index()]))) {
-                    best = i;
-                    best_cost = cost;
-                }
-            }
+        const auto weight = weights[slot.index()];
+        if (weight == 0 || !(eligible & (1u << slot.to<u32>()))) continue;
+        ConsistentHashCost cost;
+        if (!consistent_hash_score(spec.hash_digest, address, cost)) return count;
+        if (!found) {
+            found = true;
+            best = slot;
+            best_cost = cost;
+            continue;
         }
-        if (!i.try_set((i + range_constant<1>()).value())) return count;
+        const auto candidate = cost * range_int<0, 65536>{weights[best.index()]};
+        const auto incumbent = best_cost * range_int<0, 65536>{weight};
+        if (candidate.value() < incumbent.value() ||
+            (candidate.value() == incumbent.value() &&
+             consistent_hash_endpoint_less(address, addresses[best.index()]))) {
+            best = slot;
+            best_cost = cost;
+        }
     }
-    return best.value();
+    return found ? best.value() : count;
 }
 }  // namespace rut
