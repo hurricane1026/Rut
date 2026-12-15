@@ -33,6 +33,7 @@ struct RateLimitKeyInput {
 
 namespace rl_detail {
 
+using RequestIndex = range_int<0, UINT32_MAX>;
 using RequestLength = range_int<0, __int128_t{UINT32_MAX} + 1>;
 // A missing/truncated CRLF may leave the outer line cursor two bytes past end.
 using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
@@ -43,6 +44,14 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
     if (!position.try_set((position + range_constant<1>()).value()))
         RUT_TRAP("request cursor exceeds admitted u32 extent");
     return position;
+}
+
+// The caller guards each load against the admitted span end. Check the
+// nonterminal domain before forming the byte subscript.
+[[nodiscard]] inline char read_request_byte(const char* bytes, i64 position) {
+    RequestIndex index;
+    if (!index.try_set(position)) RUT_TRAP("request byte position is outside the index range");
+    return bytes[index.index()];
 }
 
 [[nodiscard]] inline bool checked_span_length(RequestLength start,
@@ -100,8 +109,8 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
     if (!end.try_set(in.req_header_end)) return {nullptr, 0};
     RequestLength request_line;
     while (request_line + range_constant<1>() < end.value() &&
-           (p[request_line.index()] != '\r' ||
-            p[(request_line + range_constant<1>()).index()] != '\n'))
+           (read_request_byte(p, request_line.value()) != '\r' ||
+            read_request_byte(p, (request_line + range_constant<1>()).value()) != '\n'))
         request_line = advance_byte(request_line);
     HeaderPosition i = request_line + range_constant<2>();
     // Authorization follows req.header's unique-header rule: duplicate fields
@@ -109,19 +118,21 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
     const bool unique = ci_eq(name, name_len, "Authorization", 13);
     Str first{nullptr, 0};
     while (i < end.value()) {
-        if (i + range_constant<1>() < end.value() && p[i.index()] == '\r' &&
-            p[(i + range_constant<1>()).index()] == '\n')
+        if (i + range_constant<1>() < end.value() && read_request_byte(p, i.value()) == '\r' &&
+            read_request_byte(p, (i + range_constant<1>()).value()) == '\n')
             break;
         RequestLength line_start;
         if (!line_start.try_set(i.value())) return {nullptr, 0};
         auto colon = line_start;
-        while (colon < end.value() && p[colon.index()] != ':' && p[colon.index()] != '\r')
+        while (colon < end.value() && read_request_byte(p, colon.value()) != ':' &&
+               read_request_byte(p, colon.value()) != '\r')
             colon = advance_byte(colon);
         auto line_end = colon;
         while (line_end + range_constant<1>() < end.value() &&
-               (p[line_end.index()] != '\r' || p[(line_end + range_constant<1>()).index()] != '\n'))
+               (read_request_byte(p, line_end.value()) != '\r' ||
+                read_request_byte(p, (line_end + range_constant<1>()).value()) != '\n'))
             line_end = advance_byte(line_end);
-        if (colon < end.value() && p[colon.index()] == ':') {
+        if (colon < end.value() && read_request_byte(p, colon.value()) == ':') {
             RequestLength nlen;
             if (!checked_span_length(line_start, colon, &nlen)) return {nullptr, 0};
             if (ci_eq(p + line_start.index(), nlen.value(), name, name_len)) {
@@ -130,7 +141,8 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
                     i = line_end + range_constant<2>();
                     continue;
                 }
-                while (vs < line_end.value() && (p[vs.index()] == ' ' || p[vs.index()] == '\t'))
+                while (vs < line_end.value() && (read_request_byte(p, vs.value()) == ' ' ||
+                                                 read_request_byte(p, vs.value()) == '\t'))
                     vs = advance_byte(vs);
                 auto ve = line_end;
                 while (ve > vs.value() &&
@@ -175,14 +187,16 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     RequestLength end;
     if (!end.try_set(in.req_header_end)) return RequestTargetStatus::Invalid;
     RequestLength i;
-    while (i < end.value() && p[i.index()] != ' ' && p[i.index()] != '\r' && p[i.index()] != '\n')
+    while (i < end.value() && read_request_byte(p, i.value()) != ' ' &&
+           read_request_byte(p, i.value()) != '\r' && read_request_byte(p, i.value()) != '\n')
         i = advance_byte(i);
-    if (i >= end.value() || p[i.index()] != ' ') return trusted_fallback();
+    if (i >= end.value() || read_request_byte(p, i.value()) != ' ') return trusted_fallback();
     i = advance_byte(i);
     const auto ts = i;
-    while (i < end.value() && p[i.index()] != ' ' && p[i.index()] != '\r' && p[i.index()] != '\n')
+    while (i < end.value() && read_request_byte(p, i.value()) != ' ' &&
+           read_request_byte(p, i.value()) != '\r' && read_request_byte(p, i.value()) != '\n')
         i = advance_byte(i);
-    if (i >= end.value() || p[i.index()] != ' ') return trusted_fallback();
+    if (i >= end.value() || read_request_byte(p, i.value()) != ' ') return trusted_fallback();
     RequestLength target_len;
     if (!checked_span_length(ts, i, &target_len)) return RequestTargetStatus::Invalid;
     *out = {p + ts.index(), target_len};
@@ -206,29 +220,30 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     RequestLength plen;
     if (!plen.try_set(kTarget.len.value()) || !p) return {nullptr, 0};
     RequestLength i;
-    while (i < plen.value() && p[i.index()] != '?') i = advance_byte(i);
+    while (i < plen.value() && read_request_byte(p, i.value()) != '?') i = advance_byte(i);
     if (i >= plen.value()) return {nullptr, 0};
     i = advance_byte(i);
-    while (i < plen.value() && p[i.index()] != '#') {
+    while (i < plen.value() && read_request_byte(p, i.value()) != '#') {
         const auto ks = i;
-        while (i < plen.value() && p[i.index()] != '=' && p[i.index()] != '&' &&
-               p[i.index()] != '#')
+        while (i < plen.value() && read_request_byte(p, i.value()) != '=' &&
+               read_request_byte(p, i.value()) != '&' && read_request_byte(p, i.value()) != '#')
             i = advance_byte(i);
         RequestLength klen;
         if (!checked_span_length(ks, i, &klen)) return {nullptr, 0};
         const char* vp = nullptr;
         RequestLength vlen;
-        if (i < plen.value() && p[i.index()] == '=') {
+        if (i < plen.value() && read_request_byte(p, i.value()) == '=') {
             i = advance_byte(i);
             const auto vs = i;
-            while (i < plen.value() && p[i.index()] != '&' && p[i.index()] != '#')
+            while (i < plen.value() && read_request_byte(p, i.value()) != '&' &&
+                   read_request_byte(p, i.value()) != '#')
                 i = advance_byte(i);
             vp = p + vs.index();
             if (!checked_span_length(vs, i, &vlen)) return {nullptr, 0};
         }
         if (Str{p + ks.index(), klen}.eq(Str{name, name_len}))
             return {vp ? vp : p + ks.index(), vp ? vlen : RequestLength{}};
-        if (i < plen.value() && p[i.index()] == '&') i = advance_byte(i);
+        if (i < plen.value() && read_request_byte(p, i.value()) == '&') i = advance_byte(i);
     }
     return {nullptr, 0};
 }
@@ -246,30 +261,34 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     if (!end.try_set(in.req_header_end)) return {nullptr, 0};
     RequestLength request_line;
     while (request_line + range_constant<1>() < end.value() &&
-           (p[request_line.index()] != '\r' ||
-            p[(request_line + range_constant<1>()).index()] != '\n'))
+           (read_request_byte(p, request_line.value()) != '\r' ||
+            read_request_byte(p, (request_line + range_constant<1>()).value()) != '\n'))
         request_line = advance_byte(request_line);
     HeaderPosition line = request_line + range_constant<2>();
     while (line < end.value()) {
-        if (line + range_constant<1>() < end.value() && p[line.index()] == '\r' &&
-            p[(line + range_constant<1>()).index()] == '\n')
+        if (line + range_constant<1>() < end.value() &&
+            read_request_byte(p, line.value()) == '\r' &&
+            read_request_byte(p, (line + range_constant<1>()).value()) == '\n')
             break;
         RequestLength line_start;
         if (!line_start.try_set(line.value())) return {nullptr, 0};
         auto colon = line_start;
-        while (colon < end.value() && p[colon.index()] != ':' && p[colon.index()] != '\r')
+        while (colon < end.value() && read_request_byte(p, colon.value()) != ':' &&
+               read_request_byte(p, colon.value()) != '\r')
             colon = advance_byte(colon);
         auto line_end = colon;
         while (line_end + range_constant<1>() < end.value() &&
-               (p[line_end.index()] != '\r' || p[(line_end + range_constant<1>()).index()] != '\n'))
+               (read_request_byte(p, line_end.value()) != '\r' ||
+                read_request_byte(p, (line_end + range_constant<1>()).value()) != '\n'))
             line_end = advance_byte(line_end);
         RequestLength name_size;
         if (!checked_span_length(line_start, colon, &name_size)) return {nullptr, 0};
-        if (colon < end.value() && p[colon.index()] == ':' &&
+        if (colon < end.value() && read_request_byte(p, colon.value()) == ':' &&
             ci_eq(p + line_start.index(), name_size.value(), "Cookie", 6)) {
             auto value_start = advance_byte(colon);
             while (value_start < line_end.value() &&
-                   (p[value_start.index()] == ' ' || p[value_start.index()] == '\t'))
+                   (read_request_byte(p, value_start.value()) == ' ' ||
+                    read_request_byte(p, value_start.value()) == '\t'))
                 value_start = advance_byte(value_start);
             auto value_end = line_end;
             while (value_end > value_start.value() &&
@@ -278,11 +297,13 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
                 value_end = value_end.max(range_constant<1>()) - range_constant<1>();
             auto i = value_start;
             while (i < value_end.value()) {
-                while (i < value_end.value() &&
-                       (p[i.index()] == ' ' || p[i.index()] == '\t' || p[i.index()] == ';'))
+                while (i < value_end.value() && (read_request_byte(p, i.value()) == ' ' ||
+                                                 read_request_byte(p, i.value()) == '\t' ||
+                                                 read_request_byte(p, i.value()) == ';'))
                     i = advance_byte(i);
                 const auto key_start = i;
-                while (i < value_end.value() && p[i.index()] != '=' && p[i.index()] != ';')
+                while (i < value_end.value() && read_request_byte(p, i.value()) != '=' &&
+                       read_request_byte(p, i.value()) != ';')
                     i = advance_byte(i);
                 auto key_end = i;
                 while (
@@ -290,13 +311,15 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
                     (p[(key_end.max(range_constant<1>()) - range_constant<1>()).index()] == ' ' ||
                      p[(key_end.max(range_constant<1>()) - range_constant<1>()).index()] == '\t'))
                     key_end = key_end.max(range_constant<1>()) - range_constant<1>();
-                if (i >= value_end.value() || p[i.index()] != '=') {
-                    while (i < value_end.value() && p[i.index()] != ';') i = advance_byte(i);
+                if (i >= value_end.value() || read_request_byte(p, i.value()) != '=') {
+                    while (i < value_end.value() && read_request_byte(p, i.value()) != ';')
+                        i = advance_byte(i);
                     continue;
                 }
                 i = advance_byte(i);
                 const auto cookie_start = i;
-                while (i < value_end.value() && p[i.index()] != ';') i = advance_byte(i);
+                while (i < value_end.value() && read_request_byte(p, i.value()) != ';')
+                    i = advance_byte(i);
                 auto cookie_end = i;
                 while (cookie_end > cookie_start.value() &&
                        (p[(cookie_end.max(range_constant<1>()) - range_constant<1>()).index()] ==
