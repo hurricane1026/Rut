@@ -71,7 +71,15 @@ struct SlabLease {
 template <typename T>
 struct SlabPool {
     SlabLease<T, SlabPool> alloc_lease() { return SlabLease<T, SlabPool>{}; }
+    T* resolve(PoolHandle<T>) const { return nullptr; }
     void free(PoolHandle<T>) {}
+};
+
+template <typename T>
+struct SlabSlot {
+    PoolHandle<T> slot_handle{0, 0};
+    T* resolve(SlabPool<T>& pool) const { return pool.resolve(slot_handle); }
+    void release(SlabPool<T>&) { slot_handle = PoolHandle<T>{0, 0}; }
 };
 
 struct SlabItem {
@@ -462,7 +470,7 @@ inline void pointer_to_bool_nullness_checks(SlicePool& pool,
                                             bool ok) {
     SliceLease lease{nullptr};
     u8* p = lease.data();
-    u8** pp = &p;
+    u8** pp = lease.as<u8*>();
     u8* const& p_ref = p;
     lease.release(pool);
 
@@ -522,6 +530,81 @@ inline void bad_conn_subobject_aliases(
     loop->close_conn(c4);
     consume_i64(fd_copy);
     *ext = 4;
+}
+
+// Taking the address of a pointer variable (&p) does not create a pointee alias, while taking
+// the address of a reference or subscripted/dereferenced element (&r, &p[4], &(*p)) still does.
+inline void pointer_var_addrof_vs_pointee_aliases(SlicePool& pool, FakeLoop* loop, Connection& c) {
+    SliceLease lease{nullptr};
+    u8* p = lease.data();
+    u8** out = &p;
+    lease.release(pool);
+    *out = nullptr;
+
+    u8* b = c.inline_buf;
+    u8** bout = &b;
+    loop->close_conn(c);
+    *bout = nullptr;
+
+    SliceLease lease2{nullptr};
+    u8& byte = *lease2.data();
+    u8* byte_ptr = &byte;
+    u8* p2 = lease2.data();
+    u8* elem_ptr = &p2[4];
+    u8* deref_ptr = &(*p2);
+    lease2.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    *byte_ptr = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    *elem_ptr = 2;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    *deref_ptr = 3;
+}
+
+// SlabSlot<Connection>::resolve preserves connection provenance alongside slot ownership.
+inline void bad_slab_slot_conn_resolve(FakeLoop* loop,
+                                       SlabPool<Connection>& pool,
+                                       SlabSlot<Connection>& slot1,
+                                       SlabSlot<Connection>& slot2,
+                                       SlabSlot<Connection>& slot3) {
+    auto* p = slot1.resolve(pool);
+    auto* q = p;
+    loop->close_conn(*p);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    q->fd = 0;
+
+    auto* p2 = slot2.resolve(pool);
+    auto& fd2 = p2->fd;
+    loop->close_conn(*p2);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    fd2 = 1;
+
+    auto* p3 = slot3.resolve(pool);
+    slot3.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    auto* q3 = p3;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    q3->fd = 2;
+}
+
+// Unevaluated operands (noexcept, sizeof, requires) neither trigger invalidations nor read dead
+// aliases.
+inline void unevaluated_noexcept_and_requires(SlicePool& pool) {
+    SliceLease lease{nullptr};
+    auto* p = lease.data();
+    const bool b1 = noexcept(lease.release(pool));
+    const bool b2 = requires(SliceLease& l) { l.release(pool); };
+    (void)b1;
+    (void)b2;
+    p[0] = 1;
+
+    lease.release(pool);
+    const bool b3 = noexcept(p[0]);
+    const i64 sz = sizeof(p[0]);
+    (void)b3;
+    (void)sz;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 2;
 }
 
 }  // namespace rut
