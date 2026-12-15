@@ -107,15 +107,32 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
 
 // Elapsed microseconds between two CLOCK_MONOTONIC timespecs.
 inline u32 elapsed_us(const struct timespec& t0, const struct timespec& t1) {
-    i64 sec_diff = static_cast<i64>(t1.tv_sec) - static_cast<i64>(t0.tv_sec);
-    i64 nsec_diff = static_cast<i64>(t1.tv_nsec) - static_cast<i64>(t0.tv_nsec);
-    if (nsec_diff < 0) {
-        sec_diff -= 1;
-        nsec_diff += 1000000000LL;
+    constexpr i64 kNanosPerSecond = 1'000'000'000;
+    using Nanos = range_int<0, kNanosPerSecond>;
+    range_int<0> start_seconds, end_seconds;
+    Nanos start_nanos, end_nanos;
+    if (!start_seconds.try_set(t0.tv_sec) || !end_seconds.try_set(t1.tv_sec) ||
+        !start_nanos.try_set(t0.tv_nsec) || !end_nanos.try_set(t1.tv_nsec))
+        return 0;
+
+    range_int<0> seconds;
+    if (!seconds.try_set((end_seconds - start_seconds).value())) return 0;
+    const auto nano_delta = end_nanos - start_nanos;
+    Nanos nanos;
+    if (nano_delta < 0) {
+        if (!seconds.try_set((seconds - range_constant<1>()).value()) ||
+            !nanos.try_set((nano_delta + range_constant<kNanosPerSecond>()).value()))
+            return 0;
+    } else if (!nanos.try_set(nano_delta.value())) {
+        return 0;
     }
-    if (sec_diff < 0) return 0;
-    u64 total_us = static_cast<u64>(sec_diff) * 1000000ULL + static_cast<u64>(nsec_diff) / 1000ULL;
-    return static_cast<u32>(total_us);
+
+    // Preserve the u32 latency field's wrap even for a very large second count.
+    constexpr u64 kLatencyModulus = u64{UINT32_MAX} + 1;
+    const auto micros =
+        bounded_remainder<kLatencyModulus>(seconds.to_u64()).scaled_by<1'000'000>() +
+        nanos.divided_by<1'000>();
+    return bounded_remainder<kLatencyModulus>(micros.to_u64()).to<u32>();
 }
 
 // Synthetic resume values used when replaying JIT waits in the simulator.

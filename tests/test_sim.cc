@@ -55,6 +55,23 @@ struct SimServer {
 
 // === Basic simulation ===
 
+TEST(sim, elapsed_us_validates_components_and_preserves_latency_wrap) {
+    CHECK_EQ(elapsed_us({1, 250}, {1, 250}), 0u);
+    CHECK_EQ(elapsed_us({1, 250}, {1, 1249}), 0u);
+    CHECK_EQ(elapsed_us({1, 250}, {1, 1250}), 1u);
+    CHECK_EQ(elapsed_us({5, 999'999'500}, {6, 500}), 1u);
+    CHECK_EQ(elapsed_us({2, 0}, {1, 999'999'999}), 0u);
+    CHECK_EQ(elapsed_us({2, 2'000}, {2, 1'000}), 0u);
+    CHECK_EQ(elapsed_us({-1, 0}, {1, 0}), 0u);
+    CHECK_EQ(elapsed_us({0, 0}, {-1, 0}), 0u);
+    CHECK_EQ(elapsed_us({0, -1}, {1, 0}), 0u);
+    CHECK_EQ(elapsed_us({0, 0}, {1, 1'000'000'000}), 0u);
+    CHECK_EQ(elapsed_us({0, 0}, {4294, 967'295'000}), UINT32_MAX);
+    CHECK_EQ(elapsed_us({0, 0}, {4294, 967'296'000}), 0u);
+    CHECK_EQ(elapsed_us({0, 0}, {i64{UINT32_MAX} + 1, 1'000}), 1u);
+    CHECK_EQ(elapsed_us({0, 0}, {INT64_MAX, 999'999'000}), UINT32_MAX);
+}
+
 TEST(sim, single_request_200) {
     RouteConfig cfg;
     cfg.add_static("/health", 0, 200);
