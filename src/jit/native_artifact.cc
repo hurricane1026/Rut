@@ -249,6 +249,11 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             return clear_field(fix.field);
         }))
         return false;
+    const auto& module = p.rir.module;
+    checked_index_range<UINT32_MAX> function_slots;
+    if (module.func_count > module.func_cap || (module.func_count != 0 && !module.functions) ||
+        !decltype(function_slots)::try_make(module.func_count, &function_slots))
+        return false;
     decltype(counted_symbols) s;
     auto add_symbol = [&](const void* slot, const char* name) {
         const auto index = s;
@@ -263,9 +268,10 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         const auto& route = slot.at(c.routes);
         if (route.fn) {
             bool found = false;
-            for (u32 j = 0; j < p.rir.module.func_count; j++) {
+            for (const auto function_slot : function_slots) {
                 char name[256];
-                jit::format_handler_symbol(p.rir.module.functions[j].name, name, sizeof(name));
+                jit::format_handler_symbol(
+                    module.functions[function_slot.index()].name, name, sizeof(name));
                 if (p.engine.lookup(name) == reinterpret_cast<void*>(route.fn)) {
                     if (!add_symbol(reinterpret_cast<const void*>(&route.fn), name)) return false;
                     found = true;
@@ -298,9 +304,10 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     for (const auto slot : timer_slots) {
         const auto& timer = slot.at(c.timers);
         bool found = false;
-        for (u32 j = 0; j < p.rir.module.func_count; j++) {
+        for (const auto function_slot : function_slots) {
             char name[256];
-            jit::format_handler_symbol(p.rir.module.functions[j].name, name, sizeof(name));
+            jit::format_handler_symbol(
+                module.functions[function_slot.index()].name, name, sizeof(name));
             if (p.engine.lookup(name) == reinterpret_cast<void*>(timer.fn)) {
                 if (!add_symbol(reinterpret_cast<const void*>(&timer.fn), name)) return false;
                 found = true;
