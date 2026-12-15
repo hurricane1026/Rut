@@ -4677,23 +4677,20 @@ public:
                 close_conn(c);
                 return;
             }
-            const i64 segment_len = completed.value();
-            if (r.body_bytes < 0 ||
-                range_int{segment_len}.template to<i64>() > INT64_MAX - r.body_bytes) {
+            range_int<0> remaining_after;
+            i64 body_bytes_after = r.body_bytes;
+            if (body_bytes_after < 0 || !try_add_to(&body_bytes_after, completed.value()) ||
+                !remaining_after.try_set((remaining - completed).value())) {
                 close_conn(c);
                 return;
             }
-            r.segment_len = segment_len;
+            r.segment_len = completed.value();
             relay_budget_bytes = budget_after;
             relay_pulled_bytes =
                 wrapping_add(relay_pulled_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
             r.segment_sent = 0;
-            r.body_bytes += range_int{r.segment_len}.template to<i64>();
-            if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
-                close_conn(c);
-                return;
-            }
-            c.resp_body_remaining -= range_int{r.segment_len}.template to<i64>();
+            r.body_bytes = body_bytes_after;
+            c.resp_body_remaining = remaining_after.value();
             refresh_relay_progress_timer(c);
             r.write_armed = true;
             const IoEvent ready{
@@ -4752,7 +4749,8 @@ public:
             close_conn(c);
             return;
         }
-        if (range_int{n}.template to<i64>() > INT64_MAX - c.resp_body_sent) {
+        i64 body_sent_after = c.resp_body_sent;
+        if (body_sent_after < 0 || !try_add_to(&body_sent_after, completed.value())) {
             close_conn(c);
             return;
         }
@@ -4763,7 +4761,7 @@ public:
         if (study_inside_cq)
             study_cq_splice_bytes =
                 wrapping_add(study_cq_splice_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
-        c.resp_body_sent += range_int{n}.template to<i64>();
+        c.resp_body_sent = body_sent_after;
         refresh_relay_progress_timer(c);
         if (r.segment_sent != r.segment_len) {
             // A partial synchronous splice is still runnable.  Spend the

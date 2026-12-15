@@ -886,7 +886,8 @@ public:
         // ready connections can run before this owner gets another turn.
         for (u32 calls = 0; calls < 4; ++calls) {
             const bool writing = r.segment_len != 0;
-            if (!writing && c.resp_body_remaining < 0) {
+            range_int<0> body_remaining;
+            if (!writing && !body_remaining.try_set(c.resp_body_remaining)) {
                 this->close_conn(c);
                 return;
             }
@@ -898,10 +899,9 @@ public:
                 this->close_conn(c);
                 return;
             }
-            const i64 want = writing ? (segment_len - segment_sent).value()
-                                     : (c.resp_body_remaining < kResponseSpliceChunkSize
-                                            ? c.resp_body_remaining
-                                            : kResponseSpliceChunkSize);
+            const i64 want =
+                writing ? (segment_len - segment_sent).value()
+                        : body_remaining.min(range_constant<kResponseSpliceChunkSize>()).value();
             SegmentSize requested;
             if (!requested.try_set(want)) {
                 this->close_conn(c);
@@ -931,23 +931,16 @@ public:
                 this->close_conn(c);
                 return;
             }
-            if (!writing &&
-                (r.body_bytes < 0 || range_int{n}.template to<i64>() > INT64_MAX - r.body_bytes)) {
-                this->close_conn(c);
-                return;
-            }
             if (writing) {
-                if (range_int{n}.template to<i64>() > INT64_MAX - c.resp_body_sent) {
-                    this->close_conn(c);
-                    return;
-                }
+                i64 body_sent_after = c.resp_body_sent;
                 i64 sent_after = 0;
-                if (!(segment_sent + completed).to(&sent_after) || sent_after > r.segment_len) {
+                if (body_sent_after < 0 || !try_add_to(&body_sent_after, completed.value()) ||
+                    !(segment_sent + completed).to(&sent_after) || sent_after > r.segment_len) {
                     this->close_conn(c);
                     return;
                 }
                 r.segment_sent = sent_after;
-                c.resp_body_sent += range_int{n}.template to<i64>();
+                c.resp_body_sent = body_sent_after;
                 if (r.segment_sent == r.segment_len) r.segment_len = r.segment_sent = 0;
                 if (r.segment_len == 0 && c.resp_body_remaining == 0) {
                     const i32 pipe_read = r.pipe_read, pipe_write = r.pipe_write;
@@ -962,14 +955,17 @@ public:
                     return;
                 }
             } else {
-                r.segment_len = completed.value();
-                r.segment_sent = 0;
-                r.body_bytes += range_int{r.segment_len}.template to<i64>();
-                if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
+                range_int<0> remaining_after;
+                i64 body_bytes_after = r.body_bytes;
+                if (body_bytes_after < 0 || !try_add_to(&body_bytes_after, completed.value()) ||
+                    !remaining_after.try_set((body_remaining - completed).value())) {
                     this->close_conn(c);
                     return;
                 }
-                c.resp_body_remaining -= range_int{r.segment_len}.template to<i64>();
+                r.segment_len = completed.value();
+                r.segment_sent = 0;
+                r.body_bytes = body_bytes_after;
+                c.resp_body_remaining = remaining_after.value();
             }
             timer.refresh(&c,
                           c.state == ConnState::Proxying ? upstream_timeout : keepalive_timeout);

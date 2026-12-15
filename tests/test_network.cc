@@ -93065,8 +93065,9 @@ TEST(epoll_splice, current_response_only_and_stale_readiness_cannot_advance_pipe
     c->request_upload_complete = true;
     c->resp_body_mode = BodyMode::ContentLength;
     c->resp_body_remaining = 4 * kChunk;
-    constexpr i64 kSeedBodyBytes = i64{UINT32_MAX} + 17;
+    constexpr i64 kSeedBodyBytes = INT64_MAX - 2 * i64{kChunk};
     c->relay_owner.body_bytes = kSeedBodyBytes;
+    c->resp_body_sent = kSeedBodyBytes;
     CHECK(g.loop->response_splice_eligible(*c));
     g.loop->backend.active_upstream_episode[c->id] = 2;
     CHECK_FALSE(g.loop->response_splice_eligible(*c));
@@ -93099,7 +93100,7 @@ TEST(epoll_splice, current_response_only_and_stale_readiness_cannot_advance_pipe
     REQUIRE(g.loop->start_response_splice(*c));
     REQUIRE(c->relay_owner.active());
     CHECK_EQ(c->resp_body_remaining, 3u * kChunk);
-    CHECK_EQ(c->resp_body_sent, kChunk);
+    CHECK_EQ(c->resp_body_sent, kSeedBodyBytes + kChunk);
     CHECK_EQ(c->relay_owner.body_bytes, kSeedBodyBytes + kChunk);
     CHECK_EQ(c->upstream_recv_buf.len(), 0u);
     u8 received[sizeof(payload)];
@@ -93118,7 +93119,8 @@ TEST(epoll_splice, current_response_only_and_stale_readiness_cannot_advance_pipe
     CHECK_EQ(c->upstream_recv_buf.len(), 0u);
     g.loop->dispatch(ready[0]);
     CHECK_EQ(c->resp_body_remaining, 2u * kChunk);
-    CHECK_EQ(c->relay_owner.body_bytes, kSeedBodyBytes + 2 * kChunk);
+    CHECK_EQ(c->relay_owner.body_bytes, INT64_MAX);
+    CHECK_EQ(c->resp_body_sent, INT64_MAX);
     REQUIRE_EQ(recv(downstream[1], received, sizeof(received), 0),
                static_cast<ssize_t>(sizeof(received)));
     CHECK_EQ(memcmp(payload, received, sizeof(payload)), 0);

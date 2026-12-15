@@ -378,19 +378,47 @@ TEST(iouring_splice, wide_logical_counters_survive_one_segment) {
     Connection* c = make_eligible(loop, upstream[0], downstream[0], UINT32_MAX);
     REQUIRE(c != nullptr);
     c->resp_body_remaining = i64{UINT32_MAX} + 2 * kSegment;
-    c->resp_body_sent = i64{UINT32_MAX} + 17;
+    constexpr i64 kSeed = INT64_MAX - i64{kSegment};
+    c->relay_owner.body_bytes = kSeed;
+    c->resp_body_sent = kSeed;
     upstream[0] = downstream[0] = -1;
     REQUIRE(loop.test_start_response_splice(*c));
-    for (u32 i = 0; i < 8 && c->resp_body_sent == i64{UINT32_MAX} + 17; ++i) {
+    for (u32 i = 0; i < 8 && c->resp_body_sent == kSeed; ++i) {
         pump_once(loop);
     }
     u8 received[kSegment];
     REQUIRE(read_exact(downstream[1], received, kSegment));
     CHECK_EQ(__builtin_memcmp(received, payload, kSegment), 0);
     CHECK_EQ(c->resp_body_remaining, i64{UINT32_MAX} + kSegment);
-    CHECK_EQ(c->resp_body_sent, i64{UINT32_MAX} + 17 + kSegment);
+    CHECK_EQ(c->relay_owner.body_bytes, INT64_MAX);
+    CHECK_EQ(c->resp_body_sent, INT64_MAX);
     close(upstream[1]);
     close(downstream[1]);
+}
+
+TEST(iouring_splice, invalid_sent_total_does_not_publish_write_accounting) {
+    constexpr i64 kInvalidSeeds[] = {-1, INT64_MAX};
+    for (const i64 seed : kInvalidSeeds) {
+        ScopedIoUringLoop guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto& loop = *guard.loop;
+        i32 upstream[2] = {-1, -1};
+        i32 downstream[2] = {-1, -1};
+        REQUIRE_EQ(test::stream_socketpair(upstream), 0);
+        REQUIRE_EQ(test::stream_socketpair(downstream), 0);
+        const u8 payload = 0x42;
+        REQUIRE(send_all(upstream[1], &payload, 1));
+        Connection* c = make_eligible(loop, upstream[0], downstream[0], 64 * 1024);
+        REQUIRE(c != nullptr);
+        upstream[0] = downstream[0] = -1;
+        c->resp_body_sent = seed;
+        REQUIRE(loop.test_start_response_splice(*c));
+        CHECK_EQ(c->fd, -1);
+        CHECK_EQ(loop.relay_pulled_bytes, 1u);
+        CHECK_EQ(loop.relay_written_bytes, 0u);
+        close(upstream[1]);
+        close(downstream[1]);
+    }
 }
 
 TEST(iouring_splice, large_owner_set_shares_budget_before_batch_flush) {
@@ -641,6 +669,7 @@ TEST(iouring_splice, exact_cl_overrun_is_rejected_by_idle_pool_probe) {
     REQUIRE(loop.test_start_response_splice(*c));
     REQUIRE(pump_until(
         loop, [&] { return loop.relay_written_bytes == kBody && pool.idle_count.load() == 1; }));
+    CHECK_EQ(c->resp_body_remaining, 0);
     REQUIRE(read_exact(downstream[1], received, kBody));
     CHECK(exact_pattern(received, kBody));
     char byte = 0;
