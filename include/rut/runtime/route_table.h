@@ -3,6 +3,7 @@
 #include "core/expected.h"
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_preflight.h"
 #include "rut/common/forward_target_transform.h"
@@ -410,21 +411,27 @@ inline u8 rate_limit_header_name_lower(u8 c) {
 
 [[nodiscard]] inline bool rate_limit_route_ids_match(const RouteEntry& route) {
     if (!rate_limit_route_shape_valid(route)) return false;
+    using RuleSlots = checked_index_range<kMaxRateLimitRules>;
+    RuleSlots live;
+    if (!RuleSlots::try_make(route.rate_limit.count, &live)) return false;
     u64 expected[kMaxRateLimitRules]{};
     const u64 route_id = rate_limit_route_id(route);
-    for (i64 i = 0; i < route.rate_limit.count; i++) {
-        i64 duplicate_rank = 0;
-        for (i64 previous = 0; previous < i; previous++)
-            if (rate_limit_rule_identity_equal(route.rate_limit.rules[previous],
-                                               route.rate_limit.rules[i]))
-                duplicate_rank++;
-        range_int<0, __int128_t{kMaxRateLimitRules} + 1> bounded_rank;
-        if (!bounded_rank.try_set(duplicate_rank)) return false;
-        expected[i] = rate_limit_rule_id(
-            route_id, route.rate_limit.rules[i], bounded_rank.to<RateLimitHashWord>());
+    for (const auto slot : live) {
+        RuleSlots prefix;
+        if (!RuleSlots::try_make(slot.value(), &prefix)) return false;
+        const auto& rule = slot.at(route.rate_limit.rules);
+        RuleSlots::count_type rank;
+        for (const auto prior : prefix) {
+            if (rate_limit_rule_identity_equal(prior.at(route.rate_limit.rules), rule) &&
+                !rank.try_set_at_most(rank + range_constant<1>(), slot))
+                return false;
+        }
+        slot.at(expected) = rate_limit_rule_id(route_id, rule, rank.to<RateLimitHashWord>());
     }
-    for (i64 i = 0; i < kMaxRateLimitRules; i++)
-        if (route.rate_limit_ids[i] != expected[i]) return false;
+    RuleSlots all;
+    if (!RuleSlots::try_make(kMaxRateLimitRules, &all)) return false;
+    for (const auto slot : all)
+        if (slot.at(route.rate_limit_ids) != slot.at(expected)) return false;
     return true;
 }
 
