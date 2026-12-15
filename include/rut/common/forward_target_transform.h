@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target.h"
 #include "rut/common/types.h"
 #include "rut/common/uri_normalize.h"
@@ -98,8 +99,8 @@ inline bool forward_target_transform_spec_valid(const ForwardTargetTransformSpec
             spec.replace_prefix.len.value() > kMaxForwardTargetTransformPrefixLen ||
             !forward_target_valid(spec.strip_prefix) || !forward_target_valid(spec.replace_prefix))
             return false;
-        for (i64 i = 0; i < spec.strip_prefix.len.value(); i++)
-            if (spec.strip_prefix.ptr[i] == '?') return false;
+        if (__builtin_memchr(spec.strip_prefix.ptr, '?', spec.strip_prefix.len.to_u64()))
+            return false;
         if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix) {
             char normalized[kMaxForwardTargetTransformPrefixLen];
             i64 length = 0;
@@ -132,21 +133,27 @@ inline bool forward_target_transform_spec_equal(const ForwardTargetTransformSpec
 // deduplicating an entry would change every later 1-based ID.
 inline bool forward_target_transform_table_valid(const ForwardTargetTransformSpec* specs,
                                                  u32 count) {
-    if (count > kMaxForwardTargetTransforms || (count != 0 && specs == nullptr)) return false;
+    if (count != 0 && specs == nullptr) return false;
+    using TransformSlots = checked_index_range<kMaxForwardTargetTransforms>;
+    TransformSlots entries;
+    if (!TransformSlots::try_make(count, &entries)) return false;
     range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> total;
-    for (u32 i = 0; i < count; i++) {
-        if (!forward_target_transform_spec_valid(specs[i])) return false;
+    for (const auto slot : entries) {
+        const auto& spec = specs[slot.index()];
+        if (!forward_target_transform_spec_valid(spec)) return false;
         range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> strip_len;
         range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> replacement_len;
-        if (!strip_len.try_set(specs[i].strip_prefix.len.value()) ||
-            !replacement_len.try_set(specs[i].replace_prefix.len.value()))
+        if (!strip_len.try_set(spec.strip_prefix.len.value()) ||
+            !replacement_len.try_set(spec.replace_prefix.len.value()))
             return false;
         const auto kAfterStrip = total + strip_len;
         if (!total.try_set(kAfterStrip.to<i64>())) return false;
         const auto kAfterReplacement = total + replacement_len;
         if (!total.try_set(kAfterReplacement.to<i64>())) return false;
-        for (u32 j = 0; j < i; j++) {
-            if (forward_target_transform_spec_equal(specs[i], specs[j])) return false;
+        TransformSlots previous;
+        if (!TransformSlots::try_make(slot.value(), &previous)) return false;
+        for (const auto prior : previous) {
+            if (forward_target_transform_spec_equal(spec, specs[prior.index()])) return false;
         }
     }
     return true;
