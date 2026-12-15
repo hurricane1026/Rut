@@ -23,6 +23,7 @@ def private(path, value):
 
 
 def test_deployment_policy(tool, root):
+    max_time = 9223372036854775807
     alice = dict(id='alice', enabled=True, groups=['operators'])
     disabled = dict(id='disabled', enabled=False, groups=[])
     digest = hashlib.sha256(b'fixture-verifier').hexdigest()
@@ -92,6 +93,9 @@ def test_deployment_policy(tool, root):
     check({limit: 99}, rule=limit)
     check({limit: 100}, records=[dict(key, notBefore=0)], rule=limit)
     check({limit: 100}, records=[dict(key, expiresAt=0)], rule=limit)
+    longest = dict(key, notBefore=1, expiresAt=max_time)
+    check({limit: max_time - 1}, records=[longest], ok=True)
+    check({limit: max_time - 2}, records=[longest], rule=limit)
     for invalid in (-0.0, 0, -1, 1.5, '100', 9223372036854775808):
         check({limit: invalid}, rule=limit)
     remaining = 'minimumRemainingValiditySeconds'
@@ -100,7 +104,13 @@ def test_deployment_policy(tool, root):
     check({remaining: 1}, now=200, rule=remaining)
     check({remaining: 1}, records=[dict(key, expiresAt=0)], rule=remaining)
     check({remaining: 1}, records=[dict(key, expiresAt=0, enabled=False)], ok=True)
-    check({remaining: 9223372036854775807}, now=9223372036854775807, rule=remaining)
+    check({remaining: max_time - 1}, records=[longest], now=1, ok=True)
+    check({remaining: max_time}, records=[longest], now=1, rule=remaining)
+    check({remaining: 1}, records=[longest], now=max_time - 1, ok=True)
+    check({remaining: 1}, records=[longest], now=max_time, rule=remaining)
+    check({remaining: max_time}, now=max_time, rule=remaining)
+    no_expiry = {field: part for field, part in key.items() if field != 'expiresAt'}
+    check({remaining: 1}, records=[no_expiry], now=max_time, rule=remaining)
 
     minimum = 'minimumActiveCredentialsPerEnabledConsumer'
     second = dict(parked, enabled=True)
@@ -145,9 +155,12 @@ def test_deployment_policy(tool, root):
     check({activation: 1}, records=[dict(key, notBefore=121)], ok=True)
     check({activation: 1}, records=[dict(key, notBefore=122, consumerId='disabled', groups=[])],
           rule=activation)
-    far = dict(key, notBefore=9223372036854775807, expiresAt=0)
-    check({activation: 9223372036854775806}, records=[far], now=1, ok=True)
-    check({activation: 9223372036854775805}, records=[far], now=1, rule=activation)
+    far = dict(key, notBefore=max_time, expiresAt=0)
+    check({activation: max_time - 1}, records=[far], now=1, ok=True)
+    check({activation: max_time - 2}, records=[far], now=1, rule=activation)
+    check({activation: 0}, records=[far], now=max_time, ok=True)
+    no_activation = {field: part for field, part in key.items() if field != 'notBefore'}
+    check({activation: 0}, records=[no_activation], now=max_time, ok=True)
     for invalid in (-1, False, 1.5, '1', 9223372036854775808):
         check({activation: invalid}, rule=activation)
 
@@ -188,7 +201,6 @@ def test_deployment_policy(tool, root):
     check({continuous: 131}, records=[dict(successor, expiresAt=0), key], ok=True)
     check({continuous: 131}, records=[dict(successor, notBefore=201, expiresAt=0), key],
           rule=continuous)
-    max_time = 9223372036854775807
     check({continuous: max_time - 1}, records=[dict(key, notBefore=0, expiresAt=0)], now=1,
           ok=True)
     check({continuous: 1}, records=[dict(key, expiresAt=max_time)], now=max_time - 1, ok=True)
@@ -217,10 +229,10 @@ def test_apply_checked(tool, root):
     output = root / 'checked-output.json'
     source_bytes = source.read_bytes()
 
-    def apply_checked(now=120, expected=2):
+    def apply_checked(now=120, expected=2, destination=output):
         inputs = [path.read_bytes() for path in (source, patch, policy)]
         files = set(root.iterdir())
-        result = run(tool, 'apply-checked', source, patch, policy, now, output)
+        result = run(tool, 'apply-checked', source, patch, policy, now, destination)
         assert result.returncode == expected, result
         assert not result.stdout
         assert all(secret not in result.stderr for secret in (raw['secret'].encode(), digest.encode()))
@@ -245,6 +257,24 @@ def test_apply_checked(tool, root):
                            remove_credentials=[raw['id']]))
     assert b'maximumFutureActivationSeconds' in apply_checked().stderr
     assert not output.exists()
+
+    max_time = 9223372036854775807
+    boundary = dict(hashed, notBefore=max_time - 2, expiresAt=max_time)
+    boundary_output = root / 'checked-boundary-output.json'
+    private(patch, changes(credentials=[boundary], remove_credentials=[raw['id']]))
+    exact_rules = dict(maxCredentialLifetimeSeconds=2, maximumFutureActivationSeconds=1,
+                       minimumRemainingValiditySeconds=3)
+    for rule, tightened in (('maxCredentialLifetimeSeconds', 1),
+                            ('maximumFutureActivationSeconds', 0),
+                            ('minimumRemainingValiditySeconds', 4)):
+        private(policy, dict(exact_rules, **{rule: tightened}))
+        rejected = apply_checked(now=max_time - 3, destination=boundary_output)
+        assert rejected.stderr.endswith(rule.encode() + b'\n')
+        assert not boundary_output.exists()
+    private(policy, exact_rules)
+    assert not apply_checked(now=max_time - 3, expected=0, destination=boundary_output).stderr
+    assert json.loads(boundary_output.read_bytes()) == dict(version=1, consumers=[consumer],
+                                                           credentials=[boundary])
     private(patch, updated)
 
     private(policy, dict(requireHashedKeys=True, allowedMethods=['header'],

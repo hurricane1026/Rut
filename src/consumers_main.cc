@@ -763,6 +763,8 @@ struct PolicyRule {
            doc.raw(node).ptr[0] != '-' && json::integer(doc.raw(node), *value) && *value >= minimum;
 }
 
+using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
+
 [[nodiscard]] bool policy_max_lifetime(PolicySnapshot& snapshot, i64 value) {
     i64 maximum = 0;
     if (!policy_quantity(snapshot.policy, value, 1, &maximum)) return false;
@@ -770,9 +772,11 @@ struct PolicyRule {
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
          record = doc.nodes[record].next) {
         if (!policy_enabled(doc, record)) continue;
-        const i64 start = policy_time(doc, record, lit_str("notBefore"));
-        const i64 end = policy_time(doc, record, lit_str("expiresAt"));
-        if (!start || !end || end - start > maximum) return false;
+        PolicySeconds start, end;
+        if (!start.try_set(policy_time(doc, record, lit_str("notBefore"))) ||
+            !end.try_set(policy_time(doc, record, lit_str("expiresAt"))) || start == 0 ||
+            end == 0 || end - start > maximum)
+            return false;
     }
     return true;
 }
@@ -780,11 +784,15 @@ struct PolicyRule {
 [[nodiscard]] bool policy_remaining_validity(PolicySnapshot& snapshot, i64 value) {
     i64 minimum = 0;
     if (!policy_quantity(snapshot.policy, value, 1, &minimum)) return false;
+    PolicySeconds now;
+    if (!now.try_set(snapshot.now)) return false;
     auto& doc = snapshot.registry;
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
          record = doc.nodes[record].next) {
-        if (policy_enabled(doc, record) &&
-            policy_time(doc, record, lit_str("expiresAt")) - snapshot.now < minimum)
+        if (!policy_enabled(doc, record)) continue;
+        PolicySeconds expiry;
+        if (!expiry.try_set(policy_time(doc, record, lit_str("expiresAt"))) ||
+            expiry - now < minimum)
             return false;
     }
     return true;
@@ -868,11 +876,14 @@ struct PolicyRule {
 [[nodiscard]] bool policy_future_activation(PolicySnapshot& snapshot, i64 value) {
     i64 maximum = 0;
     if (!policy_quantity(snapshot.policy, value, 0, &maximum)) return false;
+    PolicySeconds now;
+    if (!now.try_set(snapshot.now)) return false;
     auto& doc = snapshot.registry;
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
          record = doc.nodes[record].next) {
-        if (policy_enabled(doc, record) &&
-            policy_time(doc, record, lit_str("notBefore")) - snapshot.now > maximum)
+        if (!policy_enabled(doc, record)) continue;
+        PolicySeconds start;
+        if (!start.try_set(policy_time(doc, record, lit_str("notBefore"))) || start - now > maximum)
             return false;
     }
     return true;
