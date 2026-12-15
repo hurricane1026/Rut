@@ -256,15 +256,15 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         return true;
     }
 
-    u8* alloc_ws_handshake_slice() {
-        if (fail_ws_handshake_alloc || ws_handshake_in_use) return nullptr;
+    [[nodiscard]] SliceLease alloc_ws_handshake_slice() {
+        if (fail_ws_handshake_alloc || ws_handshake_in_use) return SliceLease{};
         ws_handshake_in_use = true;
-        return ws_handshake_storage;
+        return SliceLease::adopt_raw(ws_handshake_storage, SlicePool::kSliceSize);
     }
 
-    void free_ws_handshake_slice(u8* slice) {
-        if (slice == nullptr) return;
-        if (slice != ws_handshake_storage || !ws_handshake_in_use)
+    void free_ws_handshake_slice(RUT_CONSUME_PARAM SliceLease&& slice) {
+        u8* const ptr = slice.release_ownership();
+        if (ptr != ws_handshake_storage || !ws_handshake_in_use)
             RUT_TRAP("Test fixture released an unowned WebSocket handshake slice");
         ws_handshake_in_use = false;
         ws_handshake_free_calls++;
@@ -319,8 +319,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         timer.remove(&c);
         // MockBackend::kAsyncIo == false: sync backend, free immediately.
         free_ws_terminate_bufs(c);
-        free_ws_handshake_slice(c.ws_handshake_slice.data());
-        c.ws_handshake_slice = {};
+        SliceLease handshake_slice = c.ws_handshake_slice.take();
+        if (handshake_slice) free_ws_handshake_slice(handshake_slice.transfer());
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         unbind_h2(c);

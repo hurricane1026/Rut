@@ -1778,10 +1778,8 @@ public:
     // hit the requires-guard's false branch and close a terminate tunnel at the 101.
     bool alloc_ws_terminate_bufs(ConnectionBase& c) { return c.alloc_ws_buffers(pool); }
 
-    u8* alloc_ws_handshake_slice() { return pool.alloc(); }
-    void free_ws_handshake_slice(u8* slice) {
-        if (slice) pool.free(slice);
-    }
+    [[nodiscard]] SliceLease alloc_ws_handshake_slice() { return pool.alloc_lease(); }
+    void free_ws_handshake_slice(RUT_CONSUME_PARAM SliceLease&& slice) { slice.release(pool); }
 
     // Clear upstream fd mapping (no-op for legacy template — epoll/iouring
     // concrete loops handle their own fd maps).
@@ -1844,8 +1842,7 @@ public:
         const bool gen_exhausted = conn_generations.release(cid);
         timer.remove(&c);
         // Handshake storage is CPU-only and never owned by a kernel operation.
-        free_ws_handshake_slice(c.ws_handshake_slice.data());
-        c.ws_handshake_slice = {};
+        c.ws_handshake_slice.release(pool);
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         // WebSocket terminate reassembly slices are CPU-only scratch (never handed to a

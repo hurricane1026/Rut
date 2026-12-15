@@ -664,10 +664,8 @@ public:
     // free_conn_impl after the backend has cancelled its send state.
     bool alloc_ws_terminate_bufs(ConnectionBase& c) { return c.alloc_ws_buffers(pool); }
 
-    u8* alloc_ws_handshake_slice() { return pool.alloc(); }
-    void free_ws_handshake_slice(u8* slice) {
-        if (slice) pool.free(slice);
-    }
+    [[nodiscard]] SliceLease alloc_ws_handshake_slice() { return pool.alloc_lease(); }
+    void free_ws_handshake_slice(RUT_CONSUME_PARAM SliceLease&& slice) { slice.release(pool); }
 
     // --- CRTP implementations (no if constexpr — epoll only) ---
 
@@ -722,8 +720,7 @@ public:
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
         timer.remove(&c);
-        free_ws_handshake_slice(c.ws_handshake_slice.data());
-        c.ws_handshake_slice = {};
+        c.ws_handshake_slice.release(pool);
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         // Sync backend: kernel is done with buffers. Free immediately.

@@ -3194,10 +3194,8 @@ public:
     // WebSocket reassembly and output slices for both directions. All-or-nothing.
     bool alloc_ws_terminate_bufs(ConnectionBase& c) { return c.alloc_ws_buffers(pool); }
 
-    u8* alloc_ws_handshake_slice() { return pool.alloc(); }
-    void free_ws_handshake_slice(u8* slice) {
-        if (slice) pool.free(slice);
-    }
+    [[nodiscard]] SliceLease alloc_ws_handshake_slice() { return pool.alloc_lease(); }
+    void free_ws_handshake_slice(RUT_CONSUME_PARAM SliceLease&& slice) { slice.release(pool); }
 
     // Initialize TLS termination on a freshly accepted connection: create the
     // engine, allocate the ciphertext in/out slices, and point on_recv at the
@@ -3468,8 +3466,7 @@ public:
     void free_conn_impl(Connection& c) {
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
-        free_ws_handshake_slice(c.ws_handshake_slice.data());
-        c.ws_handshake_slice = {};
+        c.ws_handshake_slice.release(pool);
         c.ws_handshake_offers_len = 0;
         c.ws_handshake_phase = WsHandshakePhase::None;
         timer.remove(&c);
