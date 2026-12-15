@@ -33,6 +33,13 @@ struct EpochLease {
     void release() { cfg = nullptr; }
 };
 
+struct PinnedConfigSlot {
+    const RouteConfig* cfg = nullptr;
+    const RouteConfig* config_ptr() const { return cfg; }
+    void set_borrowed(const RouteConfig* next) { cfg = next; }
+    void release() { cfg = nullptr; }
+};
+
 struct Connection {
     i64 fd = -1;
     SliceSlot recv_slice;
@@ -43,6 +50,10 @@ struct FakeLoop {
     void close_conn(Connection&) {}
     void free_conn(Connection&) {}
     Connection* resolve_conn(i64) { return nullptr; }
+};
+
+struct FakeBoolLoop {
+    bool close_conn(Connection&) { return true; }
 };
 
 inline void consume_bytes(const u8*, i64) {}
@@ -139,6 +150,146 @@ inline void bad_use_after_conn_destroy(FakeLoop* loop, Connection& c, Connection
     // Re-resolving kills dead state cleanly.
     ptr = loop->resolve_conn(1);
     if (ptr != nullptr) ptr->fd = 2;
+}
+
+// Legal: returning or branching directly on close_conn must not replay the call as a UAF.
+inline void wrap_close(FakeLoop* loop, Connection& c) {
+    return loop->close_conn(c);
+}
+
+inline bool wrap_if_close(FakeBoolLoop* loop, Connection& c) {
+    if (loop->close_conn(c)) return true;
+    return false;
+}
+
+inline bool wrap_shortcircuit_close(FakeBoolLoop* loop, Connection& c, bool ok) {
+    if (ok && loop->close_conn(c)) return true;
+    return false;
+}
+
+// Bad: using connection after close inside the if body or return expression.
+inline bool bad_if_close_body(FakeBoolLoop* loop, Connection& c) {
+    if (loop->close_conn(c)) {
+        // expected-warning@+1 {{use of connection or pooled object after close/free}}
+        c.fd = 1;
+        return true;
+    }
+    return false;
+}
+
+inline i64 bad_return_after_close(FakeLoop* loop, Connection& c) {
+    loop->close_conn(c);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    return c.fd;
+}
+
+// Bad: CFG join preserves all possible alias owners across branches and derived chains.
+inline void bad_joined_lease_aliases_first_released(SlicePool& pool, bool flag) {
+    SliceLease a{nullptr};
+    SliceLease b{nullptr};
+    SliceLease c{nullptr};
+    u8* p = nullptr;
+    if (flag) {
+        p = a.data();
+    } else {
+        p = b.data();
+    }
+    u8* q = p + 4;
+    a.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(q, 4);
+
+    // Rebinding after the join replaces the merged owner set cleanly.
+    p = c.data();
+    b.release(pool);
+    p[0] = 2;
+    c.release(pool);
+}
+
+inline void bad_joined_lease_aliases_second_released(SlicePool& pool, bool flag) {
+    SliceLease a{nullptr};
+    SliceLease b{nullptr};
+    u8* p = nullptr;
+    if (flag) {
+        p = a.data();
+    } else {
+        p = b.data();
+    }
+    u8* q = p + 4;
+    b.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(q, 4);
+    a.release(pool);
+}
+
+inline void bad_ternary_joined_lease_aliases(SlicePool& pool, bool flag) {
+    SliceLease a{nullptr};
+    SliceLease b{nullptr};
+    u8* p = flag ? a.data() : b.data();
+    u8* q = p + 4;
+    b.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(q, 4);
+    a.release(pool);
+}
+
+inline void bad_joined_conn_aliases(
+    FakeLoop* loop, Connection& c1, Connection& c2, Connection& c3, Connection& c4, bool flag) {
+    Connection* ptr = nullptr;
+    if (flag) {
+        ptr = &c1;
+    } else {
+        ptr = &c2;
+    }
+    Connection* chained = ptr;
+    loop->close_conn(c2);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    chained->fd = 0;
+
+    ptr = flag ? &c3 : &c4;
+    loop->close_conn(c3);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    ptr->fd = 1;
+}
+
+// Bad: PinnedConfigSlot::set_borrowed invalidates cached config_ptr() aliases, while fresh
+// aliases acquired after set_borrowed remain valid until the slot is replaced again.
+inline i64 bad_pinned_config_after_set_borrowed(PinnedConfigSlot& slot,
+                                                const RouteConfig& next,
+                                                const RouteConfig& third) {
+    const RouteConfig* old_cfg = slot.config_ptr();
+    slot.set_borrowed(&next);
+    const RouteConfig* fresh_cfg = slot.config_ptr();
+    const i64 fresh_version = fresh_cfg->version;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    const i64 stale_version = old_cfg->version;
+    slot = PinnedConfigSlot{&third};
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    return fresh_version + stale_version + fresh_cfg->version;
+}
+
+// Bad: assigning through a C++ reference writes through the alias instead of rebinding it.
+inline void bad_ref_alias_write_after_release(SlicePool& pool,
+                                              FakeLoop* loop,
+                                              Connection& c,
+                                              const Connection& other) {
+    SliceLease lease{nullptr};
+    u8& byte = *lease.data();
+    byte = 1;
+    lease.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    byte = 2;
+
+    Connection& ref = c;
+    loop->close_conn(c);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    ref = other;
 }
 
 }  // namespace rut
