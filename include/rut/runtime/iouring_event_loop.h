@@ -6937,26 +6937,29 @@ public:
             if (c.response_read_timer_owner_is_neutral()) maybe_publish_http1_boundary_ready(c);
         }
 
-        const i64 header = c.response_read_deadline_post_commit_raw_header_end;
+        const i64 raw_header = c.response_read_deadline_post_commit_raw_header_end;
         const i64 declared = c.response_read_deadline_post_commit_declared_body;
         i64 received = c.response_read_deadline_post_commit_origin_received;
-        const i64 buffered_len = c.buffered_response_len();
-        if (header <= 0 || header > buffered_len || declared < 0 || received < 0 ||
-            received > declared)
+        const i64 raw_buffered_len = c.buffered_response_len();
+        range_int<1> header;
+        range_int<0> buffered_len;
+        if (!header.try_set(raw_header) || !buffered_len.try_set(raw_buffered_len) ||
+            header > buffered_len.value() || declared < 0 || received < 0 || received > declared)
             return false;
         if (owner.saw_positive) {
-            const i64 first = owner.first_copy_begin;
-            const i64 positive = owner.positive_bytes;
-            const i64 end = owner.expected_copy_end;
-            if (owner.terminal_error || first < 0 || positive < 0 || end < first ||
-                positive != end - first || end != buffered_len)
+            range_int<0> first, positive, end;
+            if (owner.terminal_error || !first.try_set(owner.first_copy_begin) ||
+                !positive.try_set(owner.positive_bytes) || !end.try_set(owner.expected_copy_end) ||
+                end < first.value() || positive != (end - first).value() ||
+                end != buffered_len.value())
                 return false;
             if (owner.post_commit_at_start) {
-                if (first < header || received != first - header ||
-                    !try_advance_response_origin_received(received, declared, positive, &received))
+                if (first < header.value() || received != (first - header).value() ||
+                    !try_advance_response_origin_received(
+                        received, declared, positive.value(), &received))
                     return false;
                 c.response_read_deadline_post_commit_origin_received = received;
-            } else if (received != buffered_len - header) {
+            } else if (received != (buffered_len - header).value()) {
                 return false;
             }
             c.response_read_deadline_progress_generation = owner.deadline_generation;
