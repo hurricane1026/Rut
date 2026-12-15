@@ -10,17 +10,28 @@
 namespace rut {
 inline bool consistent_hash_seed(Str text, u8 (&seed)[16]) {
     if (text.len.value() != 32 || !text.ptr) return false;
+    using Nibble = range_int<0, 16>;
+    const auto decode = [](char byte, Nibble& nibble) {
+        range_int<'0', '9' + 1> digit;
+        if (digit.try_set(byte_value(byte))) {
+            nibble = digit - range_constant<'0'>();
+            return true;
+        }
+        range_int<'a', 'f' + 1> lower;
+        if (!lower.try_set(byte_value(byte))) return false;
+        nibble = lower - range_constant<'a' - 10>();
+        return true;
+    };
     u8 nonzero = 0;
     range_int<0, 16> i;
     do {
-        u8 value = 0;
-        range_int<0, 2> j;
-        do {
-            const char c = text.ptr[(i.scaled_by<2>() + j).index()];
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-            value = u8((value << 4) | (c <= '9' ? range_int{c - '0'}.template to<i64>()
-                                                : range_int{c - 'a'}.template to<i64>() + 10));
-        } while (j.try_set((j + range_constant<1>()).value()));
+        const auto offset = i.scaled_by<2>();
+        Nibble high;
+        Nibble low;
+        if (!decode(text.ptr[offset.index()], high) ||
+            !decode(text.ptr[(offset + range_constant<1>()).index()], low))
+            return false;
+        const auto value = (high.scaled_by<16>() + low).to<u8>();
         i.at(seed) = value;
         nonzero |= value;
     } while (i.try_set((i + range_constant<1>()).value()));
