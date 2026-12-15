@@ -1,6 +1,7 @@
 #include "rut/runtime/http2_conn.h"
 
 #include "rut/common/buffer.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
@@ -22,6 +23,7 @@ constexpr auto kFrameHeader = range_int<kFrameHeaderSize, __int128_t{kFrameHeade
 constexpr u32 kShortControlFrame = (kFrameHeader + range_int<4, 5>{}).to<u32>();
 constexpr u32 kLongControlFrame = (kFrameHeader + range_int<8, 9>{}).to<u32>();
 using ConnectionWindow = range_int<0, range_int{kMaxWindowSize}.template to<i64>() + 1>;
+using StreamSlots = checked_index_range<Http2Conn::kMaxStreams>;
 
 [[nodiscard]] bool connection_window_add(i64 current, i64 credit, i64* out) {
     ConnectionWindow window;
@@ -165,8 +167,12 @@ void h2_clear_outbound(Http2Conn& h2) {
 }
 
 [[nodiscard]] Http2Stream* Http2Conn::find_stream(Http2WireStreamId id) {
-    for (u32 i = 0; i < nstreams; i++)
-        if (streams[i].id == id && streams[i].state != Http2StreamState::Closed) return &streams[i];
+    StreamSlots slots;
+    if (!StreamSlots::try_make(nstreams, &slots)) return nullptr;
+    for (const auto slot : slots) {
+        auto& stream = slot.at(streams);
+        if (stream.id == id && stream.state != Http2StreamState::Closed) return &stream;
+    }
     return nullptr;
 }
 
@@ -180,20 +186,21 @@ namespace {
     if (!range_int(c.peer_settings.initial_window_size).to(&send_window) ||
         !range_int(c.our_settings.initial_window_size).to(&recv_window))
         return nullptr;
+    StreamSlots slots;
+    if (!StreamSlots::try_make(c.nstreams, &slots)) return nullptr;
     Http2Stream* s = nullptr;
-    range_int<0, __int128_t{Http2Conn::kMaxStreams} + 1> count;
-    if (!count.try_set(c.nstreams)) return nullptr;
-    for (u32 i = 0; i < c.nstreams; i++) {
-        if (c.streams[i].state == Http2StreamState::Closed && c.streams[i].recv_unconsumed == 0) {
-            s = &c.streams[i];
+    for (const auto slot : slots) {
+        auto& stream = slot.at(c.streams);
+        if (stream.state == Http2StreamState::Closed && stream.recv_unconsumed == 0) {
+            s = &stream;
             break;
         }
     }
     if (!s) {
-        const auto slot = count;
-        if (!count.try_set((slot + range_constant<1>()).value())) return nullptr;
-        s = &c.streams[slot.index()];
-        c.nstreams = count.to<decltype(c.nstreams)>();
+        StreamSlots::index_type slot;
+        if (!slot.try_set(slots.size().value())) return nullptr;
+        s = &slot.at(c.streams);
+        c.nstreams = (slot + range_constant<1>()).to<decltype(c.nstreams)>();
     }
     *s = {};
     s->id = id;
@@ -222,9 +229,13 @@ void Http2Conn::init_client() {
 
 [[nodiscard]] bool Http2Conn::consume_data(Http2WireStreamId stream_id, i64 len) {
     // A completed stream can still own delivered bytes awaiting downstream I/O.
+    StreamSlots slots;
+    if (!StreamSlots::try_make(nstreams, &slots)) return false;
     Http2Stream* s = nullptr;
-    for (u32 i = 0; i < nstreams; i++)
-        if (streams[i].id == stream_id) s = &streams[i];
+    for (const auto slot : slots) {
+        auto& stream = slot.at(streams);
+        if (stream.id == stream_id) s = &stream;
+    }
     if (!s || !s->manual_window) return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> consumed;
     if (!consumed.try_set(len)) return false;

@@ -4,6 +4,7 @@
 // built with the engine's own response writers (HPACK encoder), fed through
 // process(), and the decoded callbacks + emitted control frames are asserted.
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/callbacks_grpc.h"
 #include "rut/runtime/callbacks_h2.h"
@@ -4367,6 +4368,85 @@ TEST(http2_client, manual_credit_and_closed_stream_custody) {
     CHECK(!c.process(nullptr, 0, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(c.conn_recv_window, 65535);
     CHECK(has_frame(out, written, Http2FrameType::WindowUpdate, 0, 0));
+}
+
+TEST(http2_client, full_stream_prefix_reuses_slot_after_closed_data_is_consumed) {
+    Http2Conn c;
+    Capture cap;
+    setup(c, cap);
+    c.init_client();
+    checked_index_range<Http2Conn::kMaxStreams> slots;
+    REQUIRE(decltype(slots)::try_make(Http2Conn::kMaxStreams, &slots));
+    for (const auto slot : slots) {
+        const auto id = slot.scaled_by<2>() + range_constant<1>();
+        REQUIRE(c.open_stream(id.to<Http2WireStreamId>()) == &slot.at(c.streams));
+    }
+    constexpr auto kLastSlot = range_constant<Http2Conn::kMaxStreams - 1>();
+    constexpr auto kLastWireId = kLastSlot.scaled_by<2>() + range_constant<1>();
+    constexpr auto kLastId = kLastWireId.to<Http2WireStreamId>();
+    constexpr auto kNextId = (kLastWireId + range_constant<2>()).to<Http2WireStreamId>();
+    auto& slot = kLastSlot.at(c.streams);
+    CHECK_EQ(c.nstreams, Http2Conn::kMaxStreams);
+    CHECK(c.find_stream(kLastId) == &slot);
+    CHECK(c.open_stream(kNextId) == nullptr);
+
+    slot.manual_window = true;
+    slot.state = Http2StreamState::HalfClosedLocal;
+    Http2Settings settings;
+    settings.set_defaults();
+    u8 in[256], out[256];
+    i64 written = 0;
+    const auto settings_length = write_settings_frame(in, settings);
+    REQUIRE(!c.process(in, settings_length.value(), out, sizeof(out), &written).close);
+    const hpack::Header headers[] = {{{":status", 7}, {"200", 3}}};
+    const i64 header_length = http2_write_headers(in, sizeof(in), kLastId, headers, 1, false);
+    REQUIRE_GT(header_length, 0);
+    REQUIRE(!c.process(in, header_length, out, sizeof(out), &written).close);
+    const u8 payload[] = {'x'};
+    const i64 data_length =
+        http2_write_data(in, sizeof(in), kLastId, payload, sizeof(payload), true);
+    REQUIRE_GT(data_length, 0);
+    REQUIRE(!c.process(in, data_length, out, sizeof(out), &written).close);
+    CHECK_EQ(cap.data_len, 1u);
+    CHECK_EQ(slot.state, Http2StreamState::Closed);
+    CHECK_EQ(slot.recv_unconsumed, 1u);
+    CHECK(c.find_stream(kLastId) == nullptr);
+    CHECK(c.open_stream(kNextId) == nullptr);
+
+    REQUIRE(c.consume_data(kLastId, 1));
+    CHECK_EQ(slot.recv_unconsumed, 0u);
+    CHECK_EQ(slot.recv_credit, 1u);
+    CHECK_EQ(c.conn_recv_credit, 1u);
+    REQUIRE(c.open_stream(kNextId) == &slot);
+    CHECK(c.find_stream(kNextId) == &slot);
+    CHECK(c.find_stream(kLastId) == nullptr);
+    CHECK_EQ(c.nstreams, Http2Conn::kMaxStreams);
+    CHECK_EQ(slot.recv_credit, 0u);
+    CHECK_EQ(c.conn_recv_credit, 1u);
+}
+
+TEST(http2_client, stream_apis_reject_an_allocated_count_past_capacity) {
+    Http2Conn c{};
+    c.init_client();
+    auto* stream = c.open_stream(1);
+    REQUIRE(stream != nullptr);
+    stream->manual_window = true;
+    stream->recv_unconsumed = 1;
+    c.nstreams = Http2Conn::kMaxStreams + 1;
+
+    CHECK(c.find_stream(1) == nullptr);
+    CHECK_FALSE(c.consume_data(1, 1));
+    CHECK_EQ(stream->recv_unconsumed, 1u);
+    CHECK_EQ(stream->recv_credit, 0u);
+    CHECK_EQ(c.conn_recv_credit, 0u);
+
+    stream->state = Http2StreamState::Closed;
+    stream->recv_unconsumed = 0;
+    CHECK(c.open_stream(3) == nullptr);
+    CHECK_EQ(c.nstreams, Http2Conn::kMaxStreams + 1);
+    CHECK_EQ(c.last_stream_id, 1u);
+    CHECK_EQ(stream->id, 1u);
+    CHECK_EQ(stream->state, Http2StreamState::Closed);
 }
 
 TEST(http2_client, informational_response_and_goaway_drain) {
