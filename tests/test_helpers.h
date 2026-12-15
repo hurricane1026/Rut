@@ -166,10 +166,10 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     }
 
     // Per-shard control plane pointers (mirrors EventLoop for testing).
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     ShardControlBlock* control = nullptr;
     ShardEpoch* epoch = nullptr;
-    void** jit_code_ptr = nullptr;
+    OpaqueJitCode** jit_code_ptr = nullptr;
 
     // Epoch helpers — functional when epoch pointer is wired.
     void epoch_enter() {
@@ -187,7 +187,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     void poll_command() {
         if (!control) return;
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
-        if (cfg && config_ptr) *config_ptr = cfg;
+        if (cfg && config_ptr) config_ptr->set_borrowed(cfg);
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
@@ -685,10 +685,10 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     }
 
     // Per-shard control plane pointers (mirrors EventLoop for testing).
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     ShardControlBlock* control = nullptr;
     ShardEpoch* epoch = nullptr;
-    void** jit_code_ptr = nullptr;
+    OpaqueJitCode** jit_code_ptr = nullptr;
 
     // Epoch helpers — functional when epoch pointer is wired.
     void epoch_enter() {
@@ -1061,7 +1061,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     bool is_draining() const { return draining; }
 
     // Per-shard control plane pointers (mirrors EventLoop for testing).
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     ShardEpoch* epoch = nullptr;
 
     // Epoch helpers — functional when epoch pointer is wired.

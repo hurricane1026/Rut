@@ -177,11 +177,11 @@ TEST(json_network, http2_response_owns_body_before_next_handler) {
     CHECK(!dispatch.overflow);
     REQUIRE_EQ(h2->outbound_stream, 1u);
     CHECK(h2->outbound_source == H2OutboundBodySource::JitDynamic);
-    CHECK((Str{reinterpret_cast<const char*>(h2->outbound_body), h2->outbound_body_len}.eq(
+    CHECK((Str{reinterpret_cast<const char*>(h2->outbound_body_data()), h2->outbound_body_len}.eq(
         lit_str("{\"ok\":true}"))));
     conn->json_arena.destroy();
     __builtin_memset(request, 'x', sizeof(request) - 1);
-    CHECK((Str{reinterpret_cast<const char*>(h2->outbound_body), h2->outbound_body_len}.eq(
+    CHECK((Str{reinterpret_cast<const char*>(h2->outbound_body_data()), h2->outbound_body_len}.eq(
         lit_str("{\"ok\":true}"))));
     h2->streams[0].id = 1;
     h2->streams[0].state = Http2StreamState::HalfClosedRemote;
@@ -244,7 +244,7 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
                                     nullptr));
     REQUIRE(!h2->jit_outbound_slice.empty());
     u8* owned_slice = h2->jit_outbound_slice.data();
-    CHECK_EQ(h2->outbound_body, h2->jit_outbound_slice.data());
+    CHECK_EQ(h2->outbound_body_data(), h2->jit_outbound_slice.data());
     CHECK(slice_is_in_use(pool, owned_slice));
     __builtin_memset(source, 0, sizeof(source));
 
@@ -351,10 +351,10 @@ route POST "/echo" {
     CHECK(!dispatch.overflow);
     REQUIRE_EQ(h2->outbound_stream, 1u);
     REQUIRE_EQ(h2->outbound_body_len, kBodySize);
-    CHECK_EQ(memcmp(h2->outbound_body, body.data(), kBodySize), 0);
+    CHECK_EQ(memcmp(h2->outbound_body_data(), body.data(), kBodySize), 0);
     CHECK(!h2->jit_outbound_slice.empty());
     __builtin_memset(request.data() + request.size() - kBodySize, 'x', kBodySize);
-    CHECK_EQ(memcmp(h2->outbound_body, body.data(), kBodySize), 0);
+    CHECK_EQ(memcmp(h2->outbound_body_data(), body.data(), kBodySize), 0);
     h2_clear_outbound(*h2);
     CHECK(h2->jit_outbound_slice.empty());
     loop->unbind_h2(*conn);
@@ -522,9 +522,9 @@ TEST(json_network, queued_large_dynamic_body_transfers_slice_ownership) {
     h2_promote_queued(*h2);
     CHECK_FALSE(slice_is_in_use(pool, first_slice));
     CHECK_EQ(h2->outbound_stream, 3u);
-    CHECK_EQ(h2->outbound_body, queued_slice);
+    CHECK_EQ(h2->outbound_body_data(), queued_slice);
     CHECK(slice_is_in_use(pool, queued_slice));
-    CHECK_EQ(memcmp(h2->outbound_body, body, sizeof(body)), 0);
+    CHECK_EQ(memcmp(h2->outbound_body_data(), body, sizeof(body)), 0);
     CHECK(h2->jit_queued_slice.empty());
     h2_clear_outbound(*h2);
     CHECK_FALSE(slice_is_in_use(pool, queued_slice));
@@ -646,8 +646,9 @@ route GET "/custom" {
         CHECK_EQ(content_type_count, 1u);
         CHECK(saw_expected_type);
         CHECK_EQ(h2->outbound_source, H2OutboundBodySource::JitDynamic);
-        CHECK((Str{reinterpret_cast<const char*>(h2->outbound_body), h2->outbound_body_len}.eq(
-            lit_str("{\"name\":\"Ada\"}"))));
+        CHECK(
+            (Str{reinterpret_cast<const char*>(h2->outbound_body_data()), h2->outbound_body_len}.eq(
+                lit_str("{\"name\":\"Ada\"}"))));
         loop->unbind_h2(*conn);
         loop->free_conn(*conn);
     }
@@ -711,14 +712,14 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
                    true);
     CHECK_FALSE(dispatch.overflow);
     REQUIRE_EQ(h2->outbound_body_len, 36u);
-    REQUIRE(h2->outbound_body != nullptr);
+    REQUIRE(h2->outbound_body_data() != nullptr);
     char saved[36];
-    __builtin_memcpy(saved, h2->outbound_body, sizeof(saved));
+    __builtin_memcpy(saved, h2->outbound_body_data(), sizeof(saved));
     conn->json_arena.destroy();
     auto* recycled = pool.alloc();
     REQUIRE(recycled);
     __builtin_memset(recycled, 'x', SlicePool::kSliceSize);
-    CHECK_EQ(memcmp(h2->outbound_body, saved, sizeof(saved)), 0);
+    CHECK_EQ(memcmp(h2->outbound_body_data(), saved, sizeof(saved)), 0);
     pool.free(recycled);
     h2_clear_outbound(*h2);
     loop->unbind_h2(*conn);
@@ -2318,7 +2319,7 @@ route "/empty-config" {
     const std::string body = "first=one&second=two";
     const Headers good = ::rut::test::signed_request::make_headers("POST", target, body, kNow);
     REQUIRE(!good.authorization.empty());
-    const RouteConfig* active_config = program.config.get();
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(program.config.get());
     loop->config_ptr = &active_config;
     auto run_segmented_h1 = [&](const Headers& auth, u32 expected_status) {
         auto* segmented = loop->alloc_conn();
@@ -2515,8 +2516,8 @@ route "/empty-config" {
                  expected_status);
         if (expected_status == 200) {
             CHECK_EQ(h2.outbound_stream, 1u);
-            CHECK((Str{reinterpret_cast<const char*>(h2.outbound_body), h2.outbound_body_len}.eq(
-                lit_str("signedRequest"))));
+            CHECK((Str{reinterpret_cast<const char*>(h2.outbound_body_data()), h2.outbound_body_len}
+                       .eq(lit_str("signedRequest"))));
         } else {
             CHECK_EQ(h2.outbound_stream, 0u);
         }
@@ -2583,7 +2584,7 @@ route "/partial" {
     SlicePool pool;
     REQUIRE(pool.init(32));
     conn->json_arena.backend.pool = &pool;
-    const RouteConfig* active_config = program.config.get();
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(program.config.get());
     loop->config_ptr = &active_config;
 
     const std::string body = "first=one&second=two";
@@ -2736,7 +2737,7 @@ route "/partial" {
     CHECK_EQ(h2.pending_stream, 0u);
     CHECK_EQ(signed_request_h2_status(h2_conn->send_buf.data(), h2_conn->send_buf.len(), 1), 200u);
     CHECK_EQ(h2.outbound_stream, 1u);
-    CHECK((Str{reinterpret_cast<const char*>(h2.outbound_body), h2.outbound_body_len}.eq(
+    CHECK((Str{reinterpret_cast<const char*>(h2.outbound_body_data()), h2.outbound_body_len}.eq(
         lit_str("previous-credential"))));
     h2_clear_outbound(h2);
     h2_loop.unbind_h2(*h2_conn);

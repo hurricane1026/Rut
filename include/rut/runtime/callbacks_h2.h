@@ -278,7 +278,7 @@ inline void h2_promote_queued(Http2Conn& h2) {
     h2.jit_outbound_pool = nullptr;
     h2.outbound_stream = h2.queued_stream;
     h2.outbound_config = h2.queued_config;
-    h2.outbound_body = h2.queued_body;
+    h2.outbound_body_ref = h2.queued_body_ref;
     h2.outbound_body_len = h2.queued_body_len;
     h2.outbound_body_offset = h2.queued_body_offset;
     h2.outbound_final_staged = h2.queued_final_staged;
@@ -287,17 +287,15 @@ inline void h2_promote_queued(Http2Conn& h2) {
         SliceLease queued_lease = h2.jit_queued_slice.take();
         if (queued_lease) {
             h2.jit_outbound_pool = h2.jit_queued_pool;
-            h2.outbound_body = queued_lease.data();
             h2.jit_outbound_slice.store_into_empty(queued_lease.transfer());
             h2.jit_queued_pool = nullptr;
         } else {
             __builtin_memcpy(h2.jit_outbound_body, h2.jit_queued_body, h2.outbound_body_len);
-            h2.outbound_body = h2.jit_outbound_body;
         }
     }
     h2.queued_stream = 0;
-    h2.queued_config = nullptr;
-    h2.queued_body = nullptr;
+    h2.queued_config = PinnedConfigSlot::borrowed(nullptr);
+    h2.queued_body_ref = 0;
     h2.queued_body_len = 0;
     h2.queued_body_offset = 0;
     h2.queued_final_staged = false;
@@ -310,8 +308,8 @@ inline void h2_clear_primary_outbound(Http2Conn& h2) {
     h2.jit_outbound_slice = SliceSlot{nullptr, 0};
     h2.jit_outbound_pool = nullptr;
     h2.outbound_stream = 0;
-    h2.outbound_config = nullptr;
-    h2.outbound_body = nullptr;
+    h2.outbound_config = PinnedConfigSlot::borrowed(nullptr);
+    h2.outbound_body_ref = 0;
     h2.outbound_body_len = 0;
     h2.outbound_body_offset = 0;
     h2.outbound_final_staged = false;
@@ -324,8 +322,8 @@ inline void h2_clear_queued_outbound(Http2Conn& h2) {
     h2.jit_queued_slice = SliceSlot{nullptr, 0};
     h2.jit_queued_pool = nullptr;
     h2.queued_stream = 0;
-    h2.queued_config = nullptr;
-    h2.queued_body = nullptr;
+    h2.queued_config = PinnedConfigSlot::borrowed(nullptr);
+    h2.queued_body_ref = 0;
     h2.queued_body_len = 0;
     h2.queued_body_offset = 0;
     h2.queued_final_staged = false;
@@ -340,7 +338,8 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
 [[nodiscard]] inline u32 h2_pump_outbound(Http2Conn& h2, u8* out, i64 cap, H2PumpStatus* status) {
     *status = H2PumpStatus::Blocked;
     if (h2.outbound_stream == 0 || h2.outbound_final_staged) return 0;
-    if (h2.outbound_body == nullptr || h2.outbound_body_len == 0 ||
+    const u8* outbound_body = h2.outbound_body_data();
+    if (outbound_body == nullptr || h2.outbound_body_len == 0 ||
         h2.outbound_body_offset >= h2.outbound_body_len) {
         *status = H2PumpStatus::Invalid;
         return 0;
@@ -378,7 +377,7 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     frame.flags = (n == kRemaining) ? http2_flag::kEndStream : 0;
     frame.stream_id = h2.outbound_stream;
     if (write_frame_header(out, frame) != kFrameHeaderSize) return 0;
-    __builtin_memcpy(out + kHeader, h2.outbound_body + offset, payload.to_u64());
+    __builtin_memcpy(out + kHeader, outbound_body + offset, payload.to_u64());
     h2.outbound_body_offset = next_offset;
     h2.conn_send_window -= n;
     stream->send_window = (range_int{stream->send_window}.max(range_int<0, 1>{}) - payload)
@@ -439,11 +438,18 @@ template <typename Loop>
         if (body_pool == nullptr) return SliceLease{};
         return body_pool->alloc_lease();
     }();
+    i64 body_ref = 0;
     if (source == H2OutboundBodySource::RouteConfig) {
         if (cfg == nullptr || body == nullptr) {
             if (body_lease) body_lease.release(*body_pool);
             return false;
         }
+        const i64 body_idx = cfg->response_body_index_of(body);
+        if (body_idx < 0) {
+            if (body_lease) body_lease.release(*body_pool);
+            return false;
+        }
+        body_ref = body_idx + 1;
     } else if (source == H2OutboundBodySource::JitDynamic) {
         if (body == nullptr || body_len > range_constant<SlicePool::kSliceSize>().value()) {
             if (body_lease) body_lease.release(*body_pool);
@@ -495,8 +501,8 @@ template <typename Loop>
     if (queued) {
         d.queued_resp_end = d.resp_len;
         h2.queued_stream = stream_id;
-        h2.queued_config = cfg;
-        h2.queued_body = body;
+        h2.queued_config = PinnedConfigSlot::borrowed(cfg);
+        h2.queued_body_ref = body_ref;
         h2.queued_body_len = length.to<decltype(h2.queued_body_len)>();
         h2.queued_body_offset = 0;
         h2.queued_final_staged = false;
@@ -513,8 +519,8 @@ template <typename Loop>
     } else {
         d.owned_resp_end = d.resp_len;
         h2.outbound_stream = stream_id;
-        h2.outbound_config = cfg;
-        h2.outbound_body = body;
+        h2.outbound_config = PinnedConfigSlot::borrowed(cfg);
+        h2.outbound_body_ref = body_ref;
         h2.outbound_body_len = length.to<decltype(h2.outbound_body_len)>();
         h2.outbound_body_offset = 0;
         h2.outbound_final_staged = false;
@@ -805,8 +811,8 @@ inline void h2_clear_pending(Http2Conn& h2) {
     h2.pending_request_forwardable = false;
     h2.pending_prepared_forward = false;
     h2.pending_overflow = false;
-    h2.pending_route_config = nullptr;
-    h2.pending_route = nullptr;
+    h2.pending_route_config = PinnedConfigSlot::borrowed(nullptr);
+    h2.pending_route_ref = 0;
     h2.pending_route_action = RouteAction::Static;
     h2.pending_static_status = 200;
     h2.pending_load_balance = {};
@@ -821,7 +827,7 @@ inline void h2_clear_pending(Http2Conn& h2) {
     h2.pending_local_body_idx = 0;
     h2.pending_local_headers_idx = 0;
     h2.pending_local_is_head = false;
-    h2.pending_local_cfg = nullptr;
+    h2.pending_local_cfg = PinnedConfigSlot::borrowed(nullptr);
     h2.pending_local_mutation_count = 0;
     h2.pending_local_mutation_overflow = false;
     h2.pending_local_mutation_bytes = 0;
@@ -866,7 +872,7 @@ template <typename Loop>
     h2.pending_local_body_idx = o.response_body_idx;
     h2.pending_local_headers_idx = o.response_headers_idx;
     h2.pending_local_is_head = is_head;
-    h2.pending_local_cfg = cfg;
+    h2.pending_local_cfg = PinnedConfigSlot::borrowed(cfg);
     h2.pending_local_mutation_count = 0;
     h2.pending_local_mutation_overflow =
         conn->resp_header_mutation_overflow || conn->resp_header_mutation_pending_overflow;
@@ -1019,8 +1025,9 @@ template <typename Loop>
         action == RouteAction::JitHandler && h2_proxy_request_forwardable(headers, nheaders);
     h2->pending_prepared_forward = false;
     h2->pending_overflow = false;
-    h2->pending_route_config = route_config;
-    h2->pending_route = route;
+    h2->pending_route_config = PinnedConfigSlot::borrowed(route_config);
+    h2->pending_route_ref =
+        (route_config != nullptr && route != nullptr) ? route_config->route_index_of(route) + 1 : 0;
     h2->pending_route_action = action;
     h2->pending_static_status = static_status;
     h2->pending_load_balance = {};
@@ -1109,8 +1116,8 @@ template <typename Loop>
     h2->pending_request_forwardable = true;
     h2->pending_prepared_forward = true;
     h2->pending_overflow = false;
-    h2->pending_route_config = cfg;
-    h2->pending_route = nullptr;
+    h2->pending_route_config = PinnedConfigSlot::borrowed(cfg);
+    h2->pending_route_ref = 0;
     h2->pending_route_action = RouteAction::JitHandler;
     h2->pending_static_status = 200;
     h2->pending_load_balance = conn->forward_load_balance;
@@ -1320,7 +1327,7 @@ inline void h2_clear_async(Http2Conn& h2) {
     h2.async_is_head = false;
     h2.async_proxy_response_seen = false;
     h2.async_kind = H2AsyncKind::None;
-    h2.async_cfg = nullptr;
+    h2.async_cfg = PinnedConfigSlot::borrowed(nullptr);
     h2.async_synth_len = 0;
     h2.async_synth_sent = 0;
     h2.async_request_body_followed = false;
@@ -1406,7 +1413,7 @@ template <typename Loop>
         h2->async_headers_received_us = stream->headers_received_us;
     h2->async_is_head = is_head;
     h2->async_kind = H2AsyncKind::Timer;
-    h2->async_cfg = cfg;
+    h2->async_cfg = PinnedConfigSlot::borrowed(cfg);
     h2->async_request_body_followed = request_body_followed;
     h2->async_request_body_buffered_for_forward = body_buffered_for_forward;
     h2->async_request_stream_open = open_request != nullptr;
@@ -1455,7 +1462,7 @@ template <typename Loop>
     h2->async_kind = H2AsyncKind::Proxy;
     h2->async_http_cache_ttl = ttl.to<decltype(h2->async_http_cache_ttl)>();
     h2->async_http_cache_route = route.to<decltype(h2->async_http_cache_route)>();
-    h2->async_cfg = cfg;
+    h2->async_cfg = PinnedConfigSlot::borrowed(cfg);
     h2->async_load_balance = conn->forward_load_balance;
     h2->async_upstream_id = upstream_id;
     h2->async_resp_len = 0;
@@ -1760,7 +1767,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         const u16 headers_idx = h2->pending_local_headers_idx;
         const bool is_head = h2->pending_local_is_head;
         const ForwardLoadBalance load_balance = h2->pending_load_balance;
-        const RouteConfig* cfg = h2->pending_local_cfg;
+        const RouteConfig* cfg = h2->pending_local_cfg.config_ptr();
         const bool mutation_overflow = h2->pending_local_mutation_overflow;
         const u8 mutation_count = h2->pending_local_mutation_count;
         Http2Conn::PendingRespMutation mutations[16];
@@ -1806,7 +1813,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
             return;
         }
         const auto kSynthLen = bounded_synth.to<decltype(HttpParser::header_end)>();
-        const RouteConfig* cfg = h2->pending_route_config;
+        const RouteConfig* cfg = h2->pending_route_config.config_ptr();
         conn->forward_load_balance = h2->pending_load_balance;
         const u16 kUpstreamId = h2->pending_forward_upstream_id;
         const u32 kCacheTtl = h2->pending_http_cache_ttl;
@@ -1864,9 +1871,9 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     }
     const auto kLen = bounded_synth.to<decltype(HttpParser::header_end)>();
     const u8* synth = h2->pending_synth;
-    const RouteConfig* cfg = h2->pending_route_config;
+    const RouteConfig* cfg = h2->pending_route_config.config_ptr();
     const bool kIsHead = h2->pending_is_head;
-    const RouteEntry* route = h2->pending_route;
+    const RouteEntry* route = h2->resolve_pending_route();
     const jit::HandlerFn kJitFn = h2->pending_jit_fn;
     const bool kBufferedForForward =
         route && route->h2_buffer_forward_body && h2->pending_buffer_body;
@@ -2165,7 +2172,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         }
         RateLimitKeyInput key_in;
         key_in.peer_addr = conn->peer_addr;
-        key_in.req_buf = kRlLen ? rl_synth : nullptr;
+        key_in.req_buf = kRlLen ? reinterpret_cast<const char*>(rl_synth) : nullptr;
         key_in.req_header_end = kRlLen;
         key_in.path = req.path.ptr;  // :path fallback for query keys on overflow
         key_in.path_len = range_int{req.path.len.value()}.template to<i64>();
@@ -2191,7 +2198,10 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         return;
     }
 
-    if (kWebsocket) h2_ptr->find_stream(stream_id)->websocket_route = route;
+    if (kWebsocket) {
+        h2_ptr->find_stream(stream_id)->websocket_route_ref =
+            (config != nullptr && route != nullptr) ? config->route_index_of(route) + 1 : 0;
+    }
     switch (route->action) {
         case RouteAction::Static:
             if (!end_stream && req.has_content_length) {
@@ -2659,7 +2669,6 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
 
     ScopedH2Dispatch<Loop, Connection> dispatch_guard(loop,
                                                       conn,
-                                                      &d,
                                                       &h2_on_headers_cb<Loop>,
                                                       &grpc_request_trailers<Loop>,
                                                       &h2_on_data_cb<Loop>,
@@ -2671,7 +2680,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     // Released at the bottom of this batch when nothing stays parked; held across
     // batches otherwise (and dropped on resume or close_conn).
     h2_async_epoch_enter(loop, conn);
-    conn.request_config = loop->config_ptr ? *loop->config_ptr : nullptr;
+    conn.request_config = pinned_config_ptr(loop->config_ptr);
 
     i64 ctrl_len = 0;
     if constexpr (requires { loop->is_draining(); }) {
@@ -2686,7 +2695,8 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         conn.recv_buf.len(),
         ctrl + ctrl_len,
         (range_int<(sizeof(ctrl)), __int128_t{(sizeof(ctrl))} + 1>{}.value() - ctrl_len),
-        &engine_written);
+        &engine_written,
+        &d);
     ctrl_len += engine_written;
 
     if (d.close_after_process) {
@@ -2841,7 +2851,6 @@ void enter_h2(Loop* loop, Connection& conn, IoEvent ev) {
             loop->close_conn(conn);
             return;
         }
-        h2->cb_ctx = nullptr;
         h2->on_headers = nullptr;
         h2->on_data = nullptr;
         h2->on_reset = nullptr;
@@ -2897,15 +2906,16 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                                         kStreamId,
                                                         h2);
 
+    const RouteConfig* const async_cfg = h2->async_cfg.config_ptr();
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
         if (kOutcome.policy_bundle_id != 0) {
-            if (h2->async_cfg == nullptr ||
-                !h2->async_cfg->policy_bundle_id_is_valid(kOutcome.policy_bundle_id)) {
+            if (async_cfg == nullptr ||
+                !async_cfg->policy_bundle_id_is_valid(kOutcome.policy_bundle_id)) {
                 loop->close_conn(conn);
                 return;
             }
             kOutcome.response_read_timeout_seconds =
-                h2->async_cfg
+                async_cfg
                     ->policy_bundles[wrapping_sub(
                         range_int{kOutcome.policy_bundle_id}.template to<u32>(), u32{1})]
                     .response_read_timeout_seconds;
@@ -2917,9 +2927,9 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
     }
 
     if (conn.target_transform_recorded &&
-        (kOutcome.kind != JitDispatchOutcome::Kind::Forward || h2->async_cfg == nullptr ||
-         !h2->async_cfg->target_transform_id_is_valid(conn.target_transform_id) ||
-         h2->async_cfg
+        (kOutcome.kind != JitDispatchOutcome::Kind::Forward || async_cfg == nullptr ||
+         !async_cfg->target_transform_id_is_valid(conn.target_transform_id) ||
+         async_cfg
                  ->target_transforms[wrapping_sub(
                      range_int{conn.target_transform_id}.template to<u32>(), u32{1})]
                  .mode == ForwardTargetTransformMode::CleanPrefix)) {
@@ -2964,8 +2974,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         H2Dispatch<Loop> d{loop, &conn, resp, sizeof(resp), 0, false};
         // Resolve the pinned id even though both valid and invalid ids are
         // rejected until H2 serialization exists.
-        const bool valid = h2->async_cfg != nullptr &&
-                           h2->async_cfg->redirect_policy_id_is_valid(kOutcome.redirect_policy_id);
+        const bool valid = async_cfg != nullptr &&
+                           async_cfg->redirect_policy_id_is_valid(kOutcome.redirect_policy_id);
         (void)valid;
         h2_emit_status(d, kStreamId, 400);
         conn.pending_handler_fn = nullptr;
@@ -2992,8 +3002,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             conn.req_path_overridden && !forward_target_valid(conn.req_path_override) ? 400 : 0;
         if (kOutcome.policy_bundle_id != 0) failure_status = 400;
         if (kOutcome.response_policy_id != 0 &&
-            (h2->async_cfg == nullptr ||
-             !h2->async_cfg->response_policy_id_is_valid(kOutcome.response_policy_id) ||
+            (async_cfg == nullptr ||
+             !async_cfg->response_policy_id_is_valid(kOutcome.response_policy_id) ||
              conn.resp_header_mutation_count != 0 || conn.resp_header_mutation_pending_count != 0 ||
              conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow))
             failure_status = 400;
@@ -3006,7 +3016,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             failure_status = 400;
         }
         if (failure_status == 0 &&
-            (h2->async_cfg == nullptr || kOutcome.upstream_id >= h2->async_cfg->upstream_count)) {
+            (async_cfg == nullptr || kOutcome.upstream_id >= async_cfg->upstream_count)) {
             failure_status = 503;
         }
 
@@ -3023,14 +3033,19 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                                        forward_synth,
                                                        sizeof(forward_synth),
                                                        &forward_len,
-                                                       h2->async_cfg))
+                                                       async_cfg))
                 failure_status = 500;
         }
 
+        range_int<0, RouteConfig::kMaxUpstreams> async_upstream_idx;
+        const bool async_upstream_valid = async_cfg != nullptr &&
+                                          kOutcome.upstream_id < async_cfg->upstream_count &&
+                                          async_upstream_idx.try_set(kOutcome.upstream_id);
+        const bool async_upstream_h2 =
+            async_upstream_valid && async_cfg->upstreams[async_upstream_idx.index()].http2;
         if (failure_status == 0 && h2->async_request_stream_open &&
             !(h2->find_stream(kStreamId) && h2->find_stream(kStreamId)->websocket) &&
-            (h2->async_cfg == nullptr || kOutcome.upstream_id >= h2->async_cfg->upstream_count ||
-             !h2->async_cfg->upstreams[kOutcome.upstream_id].http2)) {
+            !async_upstream_h2) {
             ParsedRequest open_request;
             open_request.reset();
             open_request.has_content_length = h2->async_request_has_content_length;
@@ -3041,7 +3056,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             if (!h2_defer_prepared_forward(d,
                                            kStreamId,
                                            open_request,
-                                           h2->async_cfg,
+                                           async_cfg,
                                            static_cast<u16>(kOutcome.upstream_id),
                                            forward_synth,
                                            forward_len,
@@ -3063,14 +3078,14 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         }
 
         if (failure_status == 0) {
-            if (h2->async_cfg != nullptr && kOutcome.upstream_id < h2->async_cfg->upstream_count &&
-                (h2->async_cfg->upstreams[kOutcome.upstream_id].http2 ||
+            if (async_upstream_valid &&
+                (async_upstream_h2 ||
                  (h2->find_stream(kStreamId) && h2->find_stream(kStreamId)->websocket))) {
                 u8 resp[8192];
                 H2Dispatch<Loop> d{loop, &conn, resp, sizeof(resp), 0, false};
                 if (!grpc_start_synth(d,
                                       kStreamId,
-                                      h2->async_cfg,
+                                      async_cfg,
                                       static_cast<u16>(kOutcome.upstream_id),
                                       forward_synth,
                                       forward_len,
@@ -3151,7 +3166,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                 if (h2_park_local_outcome(d,
                                           kStreamId,
                                           kOutcome,
-                                          h2->async_cfg,
+                                          async_cfg,
                                           kIsHead,
                                           h2->async_request_content_length,
                                           true)) {
@@ -3188,7 +3203,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                 kOutcome.response_headers_idx = 0;
             }
         }
-        h2_emit_outcome(d, kStreamId, kOutcome, h2->async_cfg, kIsHead);
+        h2_emit_outcome(d, kStreamId, kOutcome, async_cfg, kIsHead);
     } else {
         h2_emit_status(d, kStreamId, 503);  // forward / event-yield over h2: follow-up
     }

@@ -2475,6 +2475,9 @@ struct ConnectionBase {
         // tls_engine.ssl is SSL_free'd by close_conn_impl before reset(); null
         // here purely for hygiene on slot reuse (no double-free).
         tls_engine.ssl = nullptr;
+        tls_engine.in = View{};
+        tls_engine.in_off = {};
+        tls_engine.out.bind(nullptr, 0);
         tls_engine.handshake_done = false;
         tls_in_slice = nullptr;
         tls_in_buf.bind(nullptr, 0);

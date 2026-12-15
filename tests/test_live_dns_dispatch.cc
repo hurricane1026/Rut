@@ -90,7 +90,7 @@ TEST(live_dns_connection, selection_and_pin_survive_refresh) {
     RouteConfig config{};
     config.upstream_count = 1;
     config.upstreams[0].addrs[0].sin_port = htons(8080);
-    loop.live_dns_config = &config;
+    loop.live_dns_config = PinnedConfigSlot::borrowed(&config);
     auto& slot = loop.live_dns_slots[0];
     slot.enabled = true;
     const u32 ips[] = {htonl(0x7f000002), htonl(0x7f000001)};
@@ -142,7 +142,7 @@ TEST(live_dns_snapshot, eight_address_boundary) {
     loop.live_dns_dispatch = &dispatch;
     RouteConfig config{};
     config.upstreams[0].addrs[0].sin_port = htons(8080);
-    loop.live_dns_config = &config;
+    loop.live_dns_config = PinnedConfigSlot::borrowed(&config);
     loop.live_dns_slots[0].enabled = true;
     snapshot.stale_until = ~u64{0};
     loop.live_dns_slots[0].snapshot = snapshot;
@@ -163,7 +163,7 @@ TEST(live_dns_connection, hash_matches_static_selector) {
     RouteConfig config{};
     config.upstream_count = 1;
     config.upstreams[0].addrs[0].sin_port = htons(8181);
-    loop.live_dns_config = &config;
+    loop.live_dns_config = PinnedConfigSlot::borrowed(&config);
     auto& slot = loop.live_dns_slots[0];
     slot.enabled = true;
     const u32 ips[] = {htonl(0x7f000003), htonl(0x7f000001), htonl(0x7f000002)};

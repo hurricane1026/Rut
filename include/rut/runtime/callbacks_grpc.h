@@ -549,7 +549,7 @@ inline void grpc_record_connect_result(Loop* loop,
                                        const Connection& conn,
                                        bool success,
                                        u64 now_us) {
-    const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
+    const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
     if (current != conn.request_config) return;
     grpc_record_connect_result(conn, success, now_us);
 }
@@ -574,7 +574,7 @@ inline void grpc_record_session_failure(Loop* loop, Connection& conn, u64 now_us
 template <typename Loop>
 inline void grpc_record_rpc_success(Loop* loop, Connection& conn, u64 now_us) {
     if (conn.h2.empty()) return;
-    const RouteConfig* current = loop->config_ptr ? *loop->config_ptr : nullptr;
+    const RouteConfig* current = pinned_config_ptr(loop->config_ptr);
     if (current != conn.request_config) return;
     grpc_record_connect_result(conn, true, now_us);
 }
@@ -1295,7 +1295,6 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
     GrpcClientDispatch<Loop> dispatch{loop, grpc_conn_handle_of(loop, conn)};
     ScopedH2Dispatch<Loop, Connection> dispatch_guard(loop,
                                                       conn,
-                                                      &dispatch,
                                                       &grpc_response_headers<Loop>,
                                                       &grpc_response_trailers<Loop>,
                                                       &grpc_response_data<Loop>,
@@ -1330,7 +1329,8 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
                                   conn.recv_buf.len(),
                                   g.control + range_int{g.control_len}.template to<i64>(),
                                   range_constant<sizeof(g.control)>().value() - g.control_len,
-                                  &written);
+                                  &written,
+                                  &dispatch);
     if (written < 0 || written > range_constant<sizeof(g.control)>().value() - g.control_len) {
         g.busy = false;
         loop->close_conn(conn);
@@ -1521,9 +1521,11 @@ template <typename Loop>
     x->websocket = kWebsocket;
     ParsedRequest inspected_request;
     const ParsedRequest* opening_request = &req;
-    if (kWebsocket && downstream_stream->websocket_route &&
-        downstream_stream->websocket_route->ws_terminate) {
-        x->ws = ws_h2_create(loop->pool, *downstream_stream->websocket_route, down);
+    const RouteEntry* ws_route = (cfg != nullptr && downstream_stream->websocket_route_ref > 0)
+                                     ? cfg->route_at(downstream_stream->websocket_route_ref - 1)
+                                     : nullptr;
+    if (kWebsocket && ws_route != nullptr && ws_route->ws_terminate) {
+        x->ws = ws_h2_create(loop->pool, *ws_route, down);
         if (!x->ws || !ws_h2_prepare_request(*x->ws, req, &inspected_request)) {
             if (x->ws) downstream_stream->websocket_open_error = 400;
             ws_h2_destroy(loop->pool, x->ws);
@@ -2234,8 +2236,8 @@ void grpc_tick(Loop* loop, Connection& conn) {
     }
     if (h.grpc.upstream) {
         const u64 connected_age = grpc_elapsed_us(now, h.grpc.connected_at_us);
-        const bool stale_config =
-            h.grpc.active == 0 && loop->config_ptr && *loop->config_ptr != conn.request_config;
+        const bool stale_config = h.grpc.active == 0 && loop->config_ptr &&
+                                  loop->config_ptr->config_ptr() != conn.request_config;
         if (((h.grpc.connecting || !h.peer_settings_seen) &&
              connected_age >= static_cast<u64>(loop->upstream_timeout) * 1000000) ||
             stale_config ||

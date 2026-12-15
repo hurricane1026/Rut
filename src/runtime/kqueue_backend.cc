@@ -307,7 +307,8 @@ i32 KqueueBackend::flush_send(SendState& state, SSL* ssl) {
         if (state.tls) {
             if (!ssl) return -EINVAL;
             ERR_clear_error();
-            written = SSL_write(ssl, state.src + range_int{state.offset}.index(), tls_length);
+            written =
+                SSL_write(ssl, state.src.data() + range_int{state.offset}.index(), tls_length);
             if (written <= 0) {
                 const int error = SSL_get_error(ssl, static_cast<int>(written));
                 if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
@@ -319,7 +320,7 @@ i32 KqueueBackend::flush_send(SendState& state, SSL* ssl) {
             }
         } else {
             written = send(state.fd,
-                           state.src + range_int{state.offset}.index(),
+                           state.src.data() + range_int{state.offset}.index(),
                            remaining.to_u64(),
                            platform::kSendFlags);
             if (written < 0 && errno == EINTR) continue;
@@ -375,12 +376,12 @@ bool KqueueBackend::finish_send(u32 id, SendState& state, SSL* ssl, IoEvent& eve
     const auto episode = bounded_episode.to<decltype(IoEvent::upstream_episode)>();
     if (upstream && !valid_owner(id, episode)) return false;
     auto& state = upstream ? upstream_send_state[id] : send_state[id];
-    if (state.remaining || state.src || state.fd >= 0) return false;
+    if (state.remaining || state.src.valid() || state.fd >= 0) return false;
     if (pending_count == kPendingCap && len == 0) return false;
     const int previous_fd = (upstream ? upstream_fd_map[id] : downstream_fd_map[id]);
     (upstream ? upstream_fd_map[id] : downstream_fd_map[id]) = fd;
     const IoEventType type = upstream ? IoEventType::UpstreamSend : IoEventType::Send;
-    state = {buf, fd, 0, len, type, false, EVFILT_WRITE, episode};
+    state = {View::Borrowed::from(buf, len), fd, 0, len, type, false, EVFILT_WRITE, episode};
     if (pending_count == kPendingCap) {
         if (arm_send(id, state)) return true;
         const int error = errno;
@@ -418,7 +419,7 @@ bool KqueueBackend::add_recv_tls(Connection& conn) {
     const auto id = conn.id;
     range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
     if (id >= kMaxFdMap || !bounded_length.try_set(length) || send_state[id].remaining ||
-        send_state[id].src || send_state[id].fd >= 0)
+        send_state[id].src.valid() || send_state[id].fd >= 0)
         return false;
     const auto len = bounded_length.to<decltype(SendState::remaining)>();
     if (pending_count == kPendingCap && len == 0) return false;
@@ -426,7 +427,8 @@ bool KqueueBackend::add_recv_tls(Connection& conn) {
     SSL* const previous_tls = downstream_tls_[id];
     downstream_fd_map[id] = conn.fd;
     downstream_tls_[id] = conn.tls;
-    send_state[id] = {buf, conn.fd, 0, len, IoEventType::Send, true, EVFILT_WRITE, 0};
+    send_state[id] = {
+        View::Borrowed::from(buf, len), conn.fd, 0, len, IoEventType::Send, true, EVFILT_WRITE, 0};
     if (pending_count == kPendingCap) {
         if (arm_send(id, send_state[id])) return true;
         const int error = errno;
@@ -701,7 +703,7 @@ u32 KqueueBackend::cancel(i32 fd, u32 id, bool, bool, bool, bool, bool) {
 bool KqueueBackend::begin_upstream_episode(u32 id, u32 episode) {
     if (id >= kMaxFdMap || !valid_upstream_episode(episode) || active_upstream_episode[id] ||
         upstream_fd_map[id] >= 0 || upstream_send_state[id].remaining ||
-        upstream_send_state[id].src || upstream_send_state[id].fd >= 0)
+        upstream_send_state[id].src.valid() || upstream_send_state[id].fd >= 0)
         return false;
     active_upstream_episode[id] = episode;
     return true;
@@ -710,7 +712,7 @@ bool KqueueBackend::begin_upstream_episode(u32 id, u32 episode) {
 bool KqueueBackend::retire_upstream_episode_after_detach(Connection& conn, u32 episode) {
     const u32 id = conn.id;
     if (!valid_owner(id, episode) || conn.upstream_episode != episode || upstream_fd_map[id] >= 0 ||
-        upstream_send_state[id].remaining || upstream_send_state[id].src ||
+        upstream_send_state[id].remaining || upstream_send_state[id].src.valid() ||
         upstream_send_state[id].fd >= 0)
         return false;
     if (!conn.next_upstream_episode()) {

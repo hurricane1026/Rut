@@ -114,7 +114,7 @@ static bool upstream_send_state_detached(const EpollBackend::SendState& state) {
     // Treat every field as part of the detach contract. In particular, a
     // zero-length state with a stale source pointer or fd must not be mistaken
     // for an empty state and later resurrected by EPOLLOUT.
-    return state.src == nullptr && state.fd < 0 && state.offset == 0 && state.remaining == 0 &&
+    return !state.src.valid() && state.fd < 0 && state.offset == 0 && state.remaining == 0 &&
            state.type == IoEventType::UpstreamSend && !state.tls && state.tls_wait_events == 0 &&
            state.upstream_episode == 0 && !state.tls_shutdown;
 }
@@ -274,8 +274,8 @@ core::Expected<void, Error> EpollBackend::init_state_storage(u32 capacity) {
         downstream_fd_map[i] = -1;
         upstream_fd_map[i] = -1;
         active_upstream_episode[i] = 0;
-        send_state[i] = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
-        upstream_send_state[i] = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+        send_state[i] = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
+        upstream_send_state[i] = {{}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
         u32 slot = 0;
         if (!fd_interest_slot(i, IoEventType::Recv, &slot)) {
             fd_interest.destroy();
@@ -531,8 +531,8 @@ bool EpollBackend::quiesce_recv(u32 conn_id, bool upstream, u32 upstream_episode
 
 void EpollBackend::clear_send_state(u32 conn_id) {
     if (conn_id >= connection_capacity) return;
-    send_state[conn_id] = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
-    upstream_send_state[conn_id] = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+    send_state[conn_id] = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
+    upstream_send_state[conn_id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
 }
 
 bool EpollBackend::begin_upstream_episode(u32 conn_id, u32 episode) {
@@ -710,12 +710,21 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
     const auto upstream_episode = owner.to<decltype(IoEvent::upstream_episode)>();
 
     auto& state = upstream_send_state[conn_id];
-    if (state.remaining || state.src || state.fd >= 0) return false;
+    if (state.remaining || state.src.valid() || state.fd >= 0) return false;
     if (pending_count >= kPendingCap) {
         if (len == 0 || buf == nullptr) return false;
         const i32 previous_fd = upstream_fd_map[conn_id];
         upstream_fd_map[conn_id] = fd;
-        state = {buf, fd, 0, len, IoEventType::UpstreamSend, false, 0, upstream_episode, 0, 0};
+        state = {View::Borrowed::from(buf, len),
+                 fd,
+                 0,
+                 len,
+                 IoEventType::UpstreamSend,
+                 false,
+                 0,
+                 upstream_episode,
+                 0,
+                 0};
         struct epoll_event ev{};
         ev.events = EPOLLIN | EPOLLOUT;
         ev.data.u64 = encode_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
@@ -724,7 +733,7 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
         if (rc < 0 && errno == ENOENT) rc = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
         if (rc >= 0) return true;
         const i32 error = errno;
-        state = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+        state = {{}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
         upstream_fd_map[conn_id] = previous_fd;
         errno = error;
         return false;
@@ -758,7 +767,7 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
     u32 sent = (nw > 0) ? static_cast<u32>(nw) : 0;
     if (conn_id < connection_capacity) {
         upstream_send_state[conn_id] = {
-            buf,
+            View::Borrowed::from(buf, len),
             fd,
             sent,
             wrapping_sub(range_int{len}.template to<u32>(), range_int{sent}.template to<u32>()),
@@ -779,8 +788,7 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
     if (rc < 0) {
         const i32 registration_error = -errno;
         if (conn_id < connection_capacity) {
-            upstream_send_state[conn_id] = {
-                nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+            upstream_send_state[conn_id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
         }
         if (!queue_pending_completion(pending_completions,
                                       pending_count,
@@ -852,13 +860,21 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
 
     const u32 extra_flags = more_follows ? static_cast<u32>(MSG_MORE) : 0u;
     auto& state = send_state[conn_id];
-    if (state.remaining || state.src || state.fd >= 0) return false;
+    if (state.remaining || state.src.valid() || state.fd >= 0) return false;
 
     if (pending_count >= kPendingCap) {
         if (len == 0 || buf == nullptr) return false;
         const i32 previous_fd = downstream_fd_map[conn_id];
         downstream_fd_map[conn_id] = fd;
-        state = {buf, fd, 0, len, IoEventType::Send, false, 0, 0, extra_flags};
+        state = {View::Borrowed::from(buf, len),
+                 fd,
+                 0,
+                 len,
+                 IoEventType::Send,
+                 false,
+                 0,
+                 0,
+                 extra_flags};
         invalidate_fd_interest(conn_id, fd);
         struct epoll_event ev{};
         ev.events = EPOLLIN | EPOLLOUT;
@@ -867,7 +883,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
         if (rc < 0 && errno == ENOENT) rc = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
         if (rc >= 0) return true;
         const i32 error = errno;
-        state = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
+        state = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
         downstream_fd_map[conn_id] = previous_fd;
         errno = error;
         return false;
@@ -893,7 +909,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     u32 sent = (nw > 0) ? static_cast<u32>(nw) : 0;
     if (conn_id < connection_capacity) {
         send_state[conn_id] = {
-            buf,
+            View::Borrowed::from(buf, len),
             fd,
             sent,
             wrapping_sub(range_int{len}.template to<u32>(), range_int{sent}.template to<u32>()),
@@ -915,7 +931,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     if (rc < 0) {
         i32 err = errno;
         if (conn_id < connection_capacity) {
-            send_state[conn_id] = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
+            send_state[conn_id] = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
         }
         if (!queue_pending_completion(
                 pending_completions, pending_count, conn_id, IoEventType::Send, -err))
@@ -933,12 +949,12 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     const i64 len = bytes.value();
 
     auto& state = send_state[c.id];
-    if (state.remaining || state.src || state.fd >= 0) return false;
+    if (state.remaining || state.src.valid() || state.fd >= 0) return false;
     if (pending_count >= kPendingCap) {
         if (len == 0 || buf == nullptr) return false;
         const i32 previous_fd = downstream_fd_map[c.id];
         downstream_fd_map[c.id] = c.fd;
-        state = {buf,
+        state = {View::Borrowed::from(buf, len),
                  c.fd,
                  0,
                  bytes.to<decltype(SendState::remaining)>(),
@@ -958,7 +974,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
                                        0);
         if (rc >= 0) return true;
         const i32 error = errno;
-        state = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
+        state = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
         downstream_fd_map[c.id] = previous_fd;
         errno = error;
         return false;
@@ -993,8 +1009,14 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
 
         i32 ssl_err = tls_hooks->ssl_get_error(ssl, nw);
         if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE) {
-            SendState pending = {
-                buf, c.fd, 0, 0, IoEventType::Send, true, tls_interest_for_error(ssl_err), 0};
+            SendState pending = {View::Borrowed::from(buf, length),
+                                 c.fd,
+                                 0,
+                                 0,
+                                 IoEventType::Send,
+                                 true,
+                                 tls_interest_for_error(ssl_err),
+                                 0};
             if (!sent.to(&pending.offset) || !range_int{remaining}.to(&pending.remaining))
                 return queue_pending_completion(
                     pending_completions, pending_count, c.id, IoEventType::Send, -EOVERFLOW);
@@ -1008,7 +1030,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
                                      tls_send_interest_for_error(ssl_err),
                                      0);
             if (rc < 0) {
-                send_state[c.id] = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
+                send_state[c.id] = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
                 if (!queue_pending_completion(
                         pending_completions, pending_count, c.id, IoEventType::Send, rc))
                     return false;
@@ -1045,7 +1067,7 @@ bool EpollBackend::add_tls_shutdown(Connection& c) {
         return queue_pending_completion(
             pending_completions, pending_count, c.id, IoEventType::Send, map_tls_error(c.tls, kRc));
     auto& state = send_state[c.id];
-    state = {nullptr, c.fd, 0, 1, IoEventType::Send, true, tls_interest_for_error(kError), 0};
+    state = {{}, c.fd, 0, 1, IoEventType::Send, true, tls_interest_for_error(kError), 0};
     state.tls_shutdown = true;
     const i32 kRegistered = set_fd_interest(fd_interest.data(),
                                             connection_capacity,
@@ -1294,7 +1316,7 @@ void EpollBackend::cancel_accept() {
                 (type == IoEventType::Send) ? send_state[conn_id] : upstream_send_state[conn_id];
             const bool kHangup = (ep_events[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)) != 0;
             if ((!kHangup || state.tls_shutdown) && state.remaining > 0 &&
-                (state.src != nullptr || state.tls_shutdown) && state.fd >= 0 &&
+                (state.src.valid() || state.tls_shutdown) && state.fd >= 0 &&
                 (!io_event_is_upstream(type) || state.upstream_episode == upstream_episode)) {
                 send_ready = state.tls_shutdown && kHangup ? true
                              : state.tls ? (state.tls_wait_events == EPOLLIN ? has_read : has_write)
@@ -1610,7 +1632,7 @@ void EpollBackend::cancel_accept() {
                 continue;
             }
             if (ss.tls && (conns == nullptr || conn_id >= max_conns)) continue;
-            if (ss.remaining == 0 || (!ss.src && !ss.tls_shutdown) || ss.fd < 0) {
+            if (ss.remaining == 0 || (!ss.src.valid() && !ss.tls_shutdown) || ss.fd < 0) {
                 // No outstanding send associated with this connection.
                 // Drop EPOLLOUT so a stale level-triggered wakeup cannot spin.
                 rearm_recv_interest(fd_interest.data(),
@@ -1628,7 +1650,7 @@ void EpollBackend::cancel_accept() {
             bool pending_retry = false;
             bool made_progress = false;
 
-            if (!ss.tls && ss.src == nullptr) {
+            if (!ss.tls && !ss.src.valid()) {
                 result = -EINVAL;
                 ss.remaining = 0;
             } else if (ss.tls) {
@@ -1677,7 +1699,9 @@ void EpollBackend::cancel_accept() {
                             }
                             errno = 0;
                             const i32 kWritten = get_tls_hooks()->ssl_write(
-                                ssl, ss.src + range_int{ss.offset}.template to<i64>(), write_len);
+                                ssl,
+                                ss.src.data() + range_int{ss.offset}.template to<i64>(),
+                                write_len);
                             if (kWritten > 0) {
                                 range_int<1, __int128_t{UINT32_MAX} + 1> completed;
                                 if (!completed.try_set(kWritten) ||
@@ -1715,7 +1739,7 @@ void EpollBackend::cancel_accept() {
                     ssize_t nw;
                     do {
                         nw = send(ss.fd,
-                                  ss.src + range_int{ss.offset}.template to<i64>(),
+                                  ss.src.data() + range_int{ss.offset}.template to<i64>(),
                                   ss.remaining,
                                   MSG_NOSIGNAL | ss.msg_flags);
                     } while (nw < 0 && errno == EINTR);
@@ -1734,7 +1758,7 @@ void EpollBackend::cancel_accept() {
                                  c.upstream_write_idle_expiry_pending) &&
                                 c.upstream_write_idle_episode == upstream_episode &&
                                 c.upstream_episode == upstream_episode && c.upstream_fd == ss.fd &&
-                                c.recv_buf.data() == ss.src)
+                                c.recv_buf.data() == ss.src.data())
                                 c.upstream_write_idle_progress_us = monotonic_us_i64();
                         }
                     } else if (nw < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -1768,9 +1792,9 @@ void EpollBackend::cancel_accept() {
                                         : IoEventType::Recv;
             IoEventType emit_type = ss.type;
             if (type == IoEventType::Send) {
-                ss = {nullptr, -1, 0, 0, IoEventType::Send, false, 0, 0};
+                ss = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
             } else {
-                ss = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+                ss = {{}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
             }
             if (send_fd >= 0)
                 set_fd_interest(fd_interest.data(),

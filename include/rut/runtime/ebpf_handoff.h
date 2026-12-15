@@ -33,8 +33,8 @@ struct EbpfHandoffKernel {
     enum Fd : u8 { Source, Target, State, Command, Parser, Verdict, Commit, Ring, Count };
     enum class Result : u8 { Committed, Retry, Error };
     int fds[Count] = {-1, -1, -1, -1, -1, -1, -1, -1};
-    void* consumer = MAP_FAILED;
-    void* producer = MAP_FAILED;
+    u64* consumer = nullptr;
+    u64* producer = nullptr;
     u32 page_size = 0;
     u32 ring_size = 0;
     char verifier[16384]{};
@@ -46,9 +46,9 @@ struct EbpfHandoffKernel {
         return static_cast<int>(syscall(SYS_bpf, command, &attr, sizeof(attr)));
     }
     void destroy() {
-        if (consumer != MAP_FAILED) munmap(consumer, page_size);
-        if (producer != MAP_FAILED) munmap(producer, page_size + 2ull * ring_size);
-        consumer = producer = MAP_FAILED;
+        if (consumer != nullptr) munmap(consumer, page_size);
+        if (producer != nullptr) munmap(producer, page_size + 2ull * ring_size);
+        consumer = producer = nullptr;
         for (int& fd : fds) {
             if (fd >= 0) close(fd);
             fd = -1;
@@ -56,13 +56,13 @@ struct EbpfHandoffKernel {
     }
     // Single shard consumer. Notifications announce verdict completion only;
     // they do not prove that the target's TCP output backlog has drained.
-    bool next_notification(ebpf::HandoffNotification& out) {
-        if (consumer == MAP_FAILED || producer == MAP_FAILED) return false;
-        auto* position = static_cast<u64*>(consumer);
-        auto* published = static_cast<u64*>(producer);
+    [[nodiscard]] bool next_notification(ebpf::HandoffNotification& out) {
+        if (consumer == nullptr || producer == nullptr) return false;
+        u64* position = consumer;
+        const u64* published = producer;
         u64 offset = __atomic_load_n(position, __ATOMIC_RELAXED);
         const u64 kEnd = __atomic_load_n(published, __ATOMIC_ACQUIRE);
-        auto* data = static_cast<u8*>(producer) + page_size;
+        u8* data = reinterpret_cast<u8*>(producer) + page_size;
         while (offset < kEnd) {
             auto* record = reinterpret_cast<u32*>(data + (offset & (ring_size - 1u)));
             const u32 kLength = __atomic_load_n(record, __ATOMIC_ACQUIRE);
@@ -194,11 +194,14 @@ struct EbpfHandoffKernel {
             while (ring_size < kRingBytes.value()) ring_size *= 2u;
             fds[Ring] = map(BPF_MAP_TYPE_RINGBUF, 0, 0, ring_size);
             if (fds[Ring] < 0) return "ring_map";
-            consumer = mmap(nullptr, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, fds[Ring], 0);
-            if (consumer == MAP_FAILED) return "ring_consumer";
-            producer = mmap(
+            void* mapped_consumer =
+                mmap(nullptr, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, fds[Ring], 0);
+            if (mapped_consumer == MAP_FAILED) return "ring_consumer";
+            consumer = reinterpret_cast<u64*>(mapped_consumer);
+            void* mapped_producer = mmap(
                 nullptr, page_size + 2ull * ring_size, PROT_READ, MAP_SHARED, fds[Ring], page_size);
-            if (producer == MAP_FAILED) return "ring_producer";
+            if (mapped_producer == MAP_FAILED) return "ring_producer";
+            producer = reinterpret_cast<u64*>(mapped_producer);
         }
         ebpf::HandoffCode code{};
         if (tunnel)

@@ -130,7 +130,8 @@ struct EpollBackend {
     // not conns[conn_id].send_buf — because the source may be recv_buf (proxy).
     // remaining == 0 means no outstanding send for this conn_id.
     struct SendState {
-        const u8* src;  // original buffer pointer passed to add_send
+        using BytesView = View::Borrowed;
+        BytesView src;  // original buffer view passed to add_send
         i32 fd;         // fd to send on (may differ from fd_map for upstream)
         u32 offset;
         u32 remaining;

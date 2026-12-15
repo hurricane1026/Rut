@@ -231,10 +231,12 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
         return CacheNotifyApplyResult::Applied;
     }));
     ShardWakeChannel channels[3];
-    i32 signals[3]{};
+    i64 signals[3]{};
     for (u32 shard = 0; shard < 3; ++shard) {
-        channels[shard].context = &signals[shard];
-        channels[shard].signal = [](void* count) { ++*static_cast<i32*>(count); };
+        channels[shard].context = ShardWakeChannel::encode(&signals[shard]);
+        channels[shard].signal = [](ShardWakeContext* count) {
+            ++ShardWakeChannel::target<i64>(count);
+        };
         dispatch.attach(shard, channels[shard]);
     }
 
@@ -350,9 +352,9 @@ TEST(cross_shard, ordering_and_deadline_policies) {
 
 TEST(cross_shard, wake_only_once_per_idle_arm) {
     ShardWakeChannel wake;
-    i32 signals = 0;
-    wake.context = &signals;
-    wake.signal = [](void* count) { ++*static_cast<i32*>(count); };
+    i64 signals = 0;
+    wake.context = ShardWakeChannel::encode(&signals);
+    wake.signal = [](ShardWakeContext* count) { ++ShardWakeChannel::target<i64>(count); };
     wake.notify_published();
     CHECK_EQ(signals, 0);
     CHECK_FALSE(wake.prepare_wait([] { return true; }));
@@ -385,7 +387,7 @@ TEST(cross_shard, target_executes_admitted_timers_in_schedule_order) {
     REQUIRE(config.add_timer("one", 3, 100, &record_timer_order<1>, 1));
     REQUIRE(config.add_timer("two", 3, 100, &record_timer_order<2>, 1));
     REQUIRE(config.add_timer("three", 5, 100, &record_timer_order<3>, 1));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     target.config_ptr = &active;
     target.shard_id = 1;
 
@@ -412,7 +414,7 @@ TEST(cross_shard, expired_timer_is_skipped_and_releases_pending_slot) {
     REQUIRE(target.pool.init(8));
     RouteConfig config{};
     REQUIRE(config.add_timer("one", 3, 100, &record_timer_order<1>, 1));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     target.config_ptr = &active;
     target.shard_id = 1;
 
@@ -449,7 +451,7 @@ TEST(timer, missed_start_window_skips_firing_and_rearms) {
     REQUIRE(loop.pool.init(8));
     RouteConfig config{};
     REQUIRE(config.add_timer("one", 3, 1000, &record_timer_order<1>));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     loop.fire_due_timers();
 
@@ -478,7 +480,7 @@ TEST(timer, counts_remote_queue_admission_failure) {
 
     RouteConfig config{};
     REQUIRE(config.add_timer("one", 3, 1000, &record_timer_order<1>, 1));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     scheduler.config_ptr = &active;
     BackgroundTimerDispatch dispatch{};
     dispatch.shard_count = 2;
@@ -527,7 +529,7 @@ TEST(timer, language_timer_tokens_keep_shards_and_invalid_changes_separate) {
     loop.shard_id = 63;
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("callback", 8, 60000, &record_timer_order<1>));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     const auto control = loop.timer_control();
     const i64 token = control.schedule(control.context, "callback", 8, 1000);
@@ -573,7 +575,7 @@ TEST(timer, signed_timer_name_lengths_preserve_storage_and_control_bounds) {
     CHECK_FALSE(cfg.add_timer(name, 0, 1000, &record_timer_order<1>));
     CHECK_FALSE(cfg.add_timer(name, sizeof(name), 1000, &record_timer_order<1>));
     CHECK_EQ(cfg.timers[0].name_len, kLength);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     const auto control = loop.timer_control();
     CHECK_EQ(control.schedule(control.context, nullptr, 1, 0),
@@ -601,7 +603,7 @@ TEST(timer, manual_callbacks_stay_unarmed_and_reload_never_creates_an_automatic_
     CHECK_FALSE(manual.add_timer("broken", 6, 0, &record_timer_order<1>, -1, true));
     CHECK_FALSE(manual.add_timer("callback", 8, 100, &record_timer_order<1>));
     CHECK_EQ(manual.timer_count, 1u);
-    const RouteConfig* active = &manual;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&manual);
     loop.config_ptr = &active;
     cross_shard_execution_order = 0;
     loop.fire_due_timers();
@@ -630,10 +632,10 @@ TEST(timer, manual_callbacks_stay_unarmed_and_reload_never_creates_an_automatic_
     CHECK_EQ(loop.next_background_deadline(), 0u);
     RouteConfig periodic{};
     REQUIRE(periodic.add_timer("callback", 8, 1000, &record_timer_order<1>));
-    active = &periodic;
+    active = PinnedConfigSlot::borrowed(&periodic);
     loop.fire_due_timers();
     CHECK(loop.timer_deadline_ns[0] != 0);
-    active = &manual;
+    active = PinnedConfigSlot::borrowed(&manual);
     loop.fire_due_timers();
     CHECK_EQ(loop.timer_deadline_ns[0], 0u);
     CHECK_EQ(loop.next_background_deadline(), 0u);
@@ -649,7 +651,7 @@ TEST(timer, dynamic_timer_executes_registered_callback_and_reload_invalidates_ha
     REQUIRE(loop.pool.init(8));
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("callback", 8, 60000, &record_timer_order<1>));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     auto handle = loop.schedule_dynamic_timer(0, 1000);
     REQUIRE(handle.sequence != 0);
@@ -682,7 +684,7 @@ TEST(timer, cancellation_skips_queued_trigger_and_reload_restores_timer) {
     REQUIRE(loop.pool.init(8));
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("pulse", 5, 1000, &record_timer_order<1>));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     loop.fire_due_timers();
     auto control = loop.timer_control();
@@ -709,7 +711,7 @@ TEST(timer, one_shot_disarms_without_disarming_periodic_peer_and_rearms_on_reloa
     RouteConfig config{};
     REQUIRE(config.add_timer("once", 4, 1000, &record_timer_order<1>, -1, true));
     REQUIRE(config.add_timer("periodic", 8, 1000, &record_timer_order<2>));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     loop.fire_due_timers();
     const u64 now = monotonic_ns();

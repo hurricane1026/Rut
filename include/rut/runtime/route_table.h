@@ -754,6 +754,46 @@ struct RouteConfig {
     ResponseBody response_bodies[kMaxResponseBodies];
     using NativeResponseBodyCount = u32;  // RUT_32BIT: ABI Native route metadata layout.
     NativeResponseBodyCount response_body_count = 0;
+
+    [[nodiscard]] i64 route_index_of(const RouteEntry* entry) const {
+        if (entry == nullptr) return -1;
+        const i64 count = range_int{route_count}.value();
+        constexpr i64 kLimit = range_constant<kMaxRoutes>().value();
+        for (i64 i = 0; i < count && i < kLimit; ++i) {
+            range_int<0, kLimit> idx;
+            if (!idx.try_set(i)) return -1;
+            if (&routes[idx.index()] == entry) return i;
+        }
+        return -1;
+    }
+
+    [[nodiscard]] const RouteEntry* route_at(i64 index) const {
+        const i64 count = range_int{route_count}.value();
+        constexpr i64 kLimit = range_constant<kMaxRoutes>().value();
+        range_int<0, kLimit> idx;
+        if (index < 0 || index >= count || !idx.try_set(index)) return nullptr;
+        return &routes[idx.index()];
+    }
+
+    [[nodiscard]] i64 response_body_index_of(const u8* body) const {
+        if (body == nullptr) return -1;
+        const i64 count = range_int{response_body_count}.value();
+        constexpr i64 kLimit = range_constant<kMaxResponseBodies>().value();
+        for (i64 i = 0; i < count && i < kLimit; ++i) {
+            range_int<0, kLimit> idx;
+            if (!idx.try_set(i)) return -1;
+            if (reinterpret_cast<const u8*>(response_bodies[idx.index()].data) == body) return i;
+        }
+        return -1;
+    }
+
+    [[nodiscard]] const u8* response_body_at(i64 index) const {
+        const i64 count = range_int{response_body_count}.value();
+        constexpr i64 kLimit = range_constant<kMaxResponseBodies>().value();
+        range_int<0, kLimit> idx;
+        if (index < 0 || index >= count || !idx.try_set(index)) return nullptr;
+        return reinterpret_cast<const u8*>(response_bodies[idx.index()].data);
+    }
     char body_pool[kResponseBodyPoolBytes];
     NativeMetadataSize body_pool_used = 0;
 

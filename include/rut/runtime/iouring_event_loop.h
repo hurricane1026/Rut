@@ -371,8 +371,8 @@ private:
         const auto attempt_left_no_owner = [&]() {
             const auto& send = backend.send_state[c.id];
             return c.pending_ops == pending_ops_before && !c.send_armed &&
-                   send.src == send_state_before.src && send.fd == send_state_before.fd &&
-                   send.offset == send_state_before.offset &&
+                   send.src.data() == send_state_before.src.data() &&
+                   send.fd == send_state_before.fd && send.offset == send_state_before.offset &&
                    send.remaining == send_state_before.remaining &&
                    send.type == send_state_before.type &&
                    send.upstream_episode == send_state_before.upstream_episode &&
@@ -558,7 +558,7 @@ public:
 
     struct CaptureRing* capture_ring = nullptr;
     static constexpr u32 kCaptureSliceSize = 8192;
-    u8* capture_region_ = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
 
     core::Expected<void, Error> init_slot_storage(u32 capacity) {
         if (!validate_connection_capacity(capacity))
@@ -656,29 +656,15 @@ public:
     bool set_capture(CaptureRing* ring) {
         capture_ring = ring;
         if (!ring) return true;
-        if (connection_capacity == 0 || static_cast<u64>(connection_capacity) >
-                                            static_cast<u64>(SIZE_MAX) / kCaptureSliceSize) {
-            capture_ring = nullptr;
-            return false;
-        }
-        if (!capture_region_) {
-            void* region = mmap(nullptr,
-                                static_cast<size_t>(connection_capacity) * kCaptureSliceSize,
-                                PROT_READ | PROT_WRITE,
-                                MAP_PRIVATE | MAP_ANONYMOUS,
-                                -1,
-                                0);
-            if (region == MAP_FAILED) {
+        if (!capture_region_.initialized()) {
+            if (!capture_region_.init_lazy(connection_capacity)) {
                 capture_ring = nullptr;
                 return false;
             }
-            capture_region_ = static_cast<u8*>(region);
         }
         for (u32 i = 0; i < slots_initialized; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf =
-                    capture_region_ + range_int{i}.template to<i64>() *
-                                          range_int{kCaptureSliceSize}.template to<i64>();
+                conns[i].capture_buf = capture_region_[i].data;
         }
         return true;
     }
@@ -692,10 +678,10 @@ public:
     // the shard; null in tests/mocks that don't exercise reuse.
     UpstreamPool* upstream = nullptr;
 
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     ShardControlBlock* control = nullptr;
     ShardEpoch* epoch = nullptr;
-    void** jit_code_ptr = nullptr;
+    OpaqueJitCode** jit_code_ptr = nullptr;
 
     core::Expected<void, Error> init(u32 id,
                                      i32 lfd,
@@ -718,7 +704,7 @@ public:
         upstream_timeout = kDefaultUpstreamTimeout;
         live_access_log = nullptr;
         capture_ring = nullptr;
-        capture_region_ = nullptr;
+        capture_region_.destroy();
         config_ptr = nullptr;
         control = nullptr;
         epoch = nullptr;
@@ -771,8 +757,10 @@ public:
     void run() {
         ScopedTimerControl timer_scope(this->timer_control());
         ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
-        if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_rs256(shard_id);
-        if (config_ptr && *config_ptr) (void)(*config_ptr)->activate_es256(shard_id);
+        if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) {
+            cfg->activate_rs256(shard_id);
+            cfg->activate_es256(shard_id);
+        }
         rearm_accept();
         // Measure the first background interval from config activation.
         this->fire_due_timers();
@@ -784,8 +772,8 @@ public:
             this->drain_ready_jit_handlers();
             retry_strict_upstream_retirement_cancels();
             retry_response_splice_cancels();
-            const bool fetch_busy =
-                config_ptr && *config_ptr && (*config_ptr)->jwks_fetch_busy(shard_id);
+            const RouteConfig* active_cfg = pinned_config_ptr(config_ptr);
+            const bool fetch_busy = active_cfg && active_cfg->jwks_fetch_busy(shard_id);
             const bool can_block = deferred_relay_read_count == 0 && !fetch_busy &&
                                    !this->has_ready_jit_handlers() &&
                                    this->prepare_background_wait();
@@ -853,7 +841,7 @@ public:
                 }
             }
         }
-        if (config_ptr && *config_ptr) (*config_ptr)->cancel_jwks(shard_id);
+        if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) cfg->cancel_jwks(shard_id);
     }
 
     // A close-path relay cancel can fail transiently when the SQ is full.  Keep
@@ -905,7 +893,7 @@ public:
     bool is_draining() const { return draining_.load(std::memory_order_acquire); }
 
     void poll_command() {
-        if (config_ptr && *config_ptr) (*config_ptr)->refresh_jwks(shard_id);
+        if (const RouteConfig* cur = pinned_config_ptr(config_ptr)) cur->refresh_jwks(shard_id);
         if (!control) return;
         control->adopt_consumers();
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
@@ -915,10 +903,11 @@ public:
                 control->pending_password_gateway.exchange(nullptr, std::memory_order_acq_rel))
             this->password_gateway = passwords;
         if (cfg && config_ptr) {
-            if (*config_ptr && *config_ptr != cfg) (*config_ptr)->cancel_jwks(shard_id);
+            const RouteConfig* prev = config_ptr->config_ptr();
+            if (prev && prev != cfg) prev->cancel_jwks(shard_id);
             (void)cfg->activate_rs256(shard_id);
             (void)cfg->activate_es256(shard_id);
-            *config_ptr = cfg;
+            config_ptr->set_borrowed(cfg);
             // A reload may repoint an upstream endpoint under the same
             // (upstream_id, backend_idx); drop idle sockets parked under the old
             // config so post-reload requests don't reuse a stale connection.
@@ -995,10 +984,7 @@ public:
                       pool.study_bulk_borrowed,
                       pool.bulk_cached_count);
         pool.destroy();
-        if (capture_region_) {
-            munmap(capture_region_, static_cast<u64>(connection_capacity) * kCaptureSliceSize);
-            capture_region_ = nullptr;
-        }
+        capture_region_.destroy();
         destroy_slot_storage();
     }
 
@@ -1647,7 +1633,7 @@ private:
         const auto& send = backend.upstream_send_state[c.id];
         auto exact_send_source = [&](const u8* expected, u32 total) {
             return !retiring_send ||
-                   (expected != nullptr && send.src == expected && send.offset <= total &&
+                   (expected != nullptr && send.src.data() == expected && send.offset <= total &&
                     send.remaining == wrapping_sub(range_int{total}.template to<u32>(),
                                                    range_int{send.offset}.template to<u32>()) &&
                     send.fd == c.upstream_fd && send.type == IoEventType::UpstreamSend &&
@@ -1832,7 +1818,7 @@ private:
             return false;
 
         if ((selected_targets & kUpstreamOpSend) != 0) {
-            if (upstream_send.src == nullptr || upstream_send.fd != c.upstream_fd ||
+            if (!upstream_send.src.valid() || upstream_send.fd != c.upstream_fd ||
                 upstream_send.remaining == 0 || upstream_send.type != IoEventType::UpstreamSend ||
                 upstream_send.upstream_episode != c.upstream_episode)
                 return false;
@@ -2327,7 +2313,7 @@ public:
                    !c.tls_out_inflight && c.tls_out_buf.len() == 0;
         }
         const auto& send = backend.send_state[c.id];
-        return send.src == c.response_header_buf.data() && send.fd == c.fd &&
+        return send.src.data() == c.response_header_buf.data() && send.fd == c.fd &&
                send.offset == c.response_header_buf.len() && send.remaining == 0 &&
                send.type == IoEventType::Send;
     }
@@ -2347,8 +2333,8 @@ public:
         const bool exact_owner = c.id < connection_capacity && c.state == ConnState::Sending &&
                                  c.send_armed && c.req_start_us != 0 && !c.epoch_held &&
                                  c.on_send == &on_prebuilt_http1_header_sent<IoUringEventLoop> &&
-                                 send.src == c.response_header_buf.data() && send.fd == c.fd &&
-                                 send.type == IoEventType::Send;
+                                 send.src.data() == c.response_header_buf.data() &&
+                                 send.fd == c.fd && send.type == IoEventType::Send;
         if (!exact_owner || ev.conn_id != c.id || ev.aux != 0 || ev.more) {
             close_conn(c);
             return true;
@@ -2619,7 +2605,7 @@ public:
                   ResponseReadDeadlinePostCommitPhase::CombinedSend &&
               c.on_send == &on_complete_response_sent<Self> &&
               response_read_deadline_combined_send_frame_is_stable(c))) &&
-            send.src == c.response_read_deadline_send_src && send.fd == c.fd &&
+            send.src.data() == c.response_read_deadline_send_src && send.fd == c.fd &&
             send.type == IoEventType::Send && send.generation == owner &&
             send.offset == c.response_read_deadline_send_len && send.remaining == 0;
         if (exact_shape) {
@@ -2711,7 +2697,7 @@ public:
                ev.non_upstream_generation == c.response_read_deadline_send_owner_generation &&
                ev.result > 0 && static_cast<u32>(ev.result) == c.response_read_deadline_send_len &&
                !c.send_armed && c.on_send == expected_callback &&
-               send.src == c.response_read_deadline_send_src && send.fd == c.fd &&
+               send.src.data() == c.response_read_deadline_send_src && send.fd == c.fd &&
                send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset == c.response_read_deadline_send_len && send.remaining == 0;
@@ -3172,7 +3158,7 @@ public:
         // Pin the config this fd is parked under. If a reload swaps it before the
         // recv drains, the deferred put_idle would slip a stale-config socket past
         // poll_command's pool drain — try_deferred_upstream_rearm closes on mismatch.
-        c.idle_return_config = config_ptr ? *config_ptr : nullptr;
+        c.idle_return_config = pinned_config_ptr(config_ptr);
         c.upstream_fd = -1;
         c.upstream_send_armed = false;
     }
@@ -3465,8 +3451,8 @@ public:
         // sends can leave unsent bytes in the backend proactor even after the
         // connection's close ledger drains; those bytes belong to the old fd.
         // Clear both proactors before the new connection can validate or send.
-        backend.send_state[id] = {nullptr, -1, 0, 0, IoEventType::Send, 0, 0};
-        backend.upstream_send_state[id] = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
+        backend.send_state[id] = {{}, -1, 0, 0, IoEventType::Send, 0, 0};
+        backend.upstream_send_state[id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
         conns[id].reset();
         conns[id].id = id;
         conns[id].shard_id = static_cast<u8>(shard_id);
@@ -3476,10 +3462,7 @@ public:
         u8* const send_ptr = ss.release_ownership();
         conns[id].send_slice = send_ptr;
         conns[id].send_buf.bind(send_ptr, SlicePool::kSliceSize);
-        if (capture_region_)
-            conns[id].capture_buf =
-                capture_region_ +
-                range_int{id}.template to<i64>() * range_int{kCaptureSliceSize}.template to<i64>();
+        if (capture_region_.initialized()) conns[id].capture_buf = capture_region_[id].data;
         return &conns[id];
     }
 
@@ -3769,7 +3752,7 @@ public:
             return false;
         const auto& send = backend.send_state[c.id];
         const i64 kRemaining = (range_int{c.tls_out_inflight_len} - range_int{send.offset}).value();
-        return send.src == c.tls_out_inflight_src && send.fd == c.tls_out_inflight_fd &&
+        return send.src.data() == c.tls_out_inflight_src && send.fd == c.tls_out_inflight_fd &&
                send.type == IoEventType::Send && send.generation == c.tls_out_inflight_generation &&
                range_int{send.remaining}.value() <= kRemaining;
     }
@@ -5327,7 +5310,7 @@ public:
                     : submitted >= completed && range_int{submitted}.template to<i64>() -
                                                         range_int{completed}.template to<i64>() ==
                                                     range_int{inflight}.template to<i64>()) &&
-               send.src == source && send.fd == c.fd && send.type == IoEventType::Send &&
+               send.src.data() == source && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset <= length && (bounded_length - range_int{send.offset}) == send.remaining;
     }
@@ -6513,7 +6496,7 @@ public:
                !c.upstream_recv_cancel_inflight && !c.upstream_recv_pause_cancel_pending &&
                !c.upstream_recv_pause_rearm_pending && !c.upstream_retirement_active &&
                !c.upstream_episode_quarantined && c.idle_return_fd < 0 && upstream && config_ptr &&
-               *config_ptr == c.request_config && !is_draining();
+               config_ptr->config_ptr() == c.request_config && !is_draining();
     }
 
     void release_retired_bounded_origin(Connection& c, bool reusable) {
@@ -7784,7 +7767,7 @@ public:
             // A reload landed while the cancel drained: the pinned config no longer
             // matches the live one, so poll_command's pool drain already ran and this
             // fd's (uid, bidx) may now map to a different backend — close, don't pool.
-            const bool kConfigStale = !config_ptr || *config_ptr != kParkedConfig;
+            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
             // Stale bytes the backend wrote after the framed response were copied into
             // upstream_recv_buf while the cancel drained (on_upstream_recv was cleared,
             // so they were silently consumed off the socket). take_idle's MSG_PEEK can't
@@ -7873,9 +7856,9 @@ public:
         // must outlive the send, or LoadedProgram::destroy could close (and
         // the kernel recycle) the memfd under a pending continuation.
         const bool memory_send =
-            send.src == c.local_body_cursor + range_int{c.send_progress}.template to<i64>();
+            send.src.data() == c.local_body_cursor + range_int{c.send_progress}.template to<i64>();
         const bool file_send =
-            send.src == nullptr && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&
+            !send.src.valid() && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&
             c.local_body_base != nullptr && c.local_body_cursor >= c.local_body_base &&
             send.file_base == static_cast<i64>(c.local_body_cursor - c.local_body_base) +
                                   range_int{c.send_progress}.template to<i64>();
@@ -8134,7 +8117,7 @@ public:
             // Same refusals as the deferred drain in try_deferred_upstream_rearm: a
             // config swap (poll_command drained the pool) or surplus bytes copied into
             // upstream_recv_buf both desync reuse — close rather than pool.
-            const bool kConfigStale = !config_ptr || *config_ptr != kParkedConfig;
+            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
             const bool kStaleBytes =
                 c.buffered_response_len() != 0 || c.upstream_recv_idle_stale_bytes;
             const bool kDraining = is_draining();

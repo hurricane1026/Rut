@@ -45,7 +45,7 @@ template <typename Loop>
 struct PasswordServer {
     std::unique_ptr<Loop> loop = std::make_unique<Loop>();
     std::unique_ptr<RouteConfig> config = std::make_unique<RouteConfig>();
-    const RouteConfig* current = config.get();
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(config.get());
     PasswordGateway gateway;
     pthread_t thread{};
     bool started = false;

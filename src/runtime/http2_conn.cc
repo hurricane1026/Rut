@@ -74,8 +74,8 @@ void Http2Conn::init() {
     pending_request_forwardable = false;
     pending_prepared_forward = false;
     pending_overflow = false;
-    pending_route_config = nullptr;
-    pending_route = nullptr;
+    pending_route_config = PinnedConfigSlot::borrowed(nullptr);
+    pending_route_ref = 0;
     pending_route_action = RouteAction::Static;
     pending_static_status = 200;
     pending_load_balance = {};
@@ -90,7 +90,7 @@ void Http2Conn::init() {
     pending_local_body_idx = 0;
     pending_local_headers_idx = 0;
     pending_local_is_head = false;
-    pending_local_cfg = nullptr;
+    pending_local_cfg = PinnedConfigSlot::borrowed(nullptr);
     pending_local_mutation_count = 0;
     pending_local_mutation_overflow = false;
     pending_local_mutation_bytes = 0;
@@ -99,7 +99,7 @@ void Http2Conn::init() {
     async_is_head = false;
     async_proxy_response_seen = false;
     async_kind = H2AsyncKind::None;
-    async_cfg = nullptr;
+    async_cfg = PinnedConfigSlot::borrowed(nullptr);
     async_synth_len = 0;
     async_synth_sent = 0;
     async_request_body_followed = false;
@@ -117,15 +117,15 @@ void Http2Conn::init() {
     async_http_cache_ttl = async_http_cache_route = 0;
     async_resp_len = 0;
     outbound_stream = 0;
-    outbound_config = nullptr;
-    outbound_body = nullptr;
+    outbound_config = PinnedConfigSlot::borrowed(nullptr);
+    outbound_body_ref = 0;
     outbound_body_len = 0;
     outbound_body_offset = 0;
     outbound_final_staged = false;
     outbound_source = H2OutboundBodySource::None;
     queued_stream = 0;
-    queued_config = nullptr;
-    queued_body = nullptr;
+    queued_config = PinnedConfigSlot::borrowed(nullptr);
+    queued_body_ref = 0;
     queued_body_len = 0;
     queued_body_offset = 0;
     queued_final_staged = false;
@@ -143,8 +143,8 @@ void h2_clear_outbound(Http2Conn& h2) {
     h2.jit_outbound_slice = SliceSlot{nullptr, 0};
     h2.jit_outbound_pool = nullptr;
     h2.outbound_stream = 0;
-    h2.outbound_config = nullptr;
-    h2.outbound_body = nullptr;
+    h2.outbound_config = PinnedConfigSlot::borrowed(nullptr);
+    h2.outbound_body_ref = 0;
     h2.outbound_body_len = 0;
     h2.outbound_body_offset = 0;
     h2.outbound_final_staged = false;
@@ -155,8 +155,8 @@ void h2_clear_outbound(Http2Conn& h2) {
     h2.jit_queued_slice = SliceSlot{nullptr, 0};
     h2.jit_queued_pool = nullptr;
     h2.queued_stream = 0;
-    h2.queued_config = nullptr;
-    h2.queued_body = nullptr;
+    h2.queued_config = PinnedConfigSlot::borrowed(nullptr);
+    h2.queued_body_ref = 0;
     h2.queued_body_len = 0;
     h2.queued_body_offset = 0;
     h2.queued_final_staged = false;
@@ -774,8 +774,12 @@ struct OutWriter {
 };
 
 // Decode the accumulated header block and deliver it; reset assembly state.
-[[nodiscard]] Http2Error finish_headers(
-    Http2Conn& c, Http2WireStreamId stream_id, bool end_stream, bool refuse, OutWriter& w) {
+[[nodiscard]] Http2Error finish_headers(Http2Conn& c,
+                                        Http2WireStreamId stream_id,
+                                        bool end_stream,
+                                        bool refuse,
+                                        OutWriter& w,
+                                        void* cb_ctx) {
     hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
     i64 nh = 0;
     if (!hpack::decode_header_block(c.hpack_dec,
@@ -828,7 +832,7 @@ struct OutWriter {
     constexpr i64 kHeaderCountLimit = Http2Conn::kMaxHeadersPerReq;
     range_int<0, kHeaderCountLimit + 1> admitted_count;
     if (!admitted_count.try_set(nh)) return Http2Error::CompressionError;
-    if (c.on_headers) c.on_headers(c.cb_ctx, c, stream_id, hs, admitted_count.value(), end_stream);
+    if (c.on_headers) c.on_headers(cb_ctx, c, stream_id, hs, admitted_count.value(), end_stream);
     return Http2Error::NoError;
 }
 
@@ -836,7 +840,7 @@ struct OutWriter {
 // trailers), keeping the HPACK decoder dynamic table in sync. When has_pseudo is
 // non-null it reports whether the block contained any pseudo-header (a ':' name),
 // which disqualifies it from being valid trailers (RFC 7540 §8.1.2.1).
-[[nodiscard]] Http2Error discard_headers(Http2Conn& c, bool* has_pseudo = nullptr) {
+[[nodiscard]] Http2Error discard_headers(Http2Conn& c, void* cb_ctx, bool* has_pseudo = nullptr) {
     hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
     i64 nh = 0;
     if (!hpack::decode_header_block(c.hpack_dec,
@@ -869,7 +873,7 @@ struct OutWriter {
         (stream->state == Http2StreamState::Open ||
          stream->state == Http2StreamState::HalfClosedLocal) &&
         c.on_trailers)
-        c.on_trailers(c.cb_ctx, c, stream_id, hs, admitted_count.value(), true);
+        c.on_trailers(cb_ctx, c, stream_id, hs, admitted_count.value(), true);
     c.hdr_block_len = 0;
     c.cont_stream = 0;
     c.cont_discard = false;
@@ -904,8 +908,8 @@ void clear_pending_upload(Http2Conn& c, Http2WireStreamId stream_id) {
     c.pending_request_forwardable = false;
     c.pending_prepared_forward = false;
     c.pending_overflow = false;
-    c.pending_route_config = nullptr;
-    c.pending_route = nullptr;
+    c.pending_route_config = PinnedConfigSlot::borrowed(nullptr);
+    c.pending_route_ref = 0;
     c.pending_route_action = RouteAction::Static;
     c.pending_static_status = 200;
     c.pending_load_balance = {};
@@ -920,23 +924,21 @@ void clear_pending_upload(Http2Conn& c, Http2WireStreamId stream_id) {
     c.pending_local_body_idx = 0;
     c.pending_local_headers_idx = 0;
     c.pending_local_is_head = false;
-    c.pending_local_cfg = nullptr;
+    c.pending_local_cfg = PinnedConfigSlot::borrowed(nullptr);
     c.pending_local_mutation_count = 0;
     c.pending_local_mutation_overflow = false;
     c.pending_local_mutation_bytes = 0;
 }
 
-[[nodiscard]] Http2Error reset_known_stream(Http2Conn& c,
-                                            Http2WireStreamId stream_id,
-                                            Http2Error error,
-                                            OutWriter& w) {
+[[nodiscard]] Http2Error reset_known_stream(
+    Http2Conn& c, Http2WireStreamId stream_id, Http2Error error, OutWriter& w, void* cb_ctx) {
     Http2Stream* s = c.find_stream(stream_id);
     if (!w.emit<kShortControlFrame>(write_rst_stream, stream_id, error))
         return Http2Error::InternalError;
     clear_pending_upload(c, stream_id);
     if (s == nullptr || s->state == Http2StreamState::Closed) return Http2Error::NoError;
     s->state = Http2StreamState::Closed;
-    if (c.on_reset) c.on_reset(c.cb_ctx, c, stream_id, error);
+    if (c.on_reset) c.on_reset(cb_ctx, c, stream_id, error);
     return Http2Error::NoError;
 }
 
@@ -952,10 +954,8 @@ struct FrameResult {
 
 // A frame that needs more output capacity stays buffered without applying its
 // state changes. Connection errors close after attempting GOAWAY.
-[[nodiscard]] static FrameResult handle_frame(Http2Conn& c,
-                                              const Http2FrameHeader& h,
-                                              const u8* payload,
-                                              OutWriter& w) {
+[[nodiscard]] static FrameResult handle_frame(
+    Http2Conn& c, const Http2FrameHeader& h, const u8* payload, OutWriter& w, void* cb_ctx) {
     const auto kType = Http2FrameType{h.type};
 
     // A pending CONTINUATION admits only a CONTINUATION on the same stream.
@@ -1036,9 +1036,10 @@ struct FrameResult {
                     c.cont_end_stream = false;
                     c.cont_discard = true;
                     if (h.flags & http2_flag::kEndHeaders) {
-                        const Http2Error decoded = discard_headers(c);
+                        const Http2Error decoded = discard_headers(c, cb_ctx);
                         if (decoded != Http2Error::NoError) return decoded;
-                        return reset_known_stream(c, h.stream_id, Http2Error::StreamClosed, w);
+                        return reset_known_stream(
+                            c, h.stream_id, Http2Error::StreamClosed, w, cb_ctx);
                     }
                     return Http2Error::NoError;
                 }
@@ -1066,7 +1067,7 @@ struct FrameResult {
                     c.cont_stream = h.stream_id;
                     c.cont_end_stream = kEndStream;
                     bool has_pseudo = false;
-                    const Http2Error kDe = discard_headers(c, &has_pseudo);
+                    const Http2Error kDe = discard_headers(c, cb_ctx, &has_pseudo);
                     if (kDe != Http2Error::NoError) return kDe;
                     // Valid request trailers: END_STREAM, no pseudo-headers, on a
                     // stream still receiving its body.
@@ -1079,10 +1080,10 @@ struct FrameResult {
                                        ? Http2StreamState::HalfClosedRemote
                                        : Http2StreamState::Closed;
                         if (c.pending_stream == h.stream_id && c.on_data)
-                            c.on_data(c.cb_ctx, c, h.stream_id, nullptr, 0, /*end_stream=*/true);
+                            c.on_data(cb_ctx, c, h.stream_id, nullptr, 0, /*end_stream=*/true);
                         return Http2Error::NoError;
                     }
-                    return reset_known_stream(c, h.stream_id, Http2Error::ProtocolError, w);
+                    return reset_known_stream(c, h.stream_id, Http2Error::ProtocolError, w, cb_ctx);
                 }
                 c.cont_stream = h.stream_id;
                 c.cont_end_stream = kEndStream;  // carry END_STREAM for trailers
@@ -1104,7 +1105,8 @@ struct FrameResult {
                     kEndStream,
                     new_stream && (c.goaway_sent ||
                                    (c.outbound_stream != 0 && h.stream_id != c.outbound_stream)),
-                    w);
+                    w,
+                    cb_ctx);
             }
             c.cont_stream = h.stream_id;
             c.cont_end_stream = kEndStream;
@@ -1125,7 +1127,7 @@ struct FrameResult {
                 if (c.cont_discard) {
                     const bool kTrailerEnd = c.cont_end_stream;  // before discard resets
                     bool has_pseudo = false;
-                    const Http2Error kDe = discard_headers(c, &has_pseudo);
+                    const Http2Error kDe = discard_headers(c, cb_ctx, &has_pseudo);
                     if (kDe != Http2Error::NoError) return kDe;
                     if (kTrailerEnd && !has_pseudo && s &&
                         (s->state == Http2StreamState::Open ||
@@ -1134,16 +1136,16 @@ struct FrameResult {
                                        ? Http2StreamState::HalfClosedRemote
                                        : Http2StreamState::Closed;
                         if (c.pending_stream == h.stream_id && c.on_data)
-                            c.on_data(c.cb_ctx, c, h.stream_id, nullptr, 0, /*end_stream=*/true);
+                            c.on_data(cb_ctx, c, h.stream_id, nullptr, 0, /*end_stream=*/true);
                         return Http2Error::NoError;
                     }
-                    return reset_known_stream(c, h.stream_id, Http2Error::ProtocolError, w);
+                    return reset_known_stream(c, h.stream_id, Http2Error::ProtocolError, w, cb_ctx);
                 }
                 if (s && c.cont_end_stream)
                     s->state = (s->state == Http2StreamState::Open)
                                    ? Http2StreamState::HalfClosedRemote
                                    : Http2StreamState::Closed;
-                return finish_headers(c, h.stream_id, c.cont_end_stream, c.cont_refuse, w);
+                return finish_headers(c, h.stream_id, c.cont_end_stream, c.cont_refuse, w, cb_ctx);
             }
             return Http2Error::NoError;
         }
@@ -1191,7 +1193,7 @@ struct FrameResult {
             const auto remaining = range_int(s->recv_window) - frame_payload;
             if (remaining.value() < 0) {
                 const Http2Error reset =
-                    reset_known_stream(c, h.stream_id, Http2Error::FlowControlError, w);
+                    reset_known_stream(c, h.stream_id, Http2Error::FlowControlError, w, cb_ctx);
                 if (!(range_int(c.conn_recv_credit) + frame_payload).to(&c.conn_recv_credit))
                     return Http2Error::FlowControlError;
                 return reset;
@@ -1202,7 +1204,7 @@ struct FrameResult {
             if (s->manual_window &&
                 !(range_int(s->recv_unconsumed) + range_int(n)).to(&s->recv_unconsumed))
                 return Http2Error::FlowControlError;
-            if (c.on_data) c.on_data(c.cb_ctx, c, h.stream_id, p, n, kEndStream);
+            if (c.on_data) c.on_data(cb_ctx, c, h.stream_id, p, n, kEndStream);
             // DATA on a HalfClosedLocal stream (we already responded; on_data above
             // discards it) completes the stream once the peer ends it — close fully
             // so the slot frees. An Open stream only half-closes its remote side.
@@ -1259,10 +1261,11 @@ struct FrameResult {
                     return Http2Error::NoError;
                 }
                 if (kInc == 0) {
-                    return reset_known_stream(c, h.stream_id, Http2Error::ProtocolError, w);
+                    return reset_known_stream(c, h.stream_id, Http2Error::ProtocolError, w, cb_ctx);
                 }
                 if (!(range_int(s->send_window) + range_int(kInc)).to(&s->send_window))
-                    return reset_known_stream(c, h.stream_id, Http2Error::FlowControlError, w);
+                    return reset_known_stream(
+                        c, h.stream_id, Http2Error::FlowControlError, w, cb_ctx);
             }
             return Http2Error::NoError;
         }
@@ -1272,7 +1275,7 @@ struct FrameResult {
             Http2Stream* s = c.find_stream(h.stream_id);
             clear_pending_upload(c, h.stream_id);
             if (s) s->state = Http2StreamState::Closed;
-            if (c.on_reset) c.on_reset(c.cb_ctx, c, h.stream_id, Http2Error{read_u32(payload)});
+            if (c.on_reset) c.on_reset(cb_ctx, c, h.stream_id, Http2Error{read_u32(payload)});
             return Http2Error::NoError;
         }
 
@@ -1311,7 +1314,7 @@ struct FrameResult {
 }
 
 [[nodiscard]] Http2Result Http2Conn::process(
-    const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written) {
+    const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written, void* cb_ctx) {
     if (!out_written) return {0, true};
     *out_written = 0;
     if (len < 0 || out_cap < 0 || (!in && len) || (!out && out_cap)) return {0, true};
@@ -1459,7 +1462,8 @@ struct FrameResult {
                 break;
         }
 
-        const FrameResult result = handle_frame(*this, h, in + (pos + kFrameHeader.value()), w);
+        const FrameResult result =
+            handle_frame(*this, h, in + (pos + kFrameHeader.value()), w, cb_ctx);
         if (result.wait_for_output) break;
         pos += frame_size.value();
         if (result.error != Http2Error::NoError || recv_credit_failed) {

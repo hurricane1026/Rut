@@ -28,7 +28,7 @@ struct Socket {
 template <typename Loop>
 struct ProbeRig {
     rut::test::RouteConfigFixture owner;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     Loop* loop = nullptr;
     Socket listener;
     u16 port = 0;
@@ -55,7 +55,7 @@ struct ProbeRig {
         loop = new (storage) Loop();
         if (!loop->init(0, -1, 0, 128)) return false;
         initialized = true;
-        active = owner.config;
+        active = PinnedConfigSlot::borrowed(owner.config);
         loop->config_ptr = &active;
         loop->metrics = &metrics;
         loop->upstream_timeout = 2;
@@ -416,7 +416,7 @@ void connect_timeout_closes_and_drains_pending_connect(rut::test::TestCase* _tc,
     c->fd = downstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active;
+    c->request_config = rig.active.config_ptr();
     c->upstream_idx = 0;
     c->upstream_backend_idx = 0;
     c->upstream_attempts = 1;
@@ -511,7 +511,7 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     c->fd = downstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active;
+    c->request_config = rig.active.config_ptr();
     c->upstream_idx = 0;
     c->upstream_backend_idx = 0;
     c->upstream_attempts = 1;
@@ -544,7 +544,7 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
         // A configuration change after retirement starts invalidates the lease
         // before any successor connect is submitted at the batch boundary.
         expire_connect_attempt(rig.loop, *c);
-        rig.active = nullptr;
+        rig.active = PinnedConfigSlot::borrowed(nullptr);
         rig.loop->dispatch_batch(nullptr, 0);
         REQUIRE(rig.until([&] { return rig.loop->active_count() == 0; }));
         CHECK_EQ(accept4(alternate.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC), -1);
@@ -729,7 +729,7 @@ void tls_connect_deadline_ends_before_handshake(rut::test::TestCase* _tc) {
     c->fd = downstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active;
+    c->request_config = rig.active.config_ptr();
     c->upstream_idx = 0;
     c->upstream_attempts = 1;
     c->upstream_fd = UpstreamPool::create_socket();
@@ -959,7 +959,7 @@ void tcp_mode_survives_destroyed_configuration(rut::test::TestCase* _tc) {
     REQUIRE(start_health_probe(rig.loop, 0, 0));
     REQUIRE(rig.probe());
     CHECK(rig.probe()->health_probe_tcp);
-    rig.active = next.config;
+    rig.active = PinnedConfigSlot::borrowed(next.config);
     rig.owner.config->~RouteConfig();
     rig.owner.config = nullptr;
     rig.owner.arena.destroy();
@@ -1084,7 +1084,7 @@ TEST(health_probe, iouring_connect_address_survives_retired_config) {
     REQUIRE(probe);
     const auto* address = reinterpret_cast<const sockaddr_in*>(probe->send_buf.data());
     CHECK_EQ(ntohs(address->sin_port), rig.port);
-    rig.active = next_owner.config;
+    rig.active = PinnedConfigSlot::borrowed(next_owner.config);
     rig.owner.config->~RouteConfig();
     rig.owner.config = nullptr;
     rig.owner.arena.destroy();
@@ -1699,7 +1699,7 @@ void write_idle_stalled_body(rut::test::TestCase* _tc,
     c->upstream_fd = upstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active;
+    c->request_config = rig.active.config_ptr();
     c->upstream_idx = 0;
     c->upstream_attempts = 1;
     c->req_start_us = monotonic_us();
@@ -1817,7 +1817,7 @@ void write_idle_terminal_same_batch(rut::test::TestCase* _tc, bool timeout_first
     c->upstream_fd = upstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active;
+    c->request_config = rig.active.config_ptr();
     c->upstream_idx = 0;
     c->upstream_attempts = 1;
     c->req_start_us = monotonic_us();
@@ -1954,7 +1954,7 @@ void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first)
     c->upstream_fd = upstream[0];
     c->protocol = ConnProtocol::Http11;
     c->state = ConnState::Proxying;
-    c->request_config = rig.active;
+    c->request_config = rig.active.config_ptr();
     c->upstream_idx = 0;
     c->upstream_attempts = 1;
     c->req_start_us = monotonic_us();

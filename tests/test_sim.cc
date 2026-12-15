@@ -35,8 +35,8 @@ struct SimServer {
         shard.owns_listen_fd = true;
 
         // Wire route config
-        shard.route_config = cfg;
-        shard.active_config = cfg;
+        shard.route_config = PinnedConfigSlot::borrowed(cfg);
+        shard.active_config = PinnedConfigSlot::borrowed(cfg);
 
         // Enable metrics
         shard.loop->metrics = &shard.shard_metrics;

@@ -1032,7 +1032,7 @@ TEST(rate_limit_e2e, route_returns_429_over_limit) {
     RouteConfig cfg{};
     REQUIRE(cfg.add_static("/limited", 'G', 200));
     REQUIRE(cfg.set_route_rate_limit(0, 3, 60));  // 3 per 60s
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -1077,7 +1077,7 @@ TEST(rate_limit_e2e, meters_by_header_key) {
     REQUIRE(cfg.add_static("/api", 'G', 200));
     REQUIRE(cfg.set_route_rate_limit(0, 2, 60));  // 2 per 60s
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, "X-API-Key", 9));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -1133,7 +1133,7 @@ TEST(rate_limit_e2e, meters_by_query_key) {
     REQUIRE(cfg.add_static("/q", 'G', 200));
     REQUIRE(cfg.set_route_rate_limit(0, 1, 60));  // 1 per 60s (burst defaults to 1)
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Query, "uid", 3));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -1183,7 +1183,7 @@ TEST(rate_limit_e2e, meters_by_cookie_key) {
     REQUIRE(cfg.add_static("/c", 'G', 200));
     REQUIRE(cfg.set_route_rate_limit(0, 1, 60));
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Cookie, "sid", 3));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -1235,7 +1235,7 @@ TEST(rate_limit_e2e, meters_by_param_key) {
     REQUIRE(cfg.add_static("/u/:id", 'G', 200));
     REQUIRE(cfg.set_route_rate_limit(0, 1, 60));
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Param, "id", 2));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -1289,7 +1289,7 @@ TEST(rate_limit_e2e, stacked_rules_both_enforced) {
     REQUIRE(cfg.add_route_rate_limit_rule(0, 5, 60));
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, "X-API-Key", 9));
     REQUIRE_EQ(cfg.routes[0].rate_limit.count, 2u);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -1338,7 +1338,7 @@ TEST(rate_limit_e2e, global_scope_shared_limiter) {
     RouteConfig cfg{};
     REQUIRE(cfg.add_static("/api", 'G', 200));
     REQUIRE(cfg.add_route_rate_limit_rule(0, 2, 60, RateLimitScope::Global));  // 2 global
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     GlobalRateLimiter grl{};  // fresh shared limiter for this test
     grl.reset();
@@ -1708,17 +1708,17 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -1772,17 +1772,17 @@ TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_itera
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -1835,17 +1835,17 @@ TEST(timer_dsl, static_loop_if_effects_run_only_on_selected_returning_branch) {
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -1898,17 +1898,17 @@ TEST(timer_dsl, compound_timer_continue_and_break_preserve_effect_counts) {
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -1961,17 +1961,17 @@ TEST(timer_dsl, compound_timer_break_targets_innermost_loop) {
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2026,17 +2026,17 @@ TEST(timer_dsl, scalar_match_timer_continue_and_break_preserve_effect_counts) {
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2089,17 +2089,17 @@ TEST(timer_dsl, scalar_match_timer_break_targets_innermost_loop) {
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2155,17 +2155,17 @@ TEST(timer_dsl, static_loop_match_effects_respect_arm_and_prelude_guards) {
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2218,17 +2218,17 @@ TEST(timer_dsl, timer_body_guard_failure_skips_later_effects_and_success_reuses_
         i64 token = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64 delay) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64 delay) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
         ++p.scheduled;
         p.token = 0x123456789abc + p.scheduled * 64;
         return p.fail_admission ? -6 : p.token;
     };
-    control.change = [](void* context, i64 token, i64, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
         ++p.cancelled;
         p.token = 0;
@@ -2289,14 +2289,14 @@ TEST(timer_dsl, wait_frame_preserves_handle_and_rejects_short_frames_before_effe
         i32 changed = 0;
     } probe;
     TimerControl control{};
-    control.context = &probe;
-    control.schedule = [](void* context, const char*, i64, i64) -> i64 {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.context = TimerControl::encode(&probe);
+    control.schedule = [](TimerControlContext* context, const char*, i64, i64) -> i64 {
+        auto& p = TimerControl::target<Probe>(context);
         ++p.scheduled;
         return p.token;
     };
-    control.change = [](void* context, i64 token, i64 delay, bool cancel) {
-        auto& p = *reinterpret_cast<Probe*>(context);
+    control.change = [](TimerControlContext* context, i64 token, i64 delay, bool cancel) {
+        auto& p = TimerControl::target<Probe>(context);
         ++p.changed;
         return token == p.token && (cancel || delay == 50);
     };
@@ -2677,7 +2677,7 @@ TEST(timer, shard_pinned_timer_fires_on_matching_shard_only) {
     REQUIRE(loop1->pool.init(8));
     loop0->shard_id = 0;
     loop1->shard_id = 1;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop0->config_ptr = &active;
     loop1->config_ptr = &active;
 
@@ -2711,16 +2711,18 @@ TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
     worker->metrics = &worker_metrics;
     scheduler->shard_id = 0;
     worker->shard_id = 1;
-    const RouteConfig* scheduler_config = &cfg;
-    const RouteConfig* worker_config = &cfg;
+    PinnedConfigSlot scheduler_config = PinnedConfigSlot::borrowed(&cfg);
+    PinnedConfigSlot worker_config = PinnedConfigSlot::borrowed(&cfg);
     scheduler->config_ptr = &scheduler_config;
     worker->config_ptr = &worker_config;
 
     BackgroundTimerDispatch dispatch{};
     dispatch.shard_count = 2;
     i64 wakes = 0;
-    dispatch.targets[1].wake.context = &wakes;
-    dispatch.targets[1].wake.signal = [](void* count) { ++*static_cast<i64*>(count); };
+    dispatch.targets[1].wake.context = ShardWakeChannel::encode(&wakes);
+    dispatch.targets[1].wake.signal = [](ShardWakeContext* count) {
+        ++ShardWakeChannel::target<i64>(count);
+    };
     scheduler->timer_dispatch = &dispatch;
     worker->timer_dispatch = &dispatch;
     scheduler->fire_due_timers();
@@ -2747,12 +2749,12 @@ TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
 
     fire_scheduler();
     CHECK_EQ(wakes, 1);  // Active destinations need no wake syscall.
-    worker_config = &replacement;
+    worker_config = PinnedConfigSlot::borrowed(&replacement);
     worker->fire_due_timers();
     CHECK_EQ(worker->timer_fire_count[0], 1);  // Old config's slot 0 is stale.
     CHECK_EQ(worker->timer_fire_count[1], 1);
     CHECK_EQ(worker_metrics.background_timer_count(BackgroundTimerEvent::Stale), 2);
-    scheduler_config = &replacement;
+    scheduler_config = PinnedConfigSlot::borrowed(&replacement);
     scheduler->fire_due_timers();
     CHECK_GT(scheduler->background_timer_deadline_ns, 1u);
     fire_scheduler();
@@ -2769,7 +2771,7 @@ TEST(timer, event_loop_fires_due_timer) {
     REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1000, &timer_probe_fn));
     auto loop = std::make_unique<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
     g_timer_probe_calls = 0;
 
@@ -2789,7 +2791,7 @@ TEST(timer, event_loop_timer_json_allocates_scratch_and_counts_invocation) {
     REQUIRE(cfg.add_timer("json", 1, 1000, &timer_json_fn));
     auto loop = std::make_unique<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
     g_timer_json_calls = 0;
     g_timer_json_successes = 0;
@@ -2808,7 +2810,7 @@ TEST(timer, event_loop_timer_pool_failure_skips_and_reschedules) {
     REQUIRE(cfg.add_timer("json", 1, 1000, &timer_json_fn));
     auto loop = std::make_unique<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
     g_timer_json_calls = 0;
     g_timer_json_successes = 0;
@@ -2843,7 +2845,7 @@ TEST(timer, io_uring_loop_fires_due_timer) {
     REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1000, &timer_probe_fn));
     auto loop = std::make_unique<IoUringEventLoop>();
     REQUIRE(loop->pool.init(8));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
     g_timer_probe_calls = 0;
 
@@ -2881,7 +2883,7 @@ static void test_precise_background_timer_on_idle_shard(rut::test::TestCase* _tc
         REQUIRE(init.has_value());
         return;
     }
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
     BackgroundTimerDispatch dispatch{};
     dispatch.shard_count = 2;
@@ -2951,7 +2953,7 @@ static void check_dynamic_timer_wakes_idle_loop(rut::test::TestCase* _tc) {
         REQUIRE(initialized.has_value());
         return;
     }
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
     const auto cancelled = loop->schedule_dynamic_timer(0, 1);
     REQUIRE(loop->cancel_dynamic_timer(cancelled));
@@ -3014,7 +3016,7 @@ TEST(timer, rearms_on_config_swap) {
 
     auto loop = std::make_unique<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
-    const RouteConfig* active = &cfg_a;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg_a);
     loop->config_ptr = &active;
     loop->fire_due_timers();  // arm for config A
 
@@ -3022,7 +3024,7 @@ TEST(timer, rearms_on_config_swap) {
     // A's stale deadline), then fire only after B's interval elapses.
     make_test_timer_due(*loop, 0);
     const u64 before_swap = loop->timer_deadline_ns[0];
-    active = &cfg_b;
+    active = PinnedConfigSlot::borrowed(&cfg_b);
     g_timer_probe_calls = 0;
     loop->fire_due_timers();  // detects the swap → re-arm, no fire
     CHECK_EQ(loop->timer_fire_count[0], 0);
@@ -3341,7 +3343,7 @@ TEST(rate_limit_dsl, e2e_429_over_limit) {
     REQUIRE_EQ(cfg.routes[0].rate_limit.count, 1u);
     CHECK_EQ(cfg.routes[0].rate_limit.rules[0].max, 3u);
     CHECK_NE(cfg.routes[0].rate_limit_ids[0], 0u);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     {
         RealLoop* loop = create_real_loop();
@@ -3500,7 +3502,7 @@ TEST(throttle_e2e, downstream_paces_proxied_body) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/dl", 0, id.value()));
     REQUIRE(cfg.set_route_throttle(0, 8192));  // 8 KB/s
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -3620,7 +3622,7 @@ TEST(upstream_concurrency_e2e, max_inflight_sheds_503) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/p", 0, id.value()));
     REQUIRE(cfg.set_upstream_max_inflight(id.value(), 1));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     UpstreamConcurrency cc{};  // fresh shared gauge for this test
     cc.reset();
@@ -3692,7 +3694,7 @@ TEST(upstream_concurrency_e2e, slot_released_on_upstream_failure) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/p", 0, id.value()));
     REQUIRE(cfg.set_upstream_max_inflight(id.value(), 1));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     UpstreamConcurrency cc{};
     cc.reset();
@@ -3826,7 +3828,7 @@ TEST(active_health_e2e, probe_ejects_failing_backend_then_recovers) {
     const char kPath[] = "/healthz";
     REQUIRE(cfg.set_upstream_health_check(
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/1, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -3928,7 +3930,7 @@ TEST(active_health, stalled_probe_reaped_then_reprobed) {
     // re-issue a probe and perturb the assertions.
     REQUIRE(cfg.set_upstream_health_check(
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/3'600'000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4008,7 +4010,7 @@ TEST(active_health, probe_deadline_stays_upstream_timeout) {
     // re-issue a probe and perturb the assertions.
     REQUIRE(cfg.set_upstream_health_check(
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/3'600'000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4073,7 +4075,7 @@ TEST(active_health, partial_probe_response_does_not_extend_probe_deadline) {
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(
         uid, "/health", 7, /*interval_ms=*/3'600'000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4162,7 +4164,7 @@ TEST(active_health, sweep_caps_probes_per_tick) {
         REQUIRE(cfg.set_upstream_health_check(
             uids[u], kPath, sizeof(kPath) - 1, /*interval_ms=*/1, /*status=*/200));
     }
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4229,7 +4231,7 @@ TEST(active_health, fragmented_probe_headers_rearm_until_timeout) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4300,7 +4302,7 @@ TEST(active_health, force_close_tears_down_inflight_probe) {
     const char kPath[] = "/healthz";
     REQUIRE(cfg.set_upstream_health_check(
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/3'600'000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4359,7 +4361,7 @@ TEST(active_health, timeout_sweep_defers_until_batch_drains) {
     const char kPath[] = "/healthz";
     REQUIRE(cfg.set_upstream_health_check(
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/1, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4431,7 +4433,7 @@ TEST(active_health, coalesced_timeout_does_not_reap_new_probe) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4475,7 +4477,7 @@ TEST(active_health, one_second_upstream_timeout_still_sweeps_on_normal_tick) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4547,7 +4549,7 @@ TEST(active_health, sweep_keeps_due_deadline_on_probe_deferral) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4586,7 +4588,7 @@ TEST(active_health, sweep_rearms_deadline_for_inflight_probe) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4625,7 +4627,7 @@ TEST(active_health, draining_timeout_skips_probe_sweep) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4698,7 +4700,7 @@ TEST(active_health, connect_registration_failure_defers_without_downing_backend)
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4736,7 +4738,7 @@ TEST(active_health, send_registration_failure_defers_without_downing_backend) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4809,7 +4811,7 @@ TEST(active_health, real_negative_upstream_send_marks_backend_down) {
     auto id = cfg.add_upstream("b", 0x7F000001, 1);
     REQUIRE(id.has_value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4859,7 +4861,7 @@ TEST(active_health, recv_registration_failure_defers_without_downing_backend) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -4916,7 +4918,7 @@ TEST(active_health, probe_sent_preserves_preread_response) {
     REQUIRE(id.has_value());
     const u16 uid = static_cast<u16>(id.value());
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -5711,7 +5713,7 @@ TEST(tls_state_machine, send_rejects_out_of_range_conn_id) {
     CHECK_FALSE(backend.add_send_tls(conn, kPayload, sizeof(kPayload)));
     CHECK_EQ(tls_state.write_calls, 0);
     CHECK_EQ(backend.pending_count, 0u);
-    CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].src, nullptr);
+    CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].src.data(), nullptr);
     CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].fd, -1);
     CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].offset, 0u);
     CHECK_EQ(backend.send_state[EpollBackend::kMaxFdMap - 1].remaining, 0u);
@@ -6014,7 +6016,13 @@ TEST(epoll_wait_boundary, ready_send_precedes_read_then_read_is_visible) {
     static const u8 payload[] = {'o', 'k'};
     static const u8 input[] = {'r'};
     REQUIRE(backend.add_recv(fds[0], 0));
-    backend.send_state[0] = {payload, fds[0], 0, sizeof(payload), IoEventType::Send, false, 0};
+    backend.send_state[0] = {View::Borrowed::from(payload, sizeof(payload)),
+                             fds[0],
+                             0,
+                             sizeof(payload),
+                             IoEventType::Send,
+                             false,
+                             0};
     REQUIRE(backend.add_recv(fds[0], 0));
     REQUIRE_EQ(send(fds[1], input, sizeof(input), MSG_NOSIGNAL), 1);
 
@@ -6049,7 +6057,13 @@ TEST(epoll_wait_boundary, ordinary_send_waits_for_epollout_when_read_is_only_rea
     tc.init(0, fds[0]);
     static const u8 payload[] = {'s', 'e', 'n', 'd'};
     REQUIRE(backend.add_recv(fds[0], 0));
-    backend.send_state[0] = {payload, fds[0], 0, sizeof(payload), IoEventType::Send, false, 0};
+    backend.send_state[0] = {View::Borrowed::from(payload, sizeof(payload)),
+                             fds[0],
+                             0,
+                             sizeof(payload),
+                             IoEventType::Send,
+                             false,
+                             0};
     struct epoll_event ev{};
     ev.events = EPOLLIN;
     ev.data.u64 = static_cast<u64>(IoEventType::Recv);
@@ -6100,12 +6114,12 @@ TEST(epoll_pending_capacity, full_ring_defers_nonempty_sends_but_rejects_other_p
 
     static const u8 payload[] = {'n', 'o'};
     CHECK(backend.add_send(fds[0][0], 7, payload, sizeof(payload)));
-    CHECK_EQ(backend.send_state[7].src, payload);
+    CHECK_EQ(backend.send_state[7].src.data(), payload);
     CHECK_EQ(backend.send_state[7].fd, fds[0][0]);
     CHECK_EQ(backend.send_state[7].offset, 0u);
     CHECK_EQ(backend.send_state[7].remaining, sizeof(payload));
     CHECK(backend.add_send_upstream(fds[1][0], 8, payload, sizeof(payload), 1));
-    CHECK_EQ(backend.upstream_send_state[8].src, payload);
+    CHECK_EQ(backend.upstream_send_state[8].src.data(), payload);
     CHECK_EQ(backend.upstream_send_state[8].upstream_episode, 1u);
     CHECK_FALSE(backend.add_connect(fds[0][0], 7, nullptr, 0, 1));
     CHECK_FALSE(backend.add_recv_upstream(fds[0][0], 7, 1));
@@ -6129,7 +6143,7 @@ TEST(epoll_pending_capacity, full_ring_defers_nonempty_sends_but_rejects_other_p
     ScopedTlsHooks hooks(tls_state);
     CHECK(backend.add_send_tls(conn, payload, sizeof(payload)));
     CHECK_EQ(tls_state.write_calls, 0);
-    CHECK_EQ(backend.send_state[9].src, payload);
+    CHECK_EQ(backend.send_state[9].src.data(), payload);
     CHECK_EQ(backend.send_state[9].tls, true);
     CHECK_EQ(backend.pending_count, EpollBackend::kPendingCap);
     CHECK_EQ(backend.pending_completions[63].conn_id, 263u);
@@ -6270,9 +6284,9 @@ TEST(epoll_pending_capacity, full_ring_send_registration_failure_rolls_back_stat
     CHECK_EQ(backend.pending_count, EpollBackend::kPendingCap);
     CHECK_EQ(backend.downstream_fd_map[7], 123);
     CHECK_EQ(backend.upstream_fd_map[8], 456);
-    CHECK_EQ(backend.send_state[7].src, nullptr);
+    CHECK_EQ(backend.send_state[7].src.data(), nullptr);
     CHECK_EQ(backend.send_state[7].fd, -1);
-    CHECK_EQ(backend.upstream_send_state[8].src, nullptr);
+    CHECK_EQ(backend.upstream_send_state[8].src.data(), nullptr);
     CHECK_EQ(backend.upstream_send_state[8].fd, -1);
     backend.shutdown();
 }
@@ -6288,10 +6302,10 @@ TEST(epoll_pending_capacity, full_ring_deferred_send_cancellation_clears_owned_b
     backend.pending_count = EpollBackend::kPendingCap;
     static const u8 payload[] = {'c', 'a', 'n', 'c', 'e', 'l'};
     REQUIRE(backend.add_send(sockets[0], 7, payload, sizeof(payload)));
-    CHECK_EQ(backend.send_state[7].src, payload);
+    CHECK_EQ(backend.send_state[7].src.data(), payload);
     backend.cancel(sockets[0], 7, false, true, false, false, false);
     backend.clear_send_state(7);
-    CHECK_EQ(backend.send_state[7].src, nullptr);
+    CHECK_EQ(backend.send_state[7].src.data(), nullptr);
     CHECK_EQ(backend.send_state[7].fd, -1);
     backend.pending_count = 0;
     u8 received[sizeof(payload)]{};
@@ -6355,14 +6369,14 @@ TEST(epoll_pending_capacity, scoped_producers_reject_invalid_conn_ids_before_sid
 
     CHECK_EQ(backend.pending_count, 0u);
     CHECK_EQ(backend.upstream_fd_map[valid_id], 1234);
-    CHECK_EQ(backend.send_state[valid_id].src, saved_send.src);
+    CHECK_EQ(backend.send_state[valid_id].src.data(), saved_send.src.data());
     CHECK_EQ(backend.send_state[valid_id].fd, saved_send.fd);
     CHECK_EQ(backend.send_state[valid_id].offset, saved_send.offset);
     CHECK_EQ(backend.send_state[valid_id].remaining, saved_send.remaining);
     CHECK_EQ(backend.send_state[valid_id].type, saved_send.type);
     CHECK_EQ(backend.send_state[valid_id].tls, saved_send.tls);
     CHECK_EQ(backend.send_state[valid_id].tls_wait_events, saved_send.tls_wait_events);
-    CHECK_EQ(backend.upstream_send_state[valid_id].src, saved_upstream_send.src);
+    CHECK_EQ(backend.upstream_send_state[valid_id].src.data(), saved_upstream_send.src.data());
     CHECK_EQ(backend.upstream_send_state[valid_id].fd, saved_upstream_send.fd);
     CHECK_EQ(backend.upstream_send_state[valid_id].offset, saved_upstream_send.offset);
     CHECK_EQ(backend.upstream_send_state[valid_id].remaining, saved_upstream_send.remaining);
@@ -6409,7 +6423,7 @@ TEST(epoll_pending_capacity, upstream_partial_send_registration_failure_queues_t
     REQUIRE(backend.begin_upstream_episode(0, 1));
     CHECK(backend.add_send_upstream(fds[0], 0, payload, sizeof(payload), 1));
     CHECK_EQ(backend.pending_count, 1u);
-    CHECK_EQ(backend.upstream_send_state[0].src, nullptr);
+    CHECK_EQ(backend.upstream_send_state[0].src.data(), nullptr);
     CHECK_EQ(backend.upstream_send_state[0].fd, -1);
     CHECK_EQ(backend.upstream_send_state[0].offset, 0u);
     CHECK_EQ(backend.upstream_send_state[0].remaining, 0u);
@@ -6746,7 +6760,7 @@ TEST(uring, malformed_response_read_timer_flags_fail_before_buffer_handling) {
         } buf_ring_storage{};
         static_assert(__builtin_offsetof(UserSpaceBufferRing, entries) ==
                       sizeof(io_uring_buf_ring));
-        u8 buffer_storage[(kBufId + 1u) * kProvidedBufSize]{};
+        REQUIRE(backend.buf_base.init_lazy((kBufId + 1u) * kProvidedBufSize));
 
         backend.ring_fd = -1;
         backend.timer_fd = -1;
@@ -6765,7 +6779,6 @@ TEST(uring, malformed_response_read_timer_flags_fail_before_buffer_handling) {
         backend.cq_entries = cqes;
         backend.cq_ring_entries = 4;
         backend.buf_ring = &buf_ring_storage.ring;
-        backend.buf_base = buffer_storage;
         backend.buf_ring->tail = 23;
 
         TestConn tc;
@@ -8213,8 +8226,13 @@ TEST(uring, lossy_pause_survives_plain_and_tls_send_dispatch) {
     plain.tls_out_inflight_fd = plain.fd;
     plain.tls_out_inflight_src = plain.tls_out_buf.data();
     plain.on_send = &tls_on_out_drain<IoUringEventLoop>;
-    loop->backend.send_state[plain.id] = {
-        plain.tls_out_inflight_src, plain.fd, 3, 0, IoEventType::Send, 0, raw_generation};
+    loop->backend.send_state[plain.id] = {View::Borrowed::from(plain.tls_out_inflight_src, 3),
+                                          plain.fd,
+                                          3,
+                                          0,
+                                          IoEventType::Send,
+                                          0,
+                                          raw_generation};
     const u32 sq_tail_before = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     IoEvent raw_send = make_ev(plain.id, IoEventType::Send, 3);
     raw_send.non_upstream_generation = raw_generation;
@@ -8890,7 +8908,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(lfd >= 0);
     const u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     shard.loop->tls_server = tls_ctx.value();
     REQUIRE(shard.spawn(-1).has_value());
@@ -9011,7 +9029,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(lfd >= 0);
     const u16 ordinary_tls_port = get_port(lfd);
     REQUIRE(ordinary_tls_shard.init(0, lfd).has_value());
-    ordinary_tls_shard.route_config = &program.config;
+    ordinary_tls_shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     ordinary_tls_shard.active_config = ordinary_tls_shard.route_config;
     ordinary_tls_shard.loop->tls_server = tls_ctx.value();
     REQUIRE(ordinary_tls_shard.spawn(-1).has_value());
@@ -9051,7 +9069,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(lfd >= 0);
     const u16 cleartext_port = get_port(lfd);
     REQUIRE(cleartext_shard.init(0, lfd).has_value());
-    cleartext_shard.route_config = &program.config;
+    cleartext_shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     cleartext_shard.active_config = cleartext_shard.route_config;
     REQUIRE(cleartext_shard.spawn(-1).has_value());
     usleep(50000);
@@ -9152,7 +9170,7 @@ TEST(shard, mtls_pinned_identity_and_client_rejection_iouring) {
                 static_cast<unsigned>(io_uring_init_failure_detail(shard)));
         SKIP("io_uring backend unavailable");
     }
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     shard.loop->tls_server = tls_ctx.value();
     REQUIRE(shard.spawn(-1).has_value());
@@ -12112,7 +12130,7 @@ TEST(shard, serves_http2_routed) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -12164,7 +12182,7 @@ TEST(shard, serves_http2_firewall_denies) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -12994,7 +13012,7 @@ static void run_tls_iouring_exact_local_response_body(u32 body_size, rut::test::
     binding.policy_id = id;
     REQUIRE(config->append_exact_strict_local_response_binding(binding, id));
     REQUIRE(config->strict_local_response_table_is_valid());
-    const RouteConfig* active = config.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
     Shard<IoUringEventLoop> shard;
     ScopedWatermarkTestResources resources;
     resources.shard = &shard;
@@ -13151,7 +13169,7 @@ TEST(proxy_tls_iouring, large_body_streams_through_watermark) {
     auto id = cfg.add_upstream("b", 0x7F000001, backend.port);
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/dl", 0, id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     auto tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls_ctx.has_value());
@@ -13537,7 +13555,7 @@ static u32 run_keepalive_reuse(
     auto id = cfg.add_upstream("b", 0x7F000001, backend.port);
     if (!id.has_value()) return 0;
     if (!cfg.add_proxy("/dl", 0, id.value())) return 0;  // method 0 matches GET and POST
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     auto tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
     if (!tls_ctx.has_value()) return 0;
@@ -13672,7 +13690,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
     auto id = cfg.add_upstream("b", 0x7F000001, backend.port);
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/dl", 0, id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     auto tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls_ctx.has_value());
@@ -14173,7 +14191,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
         }
         REQUIRE(initialized.has_value());
     }
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     shard.loop->tls_server = tls_ctx.value();
     REQUIRE(shard.spawn(-1).has_value());
@@ -14368,7 +14386,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
     REQUIRE(listener >= 0);
     const u16 port = get_port(listener);
     REQUIRE(shard.init(0, listener).has_value());
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     shard.loop->tls_server = tls_ctx.value();
     REQUIRE(shard.spawn(-1).has_value());
@@ -14699,10 +14717,10 @@ TEST(shard, route_config_attached) {
     i32 lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
-    CHECK(shard.route_config != nullptr);
-    CHECK_EQ(shard.route_config->route_count, 2u);
-    CHECK_EQ(shard.route_config->upstream_count, 1u);
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
+    CHECK(shard.route_config.config_ptr() != nullptr);
+    CHECK_EQ(shard.route_config.config_ptr()->route_count, 2u);
+    CHECK_EQ(shard.route_config.config_ptr()->upstream_count, 1u);
     shard.shutdown();
     close(lfd);
 }
@@ -14883,15 +14901,16 @@ TEST(epoll_command, config_swap_via_control) {
     REQUIRE(loop->init(0, lfd).has_value());
     ShardControlBlock ctrl{};
     RouteConfig cfg{};
-    const RouteConfig* cfg_ptr = nullptr;
+    PinnedConfigSlot cfg_ptr{};
     loop->control = &ctrl;
     loop->config_ptr = &cfg_ptr;
     ctrl.pending_config.store(&cfg, std::memory_order_relaxed);
     loop->poll_command();
-    CHECK_EQ(cfg_ptr, &cfg);
+    CHECK_EQ(cfg_ptr.config_ptr(), &cfg);
     // JIT swap
-    void* fake_jit = reinterpret_cast<void*>(0x1234);
-    void* jit_ptr = nullptr;
+    OpaqueJitCode fake_jit_storage{};
+    OpaqueJitCode* fake_jit = &fake_jit_storage;
+    OpaqueJitCode* jit_ptr = nullptr;
     loop->jit_code_ptr = &jit_ptr;
     ctrl.pending_jit.store(fake_jit, std::memory_order_relaxed);
     loop->poll_command();
@@ -15069,7 +15088,7 @@ TEST(route, static_200_real_socket) {
     RouteConfig cfg;
     cfg.add_static("/health", 0, 200);
     cfg.add_static("/", 0, 404);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15102,7 +15121,7 @@ TEST(route, static_200_real_socket) {
 TEST(route, static_404_real_socket) {
     RouteConfig cfg;
     cfg.add_static("/", 0, 404);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15147,7 +15166,7 @@ TEST(route, multiple_status_codes_real_socket) {
     cfg.add_static("/e301", 0, 301);
     cfg.add_static("/e403", 0, 403);
     cfg.add_static("/e500", 0, 500);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15200,7 +15219,7 @@ TEST(route, post_put_patch_method_filter_real_socket) {
     REQUIRE(cfg.add_static("/write", kRouteMethodPost, 201));
     REQUIRE(cfg.add_static("/write", kRouteMethodPut, 202));
     REQUIRE(cfg.add_static("/write", kRouteMethodPatch, 203));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15248,7 +15267,7 @@ TEST(route, firewall_deny_localhost_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_deny_ip(0x7f000001));  // 127.0.0.1
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15282,7 +15301,7 @@ TEST(route, firewall_deny_localhost_cidr_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_deny_cidr("127.0.0.0/8"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15316,7 +15335,7 @@ TEST(route, firewall_deny_localhost_network_order_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_deny_ip_network_order(htonl(0x7f000001)));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15353,7 +15372,7 @@ TEST(route, firewall_allowlist_exact_localhost_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_allow_ip("127.0.0.1"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15387,7 +15406,7 @@ TEST(route, firewall_deny_exact_over_allow_exact_real_socket) {
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_allow_ip("127.0.0.1"));
     REQUIRE(cfg.add_firewall_deny_ip("127.0.0.1"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15421,7 +15440,7 @@ TEST(route, firewall_deny_exact_over_allow_cidr_real_socket) {
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_allow_cidr("127.0.0.0/8"));
     REQUIRE(cfg.add_firewall_deny_ip("127.0.0.1"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15458,7 +15477,7 @@ TEST(route, firewall_deny_cidr_over_allow_exact_real_socket) {
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_allow_ip("127.0.0.1"));
     REQUIRE(cfg.add_firewall_deny_cidr("127.0.0.0/8"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15494,7 +15513,7 @@ TEST(route, firewall_allowlist_cidr_localhost_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_allow_cidr("127.0.0.0/8"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15527,7 +15546,7 @@ TEST(route, firewall_allowlist_network_order_cidr_localhost_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_allow_cidr_network_order(htonl(0x7f000000), 8));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15563,7 +15582,7 @@ TEST(route, firewall_deny_localhost_range_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_deny_range(0x7f000001, 0x7f000001));  // 127.0.0.1-127.0.0.1
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15597,7 +15616,7 @@ TEST(route, firewall_allowlist_range_localhost_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_allow_range(0x7f000001, 0x7f000001));  // 127.0.0.1-127.0.0.1
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15629,7 +15648,7 @@ TEST(route, firewall_allowlist_range_localhost_real_socket) {
 TEST(route, firewall_deny_localhost_source_port_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15663,7 +15682,7 @@ TEST(route, firewall_deny_localhost_source_port_real_socket) {
 TEST(route, firewall_allowlist_source_port_real_socket) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/health", 0, 200));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15713,7 +15732,7 @@ TEST(route, firewall_clear_rules_reenables_localhost_real_socket) {
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_deny_ip(0x7f000001));  // 127.0.0.1
     cfg.clear_firewall_rules();
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15747,7 +15766,7 @@ TEST(route, firewall_remove_deny_rule_reenables_localhost_real_socket) {
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_deny_ip(0x7f000001));  // 127.0.0.1
     REQUIRE(cfg.remove_firewall_deny_ip(0x7f000001));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15781,7 +15800,7 @@ TEST(route, firewall_remove_deny_cidr_reenables_localhost_real_socket) {
     REQUIRE(cfg.add_static("/health", 0, 200));
     REQUIRE(cfg.add_firewall_deny_cidr("127.0.0.0/8"));
     REQUIRE(cfg.remove_firewall_deny_cidr("127.0.0.0/8"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15816,7 +15835,7 @@ TEST(route, firewall_remove_allow_rule_restores_default_allow_real_socket) {
     // This unmatched allowlist entry would block localhost if not removed.
     REQUIRE(cfg.add_firewall_allow_ip(0x0a000001));  // 10.0.0.1
     REQUIRE(cfg.remove_firewall_allow_ip(0x0a000001));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15851,7 +15870,7 @@ TEST(route, firewall_remove_allow_cidr_restores_default_allow_real_socket) {
     // This unmatched allowlist CIDR would block localhost if not removed.
     REQUIRE(cfg.add_firewall_allow_cidr("10.0.0.0/8"));
     REQUIRE(cfg.remove_firewall_allow_cidr("10.0.0.0/8"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15886,7 +15905,7 @@ TEST(route, firewall_remove_deny_cidr_restores_allow_cidr_real_socket) {
     REQUIRE(cfg.add_firewall_allow_cidr("127.0.0.0/8"));
     REQUIRE(cfg.add_firewall_deny_cidr("127.0.0.0/8"));
     REQUIRE(cfg.remove_firewall_deny_cidr("127.0.0.0/8"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15921,7 +15940,7 @@ TEST(route, firewall_remove_deny_ip_restores_allow_ip_real_socket) {
     REQUIRE(cfg.add_firewall_allow_ip("127.0.0.1"));
     REQUIRE(cfg.add_firewall_deny_ip("127.0.0.1"));
     REQUIRE(cfg.remove_firewall_deny_ip("127.0.0.1"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15957,7 +15976,7 @@ TEST(route, firewall_remove_last_allow_ip_keeps_deny_cidr_real_socket) {
     REQUIRE(cfg.add_firewall_allow_ip("10.0.0.1"));
     REQUIRE(cfg.add_firewall_deny_cidr("127.0.0.0/8"));
     REQUIRE(cfg.remove_firewall_allow_ip("10.0.0.1"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -15993,7 +16012,7 @@ TEST(route, firewall_remove_last_allow_cidr_keeps_deny_ip_real_socket) {
     REQUIRE(cfg.add_firewall_allow_cidr("10.0.0.0/8"));
     REQUIRE(cfg.add_firewall_deny_ip("127.0.0.1"));
     REQUIRE(cfg.remove_firewall_allow_cidr("10.0.0.0/8"));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -16028,7 +16047,7 @@ TEST(route, firewall_default_deny_real_socket) {
         RouteConfig cfg;
         REQUIRE(cfg.add_static("/health", 0, 200));
         cfg.set_firewall_default_deny();
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
         RealLoop* loop = create_real_loop();
         REQUIRE(loop != nullptr);
@@ -16062,7 +16081,7 @@ TEST(route, firewall_default_deny_real_socket) {
         REQUIRE(cfg.add_static("/health", 0, 200));
         cfg.set_firewall_default_deny();
         REQUIRE(cfg.add_firewall_allow_ip("127.0.0.1"));
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
         RealLoop* loop = create_real_loop();
         REQUIRE(loop != nullptr);
@@ -16094,7 +16113,7 @@ TEST(route, firewall_default_deny_real_socket) {
 TEST(route, capture_real_socket) {
     RouteConfig cfg;
     cfg.add_static("/", 0, 200);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     CaptureRing ring;
     ring.init();
 
@@ -16166,7 +16185,7 @@ TEST(route, wait_jit_handler_real_socket) {
 
     RouteConfig cfg{};
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -16248,7 +16267,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     }
     REQUIRE(cfg.add_jit_handler("/sleep", 'H', head_handler_fn));
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', get_handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     struct AsyncSocketGuard {
@@ -16371,7 +16390,7 @@ TEST(shard, serves_http2_async_wait_sequential) {
 
     RouteConfig cfg{};
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -16452,7 +16471,7 @@ TEST(shard, serves_http2_async_wait_coalesced) {
 
     RouteConfig cfg{};
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -16530,7 +16549,7 @@ TEST(route, wait_ms_precision_sub_second) {
 
     RouteConfig cfg{};
     REQUIRE(cfg.add_jit_handler("/snooze", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -16621,7 +16640,7 @@ TEST(route, let_across_wait_drives_return_real_socket) {
 
     RouteConfig cfg{};
     REQUIRE(cfg.add_jit_handler("/let", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -16708,7 +16727,7 @@ TEST(route, wait_longer_than_keepalive_not_resumed_by_wheel) {
 
     RouteConfig cfg{};
     REQUIRE(cfg.add_jit_handler("/deep", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -17134,7 +17153,7 @@ TEST(route, forward_jit_handler_enters_proxy_state) {
     REQUIRE(up.has_value());
     REQUIRE_EQ(up.value(), 0u);  // first upstream → id 0 in cfg
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_upstream_0_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -17193,7 +17212,7 @@ TEST(upstream_concurrency_e2e, jit_forward_honors_max_inflight) {
     REQUIRE_EQ(id.value(), 0u);  // forward_upstream_0_handler forwards to id 0
     REQUIRE(cfg.add_jit_handler("/p", 'G', &forward_upstream_0_handler));
     REQUIRE(cfg.set_upstream_max_inflight(id.value(), 1));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     UpstreamConcurrency cc{};  // fresh shared gauge for this test
     cc.reset();
@@ -17257,7 +17276,7 @@ TEST(route, forward_jit_handler_rejects_unknown_upstream_id) {
     // Only one upstream at id 0; handler returns 99.
     REQUIRE(cfg.add_upstream("backend", 0x7F000001, 9999));
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_upstream_99_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -17341,7 +17360,7 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     guard.spawned = true;
     usleep(50000);
@@ -17414,7 +17433,7 @@ TEST(route, jit_handler_custom_body_real_socket) {
     const u16 body_idx = cfg.add_response_body(kBody, sizeof(kBody) - 1);
     REQUIRE_EQ(body_idx, 1u);
     REQUIRE(cfg.add_jit_handler("/hello", 'G', &return_200_with_body_1_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -17594,7 +17613,7 @@ struct ScopedProxyLoop {
 
     ~ScopedProxyLoop() { teardown(); }
 
-    bool setup(const RouteConfig** active,
+    bool setup(PinnedConfigSlot* active,
                i32 iters,
                bool enable_reuse = false,
                const ListenerSpec* declared_listener = nullptr,
@@ -18205,7 +18224,7 @@ TEST(proxy_http2_rejection, static_proxy_preserves_head_and_http10) {
     REQUIRE(uid.has_value());
     REQUIRE(cfg.add_proxy("/api", 0, static_cast<u16>(uid.value())));
     cfg.upstreams[uid.value()].http2 = true;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 4000, /*enable_reuse=*/false));
     i32 c = connect_to(proxy.port);
@@ -18237,7 +18256,7 @@ TEST(proxy_http2_rejection, jit_forward_preserves_http10) {
     REQUIRE(uid.has_value());
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_upstream_0_handler));
     cfg.upstreams[uid.value()].http2 = true;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 4000, /*enable_reuse=*/false));
     i32 c = connect_to(proxy.port);
@@ -18265,7 +18284,7 @@ TEST(proxy_reuse, reuses_idle_upstream_across_keepalive_requests) {
     auto uid = cfg.add_upstream("api", 0x7F000001, backend.port);
     REQUIRE(uid.has_value());
     REQUIRE(cfg.add_proxy("/api", 0, static_cast<u16>(uid.value())));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 4000, /*enable_reuse=*/true));
@@ -18300,7 +18319,7 @@ TEST(proxy_reuse, configurable_idle_capacity_controls_reuse) {
         auto uid = cfg.add_upstream("api", 0x7F000001, backend.port);
         REQUIRE(uid.has_value());
         REQUIRE(cfg.add_proxy("/api", 0, static_cast<u16>(uid.value())));
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         REQUIRE(proxy.setup(&active, 4000, /*enable_reuse=*/true, nullptr, nullptr, capacity));
         i32 c = connect_to(proxy.port);
@@ -18343,7 +18362,7 @@ TEST(proxy_reuse, reused_upstream_response_leaves_send_buf_empty) {
     auto uid = cfg.add_upstream("api", 0x7F000001, backend.port);
     REQUIRE(uid.has_value());
     REQUIRE(cfg.add_proxy("/api", 0, static_cast<u16>(uid.value())));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 4000, /*enable_reuse=*/true));
@@ -18423,7 +18442,7 @@ TEST(iouring_provided_ring_burst, exhausted_ring_never_resets_clients) {
         close(lfd);
         REQUIRE(shard_init.has_value());
     }
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     std::vector<i32> clients;
     clients.reserve(kClients);
 
@@ -18556,7 +18575,7 @@ TEST(proxy_reuse, reuses_idle_upstream_iouring) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -18602,7 +18621,7 @@ TEST(proxy_reuse, iouring_connection_close_request_not_pooled) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -18775,7 +18794,7 @@ static u32 run_delayed_close_upstream_reuse(
     auto uid = cfg.add_upstream("api", 0x7F000001, backend.port);
     if (!uid.has_value()) return 0;
     if (!cfg.add_proxy("/api", 0, static_cast<u16>(uid.value()))) return 0;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     auto tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
     if (!tls_ctx.has_value()) return 0;
@@ -18901,7 +18920,7 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
 
     // Match + empty buffer → pooled and reusable.
     {
-        shard.active_config = &cfg_a;
+        shard.active_config = PinnedConfigSlot::borrowed(&cfg_a);
         auto& c = shard.loop->conns[0];
         c.reset();
         i32 sv[2];
@@ -18920,7 +18939,7 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
     }
     // Config swapped under the parked fd → closed, never pooled.
     {
-        shard.active_config = &cfg_a;
+        shard.active_config = PinnedConfigSlot::borrowed(&cfg_a);
         auto& c = shard.loop->conns[1];
         c.reset();
         i32 sv[2];
@@ -18938,7 +18957,7 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
     // Config matches but stale bytes were copied into upstream_recv_buf → closed and
     // the stale buffer is dropped so a later request cannot parse it as a response.
     {
-        shard.active_config = &cfg_a;
+        shard.active_config = PinnedConfigSlot::borrowed(&cfg_a);
         auto& c = shard.loop->conns[2];
         c.reset();
         i32 sv[2];
@@ -18963,7 +18982,7 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
     // A positive stale idle-return CQE rolls bytes back out of upstream_recv_buf before
     // the deferred drain runs; the separate marker must still make the fd non-reusable.
     {
-        shard.active_config = &cfg_a;
+        shard.active_config = PinnedConfigSlot::borrowed(&cfg_a);
         auto& c = shard.loop->conns[4];
         c.reset();
         i32 sv[2];
@@ -18984,7 +19003,7 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
     // Idle-return cancellation marks the old recv terminal/data stale even when
     // resp_fully_buffered was already cleared by proxy completion.
     {
-        shard.active_config = &cfg_a;
+        shard.active_config = PinnedConfigSlot::borrowed(&cfg_a);
         auto& c = shard.loop->conns[3];
         c.reset();
         i32 sv[2];
@@ -19018,7 +19037,7 @@ TEST(proxy_reuse, force_close_all_closes_deferred_idle_fd_iouring) {
         SKIP("io_uring queue init unavailable in this environment");
     }
     RouteConfig cfg{};
-    shard.active_config = &cfg;
+    shard.active_config = PinnedConfigSlot::borrowed(&cfg);
 
     test_initialize_slots(*shard.loop, 3);
     // Live client (fd >= 0) with a parked upstream fd whose recv is still draining.
@@ -19089,7 +19108,7 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
     }
     RouteConfig cfg_a{};
     RouteConfig cfg_b{};
-    shard.active_config = &cfg_a;
+    shard.active_config = PinnedConfigSlot::borrowed(&cfg_a);
 
     // Drain pools the fd: fd and pin are both released, the connection is neutral again,
     // and a second deferred return on the same connection works the same way.
@@ -19235,7 +19254,7 @@ TEST(proxy_reuse, boundary_parks_until_deferred_idle_return_drains_iouring) {
         SKIP("io_uring queue init unavailable in this environment");
     }
     RouteConfig cfg{};
-    shard.active_config = &cfg;
+    shard.active_config = PinnedConfigSlot::borrowed(&cfg);
 
     Connection* const slot = shard.loop->alloc_conn();
     REQUIRE(slot != nullptr);
@@ -19314,7 +19333,7 @@ TEST(proxy_reuse, parked_boundary_closed_before_idle_return_drains_iouring) {
         SKIP("io_uring queue init unavailable in this environment");
     }
     RouteConfig cfg{};
-    shard.active_config = &cfg;
+    shard.active_config = PinnedConfigSlot::borrowed(&cfg);
 
     Connection* const slot = shard.loop->alloc_conn();
     REQUIRE(slot != nullptr);
@@ -19369,7 +19388,7 @@ TEST(proxy_reuse, parked_boundary_resolved_during_shard_drain_closes_iouring) {
         SKIP("io_uring queue init unavailable in this environment");
     }
     RouteConfig cfg{};
-    shard.active_config = &cfg;
+    shard.active_config = PinnedConfigSlot::borrowed(&cfg);
 
     Connection* const slot = shard.loop->alloc_conn();
     REQUIRE(slot != nullptr);
@@ -19418,7 +19437,7 @@ TEST(proxy_reuse, idle_return_cancel_failure_keeps_boundary_parked_until_termina
         SKIP("io_uring queue init unavailable in this environment");
     }
     RouteConfig cfg{};
-    shard.active_config = &cfg;
+    shard.active_config = PinnedConfigSlot::borrowed(&cfg);
 
     Connection* const slot = shard.loop->alloc_conn();
     REQUIRE(slot != nullptr);
@@ -19858,7 +19877,7 @@ route GET "/gr" {
     auto listener_context = derive_listener_context(rig.lfd, declared_listener);
     REQUIRE(listener_context.has_value());
     rig.shard.loop->listener_context = listener_context.value();
-    rig.shard.route_config = &rig.program.config;
+    rig.shard.route_config = PinnedConfigSlot::borrowed(&rig.program.config);
     rig.shard.active_config = rig.shard.route_config;
     if (rig.tls_server != nullptr) rig.shard.loop->tls_server = rig.tls_server;
     REQUIRE(rig.shard.spawn(-1).has_value());
@@ -20389,7 +20408,7 @@ TEST(shard, serves_http2_proxy) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20459,7 +20478,7 @@ TEST(shard, serves_http2_jit_forward_with_response_mutations) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20517,7 +20536,7 @@ TEST(shard, serves_http2_jit_forward_stabilizes_route_param_mutation) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20569,7 +20588,7 @@ TEST(shard, serves_http2_jit_forward_after_timer_resume) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20640,7 +20659,7 @@ TEST(shard, serves_http2_proxy_truncated_upstream) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20687,7 +20706,7 @@ TEST(shard, serves_http2_proxy_rejects_request_body) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20744,7 +20763,7 @@ TEST(shard, serves_http2_jit_forward_rejects_request_body) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20802,7 +20821,7 @@ TEST(shard, serves_http2_jit_forward_accepts_deferred_empty_data) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20850,7 +20869,7 @@ TEST(shard, serves_http2_jit_forward_rejects_non_forwardable_headers) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20910,7 +20929,7 @@ TEST(shard, serves_http2_proxy_skips_1xx) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -20963,7 +20982,7 @@ TEST(shard, serves_http2_proxy_upstream_101) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -21011,7 +21030,7 @@ TEST(shard, serves_http2_proxy_no_body_status) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -21059,7 +21078,7 @@ static void run_malformed_upstream_case(rut::test::TestCase* test_case,
     auto upstream_id = cfg.add_upstream("malformed", 0x7F000001, upstream.port);
     REQUIRE(upstream_id.has_value());
     REQUIRE(cfg.add_proxy("/api", 0, upstream_id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 500));
@@ -21211,7 +21230,7 @@ TEST(proxy_e2e, retries_failed_connect_to_next_backend) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_upstream_backend(id.value(), 0x7F000001, live.port));  // backend 1: live
     REQUIRE(cfg.add_proxy("/api", 0, id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 500));
@@ -21235,7 +21254,7 @@ TEST(proxy_e2e, all_backends_unreachable_502) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_upstream_backend(id.value(), 0x7F000001, d2.port));
     REQUIRE(cfg.add_proxy("/api", 0, id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 500));
@@ -21316,7 +21335,7 @@ TEST(proxy_e2e, upstream_timeout_returns_504) {
     auto id = cfg.add_upstream("slow", 0x7F000001, stall.port);
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/api", 0, id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 500));
@@ -21353,7 +21372,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout) {
     auto id = cfg.add_upstream("slow", 0x7F000001, stall.port);
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/api", 0, id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1500));
@@ -21391,7 +21410,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout_with_response_mutations) {
     REQUIRE(id.has_value());
     REQUIRE_EQ(id.value(), 0u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_with_response_mutations_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1500));
@@ -21544,7 +21563,7 @@ TEST(websocket_e2e, passthrough_tunnel_echoes_both_ways) {
     auto id = cfg.add_upstream("b", 0x7F000001, backend.port);
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/ws", 0, id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -21601,7 +21620,7 @@ TEST(websocket_e2e, passthrough_tunnel_iouring) {
     auto id = cfg.add_upstream("b", 0x7F000001, backend.port);
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_proxy("/ws", 0, id.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     Shard<IoUringEventLoop> shard;
     i32 lfd = create_listen_socket(0).value_or(-1);
@@ -22080,7 +22099,7 @@ TEST(websocket_e2e, terminate_drop_pong_survives_every_segmentation) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_ws_terminate(
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -22196,7 +22215,7 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_ws_terminate(
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -22315,7 +22334,7 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_ws_terminate(
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -22398,7 +22417,7 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_ws_terminate(
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -22557,7 +22576,7 @@ static void check_ws_close_reason_round_trip(rut::test::TestCase* _tc, bool bran
                                  policies,
                                  branch_policy ? 2 : 0));
         const u16 expected_code = branch_policy && !close_client_direction ? 4001 : 1008;
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         Shard<Loop> shard;
         i32 listener = -1, client = -1;
         struct Cleanup {
@@ -22698,7 +22717,7 @@ static void check_fixed_ws_rewrite_round_trip(rut::test::TestCase* _tc,
                                      0,
                                      branch ? texts : nullptr,
                                      branch ? 2 : 0));
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         Shard<Loop> shard;
         i32 listener = -1, client = -1;
         struct Cleanup {
@@ -22846,7 +22865,7 @@ TEST(websocket_e2e, terminate_forwards_fragmented) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_ws_terminate(
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -22918,7 +22937,7 @@ TEST(websocket_e2e, terminate_iouring) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_ws_terminate(
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     Shard<IoUringEventLoop> shard;
     i32 lfd = create_listen_socket(0).value_or(-1);
@@ -23015,7 +23034,7 @@ TEST(route, jit_handler_unknown_body_idx_falls_back) {
     RouteConfig cfg{};
     // No response bodies registered. upstream_id=99 is out of range.
     REQUIRE(cfg.add_jit_handler("/hello", 'G', &return_200_with_body_99_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -23096,7 +23115,7 @@ TEST(shard, serves_http2_jit_handler_with_headers) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23241,7 +23260,7 @@ TEST(shard, serves_http2_request_body) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23315,7 +23334,7 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
     REQUIRE(lfd >= 0);
     const u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     guard.spawned = true;
     usleep(50000);
@@ -23423,7 +23442,7 @@ TEST(shard, serves_http2_body_defer_blocks_concurrent_async) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23485,7 +23504,7 @@ TEST(shard, serves_http2_request_body_with_synthesized_content_length) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23544,7 +23563,7 @@ TEST(shard, serves_http2_body_agnostic_jit_before_body_end) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23593,7 +23612,7 @@ TEST(shard, serves_http2_request_body_too_large) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23658,7 +23677,7 @@ TEST(shard, serves_http2_large_body_for_jit_that_ignores_body) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23720,7 +23739,7 @@ TEST(shard, rejects_http2_content_length_mismatch_on_body_agnostic_jit_route) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23774,7 +23793,7 @@ TEST(shard, rejects_http2_content_length_mismatch_on_static_route) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -23829,7 +23848,7 @@ TEST(route, jit_handler_unknown_body_idx_with_headers_falls_back) {
     u32 val_lens[] = {4};
     REQUIRE_EQ(cfg.add_response_header_set(keys, key_lens, vals, val_lens, 1), 1u);
     REQUIRE(cfg.add_jit_handler("/hello", 'G', &return_200_body_99_headers_1_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -24192,7 +24211,7 @@ TEST(route, dsl_response_body_real_socket) {
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
     }
     REQUIRE(cfg.add_jit_handler("/x", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -24273,7 +24292,7 @@ TEST(route, dsl_response_205_large_body_real_socket) {
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
     }
     REQUIRE(cfg.add_jit_handler("/reset", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -24376,7 +24395,7 @@ TEST(route, dsl_response_byte_body_real_socket) {
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
     }
     REQUIRE(cfg.add_jit_handler("/x", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -24494,7 +24513,7 @@ TEST(route, dsl_response_headers_real_socket) {
         REQUIRE_EQ(idx, static_cast<u16>(i + 1));
     }
     REQUIRE(cfg.add_jit_handler("/x", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -24594,7 +24613,7 @@ route GET "/old" {
     }
     REQUIRE_EQ(cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count), 1u);
     REQUIRE(cfg.add_jit_handler("/old", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -24710,7 +24729,7 @@ static void run_ordinary_head_pipelined_get(rut::test::TestCase* _tc, bool check
     const u16 port = get_port(guard.listen_fd);
     REQUIRE(shard.init(0, guard.listen_fd).has_value());
     guard.initialized = true;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.spawn(-1).has_value());
     guard.spawned = true;
@@ -24819,7 +24838,7 @@ TEST(route, dsl_return_forward_enters_proxy_state) {
     // accidentally falling through to 200 or 500.
     REQUIRE(cfg.add_upstream("backend", 0x7F000001, 9999).has_value());
     REQUIRE(cfg.add_jit_handler("/api", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -24906,7 +24925,7 @@ TEST(route, dsl_return_websocket_enters_proxy_state) {
     RouteConfig cfg{};
     REQUIRE(cfg.add_upstream("backend", 0x7F000001, 9999).has_value());
     REQUIRE(cfg.add_jit_handler("/ws", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -25472,7 +25491,7 @@ static bool run_jit_real_socket_status_cases(const char* src,
     // Mirror the production activation boundary: Cache descriptors must
     // come from the config produced by compilation, not test-side injection.
     cache_registry_publish_config(cfg);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     if (loop == nullptr) {
@@ -25630,7 +25649,7 @@ TEST(route, req_param_jit_handler_real_socket) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -25704,7 +25723,7 @@ TEST(route, req_header_jit_handler_real_socket) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -25780,7 +25799,7 @@ TEST(route, req_cookie_jit_handler_real_socket) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -25995,7 +26014,7 @@ TEST(route, req_query_or_allows_expected_alternative) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26071,7 +26090,7 @@ TEST(route, req_query_all_allows_expected_alternative) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26279,7 +26298,7 @@ TEST(route, req_query_accepts_parenthesized_pipe_with_bool_operator_real_socket)
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26354,7 +26373,7 @@ TEST(route, req_query_jit_handler_real_socket) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26432,7 +26451,7 @@ TEST(route, req_query_all_non_short_circuit_eager_rhs_is_observed_real_socket) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26510,7 +26529,7 @@ TEST(route, req_query_any_non_short_circuit_eager_rhs_is_observed_real_socket) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26587,7 +26606,7 @@ TEST(route, req_header_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26664,7 +26683,7 @@ TEST(route, req_header_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26741,7 +26760,7 @@ TEST(route, req_cookie_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26820,7 +26839,7 @@ TEST(route, req_cookie_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -26900,7 +26919,7 @@ TEST(route, req_query_string_all_non_short_circuit_eager_rhs_is_observed_real_so
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -27061,7 +27080,7 @@ TEST(route, forward_set_path_rewrites_upstream_request) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     {
         ScopedProxyLoop proxy;
@@ -27136,7 +27155,7 @@ TEST(route, set_path_does_not_leak_across_keepalive) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     {
         ScopedProxyLoop proxy;
@@ -27236,7 +27255,7 @@ TEST(route, target_transform_effect_does_not_leak_across_keepalive) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     {
         ScopedProxyLoop proxy;
@@ -27429,7 +27448,7 @@ TEST(route, forward_set_path_streaming_post_body) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     {
         ScopedProxyLoop proxy;
@@ -27851,7 +27870,7 @@ bool send_synced(
 struct IoUringBodyProxy {
     Shard<IoUringEventLoop> shard;
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     i32 lfd = -1;
     u16 port = 0;
     bool inited = false;
@@ -27893,7 +27912,7 @@ struct IoUringBodyProxy {
         }
         inited = true;
         if (external != nullptr) {
-            active = external;
+            active = PinnedConfigSlot::borrowed(external);
         } else {
             auto id = cfg.add_upstream("o", 0x7F000001, origin_port);
             if (!id.has_value() || !cfg.add_proxy("/post", 0, id.value()) ||
@@ -28376,7 +28395,7 @@ struct MutationBodyProxy {
         }
         inited = true;
         port = get_port(lfd);
-        shard.route_config = &source.cfg;
+        shard.route_config = PinnedConfigSlot::borrowed(&source.cfg);
         auto spawned = shard.spawn(-1);
         if (!spawned) {
             report_unexpected_io_uring_init_failure(spawned.error(),
@@ -29263,7 +29282,7 @@ struct PublicPairedHeadSourceResources {
     rut::FrontendRirModule rir{};
     rut::jit::JitEngine engine{};
     rut::RouteConfig cfg{};
-    const rut::RouteConfig* active = nullptr;
+    rut::PinnedConfigSlot active{};
     ScopedProxyLoop proxy{};
     bool engine_ready = false;
 
@@ -29382,7 +29401,7 @@ route "/" {
             cfg.policy_bundles[1].timeout_failure_policy_id != 0)
             return false;
         if (!rut::register_jit_routes(cfg, rir.module, engine)) return false;
-        active = &cfg;
+        active = PinnedConfigSlot::borrowed(&cfg);
         return true;
     }
 
@@ -30300,7 +30319,7 @@ struct ScopedIoUringProxyRequestCompletionBarrier {
             // record is the backend fd identity: remaining==0 is owner-neutral,
             // while fd/src/offset retain the exact completed warm Send.
             const bool downstream_backend_neutral =
-                send.fd == conn.fd && send.src == conn.send_buf.data() && send.offset > 0 &&
+                send.fd == conn.fd && send.src.data() == conn.send_buf.data() && send.offset > 0 &&
                 send.remaining == 0 && send.type == IoEventType::Send &&
                 send.upstream_episode == 0 && send.generation == 0;
             const bool upstream_neutral =
@@ -30314,7 +30333,7 @@ struct ScopedIoUringProxyRequestCompletionBarrier {
                 !conn.upstream_close_pause_cancel_owned && !conn.upstream_slot_held &&
                 conn.idle_return_fd < 0 && conn.upstream_recv_buf.len() == 0 &&
                 conn.on_upstream_recv == nullptr && conn.on_upstream_send == nullptr &&
-                upstream_send.src == nullptr && upstream_send.fd == -1 &&
+                upstream_send.src.data() == nullptr && upstream_send.fd == -1 &&
                 upstream_send.offset == 0 && upstream_send.remaining == 0 &&
                 upstream_send.type == IoEventType::UpstreamSend &&
                 upstream_send.upstream_episode == 0 && upstream_send.generation == 0;
@@ -30405,8 +30424,8 @@ struct ScopedIoUringProxyRequestCompletionBarrier {
         }
         initialized = true;
         port = get_port(listen.value());
-        shard.route_config = config;
-        shard.active_config = config;
+        shard.route_config = PinnedConfigSlot::borrowed(config);
+        shard.active_config = PinnedConfigSlot::borrowed(config);
         const i32 rc = pthread_create(&thread, nullptr, run, this);
         started = rc == 0;
         if (!started) teardown();
@@ -30902,7 +30921,7 @@ route POST "/" { return forward(backend, load_balance: .roundRobin) }
     const auto listener_context = derive_listener_context(listener_fd, program.listener);
     REQUIRE(listener_context.has_value());
     shard.loop->listener_context = listener_context.value();
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
@@ -31226,7 +31245,7 @@ route "/" { return forward(backend, load_balance: .roundRobin) }
         }
     } shard_guard{shard, listen_fd};
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.loop != nullptr);
     shard.loop->listener_context = listener_context;
     REQUIRE(shard.spawn(-1).has_value());
@@ -31442,7 +31461,7 @@ route "/" { return forward(backend, load_balance: .roundRobin) }
         }
     } shard_guard{shard, listen_fd};
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.loop != nullptr);
     shard.loop->listener_context = listener_context;
     REQUIRE(shard.spawn(-1).has_value());
@@ -31652,7 +31671,7 @@ route GET "/compiled-sentinel" { return 204 }
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -32024,7 +32043,7 @@ route exact GET "/static" { return local_response({
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.spawn(-1).has_value());
@@ -32361,7 +32380,7 @@ route exact "/static" { return local_response({
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -32686,7 +32705,7 @@ route exact "/static" { return local_response({
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -33009,7 +33028,7 @@ route exact "/static" { return local_response({
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -33335,7 +33354,7 @@ route exact "/static" { return local_response({
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -33718,7 +33737,7 @@ route "/" {
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -33890,7 +33909,7 @@ TEST(shard, serves_http2_jit_target_transform_initial_fails_closed) {
     H2TargetTransformShardGuard<EpollEventLoop> guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     guard.spawned = true;
     usleep(50000);
@@ -33958,7 +33977,7 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
     H2TargetTransformShardGuard<EpollEventLoop> guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     guard.spawned = true;
     usleep(50000);
@@ -34032,7 +34051,7 @@ TEST(route, target_transform_jit_rebuilds_request_policy_h1_wire) {
     REQUIRE(upstream.has_value());
     REQUIRE_EQ(upstream.value(), 0u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', compiled.handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
@@ -34172,7 +34191,7 @@ TEST(route, target_transform_public_source_reaches_h1_backend_wire) {
     REQUIRE_EQ(cfg.target_transform_count, 1u);
     CHECK(cfg.target_transforms[0].strip_prefix.eq({"/api/", 5}));
     REQUIRE(register_jit_routes(cfg, resources.rir.module, resources.engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     struct ClientFdGuard {
         i32 fd;
@@ -34702,7 +34721,7 @@ route GET "/fixed" {
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     shard.loop->listener_context = listener_context;
     REQUIRE(shard.init_access_log().has_value());
@@ -34862,8 +34881,8 @@ route GET "/fixed" {
     }
     CaptureEntry no_capture{};
     CHECK_FALSE(capture_ring->pop(no_capture));
-    CHECK_EQ(shard.route_config, &program.config);
-    CHECK_EQ(shard.active_config, &program.config);
+    CHECK_EQ(shard.route_config.config_ptr(), &program.config);
+    CHECK_EQ(shard.active_config.config_ptr(), &program.config);
     CHECK(program.config.target_transforms[0].replace_prefix.eq({"/v1/?", 5}));
     CHECK(program.config.target_transforms[1].replace_prefix.eq({"/v1/?fixed=1", 12}));
 }
@@ -35084,7 +35103,7 @@ static void run_public_complete_access_target_66(rut::test::TestCase* _tc) {
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listener.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -35171,7 +35190,7 @@ static bool run_strict_response_rejection_case(const char* response) {
     if (!id.has_value() || cfg.add_response_policy(test_response_policy_spec()) != 1u ||
         !cfg.add_jit_handler("/api", 'G', &forward_request_and_response_policy_handler))
         return false;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     if (!proxy.setup(&active, 1000)) return false;
     i32 client = connect_to(proxy.port);
@@ -35273,7 +35292,7 @@ TEST(route, forward_request_policy_rebuilds_nginx_h11_headers) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -35423,7 +35442,7 @@ TEST(route, forward_request_policy_preserve_host_lowercase_h11_wire) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -35566,7 +35585,7 @@ TEST(route, forward_request_policy_preserve_host_lowercase_strips_client_envoy_i
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -35674,7 +35693,7 @@ TEST(route, forward_request_policy_preserve_host_lowercase_post_fixed_with_respo
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -35781,7 +35800,7 @@ TEST(route, forward_request_policy_preserve_host_lowercase_post_fixed_never_reus
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     // Enable the production idle pool so a wrongly reused socket would sink
     // the second request instead of this test never exercising the path.
@@ -35953,7 +35972,7 @@ TEST(route, forward_response_policy_upstream_order_wire) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -36207,7 +36226,7 @@ TEST(route, envoy_milestone_s_local_replies_match_oracle) {
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -36318,7 +36337,7 @@ TEST(route, request_policy_buffers_fixed_content_length_body) {
     // Any-method registration is the direct equivalent of the converter's
     // method-omitted route and lets this test exercise POST without another ABI.
     REQUIRE(cfg.add_jit_handler("/api", 0, &forward_request_policy_1_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -36476,7 +36495,7 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
     auto id = cfg.add_upstream("backend", 0x7F000001, backend.port);
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_jit_handler("/api", 0, &forward_request_policy_1_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -36604,7 +36623,7 @@ TEST(shard, serves_http2_jit_request_policy_fails_closed) {
         }
     } listener{lfd};
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     struct ShardGuard {
         Shard<EpollEventLoop>& shard;
         i32& listen_fd;
@@ -36660,7 +36679,7 @@ TEST(route, response_policy_rejects_before_upstream_accept) {
     REQUIRE(cfg.add_upstream_backend(id.value(), 0x7F000001, backend.port));
     REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_response_policy_1_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -36739,7 +36758,7 @@ TEST(route, failure_policy_bundle_invalid_id_rejects_before_upstream_side_effect
     CHECK(cfg.failure_policies[0].body.ptr[2] == '\n');
     CHECK(cfg.failure_policies[0].body.ptr[3] == 'x');
     REQUIRE(cfg.add_jit_handler("/bad", 'G', &forward_invalid_bundle_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
     // Direct-RIR callers can return an out-of-range bundle id. The runtime
@@ -36795,7 +36814,7 @@ TEST(route, failure_policy_connect_error_serializes_binary_body_and_releases_slo
     REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
     REQUIRE_EQ(cfg.add_policy_bundle(1, 1), 2u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_failure_bundle_two_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
     i32 client = connect_to(proxy.port);
@@ -36885,7 +36904,7 @@ TEST(route, failure_policy_connect_error_envoy_503_records_matching_resp_status)
     REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
     REQUIRE_EQ(cfg.add_policy_bundle(1, 1), 2u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_failure_bundle_two_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
     auto ring = std::make_unique<AccessLogRing>();
@@ -36934,7 +36953,7 @@ TEST(route, failure_policy_close_intent_emits_close_and_eof) {
     REQUIRE_EQ(cfg.add_failure_policy(failure), 1u);
     REQUIRE_EQ(cfg.add_policy_bundle(0, 1), 1u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_failure_bundle_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
     i32 client = connect_to(proxy.port);
@@ -36986,7 +37005,7 @@ TEST(route, failure_policy_body_waits_for_complete_request_before_connect_error)
     REQUIRE_EQ(cfg.add_failure_policy(failure), 1u);
     REQUIRE_EQ(cfg.add_policy_bundle(0, 1), 1u);
     REQUIRE(cfg.add_jit_handler("/api", 0, &forward_request_failure_bundle_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
     i32 client = connect_to(proxy.port);
@@ -37034,7 +37053,7 @@ TEST(route, failure_policy_suppress_body_connect_error_serializes_head_bundle) {
             !cfg.add_jit_handler("/head", 'H', &forward_failure_bundle_handler))
             return false;
 
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         if (!proxy.setup(&active, 1000)) return false;
         static constexpr char kRequest[] =
@@ -37132,7 +37151,7 @@ TEST(route, response_policy_rejects_tls_admission_before_upstream_accept) {
     REQUIRE(id.has_value());
     REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_response_policy_with_tls_flag_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -37183,7 +37202,7 @@ TEST(route, response_policy_suppress_body_serializes_explicit_close_head) {
             if (!cfg.add_jit_handler("/head", 'H', &forward_head_response_policy_handler))
                 return false;
         }
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         if (!proxy.setup(&active, 1000)) return false;
 
@@ -37325,7 +37344,7 @@ TEST(route, response_and_failure_bundle_suppress_head_serializes_live_success) {
     REQUIRE_EQ(cfg.add_failure_policy(failure), 1u);
     REQUIRE_EQ(cfg.add_policy_bundle(1, 1), 1u);
     REQUIRE(cfg.add_jit_handler("/head", 'H', &forward_request_failure_bundle_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     // Enable the production idle pool so the second request proves strict
     // paired success abandons rather than returning its upstream fd.
@@ -37423,7 +37442,7 @@ TEST(route, response_policy_suppress_body_rejects_coalesced_excess) {
     REQUIRE(cfg.add_upstream("backend", 0x7F000001, backend.port).has_value());
     REQUIRE_EQ(cfg.add_response_policy(test_response_policy_head_spec()), 1u);
     REQUIRE(cfg.add_jit_handler("/head", 'H', &forward_head_response_policy_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -37487,7 +37506,7 @@ TEST(route, response_policy_serializes_strict_h1_final_response) {
     auto policy = test_response_policy_spec();
     REQUIRE_EQ(cfg.add_response_policy(policy), 1u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_request_and_response_policy_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -37565,7 +37584,7 @@ TEST(route, response_and_failure_bundle_serializes_live_success_response) {
     // The handler returns bundle 2, which intentionally proves response+failure
     // metadata can be selected together rather than only failure-only bundle 1.
     REQUIRE_EQ(cfg.add_policy_bundle(1, 1), 2u);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -37649,7 +37668,7 @@ TEST(route, response_policy_consumes_one_upstream_connection_header) {
         REQUIRE(id.has_value());
         REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
         REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_response_policy_1_handler));
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         REQUIRE(proxy.setup(&active, 1000));
 
@@ -37749,7 +37768,7 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
         REQUIRE(cfg.add_upstream("backend", 0x7F000001, backend.port).has_value());
         REQUIRE_EQ(cfg.add_response_policy(test_response_policy_request_spec()), 1u);
         REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_request_and_response_policy_handler));
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         REQUIRE(proxy.setup(&active, 1000));
         i32 client = connect_to(proxy.port);
@@ -37793,7 +37812,7 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
         REQUIRE(cfg.add_upstream("backend", 0x7F000001, backend.port).has_value());
         REQUIRE_EQ(cfg.add_response_policy(test_response_policy_request_spec()), 1u);
         REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_request_and_response_policy_handler));
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         REQUIRE(proxy.setup(&active, 1000));
         i32 client = connect_to(proxy.port);
@@ -37875,7 +37894,7 @@ TEST(route, response_policy_admits_buffered_request_policy_body) {
     REQUIRE(id.has_value());
     REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
     REQUIRE(cfg.add_jit_handler("/api", 0, &forward_request_and_response_policy_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -38011,7 +38030,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
         cfg.upstreams[id.value()].max_inflight = 1;
         REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
         REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_request_and_response_policy_handler));
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         REQUIRE(proxy.setup(&active, 1000, /*enable_reuse=*/true));
 
@@ -38056,7 +38075,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
         cfg.upstreams[id.value()].max_inflight = 1;
         REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
         REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_request_and_response_policy_handler));
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         REQUIRE(proxy.setup(&active, 1000, /*enable_reuse=*/true));
 
@@ -38101,7 +38120,7 @@ TEST(route, response_policy_rejects_pending_response_mutation_before_upstream_ac
     REQUIRE_EQ(cfg.add_response_policy(test_response_policy_spec()), 1u);
     REQUIRE(
         cfg.add_jit_handler("/api", 'G', &forward_response_policy_with_pending_mutation_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -38146,7 +38165,7 @@ TEST(shard, serves_http2_jit_response_policy_fails_closed) {
         }
     } listener{lfd};
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     struct ShardGuard {
         Shard<EpollEventLoop>& shard;
         i32& listen_fd;
@@ -38221,7 +38240,7 @@ TEST(shard, serves_http2_timer_resume_response_policy_fails_closed) {
         }
     } guard{shard, lfd};
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard.spawn(-1).has_value());
     guard.spawned = true;
     usleep(50000);
@@ -38272,7 +38291,7 @@ TEST(shard, serves_http2_response_policy_with_committed_mutation_fails_closed) {
         }
     } listener{lfd};
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = &cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&cfg);
     struct ShardGuard {
         Shard<EpollEventLoop>& shard;
         i32& listen_fd;
@@ -38327,7 +38346,7 @@ TEST(route, request_policy_rejects_multi_address_before_upstream_accept) {
     REQUIRE(id.has_value());
     REQUIRE(cfg.add_upstream_backend(id.value(), 0x7F000001, backend.port));
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_request_policy_1_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -38360,7 +38379,7 @@ TEST(route, request_policy_rejects_pending_response_mutation_before_rewrite) {
     REQUIRE(id.has_value());
     REQUIRE(
         cfg.add_jit_handler("/api", 'G', &forward_request_policy_with_pending_mutation_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
 
@@ -38427,7 +38446,7 @@ static bool run_set_header_case(const char* echo_header,
     RouteConfig cfg{};
     bool ok = false;
     if (populate_route_config(cfg, rir.module) && register_jit_routes(cfg, rir.module, engine)) {
-        const RouteConfig* active = &cfg;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
         ScopedProxyLoop proxy;
         if (proxy.setup(&active, 500)) {
             char buf[1024];
@@ -38479,7 +38498,7 @@ TEST(route, req_query_string_any_non_short_circuit_eager_rhs_is_observed_real_so
     RouteConfig cfg{};
     REQUIRE(populate_route_config(cfg, rir.module));
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -38626,7 +38645,7 @@ TEST(route, populate_route_config_binds_upstream_from_dsl) {
     CHECK_EQ(cfg.upstreams[0].addrs[0].sin_port, __builtin_bswap16(upstream_port));
     CHECK_EQ(cfg.upstreams[0].addrs[0].sin_addr.s_addr, __builtin_bswap32(0x7F000001));
     REQUIRE(cfg.add_jit_handler("/api", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -38715,7 +38734,7 @@ TEST(route, dsl_req_method_guard_real_socket) {
     // the handler so the DSL-level guard is what we're actually
     // exercising. The DSL's `route POST` token is irrelevant here.
     REQUIRE(cfg.add_jit_handler("/x", 0, handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -38801,7 +38820,7 @@ TEST(route, dsl_regex_guard_real_socket) {
 
     RouteConfig cfg{};
     REQUIRE(cfg.add_jit_handler("/api/users", 'G', handler_fn));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     RealLoop* loop = create_real_loop();
     REQUIRE(loop != nullptr);
@@ -39096,7 +39115,7 @@ route "/api" {
     REQUIRE_EQ(cfg.failure_policy_count, 1u);
     REQUIRE_EQ(cfg.policy_bundle_count, 1u);
     REQUIRE(register_jit_routes(cfg, module, resources.engine));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     ListenerSpec declared_listener{};
     declared_listener.port = 0;
@@ -39517,7 +39536,7 @@ route GET "/" {
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     shard.loop->listener_context = listener_context;
@@ -39884,7 +39903,7 @@ route GET "/" {
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     shard.loop->listener_context = listener_context;
@@ -40311,7 +40330,7 @@ route GET "/" {
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     shard.loop->listener_context = listener_context;
@@ -40875,7 +40894,7 @@ TEST(route, public_paired_head_source_reuses_downstream_iouring) {
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
     usleep(50000);
@@ -41000,7 +41019,7 @@ TEST(route, public_paired_head_source_recv_timeout_reuses_downstream_iouring) {
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     // Test-only clock acceleration before the shard thread starts.  The RUT
@@ -41151,7 +41170,7 @@ TEST(route, public_ordinary_source_fragmented_incomplete_head_uses_initial_deadl
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -41324,7 +41343,7 @@ TEST(route,
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -41495,7 +41514,7 @@ TEST(route, public_ordinary_source_get_positive_cl_fragmented_response_deadline_
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -41695,7 +41714,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -41909,7 +41928,7 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
     usleep(50000);
@@ -42073,7 +42092,7 @@ TEST(route, public_ordinary_source_bounded_buffering_timeout_and_short_eof_after
         } shard_guard{shard, listen_fd};
         const u16 port = get_port(listen_fd);
         REQUIRE(shard.init(0, listen_fd).has_value());
-        shard.route_config = &resources.cfg;
+        shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
         REQUIRE(shard.spawn(-1).has_value());
         shard_guard.spawned = true;
         usleep(50000);
@@ -42243,7 +42262,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -42510,7 +42529,7 @@ static void run_ordinary_source_local_response_request_persistence(rut::test::Te
     shard_guard.initialized = true;
     shard.owns_listen_fd = true;
     listen_guard.fd = -1;  // ownership transferred; drain may close it in the loop
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.spawn(-1).has_value());
@@ -42850,7 +42869,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -43136,7 +43155,7 @@ TEST(
     i32 listen_fd = create_listen_socket(0).value_or(-1);
     REQUIRE_GE(listen_fd, 0);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
@@ -43357,7 +43376,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     const u16 port = get_port(shard_guard.listen_fd);
     REQUIRE(shard.init(0, shard_guard.listen_fd).has_value());
     shard_guard.initialized = true;
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
 
@@ -43472,9 +43491,10 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                 if (self->conn_id != UINT32_MAX && !self->request_one_admitted &&
                     request_one_witness_in_batch && self->request_one_exact) {
                     const Connection& conn = loop->conns[self->conn_id];
-                    self->request_one_admitted = conn.fd >= 0 && conn.upstream_connect_armed &&
-                                                 conn.req_start_us != 0 && conn.recv_armed &&
-                                                 conn.request_config == self->shard.route_config;
+                    self->request_one_admitted =
+                        conn.fd >= 0 && conn.upstream_connect_armed && conn.req_start_us != 0 &&
+                        conn.recv_armed &&
+                        conn.request_config == self->shard.route_config.config_ptr();
                     if (self->request_one_admitted) {
                         self->request_one_recv_generation = request_one_witness_generation;
                         self->request_one_recv_user_data = encode_non_upstream_user_data(
@@ -43546,7 +43566,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                     self->staged_send_conn_id = static_cast<u32>((user_data >> 8) & 0xFFFFFFu);
                     self->staged_send_generation = static_cast<u32>(user_data >> 32);
                     const auto& send = loop->backend.send_state[self->conn_id];
-                    self->staged_response = send.src;
+                    self->staged_response = send.src.data();
                     self->staged_response_len = send.remaining;
                     const Connection& conn = loop->conns[self->conn_id];
                     self->request_one_owner_live =
@@ -43568,8 +43588,9 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                             nullptr;
                     self->config_state_neutral =
                         loop->config_ptr == &self->shard.active_config &&
-                        self->shard.active_config == self->shard.route_config &&
-                        *loop->config_ptr == self->shard.route_config;
+                        self->shard.active_config.config_ptr() ==
+                            self->shard.route_config.config_ptr() &&
+                        loop->config_ptr->config_ptr() == self->shard.route_config.config_ptr();
                     self->loop_not_draining = !loop->is_draining();
                     self->send_staged.store(true, std::memory_order_release);
                     while (!self->release.load(std::memory_order_acquire) && loop->is_running())
@@ -43646,7 +43667,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     REQUIRE_EQ(shard.control.pending_config.load(std::memory_order_acquire), nullptr);
     REQUIRE_EQ(shard.control.pending_jit.load(std::memory_order_acquire), nullptr);
     REQUIRE_EQ(shard.control.pending_capture.load(std::memory_order_acquire), nullptr);
-    REQUIRE_EQ(shard.active_config, shard.route_config);
+    REQUIRE_EQ(shard.active_config.config_ptr(), shard.route_config.config_ptr());
     REQUIRE_EQ(shard.loop->config_ptr, &shard.active_config);
     REQUIRE_FALSE(shard.loop->is_draining());
     REQUIRE_LT(runner.connect_result, 0);
@@ -43667,7 +43688,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                shard.loop->conns[runner.conn_id].response_header_buf.len());
     REQUIRE_EQ(runner.staged_response,
                shard.loop->conns[runner.conn_id].response_header_buf.data());
-    REQUIRE_EQ(runner.staged_response, shard.loop->backend.send_state[runner.conn_id].src);
+    REQUIRE_EQ(runner.staged_response, shard.loop->backend.send_state[runner.conn_id].src.data());
     REQUIRE_EQ(runner.staged_response_len, sizeof(kExpectedOne) - 1u);
     char staged_response_copy[sizeof(kExpectedOne)]{};
     memcpy(staged_response_copy, runner.staged_response, runner.staged_response_len);
@@ -43937,7 +43958,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     const u16 port = get_port(shard_guard.listen_fd);
     REQUIRE(shard.init(0, shard_guard.listen_fd).has_value());
     shard_guard.initialized = true;
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -44110,9 +44131,10 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                 if (self->conn_id != UINT32_MAX && !self->request_one_admitted &&
                     request_one_witness_in_batch && self->request_one_exact) {
                     const Connection& conn = loop->conns[self->conn_id];
-                    self->request_one_admitted = conn.fd >= 0 && conn.upstream_connect_armed &&
-                                                 conn.req_start_us != 0 && conn.recv_armed &&
-                                                 conn.request_config == self->shard.route_config;
+                    self->request_one_admitted =
+                        conn.fd >= 0 && conn.upstream_connect_armed && conn.req_start_us != 0 &&
+                        conn.recv_armed &&
+                        conn.request_config == self->shard.route_config.config_ptr();
                     if (self->request_one_admitted) {
                         self->request_one_recv_generation = request_one_witness_generation;
                         self->request_one_recv_user_data = encode_non_upstream_user_data(
@@ -44184,7 +44206,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                     self->staged_send_conn_id = static_cast<u32>((user_data >> 8) & 0xFFFFFFu);
                     self->staged_send_generation = static_cast<u32>(user_data >> 32);
                     const auto& send = loop->backend.send_state[self->conn_id];
-                    self->staged_response = send.src;
+                    self->staged_response = send.src.data();
                     self->staged_response_len = send.remaining;
                     const Connection& conn = loop->conns[self->conn_id];
                     self->request_one_owner_live =
@@ -44206,8 +44228,9 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                             nullptr;
                     self->config_state_neutral =
                         loop->config_ptr == &self->shard.active_config &&
-                        self->shard.active_config == self->shard.route_config &&
-                        *loop->config_ptr == self->shard.route_config;
+                        self->shard.active_config.config_ptr() ==
+                            self->shard.route_config.config_ptr() &&
+                        loop->config_ptr->config_ptr() == self->shard.route_config.config_ptr();
                     self->loop_not_draining = !loop->is_draining();
                     self->send_staged.store(true, std::memory_order_release);
                     while (!self->release.load(std::memory_order_acquire) && loop->is_running())
@@ -44284,7 +44307,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     REQUIRE_EQ(shard.control.pending_config.load(std::memory_order_acquire), nullptr);
     REQUIRE_EQ(shard.control.pending_jit.load(std::memory_order_acquire), nullptr);
     REQUIRE_EQ(shard.control.pending_capture.load(std::memory_order_acquire), nullptr);
-    REQUIRE_EQ(shard.active_config, shard.route_config);
+    REQUIRE_EQ(shard.active_config.config_ptr(), shard.route_config.config_ptr());
     REQUIRE_EQ(shard.loop->config_ptr, &shard.active_config);
     REQUIRE_FALSE(shard.loop->is_draining());
     REQUIRE_LT(runner.connect_result, 0);
@@ -44320,7 +44343,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                shard.loop->conns[runner.conn_id].response_header_buf.len());
     REQUIRE_EQ(runner.staged_response,
                shard.loop->conns[runner.conn_id].response_header_buf.data());
-    REQUIRE_EQ(runner.staged_response, shard.loop->backend.send_state[runner.conn_id].src);
+    REQUIRE_EQ(runner.staged_response, shard.loop->backend.send_state[runner.conn_id].src.data());
     REQUIRE_EQ(runner.staged_response_len, sizeof(kExpectedOne) - 1u);
     char staged_response_copy[sizeof(kExpectedOne)]{};
     memcpy(staged_response_copy, runner.staged_response, runner.staged_response_len);
@@ -44664,7 +44687,7 @@ TEST(route, ordinary_source_coalesced_strict_get_successor_iouring) {
     const u16 port = get_port(shard_guard.listen_fd);
     REQUIRE(shard.init(0, shard_guard.listen_fd).has_value());
     shard_guard.initialized = true;
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
 
@@ -44778,8 +44801,11 @@ TEST(route, ordinary_source_coalesced_strict_get_successor_iouring) {
                             self->shard.control.pending_capture.load(std::memory_order_acquire) ==
                                 nullptr &&
                             loop->config_ptr == &self->shard.active_config &&
-                            self->shard.active_config == self->shard.route_config &&
-                            *loop->config_ptr == self->shard.route_config && !loop->is_draining();
+                            self->shard.active_config.config_ptr() ==
+                                self->shard.route_config.config_ptr() &&
+                            loop->config_ptr->config_ptr() ==
+                                self->shard.route_config.config_ptr() &&
+                            !loop->is_draining();
                         self->ingress_checked.store(true, std::memory_order_release);
                         while (!self->release.load(std::memory_order_acquire) && loop->is_running())
                             sched_yield();
@@ -45049,7 +45075,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
     const u16 port = get_port(shard_guard.listen_fd);
     REQUIRE(shard.init(0, shard_guard.listen_fd).has_value());
     shard_guard.initialized = true;
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     shard.active_config = shard.route_config;
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
@@ -45275,9 +45301,9 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                             !conn.upstream_episode_quarantined &&
                             http1_pipeline_successor_tombstone_is_safe(conn) &&
                             conn.retry_req_send_len == 0 && conn.on_upstream_recv == nullptr &&
-                            conn.on_upstream_send == nullptr && upstream_send.src == nullptr &&
-                            upstream_send.fd == -1 && upstream_send.offset == 0 &&
-                            upstream_send.remaining == 0 &&
+                            conn.on_upstream_send == nullptr &&
+                            upstream_send.src.data() == nullptr && upstream_send.fd == -1 &&
+                            upstream_send.offset == 0 && upstream_send.remaining == 0 &&
                             upstream_send.type == IoEventType::UpstreamSend &&
                             upstream_send.upstream_episode == 0 && upstream_send.generation == 0;
 
@@ -45287,7 +45313,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                         const auto& send = loop->backend.send_state[self->conn_id];
                         self->exact_only_send_armed =
                             armed_sends == 1 && send.fd == conn.fd &&
-                            send.src == conn.send_buf.data() && send.offset == 0 &&
+                            send.src.data() == conn.send_buf.data() && send.offset == 0 &&
                             send.remaining == conn.send_buf.len() &&
                             send.type == IoEventType::Send && send.upstream_episode == 0 &&
                             send.generation == 0;
@@ -45316,7 +45342,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                                 // bytes already written, under the same identity.
                                 const bool kernel_send =
                                     sqe.opcode == IORING_OP_SEND && sqe.fd == conn.fd &&
-                                    sqe.addr == reinterpret_cast<u64>(send.src);
+                                    sqe.addr == reinterpret_cast<u64>(send.src.data());
                                 const bool direct_write_completion =
                                     sqe.opcode == IORING_OP_NOP &&
                                     static_cast<u32>(sqe.rw_flags) == (1u << 0);
@@ -45685,7 +45711,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -45968,7 +45994,7 @@ route GET "/buffered" {
     REQUIRE(shard.init(0, listen_fd).has_value());
     shard.owns_listen_fd = true;
     listen_fd = -1;
-    shard.route_config = &program.config;
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     shard.loop->listener_context = listener_context;
     REQUIRE(shard.init_access_log().has_value());
@@ -46065,8 +46091,8 @@ route GET "/buffered" {
     CHECK_EQ(memcmp(capture.raw_headers, kRequest, sizeof(kRequest) - 1u), 0);
     CHECK_EQ(strcmp(capture.upstream_name, "backend"), 0);
 
-    CHECK_EQ(shard.route_config, &program.config);
-    CHECK_EQ(shard.active_config, &program.config);
+    CHECK_EQ(shard.route_config.config_ptr(), &program.config);
+    CHECK_EQ(shard.active_config.config_ptr(), &program.config);
     CHECK(program.config.response_policies[0].server.eq({"nginx/1.29.7", 12}));
 }
 
@@ -46164,7 +46190,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -46401,7 +46427,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -46658,7 +46684,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -46919,7 +46945,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -47293,7 +47319,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -47673,7 +47699,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -48055,7 +48081,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -48492,7 +48518,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -48861,7 +48887,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -49121,7 +49147,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
     REQUIRE(shard.spawn(-1).has_value());
@@ -49463,7 +49489,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -49803,7 +49829,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -50119,7 +50145,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -50348,7 +50374,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -50563,7 +50589,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -50765,7 +50791,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.init_access_log().has_value());
     REQUIRE_EQ(shard.loop->access_log, shard.log_ring);
@@ -50999,7 +51025,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
@@ -51140,7 +51166,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
@@ -51276,7 +51302,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
@@ -51406,7 +51432,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -51597,7 +51623,7 @@ TEST(route, public_ordinary_source_any_trace_cl0_fragmented_response_deadline_re
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -51751,7 +51777,7 @@ TEST(route, public_ordinary_source_narrow_first_response_deadline_iouring) {
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -51973,7 +51999,7 @@ TEST(route, public_ordinary_source_distinct_response_read_deadlines_iouring) {
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_EQ(IoUringEventLoop::kDefaultUpstreamTimeout, 30u);
@@ -52222,7 +52248,7 @@ TEST(route, public_ordinary_source_get_cl0_response_deadline_reuses_downstream_i
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -52393,7 +52419,7 @@ TEST(route, public_ordinary_source_deadline_forward_after_reused_plain_forward_i
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
     usleep(50000);
@@ -52447,7 +52473,7 @@ TEST(route, public_ordinary_source_deadline_forward_after_fresh_plain_forward_io
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
     usleep(50000);
@@ -52598,7 +52624,7 @@ TEST(route, public_ordinary_source_guarded_redirect_after_reused_forward_epoll) 
     REQUIRE(backend.setup());
     PublicForwardThenGuardedRedirectSourceResources resources;
     REQUIRE(resources.compile(backend.port));
-    const RouteConfig* active = &resources.cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&resources.cfg);
 
     // A redirect is built against the declared cleartext listener.
     ListenerSpec declared_listener{};
@@ -52623,7 +52649,7 @@ TEST(route, public_ordinary_source_guarded_redirect_after_fresh_forward_epoll) {
     REQUIRE(backend.setup());
     PublicForwardThenGuardedRedirectSourceResources resources;
     REQUIRE(resources.compile(backend.port));
-    const RouteConfig* active = &resources.cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&resources.cfg);
 
     // A redirect is built against the declared cleartext listener.
     ListenerSpec declared_listener{};
@@ -52649,7 +52675,7 @@ TEST(route, public_ordinary_source_guarded_redirect_after_mutated_forward_epoll)
     REQUIRE(backend.setup());
     PublicForwardThenGuardedRedirectSourceResources resources;
     REQUIRE(resources.compile(backend.port));
-    const RouteConfig* active = &resources.cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&resources.cfg);
 
     // A redirect is built against the declared cleartext listener.
     ListenerSpec declared_listener{};
@@ -52743,7 +52769,7 @@ TEST(route, public_ordinary_source_post_cl0_response_deadline_reuses_downstream_
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -52976,7 +53002,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_deadline_starts_after_upload_io
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -53222,7 +53248,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_fragmented_response_deadline_re
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -53414,7 +53440,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_progress_then_response_deadline
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -53636,7 +53662,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -53979,7 +54005,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -54331,7 +54357,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -54784,7 +54810,7 @@ TEST(
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -55022,7 +55048,7 @@ TEST(route, public_ordinary_source_progress_then_response_deadline_iouring) {
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.loop != nullptr);
     REQUIRE_EQ(shard.loop->upstream_timeout, IoUringEventLoop::kDefaultUpstreamTimeout);
     REQUIRE_GT(IoUringEventLoop::kDefaultUpstreamTimeout, 8u);
@@ -55209,7 +55235,7 @@ TEST(route, public_paired_head_source_malformed_open_peer_reuses_downstream_iour
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
     usleep(50000);
@@ -55337,7 +55363,7 @@ TEST(route, public_paired_head_source_incomplete_then_eof_reuses_downstream_iour
     } shard_guard{shard, listen_fd};
     const u16 port = get_port(listen_fd);
     REQUIRE(shard.init(0, listen_fd).has_value());
-    shard.route_config = &resources.cfg;
+    shard.route_config = PinnedConfigSlot::borrowed(&resources.cfg);
     REQUIRE(shard.spawn(-1).has_value());
     shard_guard.spawned = true;
     usleep(50000);
@@ -55526,7 +55552,7 @@ static void ready_wait_real_loop_roundtrip(rut::test::TestCase* _tc) {
     const u16 port = get_port(resources.listen_fd);
     REQUIRE(config.add_jit_handler("/ready", 'G', &event_loop_ready_wait_handler));
     REQUIRE(shard.init(0, resources.listen_fd, 8, 64));
-    shard.route_config = &config;
+    shard.route_config = PinnedConfigSlot::borrowed(&config);
     REQUIRE(shard.spawn(-1));
     resources.client_fd = connect_to(port);
     REQUIRE(resources.client_fd >= 0);
@@ -55591,7 +55617,7 @@ static void check_preserve_host_connection_proto_tls_to_plain_origin(rut::test::
     auto cfg = std::make_unique<RouteConfig>();
     REQUIRE(populate_route_config(*cfg, resources.rir.module));
     REQUIRE(register_jit_routes(*cfg, resources.rir.module, resources.engine));
-    const RouteConfig* active = cfg.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(cfg.get());
     auto tls = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls.has_value());
     {
@@ -55679,9 +55705,9 @@ TEST(route, failover_fences_stale_passive_results) {
     RouteConfig old_config, new_config;
     REQUIRE(old_config.add_upstream("old", 0x7f000001, 9001).has_value());
     REQUIRE(new_config.add_upstream("new", 0x7f000001, 9002).has_value());
-    const RouteConfig* active = &new_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&new_config);
     struct Loop {
-        const RouteConfig** config_ptr;
+        PinnedConfigSlot* config_ptr;
     } loop{&active};
     CHECK(admit_passive_health_result(&loop, &old_config, 0));
     new_config.upstreams[0].failover_mask = 1;

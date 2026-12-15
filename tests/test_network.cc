@@ -3755,7 +3755,7 @@ TEST(response_read_timeout, h1_route_preflight_closes_before_body_wait_or_handle
     REQUIRE_EQ(config.add_policy_bundle(0, 0, 0, 5), 1u);
     REQUIRE(
         config.add_jit_handler("/upload", 'P', &response_read_timeout_preflight_handler, true, 1));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     response_read_timeout_preflight_handler_calls = 0;
 
@@ -3810,7 +3810,7 @@ TEST(response_read_timeout,
             ListenerAddress::IPv4Wildcard, ListenerTransport::Cleartext, static_cast<u16>(8080)};
         auto config = std::make_unique<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
-        const RouteConfig* active = config.get();
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
         deferred_preflight_test_outcome = DeferredPreflightTestOutcome::Redirect;
         deferred_preflight_handler_calls = 0;
@@ -3845,7 +3845,7 @@ TEST(response_read_timeout,
             ListenerAddress::IPv4Wildcard, ListenerTransport::Cleartext, static_cast<u16>(8080)};
         auto config = std::make_unique<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
-        const RouteConfig* active = config.get();
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
         deferred_preflight_test_outcome = DeferredPreflightTestOutcome::ForwardBundle;
         deferred_preflight_handler_calls = 0;
@@ -3881,7 +3881,7 @@ TEST(response_read_timeout,
         loop.setup();
         auto config = std::make_unique<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
-        const RouteConfig* active = config.get();
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
         deferred_preflight_test_outcome = outcome;
         deferred_preflight_handler_calls = 0;
@@ -3957,7 +3957,7 @@ TEST(response_buffering, unsupported_loop_rejects_before_handler_or_forward_effe
         1u);
     REQUIRE(config.add_jit_handler(
         "/buffered", kRouteMethodGet, &response_read_timeout_preflight_handler, false, 1));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     response_read_timeout_preflight_handler_calls = 0;
 
@@ -7759,7 +7759,7 @@ TEST(redirect, h1_timer_resume_uses_pinned_config_and_succeeds) {
     REQUIRE_EQ(pinned.add_redirect_policy(pinned_policy), 1u);
     REQUIRE_EQ(swapped.add_redirect_policy(swapped_policy), 1u);
     REQUIRE(pinned.add_jit_handler("/api", 'G', &h1_timer_then_redirect_handler, false));
-    const RouteConfig* active = &pinned;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
     loop.config_ptr = &active;
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -7774,7 +7774,7 @@ TEST(redirect, h1_timer_resume_uses_pinned_config_and_succeeds) {
     for (u32 i = 0; i < count; i++) loop.dispatch(events[i]);
     CHECK_EQ(conn->state, ConnState::ExecHandler);
     CHECK_EQ(conn->pending_handler_fn, &h1_timer_then_redirect_handler);
-    active = &swapped;
+    active = PinnedConfigSlot::borrowed(&swapped);
     loop.backend.clear_ops();
     resume_jit_handler(&loop, *conn);
     CHECK_EQ(conn->resp_status, 301u);
@@ -8038,7 +8038,7 @@ TEST(response_read_timeout,
     REQUIRE(
         config.add_jit_handler("/upload", 'P', &response_read_timeout_preflight_handler, true, 1));
     REQUIRE(config.add_jit_handler("/later", 'G', &response_read_timeout_later_handler, false, 0));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     response_read_timeout_preflight_handler_calls = 0;
     response_read_timeout_later_handler_calls = 0;
@@ -8185,7 +8185,7 @@ TEST(redirect, h2_initial_and_timer_resume_reject_without_proxy) {
     CHECK_EQ(h2.async_stream, 0u);
     CHECK_EQ(h2.pending_stream, 0u);
     CHECK_EQ(h2.async_kind, H2AsyncKind::None);
-    CHECK_EQ(h2.async_cfg, nullptr);
+    CHECK_EQ(h2.async_cfg.config_ptr(), nullptr);
     CHECK_EQ(h2.async_fn, nullptr);
     CHECK_FALSE(conn->epoch_held);
     CHECK_EQ(conn->pending_handler_fn, nullptr);
@@ -8353,7 +8353,7 @@ TEST(redirect, h2_immediate_rejects_before_async_or_proxy) {
     CHECK_EQ(h2.async_stream, 0u);
     CHECK_EQ(h2.pending_stream, 0u);
     CHECK_EQ(h2.async_kind, H2AsyncKind::None);
-    CHECK_EQ(h2.async_cfg, nullptr);
+    CHECK_EQ(h2.async_cfg.config_ptr(), nullptr);
     CHECK_EQ(h2.async_fn, nullptr);
     CHECK_FALSE(conn->epoch_held);
     CHECK_EQ(conn->pending_handler_fn, nullptr);
@@ -8442,7 +8442,7 @@ TEST(redirect, h1_timer_resume_rejects_without_proxy) {
     policy.target_path = {"/api/", 5};
     REQUIRE_EQ(cfg.add_redirect_policy(policy), 1u);
     REQUIRE(cfg.add_jit_handler("/api", 'G', &h1_timer_then_redirect_handler, false));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -10487,7 +10487,7 @@ u32 stage_tls_raw_send_target(
     conn.send_armed = true;
     conn.pending_ops++;
     conn.on_send = &tls_on_out_drain<IoUringEventLoop>;
-    loop.backend.send_state[conn.id] = {ciphertext,
+    loop.backend.send_state[conn.id] = {View::Borrowed::from(ciphertext, 0),
                                         conn.fd,
                                         complete ? len : 0u,
                                         complete ? 0u : len,
@@ -10741,21 +10741,28 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
                           static_cast<i32>(kDefaultInitialWindowSize),
                           true};
     H2ResetCapture no_room_capture{};
-    no_room.cb_ctx = &no_room_capture;
     no_room.on_reset = &h2_reset_capture;
     u8 short_output[12]{};
     u8 short_input[kFrameHeaderSize + 4]{};
     make_window_update(short_input, 1, 0);
     i64 short_written = 0;
-    const Http2Result no_room_result = no_room.process(
-        short_input, sizeof(short_input), short_output, sizeof(short_output), &short_written);
+    const Http2Result no_room_result = no_room.process(short_input,
+                                                       sizeof(short_input),
+                                                       short_output,
+                                                       sizeof(short_output),
+                                                       &short_written,
+                                                       &no_room_capture);
     CHECK(no_room_result.close);
     CHECK_EQ(no_room_capture.calls, 0u);
     CHECK_EQ(no_room.streams[0].state, Http2StreamState::Open);
     u8 exact_output[13]{};
     i64 exact_written = 0;
-    const Http2Result exact_result = no_room.process(
-        short_input, sizeof(short_input), exact_output, sizeof(exact_output), &exact_written);
+    const Http2Result exact_result = no_room.process(short_input,
+                                                     sizeof(short_input),
+                                                     exact_output,
+                                                     sizeof(exact_output),
+                                                     &exact_written,
+                                                     &no_room_capture);
     CHECK_FALSE(exact_result.close);
     CHECK_EQ(exact_written, 13u);
     CHECK_EQ(no_room_capture.calls, 1u);
@@ -10771,13 +10778,13 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
                      static_cast<i32>(kDefaultInitialWindowSize),
                      true};
     H2ResetCapture capture{};
-    h2.cb_ctx = &capture;
     h2.on_reset = &h2_reset_capture;
     u8 input[kFrameHeaderSize + 4]{};
     u8 output[128]{};
     i64 written = 0;
     make_window_update(input, 1, 0);
-    const Http2Result first = h2.process(input, sizeof(input), output, sizeof(output), &written);
+    const Http2Result first =
+        h2.process(input, sizeof(input), output, sizeof(output), &written, &capture);
     CHECK_FALSE(first.close);
     CHECK_EQ(capture.calls, 1u);
     CHECK_EQ(capture.stream_id, 1u);
@@ -10787,7 +10794,9 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
     REQUIRE_EQ(parse_frame_header(output, written, &rst), ParseStatus::Complete);
     CHECK_EQ(rst.type, static_cast<u8>(Http2FrameType::RstStream));
     CHECK_EQ(rst.stream_id, 1u);
-    h2.process(input, sizeof(input), output, sizeof(output), &written);
+    const Http2Result second =
+        h2.process(input, sizeof(input), output, sizeof(output), &written, &capture);
+    CHECK(second.close);
     CHECK_EQ(capture.calls, 1u);
 
     Http2Conn overflow{};
@@ -10800,10 +10809,11 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
                            static_cast<i32>(kDefaultInitialWindowSize),
                            true};
     H2ResetCapture overflow_capture{};
-    overflow.cb_ctx = &overflow_capture;
     overflow.on_reset = &h2_reset_capture;
     make_window_update(input, 1, kMaxWindowSize);
-    overflow.process(input, sizeof(input), output, sizeof(output), &written);
+    CHECK_FALSE(
+        overflow.process(input, sizeof(input), output, sizeof(output), &written, &overflow_capture)
+            .close);
     CHECK_EQ(overflow_capture.calls, 1u);
     CHECK_EQ(overflow_capture.error, Http2Error::FlowControlError);
 
@@ -10811,11 +10821,10 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
     connection_error.init();
     connection_error.preface_seen = true;
     H2ResetCapture connection_capture{};
-    connection_error.cb_ctx = &connection_capture;
     connection_error.on_reset = &h2_reset_capture;
     make_window_update(input, 0, 0);
-    const Http2Result connection_result =
-        connection_error.process(input, sizeof(input), output, sizeof(output), &written);
+    const Http2Result connection_result = connection_error.process(
+        input, sizeof(input), output, sizeof(output), &written, &connection_capture);
     CHECK(connection_result.close);
     CHECK_EQ(connection_capture.calls, 0u);
 }
@@ -10825,7 +10834,6 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     h2.init();
     h2.outbound_stream = 1;
     H2OwnerGateCapture capture{};
-    h2.cb_ctx = &capture;
     h2.on_headers = &h2_owner_gate_headers;
 
     u8 input[2048]{};
@@ -10872,8 +10880,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     i64 output_len = 0;
     u8 first_output[13]{};
     i64 first_output_len = 0;
-    const Http2Result first_result =
-        h2.process(input, input_len, first_output, sizeof(first_output), &first_output_len);
+    const Http2Result first_result = h2.process(
+        input, input_len, first_output, sizeof(first_output), &first_output_len, &capture);
     REQUIRE_FALSE(first_result.close);
     CHECK_LT(first_result.consumed, input_len);
     CHECK_EQ(h2.nstreams, 1u);
@@ -10881,7 +10889,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                                           input_len - first_result.consumed,
                                           output,
                                           sizeof(output),
-                                          &output_len);
+                                          &output_len,
+                                          &capture);
     REQUIRE_FALSE(result.close);
     CHECK_EQ(result.consumed, input_len - first_result.consumed);
     CHECK_EQ(capture.headers_calls, 1u);
@@ -10922,7 +10931,6 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     fragmented.preface_seen = true;
     fragmented.our_settings_sent = true;
     H2OwnerGateCapture fragmented_capture{};
-    fragmented.cb_ctx = &fragmented_capture;
     fragmented.on_headers = &h2_owner_gate_headers;
     fragmented.last_stream_id = 3;
     fragmented.nstreams = 1;
@@ -10950,7 +10958,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                                                             continuation_len,
                                                             fragmented_first_output,
                                                             sizeof(fragmented_first_output),
-                                                            &fragmented_first_output_len);
+                                                            &fragmented_first_output_len,
+                                                            &fragmented_capture);
     REQUIRE_FALSE(fragmented_first.close);
     CHECK_EQ(fragmented_first.consumed, 0u);
     CHECK(fragmented.cont_refuse);
@@ -10960,7 +10969,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                                                              continuation_len,
                                                              fragmented_output,
                                                              sizeof(fragmented_output),
-                                                             &fragmented_output_len);
+                                                             &fragmented_output_len,
+                                                             &fragmented_capture);
     REQUIRE_FALSE(fragmented_second.close);
     CHECK_EQ(fragmented_second.consumed, continuation_len);
     CHECK_EQ(fragmented_capture.headers_calls, 0u);
@@ -10973,7 +10983,6 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     unowned.preface_seen = true;
     unowned.our_settings_sent = true;
     H2OwnerGateCapture unowned_capture{};
-    unowned.cb_ctx = &unowned_capture;
     unowned.on_headers = &h2_owner_gate_headers;
     u8 unowned_input[256]{};
     Http2FrameHeader unowned_header{};
@@ -10989,7 +10998,8 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
                                                        kFrameHeaderSize + block_len,
                                                        unowned_output,
                                                        sizeof(unowned_output),
-                                                       &unowned_output_len);
+                                                       &unowned_output_len,
+                                                       &unowned_capture);
     CHECK_FALSE(unowned_result.close);
     CHECK_EQ(unowned_result.consumed, kFrameHeaderSize + block_len);
     CHECK_EQ(unowned_capture.headers_calls, 1u);
@@ -11084,8 +11094,8 @@ TEST(http2, head_return_status_keeps_length_without_body_owners) {
     CHECK_EQ(h2_staged_status(response, dispatch.resp_len, 1), 200u);
     CHECK_EQ(h2.outbound_stream, 0u);
     CHECK_EQ(h2.queued_stream, 0u);
-    CHECK_EQ(h2.outbound_body, nullptr);
-    CHECK_EQ(h2.queued_body, nullptr);
+    CHECK_EQ(h2.outbound_body_data(), nullptr);
+    CHECK_EQ(h2.queued_body_data(), nullptr);
     CHECK_FALSE(h2.response_flush_pending);
     const Http2Stream* head_stream = h2.find_stream(1);
     REQUIRE(head_stream != nullptr);
@@ -11232,8 +11242,8 @@ TEST(http2, json_owned_body_survives_flow_control_stall_after_arena_release) {
     h2_emit_outcome(dispatch, 1, outcome, nullptr, false);
     CHECK_EQ(conn->json_arena.current, nullptr);
     REQUIRE_EQ(h2.outbound_body_len, sizeof(json_bytes) - 1);
-    CHECK_EQ(memcmp(h2.outbound_body, json_bytes, sizeof(json_bytes) - 1), 0);
-    CHECK_EQ(h2.outbound_body, h2.jit_outbound_body);
+    CHECK_EQ(memcmp(h2.outbound_body_data(), json_bytes, sizeof(json_bytes) - 1), 0);
+    CHECK_EQ(h2.outbound_body_data(), h2.jit_outbound_body);
     conn->reset();
     pool.destroy();
 }
@@ -11267,7 +11277,7 @@ TEST(http2, proxy_synth_owner_is_transactional_and_pinned) {
                                     H2OutboundBodySource::ProxySynth,
                                     nullptr));
     CHECK_EQ(h2.outbound_source, H2OutboundBodySource::ProxySynth);
-    CHECK_EQ(h2.outbound_body, h2.pending_synth);
+    CHECK_EQ(h2.outbound_body_data(), h2.pending_synth);
     CHECK_EQ(h2.outbound_body_len, sizeof(body) - 1);
     CHECK(dispatch.resp_len > 0u);
 
@@ -11319,6 +11329,9 @@ TEST(http2, bodyless_then_owned_response_appends_transactionally) {
     h2_emit_status(dispatch, 1, 204);
     const u32 bodyless_len = dispatch.resp_len;
     REQUIRE_GT(bodyless_len, 0u);
+    auto route_cfg = std::make_unique<RouteConfig>();
+    route_cfg->response_bodies[0] = {reinterpret_cast<const char*>(body), sizeof(body), 0};
+    route_cfg->response_body_count = 1;
     REQUIRE(h2_stage_owned_response(dispatch,
                                     3,
                                     200,
@@ -11327,7 +11340,7 @@ TEST(http2, bodyless_then_owned_response_appends_transactionally) {
                                     body,
                                     sizeof(body),
                                     H2OutboundBodySource::RouteConfig,
-                                    reinterpret_cast<const RouteConfig*>(1)));
+                                    route_cfg.get()));
     CHECK_GT(dispatch.resp_len, bodyless_len);
     Http2FrameHeader first{};
     REQUIRE_EQ(parse_frame_header(response, dispatch.resp_len, &first), ParseStatus::Complete);
@@ -11367,8 +11380,8 @@ TEST(http2, outbound_pump_distinguishes_invalid_owner_from_window_block) {
     CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), &status), 0u);
     CHECK_EQ(status, H2PumpStatus::Invalid);
 
-    const u8 body[] = {'x'};
-    h2.outbound_body = body;
+    h2.jit_outbound_body[0] = 'x';
+    h2.outbound_source = H2OutboundBodySource::JitDynamic;
     h2.conn_send_window = 0;
     CHECK_EQ(h2_pump_outbound(h2, output, sizeof(output), &status), 0u);
     CHECK_EQ(status, H2PumpStatus::Blocked);
@@ -11420,7 +11433,7 @@ TEST(http2, proxy_finish_preserves_body_after_upstream_teardown) {
 
     h2_proxy_finish(&loop, *conn, parsed, kHeaderLen, 9, false);
     CHECK_EQ(h2.outbound_source, H2OutboundBodySource::ProxySynth);
-    CHECK_EQ(h2.outbound_body, h2.pending_synth);
+    CHECK_EQ(h2.outbound_body_data(), h2.pending_synth);
     CHECK_EQ(h2.outbound_body_len, 9u);
     CHECK_EQ(h2.conn_send_window, 0);
     REQUIRE_GT(conn->send_buf.len(), 0u);
@@ -11528,9 +11541,9 @@ TEST(http2, cache_hit_finish_does_not_report_origin_passive_health) {
     policy.successes = 1;
     policy.healthy_statuses[0] = 1;
     policy.unhealthy_statuses[(503 - 200) / 64] = u64{1} << ((503 - 200) % 64);
-    const RouteConfig* current = &config;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &current;
-    h2.async_cfg = &config;
+    h2.async_cfg = PinnedConfigSlot::borrowed(&config);
     h2_proxy_finish(&loop, *conn, parsed, 0, 0, false);
     CHECK_EQ(backend_health(0, 0)->passive_http_failures, 0u);
 }
@@ -11917,7 +11930,7 @@ struct H2InitialSubmitCaptureLoop : SmallLoop {
     bool submit_send(Connection& conn, const u8* buf, u32 len) {
         submit_calls++;
         if (const Http2Conn* h2 = resolve_h2(conn)) {
-            saw_owner = h2->outbound_stream == 1 && h2->outbound_body == h2->pending_synth;
+            saw_owner = h2->outbound_stream == 1 && h2->outbound_body_data() == h2->pending_synth;
             saw_proxy_source = h2->outbound_source == H2OutboundBodySource::ProxySynth;
         }
         Http2FrameHeader frame{};
@@ -12015,11 +12028,10 @@ TEST(http2, owned_response_submit_failures_release_owner_and_epoch) {
                      true};
     loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
-    static u8 body[9000];
-    memset(body, 0x3C, sizeof(body));
+    memset(h2.pending_synth, 0x3C, 9000);
     h2.outbound_stream = 1;
-    h2.outbound_body = body;
-    h2.outbound_body_len = sizeof(body);
+    h2.outbound_source = H2OutboundBodySource::ProxySynth;
+    h2.outbound_body_len = 9000;
     h2.outbound_body_offset = 128;
     u8 pending_send[64]{};
     REQUIRE_EQ(conn->send_buf.write(pending_send, sizeof(pending_send)), sizeof(pending_send));
@@ -12121,7 +12133,7 @@ TEST(http2, proxy_synth_capacity_boundary_is_exact) {
         if (expect_owner) {
             CHECK_EQ(h2.outbound_source, H2OutboundBodySource::ProxySynth);
             CHECK_EQ(h2.outbound_body_len, body_len);
-            CHECK_EQ(h2.outbound_body, h2.pending_synth);
+            CHECK_EQ(h2.outbound_body_data(), h2.pending_synth);
         } else {
             CHECK_EQ(h2.outbound_stream, 0u);
             CHECK_EQ(h2.pending_synth[0], 0xD7);
@@ -12195,7 +12207,7 @@ TEST(http2, rst_owner_processes_next_headers_after_parked_cancel) {
     RouteConfig config{};
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &rst_owner_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12293,7 +12305,7 @@ TEST(http2, window_update_owner_processes_next_headers_after_local_reset) {
     RouteConfig config{};
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &rst_owner_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12402,7 +12414,7 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
                1u);
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &staged_next_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12490,7 +12502,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
                1u);
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &staged_next_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12670,7 +12682,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
                1u);
     REQUIRE_EQ(
         config.add_jit_handler("/body", kRouteMethodGet, &h2_owned_body_header_handler, false), 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -12848,7 +12860,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
                1u);
     REQUIRE_EQ(
         config.add_jit_handler("/body", kRouteMethodGet, &h2_owned_body_header_handler, false), 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -13076,7 +13088,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
                1u);
     REQUIRE_EQ(
         config.add_jit_handler("/body", kRouteMethodGet, &h2_owned_body_header_handler, false), 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -13290,7 +13302,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
                1u);
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &staged_next_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -13386,7 +13398,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
                1u);
     REQUIRE_EQ(config.add_jit_handler("/next", kRouteMethodGet, &staged_next_route_handler, false),
                1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     ShardEpoch epoch{};
     loop.epoch = &epoch;
@@ -14105,7 +14117,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
     g_pipelined_sync_sendfile_handler_calls = 0;
     REQUIRE(config.add_jit_handler("/big", kRouteMethodGet, &pipelined_sync_sendfile_handler));
     REQUIRE(config.add_static("/next", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -15266,7 +15278,7 @@ TEST(tls_engine, accessor_helpers_track_ciphertext_offsets) {
     engine.in_off = range_constant<4>();
     CHECK_EQ(tls_engine_input_consumed(engine), 4u);
 
-    engine.out_len = range_constant<7>();
+    engine.out.commit(7);
     CHECK_EQ(tls_engine_output_len(engine), 7u);
 }
 
@@ -15381,7 +15393,7 @@ TEST(tls_iouring, failed_raw_submit_is_atomic_and_encrypted_live_owner_blocks_re
     CHECK_EQ(guard.sq_tail, sq_tail_after_submit + 1u);  // only the close cancel was submitted
     CHECK_EQ(guard.sq_entries[sq_tail_after_submit].opcode, IORING_OP_ASYNC_CANCEL);
     CHECK_EQ(guard.sq_entries[sq_tail_after_submit].addr, guard.sq_entries[0].user_data);
-    CHECK_EQ(loop.backend.send_state[0].src, raw_src);
+    CHECK_EQ(loop.backend.send_state[0].src.data(), raw_src);
     CHECK_EQ(loop.backend.send_state[0].generation, raw_generation);
 
     IoEvent target = tls_send_event(conn.id, -ECANCELED, raw_generation);
@@ -17446,7 +17458,7 @@ static rut::RateLimitKeyInput make_key_input(const char* raw,
     using namespace rut;
     RateLimitKeyInput in;
     in.peer_addr = 0x0100007F;
-    in.req_buf = raw == nullptr ? nullptr : reinterpret_cast<const u8*>(raw);
+    in.req_buf = raw;
     i64 n = 0;
     if (raw != nullptr) {
         while (raw[n]) n++;
@@ -17663,7 +17675,7 @@ TEST(rate_limit_key, malformed_h1_recovered_path_is_untrusted) {
     u32 path_len = 0;
     while (path_len < Connection::kMaxReqPathLen && conn.req_path[path_len] != '\0') path_len++;
     RateLimitKeyInput recovered{};
-    recovered.req_buf = conn.recv_buf.data();
+    recovered.req_buf = reinterpret_cast<const char*>(conn.recv_buf.data());
     recovered.req_header_end = conn.req_header_end;
     recovered.path = conn.req_path;
     recovered.path_len = path_len;
@@ -17695,7 +17707,7 @@ TEST(rate_limit_key, malformed_request_line_does_not_use_untrusted_path_fallback
 
     static constexpr char no_method_space[] = "GETX/p?uid=wrong\r\n\r\n";
     RateLimitKeyInput first{};
-    first.req_buf = reinterpret_cast<const u8*>(no_method_space);
+    first.req_buf = no_method_space;
     first.req_header_end = sizeof(no_method_space) - 1u;
     first.path = "/p?uid=trusted";
     first.path_len = 14;
@@ -17712,7 +17724,7 @@ TEST(rate_limit_key, malformed_request_line_does_not_use_untrusted_path_fallback
 
     static constexpr char no_target_space[] = "GET /p?uid=wrong\r\n\r\n";
     RateLimitKeyInput second{};
-    second.req_buf = reinterpret_cast<const u8*>(no_target_space);
+    second.req_buf = no_target_space;
     second.req_header_end = sizeof(no_target_space) - 1u;
     second.path = "/p?uid=trusted";
     second.path_len = 14;
@@ -19729,7 +19741,7 @@ TEST(upstream_reuse, non_idempotent_empty_response_failure_closes_pipelined_clie
             failure.body = {"upstream failure", 16};
             REQUIRE_EQ(config.add_failure_policy(failure), 1u);
 
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop.config_ptr = &active;
             Connection* conn = loop.alloc_conn();
             REQUIRE(conn != nullptr);
@@ -20607,7 +20619,7 @@ TEST(upstream_reuse, reusable_true_for_clean_keepalive) {
     auto* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config = &cfg;
     c->upstream_keep_alive = true;
@@ -20630,7 +20642,7 @@ TEST(upstream_reuse, reusable_rejects_stale_config) {
     rut::test::RouteConfigFixture old_owner;
     REQUIRE(old_owner.config);
     RouteConfig& old = *old_owner.config;
-    const RouteConfig* active = &cur;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cur);
     loop.config_ptr = &active;
     c->request_config = &old;  // ran on a since-swapped config
     c->upstream_keep_alive = true;
@@ -20646,7 +20658,7 @@ TEST(upstream_reuse, reusable_rejects_incomplete_upload) {
     auto* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config = &cfg;
     c->upstream_keep_alive = true;
@@ -20665,7 +20677,7 @@ TEST(upstream_reuse, reusable_rejects_failed_body_send) {
     auto* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config = &cfg;
     c->upstream_keep_alive = true;
@@ -23951,7 +23963,7 @@ static u64 pre_route_root_handler(void*, jit::HandlerCtx*, const u8*, u32, void*
 static Connection* dispatch_unmatched_request(SmallLoop& loop,
                                               RouteConfig& config,
                                               const char* request) {
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     Connection* conn = loop.alloc_conn();
     if (conn == nullptr) return nullptr;
@@ -24122,7 +24134,7 @@ TEST(request_admission, origin_connect_rejected_before_handler_or_upstream) {
         loop.close_conn(*invalid_ipv6);
     }
     loop.backend.fail_send = true;
-    const RouteConfig* active = &local;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&local);
     loop.config_ptr = &active;
     rejected = loop.alloc_conn();
     REQUIRE(rejected != nullptr);
@@ -24219,7 +24231,7 @@ TEST(request_admission, absolute_target_rejected_before_handler_or_upstream) {
         loop.close_conn(*origin);
     }
     loop.backend.fail_send = true;
-    const RouteConfig* active = &local;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&local);
     loop.config_ptr = &active;
     rejected = loop.alloc_conn();
     REQUIRE(rejected != nullptr);
@@ -24450,7 +24462,7 @@ TEST(request_admission, h2_fragment_rejected_before_handler_or_upstream) {
     REQUIRE(config.add_static("/admin", kRouteMethodGet, 204));
     REQUIRE(config.add_jit_handler("/forward", kRouteMethodAny, &pre_route_root_handler, false));
     pre_route_root_handler_calls = 0;
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     const char* targets[] = {"/forward#frag", "/forward?x=1#frag", "/admin?x=%23frag"};
     for (const char* target : targets) {
@@ -24599,7 +24611,7 @@ static void check_transfer_encoding_rejection_response_version(rut::test::TestCa
     auto config = std::make_unique<RouteConfig>();
     REQUIRE(config->add_upstream("backend", 0x7f000001, 9000).has_value());
     REQUIRE(config->add_proxy("/", kRouteMethodAny, 0));
-    const RouteConfig* active = config.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
     loop->config_ptr = &active;
 
     Connection* conn = loop->alloc_conn();
@@ -24741,7 +24753,7 @@ TEST(request_admission, unsupported_transfer_framing_rejected_before_route_or_up
     // a later framing field cannot be hidden behind an invalid length prefix.
     pre_route_root_handler_calls = 0;
     loop.backend.clear_ops();
-    const RouteConfig* active = &jit_forward;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&jit_forward);
     loop.config_ptr = &active;
     Connection* fragmented = loop.alloc_conn();
     REQUIRE(fragmented != nullptr);
@@ -24871,7 +24883,7 @@ TEST(request_admission, fragmented_and_pipelined_fragment_targets_close) {
     loop.setup();
     RouteConfig config{};
     REQUIRE(config.add_static("/admin", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
@@ -24913,7 +24925,7 @@ TEST(request_admission, fragmented_and_pipelined_fragment_targets_close) {
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
 
     loop.backend.fail_send = true;
-    const RouteConfig* failed_active = &config;
+    PinnedConfigSlot failed_active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &failed_active;
     Connection* failed = loop.alloc_conn();
     REQUIRE(failed != nullptr);
@@ -25163,7 +25175,7 @@ TEST(pre_route_local_response,
     loop.inject_and_dispatch(make_ev(trace_id, IoEventType::Send, kPartial));
     CHECK_EQ(trace->send_progress, kPartial);
     auto replacement = std::make_unique<RouteConfig>();
-    const RouteConfig* replacement_active = replacement.get();
+    PinnedConfigSlot replacement_active = PinnedConfigSlot::borrowed(replacement.get());
     loop.config_ptr = &replacement_active;
     CHECK_EQ(trace->request_config, &config);
     CHECK_EQ(metrics.requests_total, 0u);
@@ -25379,7 +25391,7 @@ TEST(pre_route_local_response,
     loop.backend.clear_ops();
     REQUIRE_EQ(reused->recv_buf.write(reinterpret_cast<const u8*>(kTrace), sizeof(kTrace) - 1u),
                sizeof(kTrace) - 1u);
-    const RouteConfig* reused_active = &config;
+    PinnedConfigSlot reused_active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &reused_active;
     on_header_received<SmallLoop>(
         &loop,
@@ -25496,7 +25508,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(sequential->recv_buf.write(reinterpret_cast<const u8*>(kSequentialHead),
                                           sizeof(kSequentialHead) - 1),
                sizeof(kSequentialHead) - 1);
-    const RouteConfig* sequential_config = valid.get();
+    PinnedConfigSlot sequential_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &sequential_config;
     on_header_received<SmallLoop>(
         &loop,
@@ -25532,7 +25544,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(sequential_delete->recv_buf.write(reinterpret_cast<const u8*>(kSequentialDelete),
                                                  sizeof(kSequentialDelete) - 1u),
                sizeof(kSequentialDelete) - 1u);
-    const RouteConfig* sequential_delete_config = valid.get();
+    PinnedConfigSlot sequential_delete_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &sequential_delete_config;
     on_header_received<SmallLoop>(&loop,
                                   *sequential_delete,
@@ -25569,7 +25581,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(sequential_put->recv_buf.write(reinterpret_cast<const u8*>(kSequentialPut),
                                               sizeof(kSequentialPut) - 1u),
                sizeof(kSequentialPut) - 1u);
-    const RouteConfig* sequential_put_config = valid.get();
+    PinnedConfigSlot sequential_put_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &sequential_put_config;
     on_header_received<SmallLoop>(
         &loop,
@@ -25606,7 +25618,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(sequential_patch->recv_buf.write(reinterpret_cast<const u8*>(kSequentialPatch),
                                                 sizeof(kSequentialPatch) - 1u),
                sizeof(kSequentialPatch) - 1u);
-    const RouteConfig* sequential_patch_config = valid.get();
+    PinnedConfigSlot sequential_patch_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &sequential_patch_config;
     on_header_received<SmallLoop>(&loop,
                                   *sequential_patch,
@@ -25636,7 +25648,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(
         coalesced->recv_buf.write(reinterpret_cast<const u8*>(kCoalesced), sizeof(kCoalesced) - 1),
         sizeof(kCoalesced) - 1);
-    const RouteConfig* coalesced_config = valid.get();
+    PinnedConfigSlot coalesced_config = PinnedConfigSlot::borrowed(valid.get());
     loop.config_ptr = &coalesced_config;
     on_header_received<SmallLoop>(
         &loop,
@@ -25851,13 +25863,13 @@ TEST(exact_local_response,
     closes_without_effect(*forged_count, "GET /miss HTTP/1.1\r\nHost: x\r\n\r\n", 0);
 
     auto omitted = std::make_unique<RouteConfig>();
-    const RouteConfig* active = valid.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(valid.get());
     ShardControlBlock control{};
     loop.config_ptr = &active;
     loop.control = &control;
     control.pending_config.store(omitted.get(), std::memory_order_release);
     loop.poll_command();
-    REQUIRE(active == omitted.get());
+    REQUIRE(active.config_ptr() == omitted.get());
     loop.backend.clear_ops();
     Connection* legacy = dispatch_unmatched_request(
         loop, *omitted, "GET /miss HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
@@ -26038,7 +26050,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(
         reused->recv_buf.write(reinterpret_cast<const u8*>(kSuccessor), sizeof(kSuccessor) - 1),
         sizeof(kSuccessor) - 1);
-    const RouteConfig* active = config.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
     loop.config_ptr = &active;
     on_header_received<SmallLoop>(
         &loop,
@@ -26062,7 +26074,7 @@ TEST(exact_local_response,
     REQUIRE_EQ(
         pipelined->recv_buf.write(reinterpret_cast<const u8*>(kPipelined), sizeof(kPipelined) - 1),
         sizeof(kPipelined) - 1);
-    const RouteConfig* pipelined_active = config.get();
+    PinnedConfigSlot pipelined_active = PinnedConfigSlot::borrowed(config.get());
     loop.config_ptr = &pipelined_active;
     on_header_received<SmallLoop>(
         &loop,
@@ -26125,7 +26137,7 @@ TEST(exact_local_response,
 
     RouteConfig& config = *config_owner.config;
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     static constexpr char kCl0Post[] =
@@ -26341,7 +26353,7 @@ TEST(exact_local_response,
     const auto kConfigOwner = std::make_unique<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     static constexpr char kDelete[] =
         "DELETE /static HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
@@ -26403,7 +26415,7 @@ TEST(exact_local_response,
     replacement_exact[0] = make_exact_local_binding("/static", kRouteMethodAny, 1);
     REQUIRE(replacement.install_strict_local_response_table(
         &replacement_policy, 1, replacement_unmatched, replacement_exact, 1));
-    active = &replacement;
+    active = PinnedConfigSlot::borrowed(&replacement);
     loop.config_ptr = &active;
     CHECK_EQ(conn->request_config, &config);
     static constexpr u32 kPartial = 7;
@@ -26449,7 +26461,7 @@ TEST(exact_local_response,
 
     // EPIPE releases request/epoch ownership exactly once but never publishes
     // successful completion, access, capture, or an upstream attempt.
-    active = &config;
+    active = PinnedConfigSlot::borrowed(&config);
     loop.backend.clear_ops();
     Connection* failed = dispatch_unmatched_request(loop, config, kDelete);
     REQUIRE(failed != nullptr);
@@ -26489,7 +26501,7 @@ TEST(exact_local_response,
     const auto kConfigOwner = std::make_unique<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     static constexpr char kPut[] = "PUT /static HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
 
@@ -26550,7 +26562,7 @@ TEST(exact_local_response,
     replacement_exact[0] = make_exact_local_binding("/static", kRouteMethodAny, 1);
     REQUIRE(replacement.install_strict_local_response_table(
         &replacement_policy, 1, replacement_unmatched, replacement_exact, 1));
-    active = &replacement;
+    active = PinnedConfigSlot::borrowed(&replacement);
     loop.config_ptr = &active;
     CHECK_EQ(conn->request_config, &config);
     static constexpr u32 kPartial = 7;
@@ -26596,7 +26608,7 @@ TEST(exact_local_response,
 
     // EPIPE releases request/epoch ownership exactly once without publishing a
     // successful completion, access/capture entry, or upstream attempt.
-    active = &config;
+    active = PinnedConfigSlot::borrowed(&config);
     loop.backend.clear_ops();
     Connection* failed = dispatch_unmatched_request(loop, config, kPut);
     REQUIRE(failed != nullptr);
@@ -26636,7 +26648,7 @@ TEST(exact_local_response,
     const auto kConfigOwner = std::make_unique<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     static constexpr char kPatch[] =
         "PATCH /static HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
@@ -26698,7 +26710,7 @@ TEST(exact_local_response,
     replacement_exact[0] = make_exact_local_binding("/static", kRouteMethodAny, 1);
     REQUIRE(replacement.install_strict_local_response_table(
         &replacement_policy, 1, replacement_unmatched, replacement_exact, 1));
-    active = &replacement;
+    active = PinnedConfigSlot::borrowed(&replacement);
     loop.config_ptr = &active;
     CHECK_EQ(conn->request_config, &config);
     static constexpr u32 kPartial = 7;
@@ -26744,7 +26756,7 @@ TEST(exact_local_response,
 
     // EPIPE releases request/epoch ownership exactly once without publishing a
     // successful completion, access/capture entry, or upstream attempt.
-    active = &config;
+    active = PinnedConfigSlot::borrowed(&config);
     loop.backend.clear_ops();
     Connection* failed = dispatch_unmatched_request(loop, config, kPatch);
     REQUIRE(failed != nullptr);
@@ -27111,7 +27123,7 @@ TEST(exact_local_response, depth_one_matching_exclusions_fail_before_second_resp
         RouteConfig config{};
         REQUIRE(install_representation200_exact(config, "/static"));
         REQUIRE(config.add_static("/", kRouteMethodGet, 204));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop.config_ptr = &active;
         Connection* conn = loop.alloc_conn();
         REQUIRE(conn != nullptr);
@@ -27141,7 +27153,7 @@ TEST(exact_local_response,
     loop.setup();
     RouteConfig config{};
     REQUIRE(install_representation200_exact(config, "/static"));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
@@ -27386,7 +27398,7 @@ TEST(unmatched_local_response,
     REQUIRE_EQ(config.add_strict_local_response_policy(policy), 1u);
     REQUIRE(config.set_unmatched_policy_id(kRouteMethodAny, 1));
     REQUIRE(config.unmatched_policy_table_is_valid());
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -27573,7 +27585,7 @@ bool configure_strict_local_send_failure_loop(StrictLocalSendFailureLoop& loop,
                                               AccessLogRing& access,
                                               CaptureRing& capture,
                                               ShardEpoch& epoch,
-                                              const RouteConfig*& active,
+                                              PinnedConfigSlot& active,
                                               RouteConfig& config,
                                               bool no_content204 = false) {
     loop.setup();
@@ -27590,7 +27602,7 @@ bool configure_strict_local_send_failure_loop(StrictLocalSendFailureLoop& loop,
         !config.set_unmatched_policy_id(kRouteMethodAny, 1) ||
         !config.unmatched_policy_table_is_valid())
         return false;
-    active = &config;
+    active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     return true;
 }
@@ -27607,7 +27619,7 @@ TEST(unmatched_local_response,
         rut::test::RouteConfigFixture config_owner;
         REQUIRE(config_owner.config);
         RouteConfig& config = *config_owner.config;
-        const RouteConfig* active = nullptr;
+        PinnedConfigSlot active{};
         REQUIRE(configure_strict_local_send_failure_loop(
             loop, metrics, access, capture, epoch, active, config, true));
         REQUIRE_EQ(strict_local_response_policy_profile(config.strict_local_response_policies[0]),
@@ -27680,7 +27692,7 @@ TEST(unmatched_local_response,
     rut::test::RouteConfigFixture config_owner;
     REQUIRE(config_owner.config);
     RouteConfig& config = *config_owner.config;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     REQUIRE(configure_strict_local_send_failure_loop(
         loop, metrics, access, capture, epoch, active, config));
 
@@ -27742,7 +27754,7 @@ TEST(unmatched_local_response,
     rut::test::RouteConfigFixture config_owner;
     REQUIRE(config_owner.config);
     RouteConfig& config = *config_owner.config;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     REQUIRE(configure_strict_local_send_failure_loop(
         loop, metrics, access, capture, epoch, active, config));
 
@@ -27813,7 +27825,7 @@ TEST(unmatched_local_response,
     rut::test::RouteConfigFixture config_owner;
     REQUIRE(config_owner.config);
     RouteConfig& config = *config_owner.config;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     REQUIRE(configure_strict_local_send_failure_loop(
         loop, metrics, access, capture, epoch, active, config));
 
@@ -27873,7 +27885,7 @@ TEST(unmatched_local_response,
     rut::test::RouteConfigFixture config_owner;
     REQUIRE(config_owner.config);
     RouteConfig& config = *config_owner.config;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     REQUIRE(configure_strict_local_send_failure_loop(
         loop, metrics, access, capture, epoch, active, config));
 
@@ -28664,14 +28676,14 @@ TEST(unmatched_local_response, reload_publication_is_consumed_and_inflight_reque
     REQUIRE_EQ(configured->add_strict_local_response_policy(policy), 1u);
     REQUIRE(configured->set_unmatched_policy_id(kRouteMethodOptions, 1));
     REQUIRE(configured->unmatched_policy_table_is_valid());
-    const RouteConfig* active = omitted.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(omitted.get());
     ShardControlBlock control{};
     loop.config_ptr = &active;
     loop.control = &control;
 
     control.pending_config.store(configured.get(), std::memory_order_release);
     loop.poll_command();
-    REQUIRE(active == configured.get());
+    REQUIRE(active.config_ptr() == configured.get());
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
     static constexpr char kRequest[] = "OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -28690,7 +28702,7 @@ TEST(unmatched_local_response, reload_publication_is_consumed_and_inflight_reque
     // remains pinned to the config that owned its policy bytes.
     control.pending_config.store(omitted.get(), std::memory_order_release);
     loop.poll_command();
-    CHECK(active == omitted.get());
+    CHECK(active.config_ptr() == omitted.get());
     CHECK(conn->request_config == configured.get());
     const u32 send_len = conn->send_buf.len();
     loop.inject_and_dispatch(make_ev(conn->id, IoEventType::Send, static_cast<i32>(send_len)));
@@ -28720,7 +28732,7 @@ TEST(unmatched_local_response, representation200_reload_keeps_owned_bytes_pinned
     REQUIRE_EQ(configured->add_strict_local_response_policy(policy), 1u);
     REQUIRE(configured->set_unmatched_policy_id(kRouteMethodAny, 1));
     REQUIRE(configured->unmatched_policy_table_is_valid());
-    const RouteConfig* active = configured.get();
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(configured.get());
     ShardControlBlock control{};
     loop.config_ptr = &active;
     loop.control = &control;
@@ -28741,7 +28753,7 @@ TEST(unmatched_local_response, representation200_reload_keeps_owned_bytes_pinned
 
     control.pending_config.store(omitted.get(), std::memory_order_release);
     loop.poll_command();
-    CHECK(active == omitted.get());
+    CHECK(active.config_ptr() == omitted.get());
     CHECK(conn->request_config == configured.get());
     const u32 send_len = conn->send_buf.len();
     loop.inject_and_dispatch(make_ev(conn->id, IoEventType::Send, static_cast<i32>(send_len)));
@@ -28797,7 +28809,7 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
         loop.setup();
         ShardEpoch epoch{};
         loop.epoch = &epoch;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop.config_ptr = &active;
         Connection* conn = loop.alloc_conn();
         REQUIRE(conn != nullptr);
@@ -28838,8 +28850,8 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
         CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
         CHECK_EQ(h2.pending_stream, 0u);
         CHECK_EQ(h2.async_stream, 0u);
-        CHECK(h2.pending_route_config == nullptr);
-        CHECK(h2.async_cfg == nullptr);
+        CHECK(h2.pending_route_config.config_ptr() == nullptr);
+        CHECK(h2.async_cfg.config_ptr() == nullptr);
         CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 2u);
         CHECK_FALSE(conn->epoch_held);
         CHECK_EQ(conn->upstream_fd, -1);
@@ -29164,7 +29176,7 @@ TEST(pipeline, burst_past_depth_limit_serves_and_accounts_every_request) {
     loop.access_log = &access;
     loop.epoch = &epoch;
     REQUIRE(loop.set_capture(&capture));
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     loop.config_ptr = &active;
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -29423,7 +29435,7 @@ TEST(http1_header_admission, initial_incomplete_45_then_57_is_neutral_and_dispat
     RouteConfig config{};
     REQUIRE(
         config.add_jit_handler("/ledger", kRouteMethodGet, &http1_header_admission_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -29522,7 +29534,7 @@ TEST(http1_header_admission, initial_suffix_fragments_remain_neutral_until_compl
     RouteConfig config{};
     REQUIRE(
         config.add_jit_handler("/ledger", kRouteMethodGet, &http1_header_admission_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
@@ -31936,7 +31948,7 @@ TEST(access_request_size,
     REQUIRE(local_config_owner.config);
     RouteConfig& local_config = *local_config_owner.config;
     REQUIRE(local_config.add_static("/local", kRouteMethodGet, 204));
-    const RouteConfig* active = &local_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&local_config);
     loop.config_ptr = &active;
     on_header_received<SmallLoop>(
         &loop, *reused, make_ev(reused->id, IoEventType::Recv, static_cast<i32>(kLocalRequestLen)));
@@ -32005,7 +32017,7 @@ TEST(access_request_size,
     REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
     REQUIRE(config.add_jit_handler(
         "/upload", kRouteMethodPost, &access_request_size_fixed_body_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -32182,7 +32194,7 @@ TEST(access_request_size,
     REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
     REQUIRE(config.add_jit_handler(
         "/ledger", kRouteMethodGet, &access_request_size_connect_failure_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -32327,7 +32339,7 @@ TEST(access_request_size,
     REQUIRE_EQ(config.upstreams[0].addr_count, 1u);
     REQUIRE(config.add_jit_handler(
         "/ledger", kRouteMethodGet, &access_request_size_connect_failure_handler, false));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
 
     Connection* conn = loop.alloc_conn();
@@ -32553,7 +32565,7 @@ TEST(access_log_snapshot, production_start_successors_pipeline_and_reuse_are_iso
     REQUIRE_EQ(
         first->recv_buf.write(reinterpret_cast<const u8*>(kSuccessor), sizeof(kSuccessor) - 1u),
         sizeof(kSuccessor) - 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     on_header_received<SmallLoop>(
         &loop,
@@ -33457,25 +33469,31 @@ TEST(epoll_loop, close_clears_partial_send_state) {
 
     // Simulate a partial client→upstream and upstream→client send still recorded
     // when the connection closes.
-    loop->backend.send_state[cid] = {
-        reinterpret_cast<const u8*>(0x1000), 7, 0, 16, IoEventType::Send, false, 0};
-    loop->backend.upstream_send_state[cid] = {reinterpret_cast<const u8*>(0x2000),
-                                              9,
-                                              0,
-                                              16,
-                                              IoEventType::UpstreamSend,
-                                              false,
-                                              0,
-                                              c->upstream_episode};
+    loop->backend.send_state[cid] = {View::Borrowed::from(reinterpret_cast<const u8*>(0x1000), 0),
+                                     7,
+                                     0,
+                                     16,
+                                     IoEventType::Send,
+                                     false,
+                                     0};
+    loop->backend.upstream_send_state[cid] = {
+        View::Borrowed::from(reinterpret_cast<const u8*>(0x2000), 0),
+        9,
+        0,
+        16,
+        IoEventType::UpstreamSend,
+        false,
+        0,
+        c->upstream_episode};
 
     loop->close_conn(*c);
 
     CHECK_EQ(loop->backend.send_state[cid].remaining, 0u);
     CHECK_EQ(loop->backend.send_state[cid].fd, -1);
-    CHECK(loop->backend.send_state[cid].src == nullptr);
+    CHECK(loop->backend.send_state[cid].src.data() == nullptr);
     CHECK_EQ(loop->backend.upstream_send_state[cid].remaining, 0u);
     CHECK_EQ(loop->backend.upstream_send_state[cid].fd, -1);
-    CHECK(loop->backend.upstream_send_state[cid].src == nullptr);
+    CHECK(loop->backend.upstream_send_state[cid].src.data() == nullptr);
 
     loop->shutdown();
     destroy_real_loop(loop);
@@ -33637,7 +33655,8 @@ TEST(epoll_loop, add_recv_preserves_pending_send_epollout) {
     // the client recv must keep EPOLLOUT so the send still drains.
     REQUIRE(loop->backend.add_recv(dfds[0], cid));
     static const u8 down[] = {'P', 'O', 'N', 'G'};
-    loop->backend.send_state[cid] = {down, dfds[0], 0, sizeof(down), IoEventType::Send, false, 0};
+    loop->backend.send_state[cid] = {
+        View::Borrowed::from(down, 0), dfds[0], 0, sizeof(down), IoEventType::Send, false, 0};
     REQUIRE(loop->backend.add_recv(dfds[0], cid));
     IoEvent ev[8];
     u32 n = loop->backend.wait(ev, 8, loop->conns, RealLoop::kMaxConns);
@@ -33652,7 +33671,7 @@ TEST(epoll_loop, add_recv_preserves_pending_send_epollout) {
     REQUIRE(loop->begin_upstream_episode(*c));
     REQUIRE(loop->backend.add_recv_upstream(ufds[0], cid, loop->conns[cid].upstream_episode));
     static const u8 up[] = {'P', 'I', 'N', 'G'};
-    loop->backend.upstream_send_state[cid] = {up,
+    loop->backend.upstream_send_state[cid] = {View::Borrowed::from(up, 0),
                                               ufds[0],
                                               0,
                                               sizeof(up),
@@ -33671,12 +33690,12 @@ TEST(epoll_loop, add_recv_preserves_pending_send_epollout) {
     // TLS-pending sub-branches: WANT_READ keeps EPOLLIN only, WANT_WRITE adds
     // EPOLLOUT. Just exercise the re-arm paths (no SSL drive).
     loop->backend.send_state[cid] = {
-        down, dfds[0], 0, sizeof(down), IoEventType::Send, true, EPOLLIN};
+        View::Borrowed::from(down, 0), dfds[0], 0, sizeof(down), IoEventType::Send, true, EPOLLIN};
     CHECK(loop->backend.add_recv(dfds[0], cid));
     loop->backend.send_state[cid] = {
-        down, dfds[0], 0, sizeof(down), IoEventType::Send, true, EPOLLOUT};
+        View::Borrowed::from(down, 0), dfds[0], 0, sizeof(down), IoEventType::Send, true, EPOLLOUT};
     CHECK(loop->backend.add_recv(dfds[0], cid));
-    loop->backend.upstream_send_state[cid] = {up,
+    loop->backend.upstream_send_state[cid] = {View::Borrowed::from(up, 0),
                                               ufds[0],
                                               0,
                                               sizeof(up),
@@ -33939,12 +33958,12 @@ TEST(epoll_loop, poll_command_config_swap) {
     // Wire control block
     ShardControlBlock ctrl{};
     RouteConfig cfg{};
-    const RouteConfig* cfg_ptr = nullptr;
+    PinnedConfigSlot cfg_ptr{};
     loop->control = &ctrl;
     loop->config_ptr = &cfg_ptr;
     ctrl.pending_config.store(&cfg, std::memory_order_relaxed);
     loop->poll_command();
-    CHECK_EQ(cfg_ptr, &cfg);
+    CHECK_EQ(cfg_ptr.config_ptr(), &cfg);
     loop->shutdown();
     destroy_real_loop(loop);
 }
@@ -34009,7 +34028,7 @@ TEST(epoll_episode, invalid_upstream_registration_has_no_side_effects) {
     CHECK_FALSE(backend.add_connect(-1, 0, nullptr, 0, -1));
     CHECK_EQ(backend.upstream_fd_map[0], -1);
     CHECK_EQ(backend.pending_count, pending_before);
-    CHECK_EQ(backend.upstream_send_state[0].src, before.src);
+    CHECK_EQ(backend.upstream_send_state[0].src.data(), before.src.data());
     CHECK_EQ(backend.upstream_send_state[0].upstream_episode, before.upstream_episode);
     backend.pause_upstream_recv(0, 0, true);
     backend.quiesce_recv(0, true, kInvalidUpstreamEventEpisode);
@@ -34032,8 +34051,8 @@ TEST(epoll_send, signed_registration_rejects_out_of_range_inputs) {
     CHECK_FALSE(backend.add_send_upstream(-1, 0, nullptr, 0, -1));
     CHECK_FALSE(backend.add_send_tls(connection, nullptr, too_large));
     CHECK_EQ(backend.pending_count, 0u);
-    CHECK_EQ(backend.send_state[0].src, nullptr);
-    CHECK_EQ(backend.upstream_send_state[0].src, nullptr);
+    CHECK_EQ(backend.send_state[0].src.data(), nullptr);
+    CHECK_EQ(backend.upstream_send_state[0].src.data(), nullptr);
     CHECK_EQ(backend.downstream_fd_map[0], -1);
     CHECK_EQ(backend.upstream_fd_map[0], -1);
     backend.shutdown();
@@ -34067,7 +34086,7 @@ TEST(epoll_episode_lifecycle, clean_begin_and_strict_preconditions) {
     backend.upstream_fd_map[conn.id] = -1;
 
     static const u8 payload[] = {'d', 'i', 'r', 't', 'y'};
-    backend.upstream_send_state[conn.id] = {payload,
+    backend.upstream_send_state[conn.id] = {View::Borrowed::from(payload, 0),
                                             123,
                                             0,
                                             sizeof(payload),
@@ -34113,8 +34132,14 @@ TEST(epoll_episode_lifecycle, retire_requires_matching_detached_current_state) {
     backend.upstream_fd_map[conn.id] = -1;
 
     static const u8 payload[] = {'s', 't', 'a', 'l', 'e'};
-    backend.upstream_send_state[conn.id] = {
-        payload, 456, 0, sizeof(payload), IoEventType::UpstreamSend, false, 0, 9};
+    backend.upstream_send_state[conn.id] = {View::Borrowed::from(payload, 0),
+                                            456,
+                                            0,
+                                            sizeof(payload),
+                                            IoEventType::UpstreamSend,
+                                            false,
+                                            0,
+                                            9};
     CHECK_FALSE(backend.retire_upstream_episode_after_detach(conn, 9));
     CHECK_EQ(backend.active_upstream_episode[conn.id], 9u);
     CHECK_EQ(conn.upstream_episode, 9u);
@@ -34153,8 +34178,14 @@ TEST(epoll_episode_lifecycle, unexpected_del_failure_closes_and_is_not_reusable)
     conn.upstream_send_armed = true;
 
     static const u8 payload[] = {'s', 't', 'a', 'l', 'e'};
-    backend.upstream_send_state[conn.id] = {
-        payload, fds[0], 0, sizeof(payload), IoEventType::UpstreamSend, false, 0, 1};
+    backend.upstream_send_state[conn.id] = {View::Borrowed::from(payload, 0),
+                                            fds[0],
+                                            0,
+                                            sizeof(payload),
+                                            IoEventType::UpstreamSend,
+                                            false,
+                                            0,
+                                            1};
 
     // The injected failure is deterministic and occurs on the DEL itself,
     // after the fd has been registered in epoll.
@@ -34172,7 +34203,7 @@ TEST(epoll_episode_lifecycle, unexpected_del_failure_closes_and_is_not_reusable)
     CHECK_FALSE(conn.upstream_recv_armed);
     CHECK_FALSE(conn.upstream_send_armed);
     CHECK_EQ(backend.upstream_fd_map[conn.id], -1);
-    CHECK_EQ(backend.upstream_send_state[conn.id].src, nullptr);
+    CHECK_EQ(backend.upstream_send_state[conn.id].src.data(), nullptr);
     CHECK_EQ(backend.upstream_send_state[conn.id].fd, -1);
     CHECK_EQ(backend.upstream_send_state[conn.id].remaining, 0u);
     CHECK_EQ(backend.upstream_send_state[conn.id].upstream_episode, 0u);
@@ -34422,8 +34453,14 @@ TEST(epoll_episode, current_recv_drops_stale_send_interest_without_mutating_stat
     conns[0].upstream_recv_buf.bind(storage, sizeof(storage));
     REQUIRE(backend.begin_upstream_episode(0, 1));
     static const u8 payload[] = {'o', 'l', 'd'};
-    backend.upstream_send_state[0] = {
-        payload, fds[0], 0, sizeof(payload), IoEventType::UpstreamSend, false, 0, 2};
+    backend.upstream_send_state[0] = {View::Borrowed::from(payload, 0),
+                                      fds[0],
+                                      0,
+                                      sizeof(payload),
+                                      IoEventType::UpstreamSend,
+                                      false,
+                                      0,
+                                      2};
     REQUIRE(backend.add_recv_upstream(fds[0], 0, 1));
     REQUIRE_EQ(write(fds[1], "r", 1), 1);
     const auto before = backend.upstream_send_state[0];
@@ -34431,7 +34468,7 @@ TEST(epoll_episode, current_recv_drops_stale_send_interest_without_mutating_stat
     REQUIRE_EQ(backend.wait(events, 2, conns, 1), 1u);
     CHECK_EQ(events[0].type, IoEventType::UpstreamRecv);
     CHECK_EQ(events[0].result, 1);
-    CHECK_EQ(backend.upstream_send_state[0].src, before.src);
+    CHECK_EQ(backend.upstream_send_state[0].src.data(), before.src.data());
     CHECK_EQ(backend.upstream_send_state[0].remaining, before.remaining);
     u8 peer[sizeof(payload)] = {};
     CHECK_EQ(recv(fds[1], peer, sizeof(peer), MSG_DONTWAIT), -1);
@@ -34487,7 +34524,7 @@ TEST(epoll_episode, stale_partial_send_does_not_touch_state_or_wire) {
     const auto before = backend.upstream_send_state[0];
     IoEvent events[2]{};
     CHECK_EQ(backend.wait(events, 2, conns, 1), 0u);
-    CHECK_EQ(backend.upstream_send_state[0].src, before.src);
+    CHECK_EQ(backend.upstream_send_state[0].src.data(), before.src.data());
     CHECK_EQ(backend.upstream_send_state[0].offset, before.offset);
     CHECK_EQ(backend.upstream_send_state[0].remaining, before.remaining);
     CHECK_EQ(backend.upstream_send_state[0].upstream_episode, before.upstream_episode);
@@ -35030,7 +35067,7 @@ TEST(epoll_episode_lifecycle, pooled_same_fd_stale_raw_readiness_is_fenced_befor
 TEST(epoll_episode_lifecycle, failed_connect_retry_retires_before_replacement_begin) {
     ScopedBackendHealthReset health_reset{};
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
@@ -35121,7 +35158,7 @@ TEST(epoll_episode_lifecycle, failed_connect_retry_retires_before_replacement_be
     CHECK_FALSE(conn->upstream_recv_armed);
     CHECK_FALSE(conn->upstream_send_armed);
     const auto& replacement_send_state = loop->backend.upstream_send_state[conn_id];
-    CHECK_EQ(replacement_send_state.src, nullptr);
+    CHECK_EQ(replacement_send_state.src.data(), nullptr);
     CHECK_EQ(replacement_send_state.fd, -1);
     CHECK_EQ(replacement_send_state.offset, 0u);
     CHECK_EQ(replacement_send_state.remaining, 0u);
@@ -35197,7 +35234,7 @@ TEST(epoll_episode_lifecycle, failed_connect_retry_retires_before_replacement_be
 TEST(epoll_episode_lifecycle, production_health_probe_retires_before_same_slot_reprobe) {
     ScopedBackendHealthReset health_reset{};
     RouteConfig cfg{};
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
@@ -35313,7 +35350,7 @@ TEST(epoll_episode_lifecycle, production_health_probe_retires_before_same_slot_r
     CHECK_FALSE(first_conn->upstream_recv_armed);
     CHECK_FALSE(first_conn->upstream_send_armed);
     const auto& first_retired_send_state = loop->backend.upstream_send_state[conn_id];
-    CHECK_EQ(first_retired_send_state.src, nullptr);
+    CHECK_EQ(first_retired_send_state.src.data(), nullptr);
     CHECK_EQ(first_retired_send_state.fd, -1);
     CHECK_EQ(first_retired_send_state.remaining, 0u);
     CHECK_EQ(first_retired_send_state.upstream_episode, 0u);
@@ -35393,7 +35430,7 @@ TEST(epoll_episode_lifecycle, production_health_probe_retires_before_same_slot_r
     CHECK_EQ(health->active_down, health_before_stale.active_down);
     CHECK_EQ(loop->backend.pending_count, pending_before_stale);
     const auto& send_state_after_stale = loop->backend.upstream_send_state[conn_id];
-    CHECK_EQ(send_state_after_stale.src, send_state_before_stale.src);
+    CHECK_EQ(send_state_after_stale.src.data(), send_state_before_stale.src.data());
     CHECK_EQ(send_state_after_stale.fd, send_state_before_stale.fd);
     CHECK_EQ(send_state_after_stale.offset, send_state_before_stale.offset);
     CHECK_EQ(send_state_after_stale.remaining, send_state_before_stale.remaining);
@@ -35452,7 +35489,7 @@ TEST(epoll_episode_lifecycle, production_health_probe_retires_before_same_slot_r
     CHECK_FALSE(second_conn->upstream_recv_armed);
     CHECK_FALSE(second_conn->upstream_send_armed);
     const auto& second_retired_send_state = loop->backend.upstream_send_state[conn_id];
-    CHECK_EQ(second_retired_send_state.src, nullptr);
+    CHECK_EQ(second_retired_send_state.src.data(), nullptr);
     CHECK_EQ(second_retired_send_state.fd, -1);
     CHECK_EQ(second_retired_send_state.remaining, 0u);
     CHECK_EQ(second_retired_send_state.upstream_episode, 0u);
@@ -35709,7 +35746,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_connect_is_fenced_across_terminal_sa
     CHECK_EQ(loop->backend.pending_count, pending_before);
     CHECK_EQ(loop->backend.pending_streak, pending_streak_before);
     const auto& downstream_send_after = loop->backend.send_state[conn_id];
-    CHECK_EQ(downstream_send_after.src, downstream_send_before.src);
+    CHECK_EQ(downstream_send_after.src.data(), downstream_send_before.src.data());
     CHECK_EQ(downstream_send_after.fd, downstream_send_before.fd);
     CHECK_EQ(downstream_send_after.offset, downstream_send_before.offset);
     CHECK_EQ(downstream_send_after.remaining, downstream_send_before.remaining);
@@ -35718,7 +35755,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_connect_is_fenced_across_terminal_sa
     CHECK_EQ(downstream_send_after.tls_wait_events, downstream_send_before.tls_wait_events);
     CHECK_EQ(downstream_send_after.upstream_episode, downstream_send_before.upstream_episode);
     const auto& upstream_send_after = loop->backend.upstream_send_state[conn_id];
-    CHECK_EQ(upstream_send_after.src, upstream_send_before.src);
+    CHECK_EQ(upstream_send_after.src.data(), upstream_send_before.src.data());
     CHECK_EQ(upstream_send_after.fd, upstream_send_before.fd);
     CHECK_EQ(upstream_send_after.offset, upstream_send_before.offset);
     CHECK_EQ(upstream_send_after.remaining, upstream_send_before.remaining);
@@ -35950,7 +35987,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_recv_is_fenced_across_terminal_same_
     CHECK_EQ(loop->backend.active_upstream_episode[conn_id], owner_before);
     CHECK_EQ(current_conn->upstream_episode, token_before);
     const auto& downstream_send_after = loop->backend.send_state[conn_id];
-    CHECK_EQ(downstream_send_after.src, downstream_send_before.src);
+    CHECK_EQ(downstream_send_after.src.data(), downstream_send_before.src.data());
     CHECK_EQ(downstream_send_after.fd, downstream_send_before.fd);
     CHECK_EQ(downstream_send_after.offset, downstream_send_before.offset);
     CHECK_EQ(downstream_send_after.remaining, downstream_send_before.remaining);
@@ -35959,7 +35996,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_recv_is_fenced_across_terminal_same_
     CHECK_EQ(downstream_send_after.tls_wait_events, downstream_send_before.tls_wait_events);
     CHECK_EQ(downstream_send_after.upstream_episode, downstream_send_before.upstream_episode);
     const auto& upstream_send_after = loop->backend.upstream_send_state[conn_id];
-    CHECK_EQ(upstream_send_after.src, upstream_send_before.src);
+    CHECK_EQ(upstream_send_after.src.data(), upstream_send_before.src.data());
     CHECK_EQ(upstream_send_after.fd, upstream_send_before.fd);
     CHECK_EQ(upstream_send_after.offset, upstream_send_before.offset);
     CHECK_EQ(upstream_send_after.remaining, upstream_send_before.remaining);
@@ -36104,7 +36141,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_termin
     REQUIRE(loop->submit_send_upstream(*first_conn, first_payload, sizeof(first_payload)));
     REQUIRE_EQ(loop->backend.pending_count, 0u);
     const auto& first_send = loop->backend.upstream_send_state[conn_id];
-    REQUIRE_EQ(first_send.src, first_payload);
+    REQUIRE_EQ(first_send.src.data(), first_payload);
     REQUIRE_EQ(first_send.fd, first_fd);
     REQUIRE_EQ(first_send.offset, 0u);
     REQUIRE_EQ(first_send.remaining, sizeof(first_payload));
@@ -36141,7 +36178,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_termin
         REQUIRE_EQ(captured_token.episode, first_episode);
         REQUIRE_EQ(captured_token.aux, 0u);
         const auto& first_send_after_capture = loop->backend.upstream_send_state[conn_id];
-        REQUIRE_EQ(first_send_after_capture.src, first_payload);
+        REQUIRE_EQ(first_send_after_capture.src.data(), first_payload);
         REQUIRE_EQ(first_send_after_capture.fd, first_fd);
         REQUIRE_EQ(first_send_after_capture.offset, 0u);
         REQUIRE_EQ(first_send_after_capture.remaining, sizeof(first_payload));
@@ -36160,7 +36197,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_termin
         REQUIRE_EQ(loop->backend.active_upstream_episode[conn_id], 0u);
         REQUIRE_EQ(loop->backend.upstream_fd_map[conn_id], -1);
         const auto& retired_first_send = loop->backend.upstream_send_state[conn_id];
-        REQUIRE_EQ(retired_first_send.src, nullptr);
+        REQUIRE_EQ(retired_first_send.src.data(), nullptr);
         REQUIRE_EQ(retired_first_send.fd, -1);
         REQUIRE_EQ(retired_first_send.offset, 0u);
         REQUIRE_EQ(retired_first_send.remaining, 0u);
@@ -36214,7 +36251,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_termin
             loop->submit_send_upstream(*current_conn, current_payload, sizeof(current_payload)));
         REQUIRE_EQ(loop->backend.pending_count, 0u);
         const auto& current_send = loop->backend.upstream_send_state[conn_id];
-        REQUIRE_EQ(current_send.src, current_payload);
+        REQUIRE_EQ(current_send.src.data(), current_payload);
         REQUIRE_EQ(current_send.fd, current_fd);
         REQUIRE_EQ(current_send.offset, 0u);
         REQUIRE_EQ(current_send.remaining, sizeof(current_payload));
@@ -36323,7 +36360,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_termin
         CHECK_EQ(loop->backend.active_upstream_episode[conn_id], owner_before);
         CHECK_EQ(current_conn->upstream_episode, token_before);
         const auto& upstream_send_after = loop->backend.upstream_send_state[conn_id];
-        CHECK_EQ(upstream_send_after.src, upstream_send_before.src);
+        CHECK_EQ(upstream_send_after.src.data(), upstream_send_before.src.data());
         CHECK_EQ(upstream_send_after.fd, upstream_send_before.fd);
         CHECK_EQ(upstream_send_after.offset, upstream_send_before.offset);
         CHECK_EQ(upstream_send_after.remaining, upstream_send_before.remaining);
@@ -36332,7 +36369,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_termin
         CHECK_EQ(upstream_send_after.tls_wait_events, upstream_send_before.tls_wait_events);
         CHECK_EQ(upstream_send_after.upstream_episode, upstream_send_before.upstream_episode);
         const auto& downstream_send_after = loop->backend.send_state[conn_id];
-        CHECK_EQ(downstream_send_after.src, downstream_send_before.src);
+        CHECK_EQ(downstream_send_after.src.data(), downstream_send_before.src.data());
         CHECK_EQ(downstream_send_after.fd, downstream_send_before.fd);
         CHECK_EQ(downstream_send_after.offset, downstream_send_before.offset);
         CHECK_EQ(downstream_send_after.remaining, downstream_send_before.remaining);
@@ -36382,7 +36419,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_termin
         REQUIRE_EQ(current_send_completion.aux, 0u);
         REQUIRE_EQ(current_send_completion.upstream_episode, current_episode);
         const auto& completed_send = loop->backend.upstream_send_state[conn_id];
-        REQUIRE_EQ(completed_send.src, nullptr);
+        REQUIRE_EQ(completed_send.src.data(), nullptr);
         REQUIRE_EQ(completed_send.fd, -1);
         REQUIRE_EQ(completed_send.offset, 0u);
         REQUIRE_EQ(completed_send.remaining, 0u);
@@ -36428,16 +36465,28 @@ TEST(epoll_episode, stale_tls_send_cannot_rearm_or_hijack_current_recv) {
     // Register a current EPOLLIN|EPOLLOUT interest, then make only the
     // stored send state stale. The real fd/readiness path must not perform the
     // stale TLS write or rearm the old WANT_READ state.
-    backend.upstream_send_state[0] = {
-        payload, fds[0], 0, sizeof(payload), IoEventType::UpstreamSend, true, EPOLLOUT, 1};
+    backend.upstream_send_state[0] = {View::Borrowed::from(payload, 0),
+                                      fds[0],
+                                      0,
+                                      sizeof(payload),
+                                      IoEventType::UpstreamSend,
+                                      true,
+                                      EPOLLOUT,
+                                      1};
     REQUIRE(backend.add_recv_upstream(fds[0], 0, 1));
-    backend.upstream_send_state[0] = {
-        payload, fds[0], 0, sizeof(payload), IoEventType::UpstreamSend, true, EPOLLIN, 2};
+    backend.upstream_send_state[0] = {View::Borrowed::from(payload, 0),
+                                      fds[0],
+                                      0,
+                                      sizeof(payload),
+                                      IoEventType::UpstreamSend,
+                                      true,
+                                      EPOLLIN,
+                                      2};
 
     const auto before = backend.upstream_send_state[0];
     IoEvent events[1]{};
     CHECK_EQ(backend.wait(events, 1, conns, 1), 0u);
-    CHECK_EQ(backend.upstream_send_state[0].src, before.src);
+    CHECK_EQ(backend.upstream_send_state[0].src.data(), before.src.data());
     CHECK_EQ(backend.upstream_send_state[0].fd, before.fd);
     CHECK_EQ(backend.upstream_send_state[0].offset, before.offset);
     CHECK_EQ(backend.upstream_send_state[0].remaining, before.remaining);
@@ -36468,7 +36517,7 @@ TEST(epoll_loop, callbacks_static_route_send_keepalive) {
 
     RouteConfig cfg;
     cfg.add_static("/health", 0, 204);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
 
     auto* c = loop->alloc_conn();
@@ -36527,7 +36576,7 @@ TEST(connection_lifecycle,
     static constexpr char kSecond[] = "GET /second HTTP/1.1\r\nHost: x\r\n\r\n";
     REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kSecond), sizeof(kSecond) - 1u),
                sizeof(kSecond) - 1u);
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     on_header_received<SmallLoop>(
         &loop, *conn, make_ev(id, IoEventType::Recv, static_cast<i32>(sizeof(kSecond) - 1u)));
@@ -37612,7 +37661,7 @@ TEST(local_response_persistence, ordinary_jit_connection_close_owns_send_until_t
         RouteConfig config{};
         REQUIRE(config.add_jit_handler(
             "/local", kRouteMethodGet, &response_read_timeout_later_handler, false));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop.config_ptr = &active;
         loop.dispatch(make_ev(0, IoEventType::Accept, 42));
         Connection* conn = loop.find_fd(42);
@@ -37685,7 +37734,7 @@ TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_de
         return loop;
     };
     auto dispatch = [](SmallLoop& loop, RouteConfig* config, const char* request) -> Connection* {
-        const RouteConfig* active = config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(config);
         loop.config_ptr = config == nullptr ? nullptr : &active;
         loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
         Connection* conn = loop.find_fd(42);
@@ -39588,9 +39637,9 @@ TEST(legacy_loop, poll_command_updates_control_slots) {
 
     ShardControlBlock control;
     RouteConfig config{};
-    const RouteConfig* current_config = nullptr;
-    int jit_target = 0;
-    void* current_jit = nullptr;
+    PinnedConfigSlot current_config{};
+    OpaqueJitCode jit_target{};
+    OpaqueJitCode* current_jit = nullptr;
     ShardEpoch epoch;
     loop->control = &control;
     loop->config_ptr = &current_config;
@@ -39601,7 +39650,7 @@ TEST(legacy_loop, poll_command_updates_control_slots) {
     control.pending_jit.store(&jit_target, std::memory_order_release);
     control.pending_capture.store(kCaptureDisable, std::memory_order_release);
     loop->poll_command();
-    CHECK_EQ(current_config, &config);
+    CHECK_EQ(current_config.config_ptr(), &config);
     CHECK_EQ(current_jit, &jit_target);
     CHECK_EQ(loop->capture_ring, nullptr);
     CHECK_EQ(control.pending_config.load(std::memory_order_acquire), nullptr);
@@ -41247,7 +41296,7 @@ TEST(local_response_persistence, yielded_jit_uses_pinned_request_and_publication
         RouteConfig& replacement = *replacement_owner.config;
         REQUIRE(pinned.add_jit_handler(
             "/wait", kRouteMethodGet, &state_invariant_wait_then_status, false));
-        const RouteConfig* active = &pinned;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
         loop.config_ptr = &active;
         loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
         Connection* conn = loop.find_fd(42);
@@ -41261,7 +41310,7 @@ TEST(local_response_persistence, yielded_jit_uses_pinned_request_and_publication
         REQUIRE_EQ(conn->state, ConnState::ExecHandler);
         CHECK_EQ(conn->request_config, &pinned);
 
-        active = &replacement;
+        active = PinnedConfigSlot::borrowed(&replacement);
         loop.draining = drain_before_resume;
         loop.dispatch(make_ev(conn->id, IoEventType::Timeout, 0));
         loop.dispatch(make_ev(conn->id, IoEventType::Timeout, 0));
@@ -41322,7 +41371,7 @@ TEST(state_invariant, jit_content_length_body_waits_until_full_buffer) {
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_req_body_payload, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41365,7 +41414,7 @@ TEST(state_invariant, jit_request_body_eof_clears_body_read_slots) {
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_req_body_payload, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41392,7 +41441,7 @@ TEST(state_invariant, jit_request_body_error_clears_body_read_slots) {
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_req_body_payload, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41419,7 +41468,7 @@ TEST(state_invariant, jit_content_length_without_body_dependency_runs_immediatel
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_configured_jit_result));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41445,7 +41494,7 @@ TEST(state_invariant, jit_req_body_chunked_request_is_rejected) {
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/upload", 'P', &state_invariant_req_body_payload, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -41472,7 +41521,7 @@ TEST(state_invariant, jit_body_completion_enters_exec_handler_before_resume) {
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler(
         "/upload", 'P', &state_invariant_wait_recv_then_status_always_204, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -42067,7 +42116,7 @@ TEST(state_invariant, response_sent_clears_send_buf_before_downstream_send_wait)
     loop.setup();
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler("/x", 'G', &state_invariant_wait_send_then_status));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -43694,7 +43743,7 @@ struct StagedLocalSendFixture {
         loop->backend.sq_ring_entries = 4;
         loop->backend.pending = 0;
         loop->backend.fatal_error.store(0, std::memory_order_relaxed);
-        loop->backend.send_state[0] = {nullptr, -1, 0, 0, IoEventType::Send, 0, 0};
+        loop->backend.send_state[0] = {{}, -1, 0, 0, IoEventType::Send, 0, 0};
         conn = &connection;
         conn->reset();
         conn->id = 0;
@@ -43720,7 +43769,7 @@ struct StagedLocalSendFixture {
 
 static bool same_send_state(const IoUringBackend::SendState& lhs,
                             const IoUringBackend::SendState& rhs) {
-    return lhs.src == rhs.src && lhs.fd == rhs.fd && lhs.offset == rhs.offset &&
+    return lhs.src.data() == rhs.src.data() && lhs.fd == rhs.fd && lhs.offset == rhs.offset &&
            lhs.remaining == rhs.remaining && lhs.type == rhs.type &&
            lhs.upstream_episode == rhs.upstream_episode && lhs.generation == rhs.generation;
 }
@@ -43767,7 +43816,7 @@ TEST(iouring_staged_local_send, first_attempt_success_does_not_flush) {
     CHECK_EQ(conn.pending_ops, conn_pending_before + 1u);
     CHECK(conn.send_armed);
     const auto& send = loop->backend.send_state[conn.id];
-    CHECK_EQ(send.src, src);
+    CHECK_EQ(send.src.data(), src);
     CHECK_EQ(send.fd, conn.fd);
     CHECK_EQ(send.offset, 0u);
     CHECK_EQ(send.remaining, len);
@@ -43827,7 +43876,7 @@ TEST(iouring_staged_local_send, sq_full_flushes_once_and_retries_once) {
     CHECK_EQ(conn.pending_ops, conn_pending_before + 1u);
     CHECK(conn.send_armed);
     const auto& send = loop->backend.send_state[conn.id];
-    CHECK_EQ(send.src, src);
+    CHECK_EQ(send.src.data(), src);
     CHECK_EQ(send.fd, conn.fd);
     CHECK_EQ(send.offset, 0u);
     CHECK_EQ(send.remaining, len);
@@ -44268,7 +44317,7 @@ TEST(iouring_upstream_recv, one_shot_selector_is_narrow_and_episode_stable) {
     REQUIRE(hot_owner.config);
     RouteConfig& hot = *hot_owner.config;
     hot.upstream_count = 0;
-    const RouteConfig* hot_ptr = &hot;
+    PinnedConfigSlot hot_ptr = PinnedConfigSlot::borrowed(&hot);
     loop->config_ptr = &hot_ptr;
 
     i32 downstream[2] = {-1, -1};
@@ -44454,7 +44503,7 @@ TEST(iouring_upstream_recv, one_shot_selector_restored_after_deferred_idle_retur
 
     RouteConfig& cfg = *cfg_owner.config;
     cfg.upstream_count = 1;
-    const RouteConfig* live_ptr = &cfg;
+    PinnedConfigSlot live_ptr = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &live_ptr;
 
     i32 downstream[2] = {-1, -1};
@@ -47167,7 +47216,13 @@ TEST(iouring_downstream_recv_barrier, pipeline_overflow_closes_live_and_terminal
             conn.on_recv = nullptr;
             conn.on_send = &on_response_sent<IoUringEventLoop>;
             fixture.guard.loop->backend.send_state[id] = {
-                conn.send_buf.data(), conn.fd, 0, conn.send_buf.len(), IoEventType::Send, 0, 0};
+                View::Borrowed::from(conn.send_buf.data(), 0),
+                conn.fd,
+                0,
+                conn.send_buf.len(),
+                IoEventType::Send,
+                0,
+                0};
 
             REQUIRE(fixture.append_recv(conn, kSuccessor, sizeof(kSuccessor) - 1u, !terminal_recv));
             fixture.append_send(conn, static_cast<i32>(conn.send_buf.len()));
@@ -48384,7 +48439,7 @@ void boundary_current_callback(void*, Connection&, IoEvent ev) {
 
 struct PrebuiltD2Fixture {
     Connection* conn = nullptr;
-    const RouteConfig* active_config = nullptr;
+    PinnedConfigSlot active_config{};
     i32 peer_fd = -1;
     u32 sq_tail_before = 0;
     u32 backend_pending_before = 0;
@@ -48468,8 +48523,12 @@ bool stage_prebuilt_d2(IoUringEventLoop* loop,
         const u8* src = disposition == Http1RequestBufferDisposition::PrefixInRecv
                             ? conn->recv_buf.data()
                             : conn->send_buf.data();
-        loop->backend.upstream_send_state[conn->id] = {
-            src, conn->upstream_fd, 0, captured_prefix, IoEventType::UpstreamSend, out->episode};
+        loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(src, 0),
+                                                       conn->upstream_fd,
+                                                       0,
+                                                       captured_prefix,
+                                                       IoEventType::UpstreamSend,
+                                                       out->episode};
     }
     conn->request_config = request_config;
     conn->req_start_us = monotonic_us();
@@ -48550,8 +48609,12 @@ bool harvest_prebuilt_d2_composition_batch(IoUringEventLoop* loop,
 
 void complete_prebuilt_d2_header(IoUringEventLoop* loop, Connection& conn) {
     const u32 len = conn.response_header_buf.len();
-    loop->backend.send_state[conn.id] = {
-        conn.response_header_buf.data(), conn.fd, len, 0, IoEventType::Send, 0};
+    loop->backend.send_state[conn.id] = {View::Borrowed::from(conn.response_header_buf.data(), 0),
+                                         conn.fd,
+                                         len,
+                                         0,
+                                         IoEventType::Send,
+                                         0};
     loop->dispatch({conn.id, static_cast<i32>(len), 0, 0, IoEventType::Send, 0});
 }
 
@@ -48801,14 +48864,14 @@ bool stage_live_precise_request(
     const u32 expected_len =
         bodyless_get ? static_cast<u32>(__builtin_strlen(expected_wire)) : sent_len;
     const bool send_state_valid =
-        send.src != nullptr && send.fd == conn->upstream_fd && send.offset == 0 &&
+        send.src.data() != nullptr && send.fd == conn->upstream_fd && send.offset == 0 &&
         send.remaining != 0 && send.type == IoEventType::UpstreamSend &&
         send.upstream_episode == conn->upstream_episode && conn->pending_ops != 0 &&
         conn->upstream_send_armed && !conn->upstream_recv_armed &&
         conn->on_upstream_send == &on_upstream_request_sent<IoUringEventLoop>;
     if (!send_state_valid ||
         (bodyless_get &&
-         (send.src != conn->recv_buf.data() || send.remaining != expected_len ||
+         (send.src.data() != conn->recv_buf.data() || send.remaining != expected_len ||
           conn->recv_buf.len() != expected_len ||
           conn->response_read_deadline_upload.request_policy_id !=
               static_cast<u16>(request_policy) ||
@@ -48817,7 +48880,8 @@ bool stage_live_precise_request(
         return fail_with_diagnostics("upstream-send-state-before-consumption");
     }
     if (bodyless_get) {
-        const std::string captured_wire(reinterpret_cast<const char*>(send.src), send.remaining);
+        const std::string captured_wire(reinterpret_cast<const char*>(send.src.data()),
+                                        send.remaining);
         if (captured_wire != expected_wire)
             return fail_with_diagnostics("upstream-wire-before-consumption");
     }
@@ -49078,7 +49142,7 @@ TEST(tls_iouring, coalesced_bodyless_get_stashes_successor_and_begins_tls_504) {
                 : "GET /one?q=1 HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nX-Test: keep\r\n\r\n";
         const u32 expected_len = static_cast<u32>(__builtin_strlen(expected_wire));
         REQUIRE_EQ(send.remaining, expected_len);
-        CHECK_EQ(__builtin_memcmp(send.src, expected_wire, expected_len), 0);
+        CHECK_EQ(__builtin_memcmp(send.src.data(), expected_wire, expected_len), 0);
         const u32 sent_len = send.remaining;
         send.offset = sent_len;
         send.remaining = 0;
@@ -49146,7 +49210,7 @@ TEST(tls_iouring, deferred_504_boundary_decrypts_successor_tail_buffered_during_
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_read_deadline_get_framing_selection_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop.config_ptr = &active;
     TlsMemoryClientPeer client;
     REQUIRE(client.init());
@@ -49311,8 +49375,8 @@ TEST(tls_iouring, strict_bodyless_get_504_bridges_tls_send_and_retirement_in_bot
                        kHttp1WaitHeaderSend | kHttp1WaitUpstreamRetirement);
             REQUIRE(conn.tls_send_owner_generation != 0);
             REQUIRE(conn.tls_out_inflight);
-            REQUIRE_EQ(loop.backend.send_state[conn.id].src, conn.tls_out_buf.data());
-            REQUIRE_EQ(loop.backend.send_state[conn.id].src,
+            REQUIRE_EQ(loop.backend.send_state[conn.id].src.data(), conn.tls_out_buf.data());
+            REQUIRE_EQ(loop.backend.send_state[conn.id].src.data(),
                        static_cast<const u8*>(conn.tls_out_inflight_src));
             REQUIRE_EQ(conn.response_read_deadline_send_tombstone_generation, 0u);
             CHECK_EQ(metrics.requests_total, 0u);
@@ -49695,7 +49759,7 @@ TEST(response_read_deadline_request_framing_selection,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_read_deadline_get_framing_selection_handler, false, 2));
     config.routes[0].forward_preflight_mode = ForwardPreflightMode::AfterRequestFramingSelection;
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     const RouteEntry& route = config.routes[0];
     REQUIRE_EQ(route.forward_preflight_mode, ForwardPreflightMode::AfterRequestFramingSelection);
@@ -49735,8 +49799,8 @@ TEST(response_read_deadline_request_framing_selection,
         REQUIRE(conn->upstream_send_armed);
         auto& send = loop->backend.upstream_send_state[conn->id];
         REQUIRE_EQ(send.remaining, sizeof(kNoClWire) - 1u);
-        REQUIRE_EQ(send.src, conn->recv_buf.data());
-        CHECK_EQ(__builtin_memcmp(send.src, kNoClWire, sizeof(kNoClWire) - 1u), 0);
+        REQUIRE_EQ(send.src.data(), conn->recv_buf.data());
+        CHECK_EQ(__builtin_memcmp(send.src.data(), kNoClWire, sizeof(kNoClWire) - 1u), 0);
         cleanup_prebuilt_d2(loop, fixture);
     }
 
@@ -49821,8 +49885,8 @@ TEST(response_read_deadline_request_framing_selection,
         REQUIRE(conn->upstream_send_armed);
         auto& send = loop->backend.upstream_send_state[conn->id];
         REQUIRE_EQ(send.remaining, sizeof(kPositiveWire) - 1u);
-        REQUIRE_EQ(send.src, conn->recv_buf.data());
-        CHECK_EQ(__builtin_memcmp(send.src, kPositiveWire, sizeof(kPositiveWire) - 1u), 0);
+        REQUIRE_EQ(send.src.data(), conn->recv_buf.data());
+        CHECK_EQ(__builtin_memcmp(send.src.data(), kPositiveWire, sizeof(kPositiveWire) - 1u), 0);
         send.offset = send.remaining;
         send.remaining = 0;
         loop->dispatch({conn->id,
@@ -49850,7 +49914,7 @@ TEST(response_read_deadline_request_framing_selection,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodHead, &response_read_deadline_framing_selection_handler, false, 2));
     config.routes[0].forward_preflight_mode = ForwardPreflightMode::AfterRequestFramingSelection;
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     static constexpr u8 kRequest[] = "HEAD /one HTTP/1.1\r\nHost: client\r\n\r\n";
 
     DeferredPreflightMockLoop loop;
@@ -50023,7 +50087,7 @@ bool add_bodyless_non_head_response_read_deadline_bundle(
 
 struct CoalescedPhase1ArmedFixture {
     Connection* conn = nullptr;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     i32 peer_fd = -1;
     u32 sq_tail = 0;
     u32 backend_pending = 0;
@@ -50047,7 +50111,7 @@ bool stage_coalesced_phase1_armed(IoUringEventLoop* loop,
             "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2) ||
         !config.add_static("/two", kRouteMethodGet, 204))
         return false;
-    out->active = &config;
+    out->active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -50108,7 +50172,7 @@ bool stage_coalesced_phase1_preconnect(IoUringEventLoop* loop,
             "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2) ||
         !config.add_static("/two", kRouteMethodGet, 204))
         return false;
-    out->active = &config;
+    out->active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -50320,7 +50384,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -50418,7 +50482,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -50557,7 +50621,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         REQUIRE(config.add_jit_handler(
             "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
         REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -50667,7 +50731,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -51057,7 +51121,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         REQUIRE(config.add_jit_handler(
             "/one", route_method, &response_coalesced_phase1_handler, false, 2));
         REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -51160,7 +51224,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
             config, 5, ForwardResponseBufferingMode::CompleteContentLength));
         REQUIRE(config.add_jit_handler(
             "/one", kRouteMethodGet, &response_coalesced_phase1_handler, false, 2));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -51350,7 +51414,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
 
 struct PreconnectConnectSubmitFixture {
     Connection* conn = nullptr;
-    const RouteConfig* active = nullptr;
+    PinnedConfigSlot active{};
     i32 peer_fd = -1;
     u32 sq_tail = 0;
     u32 backend_pending = 0;
@@ -51365,7 +51429,7 @@ bool stage_preconnect_connect_submit(IoUringEventLoop* loop,
         !add_bodyless_non_head_response_read_deadline_bundle(config) ||
         !config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2))
         return false;
-    out->active = &config;
+    out->active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -51421,7 +51485,7 @@ bool stage_async_connect_completion(
     const u8 route_method = head ? kRouteMethodHead : (upload ? kRouteMethodPost : kRouteMethodGet);
     auto* handler = upload ? &response_read_deadline_fixed_upload_handler : bodyless_handler;
     if (!config.add_jit_handler("/one", route_method, handler, false, 2)) return false;
-    out->active = &config;
+    out->active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -51592,9 +51656,9 @@ bool stage_pipeline_generation_successor_upload(
         return false;
     if (expected_upstream_wire != nullptr) {
         const u32 expected_len = static_cast<u32>(__builtin_strlen(expected_upstream_wire));
-        if (loop->backend.upstream_send_state[conn.id].src == nullptr ||
+        if (loop->backend.upstream_send_state[conn.id].src.data() == nullptr ||
             upload_len != expected_len ||
-            __builtin_memcmp(loop->backend.upstream_send_state[conn.id].src,
+            __builtin_memcmp(loop->backend.upstream_send_state[conn.id].src.data(),
                              expected_upstream_wire,
                              expected_len) != 0)
             return false;
@@ -52545,13 +52609,15 @@ TEST(http1_pipeline_generation_activation,
             CHECK(conn.upstream_send_armed);
             CHECK_EQ(conn.on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
             const auto& send = loop->backend.upstream_send_state[id];
-            CHECK_EQ(send.src, conn.recv_buf.data());
+            CHECK_EQ(send.src.data(), conn.recv_buf.data());
             CHECK_EQ(send.offset, 0u);
             CHECK_EQ(send.remaining, conn.req_initial_send_len);
             CHECK_EQ(send.upstream_episode, conn.upstream_episode);
-            CHECK_EQ(count_occurrences(send.src, send.remaining, "GET /one HTTP/1.1\r\n"), 1u);
-            CHECK_EQ(count_occurrences(send.src, send.remaining, "Host: 127.0.0.1:9000\r\n"), 1u);
-            CHECK_FALSE(buf_has(send.src, send.remaining, "Host: client.example"));
+            CHECK_EQ(count_occurrences(send.src.data(), send.remaining, "GET /one HTTP/1.1\r\n"),
+                     1u);
+            CHECK_EQ(count_occurrences(send.src.data(), send.remaining, "Host: 127.0.0.1:9000\r\n"),
+                     1u);
+            CHECK_FALSE(buf_has(send.src.data(), send.remaining, "Host: client.example"));
             CHECK_EQ(conn.response_read_deadline_upload.upload_episode, conn.upstream_episode);
             CHECK(http1_pipeline_request_generation_upload_active_is_stable(
                 conn,
@@ -54543,7 +54609,7 @@ TEST(iouring_connect_completion_failure,
         hot.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
     REQUIRE(hot.add_static("/two", kRouteMethodGet, 204));
     hot.failure_policies[0].body = {"hot-reload", 10};
-    fixture.active = &hot;
+    fixture.active = PinnedConfigSlot::borrowed(&hot);
     Connection& conn = *fixture.conn;
     const u32 id = conn.id;
     const u32 old_episode = conn.upstream_episode;
@@ -54595,7 +54661,7 @@ TEST(iouring_connect_completion_failure,
     REQUIRE_EQ(conn.pending_ops, 1u);
     CHECK_EQ(conn.upstream_retiring_episode, old_episode);
 
-    fixture.active = &pinned;
+    fixture.active = PinnedConfigSlot::borrowed(&pinned);
     static constexpr u8 kSuccessor[] =
         "GET /two HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
     REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u), sizeof(kSuccessor) - 1u);
@@ -54791,7 +54857,7 @@ TEST(iouring_connect_completion_failure,
         hot.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
     REQUIRE(hot.add_static("/two", kRouteMethodGet, 204));
     hot.failure_policies[0].body = {"hot-reload", 10};
-    fixture.active = &hot;
+    fixture.active = PinnedConfigSlot::borrowed(&hot);
     Connection& conn = *fixture.conn;
     const u32 id = conn.id;
     BackendHealth* health = backend_health(0, 0);
@@ -54892,7 +54958,7 @@ TEST(iouring_connect_completion_failure,
     REQUIRE_EQ(conn.pending_ops, 1u);
     CHECK_EQ(conn.upstream_retiring_episode, old_episode);
 
-    fixture.active = &pinned;
+    fixture.active = PinnedConfigSlot::borrowed(&pinned);
     static constexpr u8 kSuccessor[] =
         "GET /two HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
     REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u), sizeof(kSuccessor) - 1u);
@@ -54962,7 +55028,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55046,7 +55112,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(config));
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     BackendHealth* health = backend_health(0, 0);
     REQUIRE(health != nullptr);
@@ -55110,7 +55176,7 @@ TEST(iouring_preconnect_failure, head_socket_create_suppresses_body_and_keeps_al
     REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
     REQUIRE(add_response_read_deadline_bundle(config));
     REQUIRE(config.add_jit_handler("/one", 'H', &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55159,7 +55225,7 @@ TEST(iouring_preconnect_failure, complete_buffered_get_socket_create_honors_expl
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     const u32 free_before = loop->free_top;
     Connection* conn = loop->alloc_conn();
@@ -55232,7 +55298,7 @@ TEST(iouring_preconnect_failure,
     hot.failure_policies[0].body = {"hot-reload", 10};
     REQUIRE(hot.add_jit_handler(
         "/one", kRouteMethodPost, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &pinned;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55254,7 +55320,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE_EQ(conn->on_recv, &on_request_policy_body_recvd<IoUringEventLoop>);
     REQUIRE_EQ(conn->request_config, &pinned);
 
-    active = &hot;
+    active = PinnedConfigSlot::borrowed(&hot);
     static constexpr u8 kRemainder[] = {'b', 'c'};
     REQUIRE_EQ(conn->recv_buf.write(kRemainder, sizeof(kRemainder)), sizeof(kRemainder));
     {
@@ -55311,7 +55377,7 @@ TEST(iouring_preconnect_failure,
     hot.failure_policies[0].body = {"hot-reload", 10};
     REQUIRE(hot.add_jit_handler(
         "/one", kRouteMethodPost, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &pinned;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55332,7 +55398,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE_EQ(conn->pending_ops, 1u);
     REQUIRE_EQ(conn->on_recv, &on_request_policy_body_recvd<IoUringEventLoop>);
 
-    active = &hot;
+    active = PinnedConfigSlot::borrowed(&hot);
     static constexpr u8 kRemainder[] = {'b', 'c'};
     REQUIRE_EQ(conn->recv_buf.write(kRemainder, sizeof(kRemainder)), sizeof(kRemainder));
     {
@@ -55351,7 +55417,7 @@ TEST(iouring_preconnect_failure,
     CHECK_FALSE(
         buf_has(conn->response_header_buf.data(), conn->response_header_buf.len(), "hot-reload"));
 
-    active = &pinned;
+    active = PinnedConfigSlot::borrowed(&pinned);
     const u32 response_len = conn->response_header_buf.len();
     __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending_before;
@@ -55474,7 +55540,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
     REQUIRE(config.add_static("/two", kRouteMethodGet, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55543,7 +55609,7 @@ TEST(iouring_preconnect_failure,
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(
         config.add_jit_handler("/one", kRouteMethodGet, &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     const u32 free_before = loop->free_top;
     Connection* conn = loop->alloc_conn();
@@ -55603,7 +55669,7 @@ TEST(iouring_preconnect_failure,
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodPost, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -55658,7 +55724,7 @@ TEST(iouring_preconnect_failure,
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodPost, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -56297,7 +56363,7 @@ TEST(http1_pipeline_generation_activation,
     REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
     REQUIRE(add_paired_head_timeout_policies(config));
     REQUIRE(config.add_static("/two", 0, 204));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -56536,7 +56602,7 @@ bool stage_fixed_upload_complete_buffering_armed(IoUringEventLoop* loop,
         config->policy_bundles[1].response_buffering !=
             ForwardResponseBufferingMode::CompleteContentLength)
         return false;
-    out->active_config = config;
+    out->active_config = PinnedConfigSlot::borrowed(config);
     loop->config_ptr = &out->active_config;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -56709,7 +56775,7 @@ TEST(iouring_prebuilt, send_and_retirement_orderings_resume_only_at_batch_end) {
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, 209));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -56799,7 +56865,7 @@ TEST(iouring_prebuilt, one_backend_batch_composes_header_retirement_and_late_rec
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, header_first ? 211 : 212));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -56878,7 +56944,7 @@ TEST(iouring_prebuilt, exact_masks_and_buffer_dispositions_drain_in_both_orders)
         auto* loop = guard.loop;
         RouteConfig config{};
         REQUIRE(config.add_static("/two", 0, 207));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -56897,10 +56963,10 @@ TEST(iouring_prebuilt, exact_masks_and_buffer_dispositions_drain_in_both_orders)
                                   &fixture));
         Connection& conn = *fixture.conn;
         const u8* retired_send_source = (test.targets & kUpstreamOpSend) != 0
-                                            ? loop->backend.upstream_send_state[conn.id].src
+                                            ? loop->backend.upstream_send_state[conn.id].src.data()
                                             : nullptr;
         complete_prebuilt_d2_header(loop, conn);
-        CHECK_EQ(loop->backend.upstream_send_state[conn.id].src, retired_send_source);
+        CHECK_EQ(loop->backend.upstream_send_state[conn.id].src.data(), retired_send_source);
         drain_prebuilt_d2_retirement(loop, conn, test.targets, test.cancel_first);
         REQUIRE(conn.http1_boundary_ready);
         loop->resume_deferred_http1_boundaries();
@@ -56925,7 +56991,7 @@ TEST(iouring_prebuilt, retry_snapshot_is_pinned_until_both_owners_drain) {
     auto* loop = guard.loop;
     RouteConfig config{};
     REQUIRE(config.add_static("/two", 0, 208));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
     ShardMetrics metrics{};
@@ -57109,7 +57175,7 @@ TEST(iouring_prebuilt, invalid_body_layout_source_and_owner_are_transactional) {
     conn->resp_body_mode = BodyMode::None;
     conn->resp_status = 502;
     conn->state = ConnState::Proxying;
-    loop->backend.upstream_send_state[conn->id] = {conn->recv_buf.data(),
+    loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(conn->recv_buf.data(), 0),
                                                    conn->upstream_fd,
                                                    0,
                                                    request_len,
@@ -57128,10 +57194,12 @@ TEST(iouring_prebuilt, invalid_body_layout_source_and_owner_are_transactional) {
     conn->req_body_remaining = 0;
     CHECK_FALSE(loop->begin_prebuilt_http1_response(
         *conn, kUpstreamOpSend, Http1RequestBufferDisposition::PrefixInRecv, request_len - 1u));
-    loop->backend.upstream_send_state[conn->id].src = conn->send_buf.data();
+    loop->backend.upstream_send_state[conn->id].src =
+        View::Borrowed::from(conn->send_buf.data(), 0);
     CHECK_FALSE(loop->begin_prebuilt_http1_response(
         *conn, kUpstreamOpSend, Http1RequestBufferDisposition::PrefixInRecv, request_len));
-    loop->backend.upstream_send_state[conn->id].src = conn->recv_buf.data();
+    loop->backend.upstream_send_state[conn->id].src =
+        View::Borrowed::from(conn->recv_buf.data(), 0);
     conn->pending_ops++;
     CHECK_FALSE(loop->begin_prebuilt_http1_response(
         *conn, kUpstreamOpSend, Http1RequestBufferDisposition::PrefixInRecv, request_len));
@@ -57359,7 +57427,7 @@ TEST(iouring_prebuilt, close_after_header_bookkeeping_pins_retired_send_sources)
                               &fixture));
     Connection& conn = *fixture.conn;
     const u32 id = conn.id;
-    const u8* retired_source = loop->backend.upstream_send_state[id].src;
+    const u8* retired_source = loop->backend.upstream_send_state[id].src.data();
     const u8* recv_slice = conn.recv_slice;
     const u8* header_slice = conn.response_header_slice;
     REQUIRE_EQ(retired_source, recv_slice);
@@ -57387,7 +57455,7 @@ TEST(iouring_prebuilt, close_after_header_bookkeeping_pins_retired_send_sources)
     CHECK_EQ(closed.http1_prebuilt_disposition, Http1RequestBufferDisposition::None);
     CHECK_EQ(closed.recv_slice, recv_slice);
     CHECK_EQ(closed.response_header_slice, header_slice);
-    CHECK_EQ(loop->backend.upstream_send_state[id].src, retired_source);
+    CHECK_EQ(loop->backend.upstream_send_state[id].src.data(), retired_source);
     CHECK_EQ(closed.pending_ops, 4u);
     CHECK_EQ(loop->pending_free_count, 1u);
 
@@ -57420,7 +57488,7 @@ TEST(iouring_parse_failure, malformed_positive_uses_d2_and_resumes_once_after_bo
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, header_first ? 218 : 219));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -57521,7 +57589,7 @@ TEST(iouring_parse_failure, terminal_and_incomplete_eof_use_zero_owner_only_afte
         auto* loop = guard.loop;
         RouteConfig config{};
         REQUIRE(add_paired_head_failure_policies(config));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -57777,7 +57845,7 @@ TEST(response_read_deadline, header_only_head_explicit_close_admits_fixed_strip_
     REQUIRE(conn->upstream_send_armed);
     auto& send = loop->backend.upstream_send_state[id];
     REQUIRE_EQ(send.type, IoEventType::UpstreamSend);
-    REQUIRE_EQ(send.src, conn->recv_buf.data());
+    REQUIRE_EQ(send.src.data(), conn->recv_buf.data());
     REQUIRE_EQ(send.fd, conn->upstream_fd);
     REQUIRE_EQ(send.offset, 0u);
     const u32 sent_len = send.remaining;
@@ -60872,7 +60940,7 @@ TEST(tls_iouring, deferred_boundary_drains_buffered_next_request_with_recv_still
     loop->metrics = &metrics;
 
     RouteConfig config{};
-    const RouteConfig* active_config = &config;
+    PinnedConfigSlot active_config = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active_config;
     TlsMemoryClientPeer client;
     REQUIRE(client.init());
@@ -61538,7 +61606,7 @@ TEST(iouring_timeout_policy, production_jit_forward_reaches_recv_only_timer_admi
     REQUIRE(upstream.has_value());
     config.upstreams[upstream.value()].max_inflight = 1;
     REQUIRE(add_paired_head_timeout_policies(config));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
     ShardMetrics metrics{};
@@ -61709,7 +61777,7 @@ TEST(iouring_timeout_policy, recv_only_timer_uses_d2_and_resumes_once_after_batc
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, header_first ? 226 : 227));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -62218,7 +62286,7 @@ TEST(response_read_deadline_fixed_upload_head_activation,
             REQUIRE(add_response_read_deadline_bundle(config));
             REQUIRE(config.add_jit_handler(
                 "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop->config_ptr = &active;
 
             Connection* conn = loop->alloc_conn();
@@ -62338,8 +62406,8 @@ TEST(response_read_deadline_fixed_upload_head_activation,
             const auto& send = loop->backend.upstream_send_state[id];
             REQUIRE_EQ(send.remaining, proof.expected_upload_length);
             REQUIRE_EQ(send.upstream_episode, episode);
-            REQUIRE_EQ(send.src, conn->recv_buf.data());
-            REQUIRE_EQ(__builtin_memcmp(send.src, conn->recv_buf.data(), send.remaining), 0);
+            REQUIRE_EQ(send.src.data(), conn->recv_buf.data());
+            REQUIRE_EQ(__builtin_memcmp(send.src.data(), conn->recv_buf.data(), send.remaining), 0);
             REQUIRE_EQ(send.remaining,
                        static_cast<u32>(sizeof(kRewrittenHead) - 1u + sizeof(kBody)));
 
@@ -62586,7 +62654,7 @@ bool stage_unreachable_fixed_upload_head_wait(
         !config.add_jit_handler(
             "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2))
         return false;
-    out->active_config = &config;
+    out->active_config = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &out->active_config;
     Connection* conn = loop->alloc_conn();
     if (conn == nullptr) return false;
@@ -62982,8 +63050,9 @@ TEST(response_read_deadline_fixed_upload_head_policy_id2,
         REQUIRE_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::Validated);
         auto& send = loop->backend.upstream_send_state[conn.id];
         CHECK_EQ(send.remaining, proof.expected_upload_length);
-        CHECK_EQ(__builtin_memcmp(send.src, kRewritten, sizeof(kRewritten) - 1u), 0);
-        CHECK_EQ(__builtin_memcmp(send.src + sizeof(kRewritten) - 1u, kBody, sizeof(kBody)), 0);
+        CHECK_EQ(__builtin_memcmp(send.src.data(), kRewritten, sizeof(kRewritten) - 1u), 0);
+        CHECK_EQ(__builtin_memcmp(send.src.data() + sizeof(kRewritten) - 1u, kBody, sizeof(kBody)),
+                 0);
         send.offset = send.remaining;
         send.remaining = 0;
         loop->dispatch({conn.id,
@@ -63105,7 +63174,7 @@ TEST(response_read_deadline_fixed_upload_head_timeout_unreachable,
                 replacement.failure_policies[1].status_code = 598;
                 replacement.failure_policies[1].reason = {"Replacement", 11};
                 replacement.failure_policies[1].body = {"replacement", 11};
-                fixture.active_config = &replacement;
+                fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
                 Connection& conn = *fixture.conn;
                 const u32 id = conn.id;
                 BackendHealth* health = backend_health(0, 0);
@@ -63616,7 +63685,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
                 "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
             REQUIRE(replacement.add_static("/two", kRouteMethodGet, 204));
             replacement.failure_policies[0].body = {"replacement", 11};
-            fixture.active_config = &replacement;
+            fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
             Connection& conn = *fixture.conn;
             const u32 id = conn.id;
             const u32 failed_episode = conn.upstream_episode;
@@ -63715,7 +63784,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
         REQUIRE(replacement.add_jit_handler(
             "/one", kRouteMethodAny, &response_read_deadline_fixed_upload_handler, false, 2));
         replacement.failure_policies[0].body = {"replacement", 11};
-        fixture.active_config = &replacement;
+        fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
         Connection& conn = *fixture.conn;
         const u32 id = conn.id;
         const u32 episode = conn.upstream_episode;
@@ -64103,7 +64172,7 @@ TEST(response_read_deadline_fixed_upload_head_unreachable,
         const auto send = loop->backend.upstream_send_state[id];
         REQUIRE_EQ(send.remaining, armed_proof.expected_upload_length);
         REQUIRE_EQ(send.upstream_episode, episode);
-        REQUIRE_EQ(__builtin_memcmp(send.src, conn.recv_buf.data(), send.remaining), 0);
+        REQUIRE_EQ(__builtin_memcmp(send.src.data(), conn.recv_buf.data(), send.remaining), 0);
         loop->backend.upstream_send_state[id].offset = send.remaining;
         loop->backend.upstream_send_state[id].remaining = 0;
         loop->dispatch(
@@ -64123,12 +64192,12 @@ TEST(response_read_deadline_fixed_upload_head_unreachable,
         REQUIRE(add_response_read_deadline_bundle(replacement));
         REQUIRE(replacement.add_jit_handler(
             "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
-        fixture.active_config = &replacement;
+        fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
         CHECK_EQ(conn.request_config, &config);
         CHECK(response_read_deadline_owner_is_stable(conn,
                                                      &on_upstream_response<IoUringEventLoop>,
                                                      ResponseReadDeadlineOwnerPhase::ArmedForCopy));
-        fixture.active_config = &config;
+        fixture.active_config = PinnedConfigSlot::borrowed(&config);
         CHECK_EQ(conn.response_header_buf.len(), 0u);
         errno = 0;
         CHECK_EQ(recv(fixture.peer_fd, &downstream_byte, 1, MSG_DONTWAIT), -1);
@@ -64268,7 +64337,8 @@ TEST(response_read_deadline_fixed_upload_head_unreachable,
             REQUIRE_EQ(conn.http1_prebuilt_total_len, conn.http1_prebuilt_header_end);
             REQUIRE_EQ(conn.http1_prebuilt_total_len, conn.response_header_buf.len());
             REQUIRE_EQ(conn.upstream_recv_buf.len(), 0u);
-            REQUIRE_EQ(loop->backend.send_state[conn.id].src, conn.response_header_buf.data());
+            REQUIRE_EQ(loop->backend.send_state[conn.id].src.data(),
+                       conn.response_header_buf.data());
             REQUIRE_EQ(loop->backend.send_state[conn.id].remaining, conn.response_header_buf.len());
 
             HttpResponseParser parser;
@@ -65126,7 +65196,7 @@ TEST(response_read_deadline_fixed_upload,
                                                       : &response_read_deadline_handler;
             REQUIRE(config.add_jit_handler(
                 "/one", get ? kRouteMethodGet : kRouteMethodPost, handler, false, 2));
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop->config_ptr = &active;
             Connection* conn = loop->alloc_conn();
             REQUIRE(conn != nullptr);
@@ -65292,7 +65362,7 @@ TEST(response_read_deadline_fixed_upload,
         REQUIRE(new_config_owner.config);
         RouteConfig& new_config = *new_config_owner.config;
         REQUIRE(new_config.add_static("/one", route_method, 299));
-        const RouteConfig* active = &old_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&old_config);
         loop->config_ptr = &active;
 
         Connection* conn = loop->alloc_conn();
@@ -65328,7 +65398,7 @@ TEST(response_read_deadline_fixed_upload,
         REQUIRE_FALSE(conn->upstream_recv_armed);
         REQUIRE_EQ(conn->upstream_fd, -1);
 
-        active = &new_config;
+        active = PinnedConfigSlot::borrowed(&new_config);
         REQUIRE_EQ(conn->recv_buf.write(kLast, sizeof(kLast)), sizeof(kLast));
         // Model two already-harvested one-byte CQEs: the first callback sees both
         // bytes in the cumulative recv buffer and must consume the exact boundary
@@ -65426,7 +65496,7 @@ TEST(response_read_deadline_fixed_upload,
             REQUIRE(replacement_owner.config);
             RouteConfig& replacement = *replacement_owner.config;
             REQUIRE(replacement.add_static("/one", route_method, 299));
-            const RouteConfig* active = &pinned;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&pinned);
             loop->config_ptr = &active;
 
             Connection* conn = loop->alloc_conn();
@@ -65476,7 +65546,7 @@ TEST(response_read_deadline_fixed_upload,
             CHECK_EQ(recv(downstream[1], &downstream_byte, 1, MSG_DONTWAIT), -1);
             CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
 
-            active = &replacement;
+            active = PinnedConfigSlot::borrowed(&replacement);
             REQUIRE_EQ(conn->recv_buf.write(kLast, sizeof(kLast)), sizeof(kLast));
             __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
             loop->backend.pending = backend_pending_before;
@@ -65522,7 +65592,7 @@ TEST(response_read_deadline_fixed_upload,
             const auto& send = loop->backend.upstream_send_state[id];
             REQUIRE_EQ(send.remaining, proof.expected_upload_length);
             REQUIRE_EQ(send.upstream_episode, episode);
-            REQUIRE_EQ(__builtin_memcmp(send.src, conn->recv_buf.data(), send.remaining), 0);
+            REQUIRE_EQ(__builtin_memcmp(send.src.data(), conn->recv_buf.data(), send.remaining), 0);
             loop->backend.upstream_send_state[id].offset = send.remaining;
             loop->backend.upstream_send_state[id].remaining = 0;
             loop->dispatch({id,
@@ -65626,7 +65696,7 @@ TEST(response_read_deadline_fixed_upload,
                                        &response_read_deadline_fixed_upload_handler,
                                        false,
                                        2));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -65748,7 +65818,7 @@ TEST(response_read_deadline_fixed_upload,
             config, 5, ForwardResponseBufferingMode::CompleteContentLength));
         REQUIRE(config.add_jit_handler(
             "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -65924,7 +65994,7 @@ TEST(response_read_deadline_fixed_upload,
     REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(config, 1));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodAny, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -65971,9 +66041,9 @@ TEST(response_read_deadline_fixed_upload,
     const auto& send = loop->backend.upstream_send_state[conn->id];
     REQUIRE_EQ(send.remaining, proof.expected_upload_length);
     REQUIRE_EQ(send.upstream_episode, episode);
-    REQUIRE(buf_has(send.src, send.remaining, "PUT /one HTTP/1.1\r\n"));
-    REQUIRE(buf_has(send.src, send.remaining, "Host: 127.0.0.1:9000\r\n"));
-    REQUIRE_EQ(__builtin_memcmp(send.src + proof.rewritten_header_end, "a\0z", 3), 0);
+    REQUIRE(buf_has(send.src.data(), send.remaining, "PUT /one HTTP/1.1\r\n"));
+    REQUIRE(buf_has(send.src.data(), send.remaining, "Host: 127.0.0.1:9000\r\n"));
+    REQUIRE_EQ(__builtin_memcmp(send.src.data() + proof.rewritten_header_end, "a\0z", 3), 0);
 
     IoEvent sent{};
     REQUIRE(harvest_upstream(IoEventType::UpstreamSend, static_cast<i32>(send.remaining), &sent));
@@ -66032,7 +66102,7 @@ TEST(response_read_deadline_fixed_upload,
     REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(config, 1));
     REQUIRE(config.add_jit_handler(
         "/one", kRouteMethodPatch, &response_read_deadline_fixed_upload_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -66148,7 +66218,7 @@ TEST(response_read_deadline_fixed_upload,
                     : ForwardResponseBufferingMode::CompleteContentLength));
             REQUIRE(config.add_jit_handler(
                 "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop->config_ptr = &active;
             Connection* conn = loop->alloc_conn();
             REQUIRE(conn != nullptr);
@@ -67175,7 +67245,7 @@ TEST(response_read_deadline_fixed_upload,
     conn->upstream_send_armed = true;
     conn->pending_ops = 1;
     static constexpr u8 kPayload[] = {'b', 'o', 'd', 'y'};
-    loop->backend.upstream_send_state[conn->id] = {kPayload,
+    loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(kPayload, 0),
                                                    conn->upstream_fd,
                                                    0,
                                                    sizeof(kPayload),
@@ -67272,12 +67342,13 @@ TEST(response_read_deadline_fixed_upload,
                         &on_upstream_request_sent<IoUringEventLoop>);
         REQUIRE(response_read_deadline_fixed_upload_materialization_is_stable(
             *conn, proof, /*require_upload_complete=*/false));
-        loop->backend.upstream_send_state[conn->id] = {conn->recv_buf.data(),
-                                                       conn->upstream_fd,
-                                                       proof.expected_upload_length,
-                                                       0,
-                                                       IoEventType::UpstreamSend,
-                                                       proof.upload_episode};
+        loop->backend.upstream_send_state[conn->id] = {
+            View::Borrowed::from(conn->recv_buf.data(), 0),
+            conn->upstream_fd,
+            proof.expected_upload_length,
+            0,
+            IoEventType::UpstreamSend,
+            proof.upload_episode};
 
         IoEvent event{conn->id,
                       fault == Fault::Error ? -EPIPE
@@ -67383,7 +67454,7 @@ TEST(response_read_deadline_fixed_upload,
     conn->upstream_send_armed = true;
     conn->recv_armed = true;
     conn->pending_ops = 2;
-    loop->backend.upstream_send_state[conn->id] = {conn->recv_buf.data(),
+    loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(conn->recv_buf.data(), 0),
                                                    conn->upstream_fd,
                                                    0,
                                                    request_len,
@@ -68103,7 +68174,7 @@ TEST(response_buffering_explicit_close,
         config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(config.add_jit_handler(
         "/two", kRouteMethodGet, &response_buffering_runtime_handler, false, 2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     response_buffering_runtime_handler_calls = 0;
     PrebuiltD2Fixture fixture{};
@@ -68134,8 +68205,12 @@ TEST(response_buffering_explicit_close,
     CHECK_EQ(conn.handler_gen, 0u);
     const u32 id = conn.id;
     const u32 header_len = conn.response_header_buf.len();
-    loop->backend.send_state[id] = {
-        conn.response_header_buf.data(), conn.fd, header_len, 0, IoEventType::Send, 0};
+    loop->backend.send_state[id] = {View::Borrowed::from(conn.response_header_buf.data(), 0),
+                                    conn.fd,
+                                    header_len,
+                                    0,
+                                    IoEventType::Send,
+                                    0};
     const IoEvent header{id, static_cast<i32>(header_len), 0, 0, IoEventType::Send, 0};
     loop->dispatch_batch(&header, 1);
 
@@ -68482,7 +68557,7 @@ TEST(response_buffering_runtime,
                                            &response_buffering_request_policy_runtime_handler,
                                            false,
                                            2));
-            const RouteConfig* active = &config;
+            PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
             loop->config_ptr = &active;
             Connection* conn = loop->alloc_conn();
             REQUIRE(conn != nullptr);
@@ -68545,7 +68620,7 @@ TEST(response_buffering_runtime,
                                    &response_buffering_request_policy_runtime_handler,
                                    false,
                                    2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -68687,7 +68762,7 @@ TEST(response_buffering_runtime,
                                    &response_buffering_forged_request_policy_runtime_handler,
                                    false,
                                    2));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -68763,7 +68838,7 @@ TEST(response_buffering_runtime,
             config, 5, ForwardResponseBufferingMode::CompleteContentLength));
         REQUIRE(config.add_jit_handler(
             "/buffered", kRouteMethodGet, &response_buffering_runtime_handler, false, 2));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -69127,7 +69202,7 @@ TEST(response_buffering_runtime, bounded_get_parks_only_settled_clean_origin) {
                                        ForwardResponseBufferingMode::Bounded,
                                        true));
         loop->upstream = &pool;
-        fixture.active_config = &config;
+        fixture.active_config = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &fixture.active_config;
         Connection& conn = *fixture.conn;
         // Replace the staging fixture's dummy fd with a real idle stream.
@@ -69141,7 +69216,7 @@ TEST(response_buffering_runtime, bounded_get_parks_only_settled_clean_origin) {
             ::close(origin[1]);
             origin[1] = -1;
         }
-        if (variant == 3u) fixture.active_config = nullptr;
+        if (variant == 3u) fixture.active_config = PinnedConfigSlot::borrowed(nullptr);
         static constexpr u8 kResponse[] = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
         REQUIRE_EQ(conn.upstream_recv_buf.write(kResponse, sizeof(kResponse) - 1u),
                    sizeof(kResponse) - 1u);
@@ -72696,7 +72771,7 @@ TEST(response_buffering_runtime,
         current_config, 5, ForwardResponseBufferingMode::CompleteContentLength));
     REQUIRE(current_config.add_jit_handler(
         "/two", kRouteMethodGet, &response_read_deadline_handler, false, 2));
-    const RouteConfig* active = &current_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
     ShardMetrics metrics{};
@@ -74093,7 +74168,7 @@ TEST(response_buffering_runtime,
         CHECK_EQ(conn.response_header_buf.len(), header_len);
         CHECK_EQ(conn.response_read_deadline_send_src, conn.response_header_buf.data());
         CHECK_EQ(loop->backend.send_state[conn.id].remaining, header_len + 4u);
-        CHECK_EQ(loop->backend.send_state[conn.id].src, conn.response_header_buf.data());
+        CHECK_EQ(loop->backend.send_state[conn.id].src.data(), conn.response_header_buf.data());
 
         const u32 id = conn.id;
         IoEvent sent = exact_response_deadline_send_event(loop, conn);
@@ -75202,7 +75277,7 @@ TEST(response_buffering_runtime,
                        ResponseReadDeadlineSendKind::Combined);
             REQUIRE_EQ(conn.response_read_deadline_send_len, conn.response_header_buf.len() + 4u);
             REQUIRE_EQ(loop->backend.send_state[id].remaining, conn.response_header_buf.len() + 4u);
-            CHECK_EQ(__builtin_memcmp(loop->backend.send_state[id].src,
+            CHECK_EQ(__builtin_memcmp(loop->backend.send_state[id].src.data(),
                                       conn.response_header_buf.data(),
                                       conn.response_header_buf.len()),
                      0);
@@ -75498,7 +75573,7 @@ TEST(response_read_deadline_get_positive_cl,
              ResponseReadDeadlinePostCommitPhase::BodySend);
     CHECK_EQ(conn.response_read_deadline_post_commit_downstream_submitted, 1u);
     REQUIRE_EQ(loop->backend.send_state[id].remaining, 1u);
-    CHECK_EQ(loop->backend.send_state[id].src[0], static_cast<u8>('a'));
+    CHECK_EQ(loop->backend.send_state[id].src.data()[0], u8{'a'});
 
     loop->backend.send_state[id].offset = 1;
     loop->backend.send_state[id].remaining = 0;
@@ -75909,7 +75984,7 @@ TEST(response_read_deadline_get_positive_cl,
              ResponseReadDeadlinePostCommitPhase::BodySend);
     CHECK_EQ(conn.response_read_deadline_post_commit_downstream_submitted, 3u);
     CHECK_EQ(loop->backend.send_state[id].remaining, 3u);
-    CHECK_EQ(__builtin_memcmp(loop->backend.send_state[id].src, "abc", 3), 0);
+    CHECK_EQ(__builtin_memcmp(loop->backend.send_state[id].src.data(), "abc", 3), 0);
 
     // The ordinary full-send CQE drains the exact body once.  Any retirement
     // targets remain owned by the existing request-boundary machinery.
@@ -75981,7 +76056,7 @@ TEST(response_read_deadline_get_positive_cl,
             CHECK_EQ(conn.response_read_deadline_post_commit_phase,
                      ResponseReadDeadlinePostCommitPhase::BodySend);
             CHECK_EQ(loop->backend.send_state[id].remaining, 2u);
-            CHECK_EQ(__builtin_memcmp(loop->backend.send_state[id].src, "xy", 2), 0);
+            CHECK_EQ(__builtin_memcmp(loop->backend.send_state[id].src.data(), "xy", 2), 0);
             cleanup_prebuilt_d2(loop, fixture);
         }
     }
@@ -76395,7 +76470,7 @@ TEST(response_read_deadline_get_positive_cl,
     REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(current_config));
     REQUIRE(current_config.add_jit_handler(
         "/two", 'G', &response_read_deadline_handler, false, /*preflight bundle=*/2));
-    const RouteConfig* active = &current_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
     ShardMetrics metrics{};
@@ -76711,7 +76786,7 @@ TEST(response_read_deadline_get_cl0, success_rendezvous_releases_request2_on_suc
         REQUIRE(current_config_owner.config);
         RouteConfig& current_config = *current_config_owner.config;
         REQUIRE(current_config.add_static("/two", 0, header_first ? 228 : 229));
-        const RouteConfig* active = &current_config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
         ShardMetrics metrics{};
@@ -77368,7 +77443,7 @@ TEST(iouring_final_response, config_body_direct_write_partial_drains_before_clos
     }
     CHECK(conn->direct_write_completion_pending);
     CHECK_EQ(epoch.epoch.load(std::memory_order_relaxed), 1u);
-    CHECK_EQ(loop->backend.send_state[cid].src, body);
+    CHECK_EQ(loop->backend.send_state[cid].src.data(), body);
     CHECK_GT(loop->backend.send_state[cid].offset, 0u);
     CHECK_GT(loop->backend.send_state[cid].remaining, 0u);
     IoEvent events[4]{};
@@ -77521,7 +77596,7 @@ TEST(iouring_episode, invalid_upstream_episodes_do_not_acquire_sqe_or_state) {
              0u);
     CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), tail_before);
     CHECK_EQ(backend.pending, pending_before);
-    CHECK_EQ(backend.upstream_send_state[kConnId].src, state_before.src);
+    CHECK_EQ(backend.upstream_send_state[kConnId].src.data(), state_before.src.data());
     CHECK_EQ(backend.upstream_send_state[kConnId].offset, state_before.offset);
     CHECK_EQ(backend.upstream_send_state[kConnId].remaining, state_before.remaining);
     CHECK_EQ(backend.upstream_send_state[kConnId].upstream_episode, state_before.upstream_episode);
@@ -77871,8 +77946,12 @@ TEST(iouring_retirement, generic_connect_send_recv_targets_retire_in_both_orders
         } else if (cases[i].op == kUpstreamOpSend) {
             conn->upstream_send_armed = true;
             conn->on_upstream_send = &boundary_current_callback<IoUringEventLoop>;
-            loop->backend.upstream_send_state[conn->id] = {
-                kPayload, 42, 0, sizeof(kPayload), IoEventType::UpstreamSend, kEpisode};
+            loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(kPayload, 0),
+                                                           42,
+                                                           0,
+                                                           sizeof(kPayload),
+                                                           IoEventType::UpstreamSend,
+                                                           kEpisode};
         } else {
             conn->upstream_recv_armed = true;
             conn->on_upstream_recv = &boundary_current_callback<IoUringEventLoop>;
@@ -77954,8 +78033,12 @@ TEST(iouring_retirement, all_send_recv_completion_permutations_preserve_exact_ow
                 conn->on_upstream_send = &boundary_current_callback<IoUringEventLoop>;
                 conn->on_upstream_recv = &boundary_current_callback<IoUringEventLoop>;
                 conn->pending_ops = 2;
-                loop->backend.upstream_send_state[conn->id] = {
-                    kPayload, 42, 0, sizeof(kPayload), IoEventType::UpstreamSend, kEpisode};
+                loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(kPayload, 0),
+                                                               42,
+                                                               0,
+                                                               sizeof(kPayload),
+                                                               IoEventType::UpstreamSend,
+                                                               kEpisode};
                 REQUIRE(loop->begin_upstream_retirement(*conn, kTargets));
                 REQUIRE_EQ(conn->pending_ops, 4u);
                 u8 targets = kTargets;
@@ -78047,7 +78130,7 @@ TEST(iouring_retirement, generic_begin_rejects_unmatched_owner_callback_and_send
     conn->upstream_connect_armed = false;
     conn->upstream_send_armed = true;
     loop->backend.upstream_send_state[conn->id] = {
-        kPayload, 42, 0, 1, IoEventType::UpstreamSend, kEpisode + 1u};
+        View::Borrowed::from(kPayload, 0), 42, 0, 1, IoEventType::UpstreamSend, kEpisode + 1u};
     CHECK_FALSE(loop->begin_upstream_retirement(*conn, kUpstreamOpSend));
     loop->backend.upstream_send_state[conn->id].upstream_episode = kEpisode;
     loop->backend.upstream_send_state[conn->id].remaining = 0;
@@ -78080,8 +78163,12 @@ TEST(iouring_retirement, mixed_partial_cancel_failure_retries_or_collapses_exact
         conn->on_upstream_send = &boundary_current_callback<IoUringEventLoop>;
         conn->on_upstream_recv = &boundary_current_callback<IoUringEventLoop>;
         conn->pending_ops = 2;
-        loop->backend.upstream_send_state[conn->id] = {
-            kPayload, 42, 0, sizeof(kPayload), IoEventType::UpstreamSend, kEpisode};
+        loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(kPayload, 0),
+                                                       42,
+                                                       0,
+                                                       sizeof(kPayload),
+                                                       IoEventType::UpstreamSend,
+                                                       kEpisode};
 
         // Leave exactly one SQ slot and make the opportunistic flush fail. The
         // Send cancel is owned; the following Recv cancel becomes one retry bit.
@@ -78163,8 +78250,12 @@ TEST(iouring_retirement, retired_send_partial_cqe_cannot_mutate_or_resubmit) {
     conn->upstream_send_armed = true;
     conn->on_upstream_send = &boundary_current_callback<IoUringEventLoop>;
     conn->pending_ops = 1;
-    loop->backend.upstream_send_state[conn->id] = {
-        kPayload, 42, 0, sizeof(kPayload), IoEventType::UpstreamSend, kEpisode};
+    loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(kPayload, 0),
+                                                   42,
+                                                   0,
+                                                   sizeof(kPayload),
+                                                   IoEventType::UpstreamSend,
+                                                   kEpisode};
     REQUIRE(loop->begin_upstream_retirement(*conn, kUpstreamOpSend));
 
     const u32 sq_tail_before = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
@@ -78235,8 +78326,12 @@ TEST(iouring_retirement, generic_masks_survive_close_reset_and_reclaim_each_type
         } else if (test.op == kUpstreamOpSend) {
             conn->upstream_send_armed = true;
             conn->on_upstream_send = &boundary_current_callback<IoUringEventLoop>;
-            loop->backend.upstream_send_state[id] = {
-                kPayload, conn->upstream_fd, 0, 1, IoEventType::UpstreamSend, kEpisode};
+            loop->backend.upstream_send_state[id] = {View::Borrowed::from(kPayload, 0),
+                                                     conn->upstream_fd,
+                                                     0,
+                                                     1,
+                                                     IoEventType::UpstreamSend,
+                                                     kEpisode};
         } else {
             conn->upstream_recv_armed = true;
             conn->on_upstream_recv = &boundary_current_callback<IoUringEventLoop>;
@@ -78286,7 +78381,7 @@ TEST(iouring_retirement, recv_only_preconditions_fail_before_token_or_cancel_mut
 
     static constexpr u8 kPayload[] = {'x'};
     loop->backend.upstream_send_state[conn->id] = {
-        kPayload, 42, 0, 1, IoEventType::UpstreamSend, kEpisode};
+        View::Borrowed::from(kPayload, 0), 42, 0, 1, IoEventType::UpstreamSend, kEpisode};
     CHECK_FALSE(loop->begin_strict_upstream_retirement(*conn));
     CHECK_EQ(conn->upstream_episode, kEpisode);
     CHECK_EQ(conn->upstream_retiring_episode, 0u);
@@ -78294,7 +78389,7 @@ TEST(iouring_retirement, recv_only_preconditions_fail_before_token_or_cancel_mut
     CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before);
     CHECK_EQ(loop->backend.pending, pending_before);
 
-    loop->backend.upstream_send_state[conn->id] = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, 0};
+    loop->backend.upstream_send_state[conn->id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0};
     conn->pending_ops = 2;  // unmatched connect/send/cancel ownership
     CHECK_FALSE(loop->begin_strict_upstream_retirement(*conn));
     CHECK_EQ(conn->upstream_episode, kEpisode);
@@ -78394,9 +78489,10 @@ TEST(iouring_retirement, replacement_preconditions_reject_every_live_owner_befor
     conn->http1_boundary_successor_episode = 0;
 
     static constexpr u8 kPartial[] = {'p', 'a', 'r', 't'};
-    loop->backend.send_state[conn->id] = {kPartial, 42, 1, 3, IoEventType::Send, 0};
+    loop->backend.send_state[conn->id] = {
+        View::Borrowed::from(kPartial, 0), 42, 1, 3, IoEventType::Send, 0};
     check_unchanged();
-    loop->backend.send_state[conn->id] = {nullptr, -1, 0, 0, IoEventType::Send, 0};
+    loop->backend.send_state[conn->id] = {{}, -1, 0, 0, IoEventType::Send, 0};
 
     conn->pending_ops = 2;
     check_unchanged();
@@ -78693,8 +78789,12 @@ TEST(iouring_retirement, drained_latest_tombstone_replaces_twice_and_denies_olde
         // An old partial-send completion must not advance or resubmit the
         // send-state currently addressable by this allocator slot.
         static const u8 kWire[] = {'o', 'l', 'd', '-', 'w', 'i', 'r', 'e'};
-        loop->backend.upstream_send_state[conn->id] = {
-            kWire, -1, 0, sizeof(kWire), IoEventType::UpstreamSend, kFirst};
+        loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(kWire, 0),
+                                                       -1,
+                                                       0,
+                                                       sizeof(kWire),
+                                                       IoEventType::UpstreamSend,
+                                                       kFirst};
         const u32 sq_tail_before = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
         cq_tail = __atomic_load_n(loop->backend.cq_tail, __ATOMIC_ACQUIRE);
         auto& old_send_cqe = loop->backend.cq_entries[cq_tail & *loop->backend.cq_ring_mask];
@@ -78712,8 +78812,7 @@ TEST(iouring_retirement, drained_latest_tombstone_replaces_twice_and_denies_olde
         CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before);
         loop->dispatch(harvested[0]);
         CHECK_EQ(conn->pending_ops, 2u);
-        loop->backend.upstream_send_state[conn->id] = {
-            nullptr, -1, 0, 0, IoEventType::UpstreamSend, 0};
+        loop->backend.upstream_send_state[conn->id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0};
 
         drain_strict_recv_retirement(loop, *conn, kSecond, order.second_cancel);
         REQUIRE_FALSE(conn->upstream_retirement_active);
@@ -78945,7 +79044,7 @@ TEST(iouring_boundary, send_first_target_first_resumes_once_after_batch_with_cur
     RouteConfig& current_config = *current_config_owner.config;
     REQUIRE(old_config.add_static("/old", 'G', 201));
     REQUIRE(current_config.add_static("/next", 'G', 207));
-    const RouteConfig* active = &old_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&old_config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);  // request 1 entered
@@ -78984,7 +79083,7 @@ TEST(iouring_boundary, send_first_target_first_resumes_once_after_batch_with_cur
     ListNode* timer_next = conn->timer_node.next;
     const u32 timer_slot = conn->timer_slot;
 
-    active = &current_config;
+    active = PinnedConfigSlot::borrowed(&current_config);
     constexpr u32 kOld = 101;
     loop->dispatch({conn->id, -ECANCELED, 0, 0, IoEventType::UpstreamRecv, 0, 0, kOld});
     CHECK(conn->upstream_retirement_active);
@@ -79035,7 +79134,7 @@ TEST(iouring_boundary, send_first_cancel_first_and_retirement_first_preserve_ord
         REQUIRE(config_owner.config);
         RouteConfig& config = *config_owner.config;
         REQUIRE(config.add_static("/cancel-first", 'G', 208));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79086,7 +79185,7 @@ TEST(iouring_boundary, send_first_cancel_first_and_retirement_first_preserve_ord
         REQUIRE(config_owner.config);
         RouteConfig& config = *config_owner.config;
         REQUIRE(config.add_static("/direct", 'G', 209));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79134,7 +79233,7 @@ TEST(iouring_boundary, fragmented_terminal_recv_buffers_rearms_and_preserves_tim
     auto* loop = guard.loop;
     RouteConfig config{};
     REQUIRE(config.add_static("/fragment", 'G', 210));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79219,7 +79318,7 @@ TEST(iouring_boundary, pipeline_stash_precedes_late_bytes_after_retirement) {
     auto* loop = guard.loop;
     RouteConfig config{};
     REQUIRE(config.add_static("/stash", 'G', 211));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79277,7 +79376,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         auto* loop = guard.loop;
         auto config_owner = std::make_unique<RouteConfig>();
         auto& config = *config_owner;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79320,7 +79419,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         auto* loop = guard.loop;
         auto config_owner = std::make_unique<RouteConfig>();
         auto& config = *config_owner;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79361,7 +79460,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         auto* loop = guard.loop;
         auto config_owner = std::make_unique<RouteConfig>();
         auto& config = *config_owner;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79409,7 +79508,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         auto* loop = guard.loop;
         auto config_owner = std::make_unique<RouteConfig>();
         auto& config = *config_owner;
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79444,7 +79543,7 @@ TEST(iouring_boundary, drain_after_park_and_quarantine_close_instead_of_resuming
         auto* loop = guard.loop;
         RouteConfig config{};
         REQUIRE(config.add_static("/blocked", 'G', 212));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
         ShardEpoch epoch{};
         epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79490,7 +79589,7 @@ TEST(iouring_boundary, max_episode_without_retirement_owner_closes_before_reques
     auto* loop = guard.loop;
     RouteConfig config{};
     REQUIRE(config.add_static("/must-not-run", 'G', 213));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -79693,8 +79792,12 @@ TEST(iouring_boundary, inactive_tombstone_routes_only_documented_current_success
     CHECK_EQ(g_boundary_current_callback_count, 4u);
 
     static const u8 kUnownedSendBytes[] = {'g', 'h', 'o', 's', 't'};
-    loop->backend.upstream_send_state[conn->id] = {
-        kUnownedSendBytes, -1, 0, sizeof(kUnownedSendBytes), IoEventType::UpstreamSend, kCurrent};
+    loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(kUnownedSendBytes, 0),
+                                                   -1,
+                                                   0,
+                                                   sizeof(kUnownedSendBytes),
+                                                   IoEventType::UpstreamSend,
+                                                   kCurrent};
     const u32 unowned_sq_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     unowned_cq_tail = __atomic_load_n(loop->backend.cq_tail, __ATOMIC_ACQUIRE);
     auto& unowned_send_cqe =
@@ -79742,8 +79845,12 @@ TEST(iouring_boundary, inactive_tombstone_routes_only_documented_current_success
     CHECK_EQ(g_boundary_current_callback_count, 4u);
 
     static const u8 kSendBytes[] = {'w', 'i', 'r', 'e'};
-    loop->backend.upstream_send_state[conn->id] = {
-        kSendBytes, -1, 0, sizeof(kSendBytes), IoEventType::UpstreamSend, kCurrent};
+    loop->backend.upstream_send_state[conn->id] = {View::Borrowed::from(kSendBytes, 0),
+                                                   -1,
+                                                   0,
+                                                   sizeof(kSendBytes),
+                                                   IoEventType::UpstreamSend,
+                                                   kCurrent};
     cq_tail = __atomic_load_n(loop->backend.cq_tail, __ATOMIC_ACQUIRE);
     auto& send_cqe = loop->backend.cq_entries[cq_tail & *loop->backend.cq_ring_mask];
     send_cqe.user_data =
@@ -79957,7 +80064,7 @@ TEST(iouring_boundary, resumed_forward_connect_closes_and_reclaims_after_exact_s
     const auto upstream = config.add_upstream("backend", 0x7F000001, 9);
     REQUIRE(upstream.has_value());
     REQUIRE(config.add_proxy("/next", 0, upstream.value()));
-    const RouteConfig* active = &config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);
@@ -80149,11 +80256,11 @@ TEST(iouring_retirement, production_paired_head_success_retires_before_old_preco
     CHECK_EQ(cancel_token.aux, kUpstreamRetirementCancelAux);
 
     const auto& downstream_send = loop->backend.send_state[conn_id];
-    REQUIRE(downstream_send.src != nullptr);
+    REQUIRE(downstream_send.src.data() != nullptr);
     REQUIRE_EQ(downstream_send.remaining, conn->response_header_buf.len());
     char normalized[256]{};
     REQUIRE_LT(downstream_send.remaining, static_cast<u32>(sizeof(normalized)));
-    memcpy(normalized, downstream_send.src, downstream_send.remaining);
+    memcpy(normalized, downstream_send.src.data(), downstream_send.remaining);
     char* date = strstr(normalized, "Date: ");
     REQUIRE(date != nullptr);
     REQUIRE(date[6 + 29] == '\r');
@@ -80288,7 +80395,7 @@ TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_requ
     failure.body = {"bad", 3};
     REQUIRE_EQ(cfg.add_failure_policy(failure), 1u);
 
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
     ShardEpoch epoch{};
     epoch.epoch.store(1, std::memory_order_relaxed);  // request 1 is already entered
@@ -80362,7 +80469,7 @@ TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_requ
     REQUIRE(conn->send_armed);
     REQUIRE_EQ(conn->pending_ops, 4u);
 
-    loop->backend.send_state[id] = {nullptr, -1, 0, 0, IoEventType::Send, 0};
+    loop->backend.send_state[id] = {{}, -1, 0, 0, IoEventType::Send, 0};
     loop->dispatch({id, 1, 0, 0, IoEventType::Send, 0});
     REQUIRE(conn->http1_boundary_deferred);
     REQUIRE_EQ(metrics.requests_total, 1u);
@@ -80388,7 +80495,7 @@ TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_requ
     REQUIRE(conn->upstream_send_armed);
     REQUIRE_EQ(conn->pending_ops, 2u);
     const i32 request2_len = static_cast<i32>(conn->req_initial_send_len);
-    loop->backend.upstream_send_state[id] = {nullptr, -1, 0, 0, IoEventType::UpstreamSend, 0};
+    loop->backend.upstream_send_state[id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0};
     loop->dispatch({id, request2_len, 0, 0, IoEventType::UpstreamSend, 0, 0, kSecond});
     REQUIRE(conn->upstream_recv_armed);
     REQUIRE_EQ(conn->pending_ops, 2u);  // downstream recv + second upstream recv
@@ -80420,7 +80527,7 @@ TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_requ
     REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kRequest3), sizeof(kRequest3) - 1),
                sizeof(kRequest3) - 1);
 
-    loop->backend.send_state[id] = {nullptr, -1, 0, 0, IoEventType::Send, 0};
+    loop->backend.send_state[id] = {{}, -1, 0, 0, IoEventType::Send, 0};
     loop->dispatch({id, 1, 0, 0, IoEventType::Send, 0});
     REQUIRE(conn->http1_boundary_deferred);
     REQUIRE_EQ(metrics.requests_total, 2u);
@@ -80552,7 +80659,8 @@ TEST(iouring_send_generation, backend_wait_bypasses_stale_cancel_and_more_before
     conns[0].fd = 91;
 
     auto expect_default = [&](u32 incoming, i32 result, u32 flags, u32 owner = 41) {
-        backend.send_state[0] = {payload, 91, 4, 5, IoEventType::Send, 0, owner};
+        backend.send_state[0] = {
+            View::Borrowed::from(payload, 0), 91, 4, 5, IoEventType::Send, 0, owner};
         const auto before = backend.send_state[0];
         const u32 sq_tail_before = fixture.sq_tail;
         const u32 pending_before = backend.pending;
@@ -80594,7 +80702,7 @@ TEST(iouring_send_generation, backend_wait_bypasses_stale_cancel_and_more_before
     expect_default(42, 6, 0);
     // Equality rejects both generation-zero mismatch directions.
     expect_default(0, 2, 0);
-    backend.send_state[0] = {payload, 91, 4, 5, IoEventType::Send, 0, 0};
+    backend.send_state[0] = {View::Borrowed::from(payload, 0), 91, 4, 5, IoEventType::Send, 0, 0};
     const auto zero_generation_before = backend.send_state[0];
     const u32 sq_tail_before = fixture.sq_tail;
     REQUIRE(fixture.push(9, 2));
@@ -80625,7 +80733,7 @@ TEST(iouring_send_generation, backend_wait_accepts_only_current_proactor_and_kee
     conns[0].id = 0;
     conns[0].fd = 91;
 
-    backend.send_state[0] = {payload, 91, 2, 6, IoEventType::Send, 0, 23};
+    backend.send_state[0] = {View::Borrowed::from(payload, 0), 91, 2, 6, IoEventType::Send, 0, 23};
     const u32 sq_tail_before = fixture.sq_tail;
     REQUIRE(fixture.push(23, 3));
     IoEvent partial{};
@@ -80650,7 +80758,7 @@ TEST(iouring_send_generation, backend_wait_accepts_only_current_proactor_and_kee
     // Isolate the terminal completion from the queued userspace SQE. wait()
     // does not submit to a kernel in this fixture.
     backend.pending = 0;
-    backend.send_state[0] = {payload, 91, 2, 3, IoEventType::Send, 0, 23};
+    backend.send_state[0] = {View::Borrowed::from(payload, 0), 91, 2, 3, IoEventType::Send, 0, 23};
     REQUIRE(fixture.push(23, 3));
     IoEvent complete{};
     CHECK_EQ(backend.wait(&complete, 1, conns, 1), 1u);
@@ -80659,14 +80767,15 @@ TEST(iouring_send_generation, backend_wait_accepts_only_current_proactor_and_kee
     CHECK_EQ(backend.send_state[0].offset, 5u);
     CHECK_EQ(backend.send_state[0].remaining, 0u);
 
-    backend.send_state[0] = {payload, 91, 0, 4, IoEventType::Send, 0, 0};
+    backend.send_state[0] = {View::Borrowed::from(payload, 0), 91, 0, 4, IoEventType::Send, 0, 0};
     REQUIRE(fixture.push(0, 4));
     IoEvent legacy{};
     CHECK_EQ(backend.wait(&legacy, 1, conns, 1), 1u);
     CHECK_EQ(legacy.result, 4);
     CHECK_EQ(legacy.non_upstream_generation, 0u);
 
-    backend.send_state[0] = {payload, 91, UINT32_MAX - 1, 4, IoEventType::Send, 0, 23};
+    backend.send_state[0] = {
+        View::Borrowed::from(payload, 0), 91, UINT32_MAX - 1, 4, IoEventType::Send, 0, 23};
     REQUIRE(fixture.push(23, 3));
     IoEvent overflow{};
     CHECK_EQ(backend.wait(&overflow, 1, conns, 1), 1u);
@@ -80687,7 +80796,7 @@ TEST(iouring_send_generation, partial_completions_conserve_bytes_and_fit_event_r
     CHECK_EQ(fixture.sq_tail, 0u);
 
     auto& state = backend.send_state[0];
-    state = {payload, 91, 0, 9, IoEventType::Send, 0, 23};
+    state = {View::Borrowed::from(payload, 9), 91, 0, 9, IoEventType::Send, 0, 23};
     IoEvent event{};
     u32 sent = 0;
     for (u32 chunk : {2u, 4u, 3u}) {
@@ -80707,7 +80816,7 @@ TEST(iouring_send_generation, partial_completions_conserve_bytes_and_fit_event_r
     CHECK_EQ(fixture.sq_tail, 2u);
 
     // An inconsistent stored total must not narrow to a negative success result.
-    state = {payload, 91, INT32_MAX, 1, IoEventType::Send, 0, 23};
+    state = {View::Borrowed::from(payload, 1), 91, INT32_MAX, 1, IoEventType::Send, 0, 23};
     REQUIRE(fixture.push(23, 1));
     REQUIRE_EQ(backend.wait(&event, 1, nullptr, 0), 1u);
     CHECK_EQ(event.result, -EOVERFLOW);
@@ -80721,7 +80830,7 @@ TEST(iouring_send_generation, backend_wait_stale_then_current_in_one_batch) {
     REQUIRE(fixture.init());
     auto& backend = fixture.backend;
     static const u8 payload[] = "current";
-    backend.send_state[0] = {payload, 91, 0, 6, IoEventType::Send, 0, 52};
+    backend.send_state[0] = {View::Borrowed::from(payload, 0), 91, 0, 6, IoEventType::Send, 0, 52};
     REQUIRE(fixture.push(51, 2));
     REQUIRE(fixture.push(52, 6));
     IoEvent events[2];
@@ -80775,7 +80884,7 @@ TEST(iouring_episode, stale_partial_send_does_not_touch_reused_episode_state) {
     backend.pending = 0;
 
     backend.upstream_send_state[kConnId] = {
-        current_payload, 99, 4, 5, IoEventType::UpstreamSend, kOldEpisode};
+        View::Borrowed::from(current_payload, 0), 99, 4, 5, IoEventType::UpstreamSend, kOldEpisode};
     Connection conns[1]{};
     conns[0].reset();
     conns[0].id = kConnId;
@@ -80801,7 +80910,7 @@ TEST(iouring_episode, stale_partial_send_does_not_touch_reused_episode_state) {
     CHECK_EQ(events[0].result, -ESTALE);
     CHECK_EQ(events[0].upstream_episode, kOldEpisode);
     CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before);
-    CHECK_EQ(backend.upstream_send_state[kConnId].src, current_before.src);
+    CHECK_EQ(backend.upstream_send_state[kConnId].src.data(), current_before.src.data());
     CHECK_EQ(backend.upstream_send_state[kConnId].fd, current_before.fd);
     CHECK_EQ(backend.upstream_send_state[kConnId].offset, current_before.offset);
     CHECK_EQ(backend.upstream_send_state[kConnId].remaining, current_before.remaining);
@@ -80821,8 +80930,12 @@ TEST(iouring_episode, current_partial_send_resubmits_with_current_episode) {
     constexpr u32 kEpisode = 7;
     static const u8 payload[] = {'c', 'u', 'r', 'r', 'e', 'n', 't'};
     backend.pending = 0;
-    backend.upstream_send_state[kConnId] = {
-        payload, 101, 0, sizeof(payload), IoEventType::UpstreamSend, kEpisode};
+    backend.upstream_send_state[kConnId] = {View::Borrowed::from(payload, 0),
+                                            101,
+                                            0,
+                                            sizeof(payload),
+                                            IoEventType::UpstreamSend,
+                                            kEpisode};
     Connection conns[1]{};
     conns[0].reset();
     conns[0].id = kConnId;
@@ -81798,7 +81911,7 @@ static void run_direct_proxy_head_failure(rut::test::TestCase* _tc,
     cfg.upstreams[upstream.value()].max_inflight =
         failure == OrdinaryHeadFailure::Capacity ? 1u : 0u;
     REQUIRE(cfg.add_proxy("/api", 0, static_cast<u16>(upstream.value())));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     Loop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -82118,7 +82231,7 @@ TEST(state_invariant, connect_failure_envoy_503_omits_close_only_while_not_drain
     REQUIRE_EQ(cfg.add_failure_policy(failure), 1u);
     REQUIRE_EQ(cfg.add_policy_bundle(0, 1), 1u);
     REQUIRE(cfg.add_jit_handler("/api", kRouteMethodGet, &round4_drain_connect_failure_handler));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -82207,7 +82320,7 @@ TEST(state_invariant, timeout_failure_policy_id_is_pinned_through_body_wait_and_
     rut::test::RouteConfigFixture replacement_owner;
     REQUIRE(replacement_owner.config);
     RouteConfig& replacement = *replacement_owner.config;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     static constexpr char kGet[] = "GET /api HTTP/1.1\r\nHost: client\r\n\r\n";
     auto* current = loop.alloc_conn();
@@ -82246,8 +82359,8 @@ TEST(state_invariant, timeout_failure_policy_id_is_pinned_through_body_wait_and_
     CHECK_EQ(pending->pending_forward_failure_policy_id, 1u);
     CHECK_EQ(pending->pending_forward_timeout_failure_policy_id, 2u);
     CHECK_EQ(pending->timeout_failure_policy_id, 0u);
-    active = &replacement;
-    CHECK_EQ(*loop.config_ptr, &replacement);
+    active = PinnedConfigSlot::borrowed(&replacement);
+    CHECK_EQ(loop.config_ptr->config_ptr(), &replacement);
     CHECK_EQ(pending->request_config, &cfg);
     REQUIRE_EQ(pending->recv_buf.write(reinterpret_cast<const u8*>("abc"), 3), 3u);
     on_request_policy_body_recvd<SmallLoop>(
@@ -84565,7 +84678,7 @@ TEST(request_body_overflow, iouring_connect_owner_http10_cl_boundary_refresh) {
     loop->dispatch({c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, c->upstream_episode});
     CHECK_EQ(c->on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
     CHECK_EQ(loop->backend.upstream_send_state[c->id].remaining, connect_boundary);
-    CHECK(__builtin_memcmp(loop->backend.upstream_send_state[c->id].src,
+    CHECK(__builtin_memcmp(loop->backend.upstream_send_state[c->id].src.data(),
                            c->recv_buf.data(),
                            connect_boundary) == 0);
     close(downstream[1]);
@@ -84620,7 +84733,7 @@ TEST(request_body_overflow, iouring_connect_owner_partial_chunked_refresh) {
         loop->dispatch({c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, c->upstream_episode});
         CHECK_EQ(c->on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
         CHECK_EQ(loop->backend.upstream_send_state[c->id].remaining, c->req_initial_send_len);
-        CHECK(__builtin_memcmp(loop->backend.upstream_send_state[c->id].src,
+        CHECK(__builtin_memcmp(loop->backend.upstream_send_state[c->id].src.data(),
                                c->recv_buf.data(),
                                c->req_initial_send_len) == 0);
     }
@@ -84748,8 +84861,12 @@ TEST(request_body_overflow, iouring_full_body_suffix_survives_lossy_successor) {
     c->recv_armed = true;
     c->pending_ops = 2;
     c->on_upstream_send = &on_request_body_sent<IoUringEventLoop>;
-    loop->backend.upstream_send_state[c->id] = {
-        c->recv_buf.data(), c->upstream_fd, 0, 3, IoEventType::UpstreamSend, c->upstream_episode};
+    loop->backend.upstream_send_state[c->id] = {View::Borrowed::from(c->recv_buf.data(), 0),
+                                                c->upstream_fd,
+                                                0,
+                                                3,
+                                                IoEventType::UpstreamSend,
+                                                c->upstream_episode};
 
     // The lossy CQE is for a successor read, while the current request is fully
     // buffered.  Its response must wait for the current body send to drain.
@@ -84763,7 +84880,7 @@ TEST(request_body_overflow, iouring_full_body_suffix_survives_lossy_successor) {
     loop->dispatch({c->id, 3, 0, 0, IoEventType::UpstreamSend, 0, 0, c->upstream_episode});
     const auto& suffix_send = loop->backend.upstream_send_state[c->id];
     REQUIRE_EQ(suffix_send.remaining, 3u);
-    CHECK_EQ(__builtin_memcmp(suffix_send.src, "def", 3), 0);
+    CHECK_EQ(__builtin_memcmp(suffix_send.src.data(), "def", 3), 0);
     loop->backend.upstream_send_state[c->id].offset += suffix_send.remaining;
     loop->backend.upstream_send_state[c->id].remaining = 0;
     loop->dispatch({c->id, 3, 0, 0, IoEventType::UpstreamSend, 0, 0, c->upstream_episode});
@@ -84789,14 +84906,14 @@ TEST(request_body_overflow, iouring_full_body_suffix_survives_lossy_successor) {
     const u32 response_send_len = sizeof(kResponse) - 1u;
     CHECK_EQ(c->upstream_send_len, response_send_len);
     const auto& response_send = loop->backend.send_state[c->id];
-    CHECK_EQ(response_send.src, c->upstream_recv_buf.data());
+    CHECK_EQ(response_send.src.data(), c->upstream_recv_buf.data());
     CHECK_EQ(response_send.fd, c->fd);
     CHECK_EQ(response_send.offset, 0u);
     CHECK_EQ(response_send.remaining, response_send_len);
     CHECK_EQ(response_send.type, IoEventType::Send);
     loop->dispatch({c->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_EQ(c->fd, response_send.fd);
-    CHECK_EQ(loop->backend.send_state[c->id].src, response_send.src);
+    CHECK_EQ(loop->backend.send_state[c->id].src.data(), response_send.src.data());
     CHECK_EQ(loop->backend.send_state[c->id].offset, 0u);
     CHECK_EQ(loop->backend.send_state[c->id].remaining, response_send_len);
     loop->backend.send_state[c->id].offset = response_send_len;
@@ -84844,7 +84961,7 @@ TEST(request_body_overflow, iouring_initial_send_suffix_excludes_lossy_successor
     c->recv_armed = true;
     c->pending_ops = 2;
     c->on_upstream_send = &on_upstream_request_sent<IoUringEventLoop>;
-    loop->backend.upstream_send_state[c->id] = {c->recv_buf.data(),
+    loop->backend.upstream_send_state[c->id] = {View::Borrowed::from(c->recv_buf.data(), 0),
                                                 c->upstream_fd,
                                                 0,
                                                 initial_len,
@@ -84866,9 +84983,9 @@ TEST(request_body_overflow, iouring_initial_send_suffix_excludes_lossy_successor
                     0,
                     c->upstream_episode});
     const auto& suffix_send = loop->backend.upstream_send_state[c->id];
-    REQUIRE_EQ(suffix_send.src, c->recv_buf.data());
+    REQUIRE_EQ(suffix_send.src.data(), c->recv_buf.data());
     CHECK_EQ(suffix_send.remaining, 3u);
-    CHECK_EQ(__builtin_memcmp(suffix_send.src, "def", 3), 0);
+    CHECK_EQ(__builtin_memcmp(suffix_send.src.data(), "def", 3), 0);
     CHECK_EQ(c->req_body_remaining, 0u);
     CHECK_FALSE(c->request_upload_complete);
 
@@ -84916,8 +85033,12 @@ TEST(request_body_overflow, iouring_chunked_initial_send_forwards_terminator_onl
     c->recv_armed = true;
     c->pending_ops = 2;
     c->on_upstream_send = &on_upstream_request_sent<IoUringEventLoop>;
-    loop->backend.upstream_send_state[c->id] = {
-        c->recv_buf.data(), c->upstream_fd, 0, sizeof(kPrefix) - 1, IoEventType::UpstreamSend, 1};
+    loop->backend.upstream_send_state[c->id] = {View::Borrowed::from(c->recv_buf.data(), 0),
+                                                c->upstream_fd,
+                                                0,
+                                                sizeof(kPrefix) - 1,
+                                                IoEventType::UpstreamSend,
+                                                1};
     loop->dispatch({c->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_FALSE(c->req_body_overflow_rejected);
     CHECK(c->req_body_lossy_successor);
@@ -84926,7 +85047,7 @@ TEST(request_body_overflow, iouring_chunked_initial_send_forwards_terminator_onl
         {c->id, static_cast<i32>(sizeof(kPrefix) - 1), 0, 0, IoEventType::UpstreamSend, 0, 0, 1});
     const auto& suffix_send = loop->backend.upstream_send_state[c->id];
     REQUIRE_EQ(suffix_send.remaining, (sizeof(kSuffix) - 1u) - 4u);  // CRLF + terminating chunk
-    CHECK_EQ(__builtin_memcmp(suffix_send.src, "\r\n0\r\n\r\n", suffix_send.remaining), 0);
+    CHECK_EQ(__builtin_memcmp(suffix_send.src.data(), "\r\n0\r\n\r\n", suffix_send.remaining), 0);
     loop->dispatch(
         {c->id, static_cast<i32>(suffix_send.remaining), 0, 0, IoEventType::UpstreamSend, 0, 0, 1});
     CHECK(c->request_upload_complete);
@@ -84975,8 +85096,12 @@ TEST(request_body_overflow, iouring_chunked_intermediate_send_forwards_terminato
     c->recv_armed = true;
     c->pending_ops = 2;
     c->on_upstream_send = &on_request_body_sent<IoUringEventLoop>;
-    loop->backend.upstream_send_state[c->id] = {
-        c->recv_buf.data(), c->upstream_fd, 0, sizeof(kPrefix) - 1, IoEventType::UpstreamSend, 1};
+    loop->backend.upstream_send_state[c->id] = {View::Borrowed::from(c->recv_buf.data(), 0),
+                                                c->upstream_fd,
+                                                0,
+                                                sizeof(kPrefix) - 1,
+                                                IoEventType::UpstreamSend,
+                                                1};
     loop->dispatch({c->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_FALSE(c->req_body_overflow_rejected);
     CHECK(c->req_body_lossy_successor);
@@ -84985,7 +85110,7 @@ TEST(request_body_overflow, iouring_chunked_intermediate_send_forwards_terminato
         {c->id, static_cast<i32>(sizeof(kPrefix) - 1), 0, 0, IoEventType::UpstreamSend, 0, 0, 1});
     const auto& suffix_send = loop->backend.upstream_send_state[c->id];
     REQUIRE_EQ(suffix_send.remaining, (sizeof(kSuffix) - 1u) - 4u);  // CRLF + terminating chunk
-    CHECK_EQ(__builtin_memcmp(suffix_send.src, "\r\n0\r\n\r\n", suffix_send.remaining), 0);
+    CHECK_EQ(__builtin_memcmp(suffix_send.src.data(), "\r\n0\r\n\r\n", suffix_send.remaining), 0);
     loop->dispatch(
         {c->id, static_cast<i32>(suffix_send.remaining), 0, 0, IoEventType::UpstreamSend, 0, 0, 1});
     CHECK(c->request_upload_complete);
@@ -85030,8 +85155,12 @@ TEST(request_body_overflow, iouring_full_cl_initial_owner_preserves_response) {
     c->recv_armed = true;
     c->pending_ops = 2;
     c->on_upstream_send = &on_upstream_request_sent<IoUringEventLoop>;
-    loop->backend.upstream_send_state[c->id] = {
-        c->recv_buf.data(), c->upstream_fd, 0, 6, IoEventType::UpstreamSend, 1};
+    loop->backend.upstream_send_state[c->id] = {View::Borrowed::from(c->recv_buf.data(), 0),
+                                                c->upstream_fd,
+                                                0,
+                                                6,
+                                                IoEventType::UpstreamSend,
+                                                1};
     loop->dispatch({c->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_FALSE(c->req_body_overflow_rejected);
     CHECK(c->req_body_lossy_successor);
@@ -85076,8 +85205,12 @@ TEST(request_body_overflow, iouring_full_cl_initial_owner_send_first_clears_succ
     c->recv_armed = true;
     c->pending_ops = 2;
     c->on_upstream_send = &on_upstream_request_sent<IoUringEventLoop>;
-    loop->backend.upstream_send_state[c->id] = {
-        c->recv_buf.data(), c->upstream_fd, 0, 6, IoEventType::UpstreamSend, 1};
+    loop->backend.upstream_send_state[c->id] = {View::Borrowed::from(c->recv_buf.data(), 0),
+                                                c->upstream_fd,
+                                                0,
+                                                6,
+                                                IoEventType::UpstreamSend,
+                                                1};
     loop->backend.upstream_send_state[c->id].offset = 6;
     loop->backend.upstream_send_state[c->id].remaining = 0;
     loop->dispatch({c->id, 6, 0, 0, IoEventType::UpstreamSend, 0, 0, 1});
@@ -85110,7 +85243,7 @@ TEST(request_body_overflow, iouring_full_cl_initial_owner_send_first_clears_succ
     const u32 response_send_len = sizeof(kResponse) - 1u;
     CHECK_EQ(c->upstream_send_len, response_send_len);
     const auto& response_send = loop->backend.send_state[c->id];
-    CHECK_EQ(response_send.src, c->upstream_recv_buf.data());
+    CHECK_EQ(response_send.src.data(), c->upstream_recv_buf.data());
     CHECK_EQ(response_send.fd, c->fd);
     CHECK_EQ(response_send.offset, 0u);
     CHECK_EQ(response_send.remaining, response_send_len);
@@ -85179,8 +85312,12 @@ TEST(request_body_overflow, iouring_full_cl_retry_send_first_preserves_prefix) {
     REQUIRE_EQ(c->send_buf.write(reinterpret_cast<const u8*>("NEXT"), 4), 4u);
     c->retry_req_send_len = 6;
     c->retry_req_snapshot_replayable = true;
-    loop->backend.upstream_send_state[c->id] = {
-        c->send_buf.data(), c->upstream_fd, 0, 6, IoEventType::UpstreamSend, 1};
+    loop->backend.upstream_send_state[c->id] = {View::Borrowed::from(c->send_buf.data(), 0),
+                                                c->upstream_fd,
+                                                0,
+                                                6,
+                                                IoEventType::UpstreamSend,
+                                                1};
     loop->backend.upstream_send_state[c->id].offset = 6;
     loop->backend.upstream_send_state[c->id].remaining = 0;
     loop->dispatch({c->id, 6, 0, 0, IoEventType::UpstreamSend, 0, 0, 1});
@@ -85238,8 +85375,9 @@ TEST(request_body_overflow, iouring_connect_owner_requires_exact_bodyless_bounda
     CHECK_GE(c->fd, 0);
     CHECK_EQ(c->on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
     CHECK_EQ(loop->backend.upstream_send_state[c->id].remaining, c->req_initial_send_len);
-    CHECK(__builtin_memcmp(
-              loop->backend.upstream_send_state[c->id].src, kBytes, c->req_initial_send_len) == 0);
+    CHECK(__builtin_memcmp(loop->backend.upstream_send_state[c->id].src.data(),
+                           kBytes,
+                           c->req_initial_send_len) == 0);
     close(downstream[1]);
     close(upstream[1]);
 }
@@ -85299,14 +85437,14 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
                                "Connection: close",
                                17));
             const u32 response_len = c->send_buf.len();
-            CHECK_EQ(loop->backend.send_state[c->id].src, c->send_buf.data());
+            CHECK_EQ(loop->backend.send_state[c->id].src.data(), c->send_buf.data());
             CHECK_EQ(loop->backend.send_state[c->id].offset, 0u);
             CHECK_EQ(loop->backend.send_state[c->id].remaining, response_len);
             loop->dispatch({c->id, -ENOBUFS, 0, 0, IoEventType::Recv, 1, 0, c->upstream_episode});
             CHECK_EQ(c->state, ConnState::Sending);
             CHECK_EQ(c->resp_status, static_cast<u16>(413));
             CHECK(c->send_armed);
-            CHECK_EQ(loop->backend.send_state[c->id].src, c->send_buf.data());
+            CHECK_EQ(loop->backend.send_state[c->id].src.data(), c->send_buf.data());
             CHECK_EQ(loop->backend.send_state[c->id].offset, 0u);
             CHECK_EQ(loop->backend.send_state[c->id].remaining, response_len);
             loop->dispatch({c->id,
@@ -85328,7 +85466,7 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
             CHECK_EQ(c->state, ConnState::Sending);
             CHECK_EQ(c->resp_status, static_cast<u16>(413));
             CHECK(c->send_armed);
-            CHECK_EQ(loop->backend.send_state[c->id].src, c->send_buf.data());
+            CHECK_EQ(loop->backend.send_state[c->id].src.data(), c->send_buf.data());
             CHECK_EQ(loop->backend.send_state[c->id].offset, 0u);
             CHECK_EQ(loop->backend.send_state[c->id].remaining, response_len);
             loop->backend.send_state[c->id].offset = response_len;
@@ -85348,7 +85486,7 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
             CHECK_EQ(c->on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
             const auto& send = loop->backend.upstream_send_state[c->id];
             CHECK_EQ(send.remaining, c->req_initial_send_len);
-            CHECK(__builtin_memcmp(send.src, expected, c->req_initial_send_len) == 0);
+            CHECK(__builtin_memcmp(send.src.data(), expected, c->req_initial_send_len) == 0);
             loop->backend.upstream_send_state[c->id].offset = c->req_initial_send_len;
             loop->backend.upstream_send_state[c->id].remaining = 0;
             loop->dispatch({c->id,
@@ -85374,7 +85512,7 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
             CHECK_EQ(c->state, ConnState::Sending);
             CHECK_EQ(c->resp_status, static_cast<u16>(200));
             const u32 response_len = sizeof(kResponse) - 1;
-            CHECK_EQ(loop->backend.send_state[c->id].src, c->upstream_recv_buf.data());
+            CHECK_EQ(loop->backend.send_state[c->id].src.data(), c->upstream_recv_buf.data());
             loop->backend.send_state[c->id].offset = response_len;
             loop->backend.send_state[c->id].remaining = 0;
             loop->dispatch(
@@ -85647,8 +85785,12 @@ TEST(request_body_overflow, iouring_bodyless_initial_owner_preserves_response) {
     c->recv_armed = true;
     c->pending_ops = 2;
     c->on_upstream_send = &on_upstream_request_sent<IoUringEventLoop>;
-    loop->backend.upstream_send_state[c->id] = {
-        c->recv_buf.data(), c->upstream_fd, 0, c->req_header_end, IoEventType::UpstreamSend, 1};
+    loop->backend.upstream_send_state[c->id] = {View::Borrowed::from(c->recv_buf.data(), 0),
+                                                c->upstream_fd,
+                                                0,
+                                                c->req_header_end,
+                                                IoEventType::UpstreamSend,
+                                                1};
     loop->dispatch({c->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_FALSE(c->req_body_overflow_rejected);
     CHECK(c->req_body_lossy_successor);
@@ -85865,7 +86007,7 @@ TEST(state_transition, jit_body_complete_enters_exec_handler) {
     RouteConfig cfg;
     REQUIRE(cfg.add_jit_handler(
         "/upload", 'P', &state_invariant_wait_recv_then_status_always_204, true));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -86699,7 +86841,7 @@ TEST(route_coverage, static_routes) {
     cfg.add_static("/e502", 0, 502);
     cfg.add_static("/e503", 0, 503);
     cfg.add_static("/e999", 0, 999);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     SmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -86777,7 +86919,7 @@ TEST(route_coverage, capture_stage_and_write) {
 TEST(route_coverage, drain_connection_close) {
     RouteConfig cfg;
     cfg.add_static("/", 0, 200);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     SmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -86806,7 +86948,7 @@ TEST(route_coverage, with_metrics_and_access_log) {
 
     RouteConfig cfg;
     cfg.add_static("/", 0, 200);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     SmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -86834,7 +86976,7 @@ TEST(route_coverage, firewall_deny_rule_returns_403) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/ok", 0, 200));
     REQUIRE(cfg.add_firewall_deny_ip(0x7f000001));  // 127.0.0.1
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -86860,7 +87002,7 @@ TEST(route_coverage, firewall_allowlist_blocks_non_members) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/ok", 0, 200));
     REQUIRE(cfg.add_firewall_allow_ip(0x7f000001));  // 127.0.0.1
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -86902,7 +87044,7 @@ TEST(route_coverage, firewall_port_rejects_in_request_path) {
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/ok", 0, 200));
     REQUIRE(cfg.add_firewall_deny_port(5555));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -86934,7 +87076,7 @@ TEST(route_coverage, firewall_cidr_allow_and_deny_rules) {
     CHECK(!cfg.firewall_allows_peer(htonl(0x0a010203)));  // deny subnet
     CHECK(cfg.firewall_allows_peer(htonl(0x0a020304)));   // allow subnet
     CHECK(!cfg.firewall_allows_peer(htonl(0xc0a80102)));  // outside allowlist
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     const char req[] = "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n";
     IoEvent events[8];
 
@@ -87704,7 +87846,7 @@ TEST(async_coverage, static_routes) {
     RouteConfig cfg;
     cfg.add_static("/health", 0, 200);
     cfg.add_static("/", 0, 404);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     AsyncSmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -87803,7 +87945,7 @@ TEST(route_coverage, proxy_route_creates_socket) {
     auto up = cfg.add_upstream("backend", 0x7F000001, 9999);
     REQUIRE(up.has_value());
     cfg.add_proxy("/api", 0, static_cast<u16>(up.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -87840,7 +87982,7 @@ TEST(route_coverage, proxy_route_connect_submit_failure_sends_502) {
     auto up = cfg.add_upstream("backend", 0x7F000001, 9999);
     REQUIRE(up.has_value());
     cfg.add_proxy("/api", 0, static_cast<u16>(up.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     SmallLoop loop;
     loop.setup();
@@ -87877,7 +88019,7 @@ TEST(async_coverage, proxy_route_creates_socket) {
     auto up = cfg.add_upstream("async-be", 0x7F000001, 9999);
     REQUIRE(up.has_value());
     cfg.add_proxy("/api", 0, static_cast<u16>(up.value()));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     AsyncSmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -87952,7 +88094,7 @@ TEST(async_coverage, all_status_codes) {
     cfg.add_static("/e502", 0, 502);
     cfg.add_static("/e503", 0, 503);
     cfg.add_static("/e999", 0, 999);
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     AsyncSmallLoop loop;
     loop.setup();
     loop.config_ptr = &active;
@@ -89275,7 +89417,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
             RouteConfig& replacement = *replacement_owner.config;
             REQUIRE(add_response_read_deadline_bundle(replacement));
             replacement.failure_policies[0].server = {"reloaded", 8};
-            fixture.active_config = &replacement;
+            fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
             const u32 len = static_cast<u32>(__builtin_strlen(vector.wire));
             REQUIRE_EQ(conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(vector.wire), len),
                        len);
@@ -90271,7 +90413,7 @@ TEST(response_read_deadline_fixed_upload_head_terminal_unreachable,
             REQUIRE(add_response_read_deadline_bundle(replacement));
             REQUIRE(replacement.add_static("/two", kRouteMethodGet, 204));
             replacement.failure_policies[0].server = {"reloaded", 8};
-            fixture.active_config = &replacement;
+            fixture.active_config = PinnedConfigSlot::borrowed(&replacement);
             REQUIRE_EQ(conn.upstream_recv_buf.write(vector.wire, vector.len), vector.len);
             const IoEvent terminal =
                 response_read_copy_event(conn, vector.len, false, 0, vector.len);
@@ -90888,7 +91030,7 @@ TEST(connection_capacity, runtime_storage_bounds_and_backend_guards) {
         IoUringBackend::decode_user_data(sq_entries[0].user_data, submitted_id, submitted_type);
         CHECK_EQ(submitted_id, high_id);
         CHECK_EQ(submitted_type, IoEventType::Send);
-        iouring.backend.send_state[high_id] = {nullptr, -1, 0, 0, IoEventType::Send, 0, 0};
+        iouring.backend.send_state[high_id] = {{}, -1, 0, 0, IoEventType::Send, 0, 0};
         iouring.backend.pending = 0;
         iouring.free_conn(*reused);
         const u32 old_pending = iouring.backend.pending;
@@ -91537,7 +91679,7 @@ TEST(epoll_response_sized_relay, only_current_response_promotes_and_send_pins_ar
     CHECK_EQ(c->upstream_recv_slice, ordinary);
     c->tls_active = false;
     c->upstream_recv_buf.write(reinterpret_cast<const u8*>("pending"), 7);
-    loop->backend.send_state[c->id].src = ordinary;
+    loop->backend.send_state[c->id].src = View::Borrowed::from(ordinary, 0);
     loop->backend.send_state[c->id].remaining = 7;
     loop->upgrade_upstream_recv_to_bulk(*c);
     CHECK_EQ(c->upstream_recv_slice, ordinary);
@@ -91706,7 +91848,7 @@ TEST(epoll_bulk_body, preserves_bytes_and_releases_idle_bulk) {
     loop->release_upstream_relay_slice(*c);
     CHECK_EQ(c->upstream_recv_slice, bulk);  // unread bytes prohibit release
     c->upstream_recv_buf.reset();
-    loop->backend.send_state[c->id].src = bulk;
+    loop->backend.send_state[c->id].src = View::Borrowed::from(bulk, 0);
     loop->backend.send_state[c->id].remaining = 64;
     loop->release_upstream_relay_slice(*c);
     CHECK_EQ(c->upstream_recv_slice, bulk);  // partial send retains its source
@@ -91763,7 +91905,7 @@ TEST(epoll_bulk_body, refuses_ineligible_and_pinned_buffers_and_falls_back) {
     loop->upgrade_upstream_recv_to_bulk(*c);
     CHECK_EQ(c->upstream_recv_slice, ordinary);
     c->tls_active = false;
-    loop->backend.send_state[c->id].src = ordinary;
+    loop->backend.send_state[c->id].src = View::Borrowed::from(ordinary, 0);
     loop->backend.send_state[c->id].remaining = 64;
     loop->upgrade_upstream_recv_to_bulk(*c);
     CHECK_EQ(c->upstream_recv_slice, ordinary);
@@ -91885,7 +92027,7 @@ TEST(epoll_backpressure, stale_and_failed_full_recv_never_mask_transport_errors)
         REQUIRE(loop->alloc_upstream_buf(*c));
         c->upstream_recv_buf.commit(c->upstream_recv_buf.capacity());
         c->transition_to_sending(&on_response_body_sent<EpollEventLoop>);
-        loop->backend.send_state[cid] = {c->upstream_recv_buf.data(),
+        loop->backend.send_state[cid] = {View::Borrowed::from(c->upstream_recv_buf.data(), 0),
                                          c->fd,
                                          0,
                                          c->upstream_recv_buf.len(),
@@ -92488,7 +92630,7 @@ TEST(weighted_load_balance, disabled_upstream_rejection_sends_503_or_reclaims_co
     REQUIRE(config.config->set_upstream_max_inflight(0, 1));
     REQUIRE(config.config->add_proxy("/api", kRouteMethodAny, 0));
     config.config->upstreams[0].weights[0] = 0;
-    const RouteConfig* active = config.config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.config);
 
     SmallLoop loop;
     loop.setup();
@@ -92591,9 +92733,9 @@ TEST(weighted_load_balance, reload_result_admission_uses_current_capacity_policy
     RouteConfig new_cfg;
     REQUIRE(old_cfg.add_upstream("api", 0x7f000001, 9001));
     REQUIRE(new_cfg.add_upstream("api", 0x7f000001, 9002));
-    const RouteConfig* current = &new_cfg;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(&new_cfg);
     struct Loop {
-        const RouteConfig** config_ptr;
+        PinnedConfigSlot* config_ptr;
     } loop{&current};
     CHECK(admit_passive_health_result(&loop, &old_cfg, 0));
     new_cfg.upstreams[0].minimum_healthy_weight_percent = 50;
@@ -92783,9 +92925,9 @@ TEST(passive_health, final_headers_once_per_attempt_and_reload_fence) {
     REQUIRE(config.add_upstream("api", 0x7f000001, 9001));
     REQUIRE(new_owner.config->add_upstream("api", 0x7f000001, 9002));
     config.upstreams[0].passive_health = test_passive_policy();
-    const RouteConfig* current = &config;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(&config);
     struct Loop {
-        const RouteConfig** config_ptr;
+        PinnedConfigSlot* config_ptr;
     } loop{&current};
     Connection conn{};
     conn.upstream_idx = 0;
@@ -92817,7 +92959,7 @@ TEST(passive_health, final_headers_once_per_attempt_and_reload_fence) {
     CHECK_EQ(backend_health(0, 0)->passive_tcp_failures, 1u);
     record_passive_connect_result(&loop, &config, conn, -ETIMEDOUT);
     CHECK_EQ(backend_health(0, 0)->passive_timeouts, 1u);
-    current = new_owner.config;
+    current = PinnedConfigSlot::borrowed(new_owner.config);
     REQUIRE(conn.next_upstream_episode());
     record_passive_response_status(&loop, &config, conn, 503);
     record_passive_connect_result(&loop, &config, conn, -ECONNREFUSED);
@@ -92825,7 +92967,7 @@ TEST(passive_health, final_headers_once_per_attempt_and_reload_fence) {
     CHECK_EQ(backend_health(0, 0)->passive_tcp_failures, 1u);
     new_owner.config->upstream_count = 0;  // removed upstream slot
     CHECK_FALSE(admit_passive_health_result(&loop, &config, 0));
-    current = nullptr;
+    current = PinnedConfigSlot::borrowed(nullptr);
     CHECK_FALSE(admit_passive_health_result(&loop, &config, 0));
 }
 
@@ -92836,9 +92978,9 @@ TEST(passive_health, timeout_once_and_never_from_retired_attempt) {
     auto& config = *owner.config;
     REQUIRE(config.add_upstream("api", 0x7f000001, 9001));
     config.upstreams[0].passive_health = test_passive_policy();
-    const RouteConfig* current = &config;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(&config);
     struct Loop {
-        const RouteConfig** config_ptr;
+        PinnedConfigSlot* config_ptr;
     } loop{&current};
     Connection conn{};
     conn.request_config = &config;
@@ -92862,7 +93004,7 @@ TEST(passive_health, timer_dispatch_records_pre_response_timeout_and_reclaims_at
     REQUIRE(owner.config->add_upstream("api", 0x7f000001, 9001));
     owner.config->upstreams[0].passive_health = test_passive_policy();
     owner.config->upstreams[0].passive_health.timeouts = 1;
-    const RouteConfig* current = owner.config;
+    PinnedConfigSlot current = PinnedConfigSlot::borrowed(owner.config);
     auto loop = std::make_unique<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     loop->config_ptr = &current;
@@ -92872,7 +93014,7 @@ TEST(passive_health, timer_dispatch_records_pre_response_timeout_and_reclaims_at
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
     conn->fd = client[0];
-    conn->request_config = current;
+    conn->request_config = current.config_ptr();
     conn->state = ConnState::Proxying;
     conn->protocol = ConnProtocol::Http11;
     conn->upstream_fd = origin[0];

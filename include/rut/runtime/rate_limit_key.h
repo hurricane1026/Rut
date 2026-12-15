@@ -19,9 +19,9 @@ namespace rut {
 // header need not depend on the full Connection definition.
 struct RateLimitKeyInput {
     u32 peer_addr = 0;
-    const u8* req_buf = nullptr;  // raw request bytes (recv_buf base)
-    i64 req_header_end = 0;       // offset past the final CRLFCRLF
-    const char* path = nullptr;   // raw request path (may contain ?query)
+    const char* req_buf = nullptr;  // raw request bytes (recv_buf base)
+    i64 req_header_end = 0;         // offset past the final CRLFCRLF
+    const char* path = nullptr;     // raw request path (may contain ?query)
     i64 path_len = 0;
     // A supplied path is usable without req_buf only when its producer has
     // independently validated it (for example HTTP/2 :path). HTTP/1 fallback
@@ -80,7 +80,7 @@ namespace rl_detail {
     if (name_len < 0 || name_len > UINT32_MAX) return {nullptr, 0};
     if (!in.req_buf || in.req_header_end <= 0 || in.req_header_end > UINT32_MAX)
         return {nullptr, 0};
-    const char* p = reinterpret_cast<const char*>(in.req_buf);
+    const char* p = in.req_buf;
     const i64 end = in.req_header_end;
     i64 i = 0;
     // Skip the request line (up to and past the first CRLF).
@@ -144,7 +144,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     }
     if (in.req_header_end < 0 || in.req_header_end > UINT32_MAX)
         return RequestTargetStatus::Invalid;
-    const char* p = reinterpret_cast<const char*>(in.req_buf);
+    const char* p = in.req_buf;
     const i64 end = in.req_header_end;
     i64 i = 0;
     while (i < end && p[i] != ' ' && p[i] != '\r' && p[i] != '\n') i++;  // method
@@ -206,7 +206,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     if (!name || name_len == 0) return {nullptr, 0};
     if (!in.req_buf || in.req_header_end <= 0 || in.req_header_end > UINT32_MAX)
         return {nullptr, 0};
-    const char* p = reinterpret_cast<const char*>(in.req_buf);
+    const char* p = in.req_buf;
     const i64 end = in.req_header_end;
     i64 line = 0;
     while (line + 1 < end && (p[line] != '\r' || p[line + 1] != '\n')) line++;

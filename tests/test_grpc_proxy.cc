@@ -1121,7 +1121,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
     REQUIRE(cfg->add_ws_terminate("/required", 'C', 0, &websocket_forward_message, 1024));
     cfg->routes[cfg->route_count - 1].ws_subprotocol = lit_str("chat");
     REQUIRE(cfg->add_static("/health", 'G', 204));
-    shard->route_config = cfg.get();
+    shard->route_config = PinnedConfigSlot::borrowed(cfg.get());
     if (opening_timeout) shard->loop->upstream_timeout = 1;
 #if RUT_GRPC_JIT || RUT_GRPC_NATIVE
     WebSocketWireProgram compiled;
@@ -1158,7 +1158,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                 : "");
         REQUIRE(len > 0 && static_cast<u32>(len) < sizeof(source));
         REQUIRE(compiled.load(source, static_cast<u32>(len)));
-        shard->route_config = &compiled.program->config;
+        shard->route_config = PinnedConfigSlot::borrowed(&compiled.program->config);
     }
 #endif
     TlsServerContext* tls_server = nullptr;
@@ -1510,7 +1510,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
     REQUIRE(config->add_proxy("/ws", 'G', 0));
     REQUIRE(config->add_ws_terminate("/inspect", 'G', 0, &websocket_forward_message, 100000));
     REQUIRE(config->add_static("/deny", 'G', 403));
-    shard->route_config = config.get();
+    shard->route_config = PinnedConfigSlot::borrowed(config.get());
     if (opening_timeout) shard->loop->upstream_timeout = 1;
 #if RUT_GRPC_JIT || RUT_GRPC_NATIVE
     WebSocketWireProgram compiled;
@@ -1541,7 +1541,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
         REQUIRE(length > 0 && static_cast<u32>(length) < sizeof(source));
         REQUIRE(compiled.load(source, static_cast<u32>(length)));
         compiled.program->config.upstreams[0].max_inflight = 2;
-        shard->route_config = &compiled.program->config;
+        shard->route_config = PinnedConfigSlot::borrowed(&compiled.program->config);
     }
 #endif
     TlsServerContext* tls_server = nullptr;
@@ -1802,7 +1802,7 @@ void streaming_case(rut::test::TestCase* _tc,
     REQUIRE(cfg.add_proxy("/test.Echo/", 'P', 0));
     REQUIRE(cfg.add_jit_handler("/jit.Echo/", 'P', &grpc_jit_forward, false));
     REQUIRE(cfg.add_jit_handler("/jitwait.Echo/", 'P', &grpc_jit_timer_forward, false));
-    shard->route_config = &cfg;
+    shard->route_config = PinnedConfigSlot::borrowed(&cfg);
 #if RUT_GRPC_JIT
     struct Program {
         LoadedProgram program;
@@ -1853,7 +1853,7 @@ void streaming_case(rut::test::TestCase* _tc,
             }
         }
         CHECK(found_rewritten_route);
-        shard->route_config = &compiled->program.config;
+        shard->route_config = PinnedConfigSlot::borrowed(&compiled->program.config);
     }
 #endif
     TlsServerContext* tls_server = nullptr;
@@ -2197,7 +2197,7 @@ struct GrpcDriveFixture {
             return nullptr;
         return tracked_conns[handle.index];
     }
-    const RouteConfig** config_ptr = nullptr;
+    PinnedConfigSlot* config_ptr = nullptr;
     TimerWheel timer;
     SlicePool pool;
     bool pool_ready = false;
@@ -2698,9 +2698,9 @@ TEST(grpc_proxy, grpc_pump_is_not_blocked_by_ordinary_outbound_window) {
     ordinary->state = Http2StreamState::Open;
     ordinary->send_window = 0;
     h2.outbound_stream = 1;
-    static const u8 body[] = {'x'};
-    h2.outbound_body = body;
-    h2.outbound_body_len = sizeof(body);
+    h2.jit_outbound_body[0] = 'x';
+    h2.outbound_source = H2OutboundBodySource::JitDynamic;
+    h2.outbound_body_len = 1;
     h2.outbound_body_offset = 0;
     h2.conn_send_window = 65535;
     auto* x = reinterpret_cast<GrpcExchange*>(loop.pool.alloc_bulk());
@@ -3335,7 +3335,7 @@ TEST(grpc_proxy, rejected_tls_identity_ejects_backend_once) {
     rut::test::RouteConfigFixture cfg_owner;
     REQUIRE(cfg_owner.config);
     RouteConfig& cfg = *cfg_owner.config;
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     Connection conn;
     conn.reset();
@@ -3370,7 +3370,7 @@ TEST(grpc_proxy, rejected_tls_identity_ejects_backend_once) {
     REQUIRE(bad_tls_cfg.add_upstream("grpc", 0x7f000001, 1).has_value());
     bad_tls_cfg.upstreams[0].http2 = true;
     bad_tls_cfg.upstreams[0].tls.enabled = true;
-    active = &bad_tls_cfg;
+    active = PinnedConfigSlot::borrowed(&bad_tls_cfg);
     Connection setup_failure;
     setup_failure.reset();
     setup_failure.request_config = &bad_tls_cfg;
@@ -3920,7 +3920,7 @@ TEST(grpc_proxy, stale_handshake_result_does_not_touch_reloaded_backend) {
     rut::test::RouteConfigFixture current_config_owner;
     REQUIRE(current_config_owner.config);
     RouteConfig& current_config = *current_config_owner.config;
-    const RouteConfig* active = &current_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
     GrpcDriveFixture loop;
     loop.config_ptr = &active;
     Connection conn;
@@ -3934,7 +3934,7 @@ TEST(grpc_proxy, stale_handshake_result_does_not_touch_reloaded_backend) {
     conn.upstream_backend_idx = 0;
     grpc_record_handshake_result(&loop, conn, false, monotonic_us());
     CHECK_EQ(health->fails, 0u);
-    active = &old_config;
+    active = PinnedConfigSlot::borrowed(&old_config);
     grpc_record_handshake_result(&loop, conn, false, monotonic_us());
     CHECK_EQ(health->fails, 1u);
 }
@@ -3949,7 +3949,7 @@ TEST(grpc_proxy, stale_connect_failure_does_not_touch_reloaded_backend) {
     rut::test::RouteConfigFixture current_config_owner;
     REQUIRE(current_config_owner.config);
     RouteConfig& current_config = *current_config_owner.config;
-    const RouteConfig* active = &current_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
     GrpcDriveFixture loop;
     loop.config_ptr = &active;
     Connection conn;
@@ -3963,7 +3963,7 @@ TEST(grpc_proxy, stale_connect_failure_does_not_touch_reloaded_backend) {
     conn.upstream_backend_idx = 0;
     grpc_connected<GrpcDriveFixture>(&loop, conn, {conn.id, -111, 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(health->fails, 0u);
-    active = &old_config;
+    active = PinnedConfigSlot::borrowed(&old_config);
     loop.closed = false;
     grpc_connected<GrpcDriveFixture>(&loop, conn, {conn.id, -111, 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(health->fails, 1u);
@@ -3975,7 +3975,7 @@ TEST(grpc_proxy, stale_idle_upstream_closes_but_active_old_config_drains) {
     rut::test::RouteConfigFixture current_config_owner;
     REQUIRE(current_config_owner.config);
     RouteConfig& current_config = *current_config_owner.config;
-    const RouteConfig* active = &current_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
     GrpcDriveFixture loop;
     loop.config_ptr = &active;
     Connection conn;
@@ -4260,7 +4260,6 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         REQUIRE(grpc_attach(h, &x));
 
         GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
-        h.cb_ctx = &dispatch;
         h.on_headers = &grpc_response_headers<GrpcDriveFixture>;
         h.on_data = &grpc_response_data<GrpcDriveFixture>;
         const hpack::Header headers[] = {
@@ -4274,19 +4273,22 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
         const i64 kInitialWindow = h.conn_recv_window;
         const i64 kHeaderLength = http2_write_headers(input, sizeof(input), 1, headers, 3, false);
         REQUIRE_GT(kHeaderLength, 0u);
-        REQUIRE_FALSE(h.process(input, kHeaderLength, output, sizeof(output), &written).close);
+        REQUIRE_FALSE(
+            h.process(input, kHeaderLength, output, sizeof(output), &written, &dispatch).close);
         REQUIRE(x.has_response_length);
 
         const u8 byte = 'x';
         const i64 kFrameLength = http2_write_data(input, sizeof(input), 1, &byte, 1, false);
         if (buffered) {
-            REQUIRE_FALSE(h.process(input, kFrameLength, output, sizeof(output), &written).close);
+            REQUIRE_FALSE(
+                h.process(input, kFrameLength, output, sizeof(output), &written, &dispatch).close);
             REQUIRE_EQ(x.download_len, buffered);
             REQUIRE_EQ(stream->recv_unconsumed, buffered);
         }
 
         if (corrupt_accounting) stream->recv_unconsumed = 0;
-        const auto kResult = h.process(input, kFrameLength, output, sizeof(output), &written);
+        const auto kResult =
+            h.process(input, kFrameLength, output, sizeof(output), &written, &dispatch);
         CHECK_EQ(kResult.close, corrupt_accounting);
         CHECK_EQ(x.failure, 13u);
         CHECK(x.response_end);
@@ -4578,7 +4580,7 @@ TEST(grpc_proxy, session_failure_excludes_idle_goaway_and_stale_config) {
     rut::test::RouteConfigFixture stale_config_owner;
     REQUIRE(stale_config_owner.config);
     RouteConfig& stale_config = *stale_config_owner.config;
-    const RouteConfig* active = &current_config;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&current_config);
     loop.config_ptr = &active;
 
     Connection idle;
@@ -5103,7 +5105,7 @@ void tls_rejection_case(rut::test::TestCase* _tc, u32 mode) {
         strcpy(target.tls.key, temporary_ca.path);
     }
     REQUIRE(config.add_proxy("/test.Echo/", 'P', 0));
-    shard->route_config = &config;
+    shard->route_config = PinnedConfigSlot::borrowed(&config);
     REQUIRE(shard->spawn(-1));
     {
         Client client;
@@ -5232,7 +5234,7 @@ static void grpc_path_only_log_case(rut::test::TestCase* _tc) {
     REQUIRE(cfg.add_upstream("grpc", 0x7f000001, get_port(server->listen_fd)).has_value());
     cfg.upstreams[0].http2 = true;
     REQUIRE(cfg.add_proxy("/test.Echo/", 'P', 0));
-    shard->route_config = &cfg;
+    shard->route_config = PinnedConfigSlot::borrowed(&cfg);
     REQUIRE(shard->spawn(-1).has_value());
     {
         Client client;
