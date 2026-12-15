@@ -998,10 +998,11 @@ template <typename EventLoopType>
                     write_str(" inspected=");
                     write_u64(loop.study_cq_entries);
                     write_str(" types=");
-                    constexpr i64 kYieldTypeSlots = static_cast<i64>(IoEventType::Count) + 1;
-                    checked_index_range<kYieldTypeSlots> yield_types;
-                    if (!checked_index_range<kYieldTypeSlots>::try_make(kYieldTypeSlots,
-                                                                        &yield_types))
+                    constexpr auto kYieldTypeSlots =
+                        range_constant<sizeof(loop.study_yield_types) /
+                                       sizeof(loop.study_yield_types[0])>();
+                    checked_index_range<kYieldTypeSlots.value()> yield_types;
+                    if (!decltype(yield_types)::try_make(kYieldTypeSlots.value(), &yield_types))
                         RUT_TRAP("yield type range invariant violated");
                     for (const auto type : yield_types) {
                         write_u64(type.at(loop.study_yield_types));
