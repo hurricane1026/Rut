@@ -268,6 +268,17 @@ static void sqe_advance_tail(u32* sq_tail) {
     __atomic_store_n(sq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
 }
 
+void IoUringBackend::commit_sqe() {
+    range_int<1, __int128_t{UINT32_MAX} + 1> entries;
+    range_int<0, UINT32_MAX> queued;
+    if (!entries.try_set(sq_ring_entries) || !queued.try_set(pending) ||
+        queued.value() >= entries.value())
+        RUT_TRAP("io_uring SQE accounting invariant violated");
+    const auto next = queued + range_constant<1>();
+    sqe_advance_tail(sq_tail);
+    pending = next.to<u32>();
+}
+
 // --- Init ---
 
 core::Expected<void, Error> IoUringBackend::init_send_state_storage(u32 capacity) {
@@ -306,6 +317,7 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
         last_init_failure_detail = IoUringInitFailureDetail::SendStateStorage;
         return core::make_unexpected(storage.error());
     }
+    pending = 0;
     listen_fd = lfd;
     // Explicitly init fds to -1: mmap-zeroed memory skips default member initializers,
     // so timer_fd/ring_fd could be 0. If init fails early and calls shutdown(), closing
@@ -692,8 +704,7 @@ void IoUringBackend::submit_timer_read() {
     sqe->len = sizeof(timer_ticks_buf);
     sqe->user_data = encode_user_data(kTimerConnId, IoEventType::Timeout);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     timer_read_armed = true;
 }
 
@@ -716,8 +727,7 @@ void IoUringBackend::submit_background_timer_poll() {
     sqe->fd = background_timer_wake_fd;
     sqe->poll32_events = POLLIN;
     sqe->user_data = encode_user_data(kBackgroundTimerWakeId, IoEventType::Timeout);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     background_timer_poll_armed = true;
 }
 
@@ -737,8 +747,7 @@ bool IoUringBackend::add_accept() {
     sqe->ioprio = IORING_ACCEPT_MULTISHOT;  // multishot: one SQE, continuous accept
     sqe->user_data = encode_user_data(0, IoEventType::Accept);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -756,8 +765,7 @@ bool IoUringBackend::add_recv(i32 fd, u32 conn_id) {
     sqe->ioprio = IORING_RECV_MULTISHOT;  // multishot: continuous recv
     sqe->user_data = encode_user_data(conn_id, IoEventType::Recv);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -774,8 +782,7 @@ bool IoUringBackend::add_recv_once(i32 fd, u32 conn_id, u32 max_len) {
     sqe->buf_group = kBufGroupId;
     sqe->flags = IOSQE_BUFFER_SELECT;
     sqe->user_data = encode_user_data(conn_id, IoEventType::Recv);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -794,8 +801,7 @@ bool IoUringBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -818,8 +824,7 @@ bool IoUringBackend::add_recv_upstream_once(i32 fd,
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -843,8 +848,7 @@ bool IoUringBackend::add_recv_upstream_direct(
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -860,8 +864,7 @@ bool IoUringBackend::add_relay_poll(i32 fd, u32 conn_id, IoEventType type, u32 u
     sqe->fd = fd;
     sqe->poll32_events = type == IoEventType::RelayRead ? POLLIN : POLLOUT;
     sqe->user_data = encode_upstream_user_data(conn_id, type, upstream_episode);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -883,8 +886,7 @@ bool IoUringBackend::add_first_response_recv(
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -965,8 +967,7 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
     sqe->len = vector ? 1u : len;
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1038,8 +1039,7 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
         sqe->poll32_events = POLLOUT;
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1131,8 +1131,7 @@ void IoUringBackend::probe_nop_inject_result() {
                                          range_int{written}.template to<u32>());
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1177,8 +1176,7 @@ bool IoUringBackend::flush_pending_nonblocking() {
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamSend, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1205,8 +1203,7 @@ bool IoUringBackend::flush_pending_nonblocking() {
                                   IoEventType::UpstreamConnect,
                                   bounded_episode.to<decltype(UpstreamEventToken::episode)>());
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1229,8 +1226,7 @@ bool IoUringBackend::add_yield_timeout(u32 conn_id, Connection& conn, u32 ms) {
     conn.yield_timer_gen++;
     sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, conn.yield_timer_gen);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1267,8 +1263,7 @@ bool IoUringBackend::add_response_read_timer(u32 conn_id,
     sqe->off = 0;
     sqe->user_data = encode_user_data(
         conn_id, IoEventType::ResponseReadTimer, conn.response_read_timer_owner_generation);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1296,8 +1291,7 @@ bool IoUringBackend::cancel_response_read_timer(u32 conn_id, Connection& conn) {
     // immutable identity key changes while the two owners drain independently.
     conn.response_read_timer_phase = ResponseReadTimerPhase::CancelPending;
     conn.response_read_timer_cancel_owned = true;
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1314,8 +1308,7 @@ void IoUringBackend::cancel_accept() {
     sqe->cancel_flags = IORING_ASYNC_CANCEL_ALL;
     sqe->user_data = encode_user_data(kCancelConnId, IoEventType::Accept);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
 
     // Submit immediately so the cancel takes effect before close_listen()
     // closes the fd. Without this, the cancel SQE sits in the SQ until
@@ -1355,8 +1348,7 @@ bool IoUringBackend::cancel_by_user_data(
             ? encode_upstream_user_data(conn_id, type, upstream_episode, static_cast<u8>(aux))
             : encode_user_data(conn_id, type, aux);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -2338,8 +2330,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                         sqe->fd = ss.fd;
                         sqe->poll32_events = POLLOUT;
                         sqe->user_data = encode_user_data(conn_id, type, ss.generation);
-                        sqe_advance_tail(sq_tail);
-                        pending++;
+                        commit_sqe();
                         ++head;
                         continue;  // don't emit event yet
                     }
@@ -2415,8 +2406,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                             type == IoEventType::UpstreamSend
                                 ? encode_upstream_user_data(conn_id, type, ss.upstream_episode)
                                 : encode_user_data(conn_id, type, ss.generation);
-                        sqe_advance_tail(sq_tail);
-                        pending++;
+                        commit_sqe();
                         ++head;
                         continue;  // don't emit event yet
                     }

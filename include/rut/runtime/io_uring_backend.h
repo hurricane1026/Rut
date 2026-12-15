@@ -577,6 +577,11 @@ private:
 
     // Get next available SQE. Returns nullptr if SQ is full.
     io_uring_sqe* get_sqe();
+    // Publish one fully initialized SQE and account it in the local pending
+    // suffix. get_sqe() proves the SQ occupancy is below the runtime entry
+    // count, and with SQPOLL disabled the pending suffix is no larger than
+    // that occupancy. If SQPOLL is enabled later, this invariant needs review.
+    void commit_sqe();
     // get_sqe(), flushing the queued SQEs and retrying once when the SQ is full.
     io_uring_sqe* get_sqe_flushing();
 

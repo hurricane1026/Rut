@@ -48085,6 +48085,8 @@ TEST(iouring_downstream_recv_barrier, absolute_cq_positions_wrap_and_shutdown_cl
     fixture.guard.loop->backend.downstream_recv_terminal_window_count = 1;
     fixture.guard.loop->backend.downstream_recv_progress_head = 19;
     fixture.guard.loop->backend.downstream_recv_progress_valid = true;
+    REQUIRE(fixture.guard.loop->backend.add_recv(conn.fd, conn.id));
+    REQUIRE_EQ(fixture.guard.loop->backend.pending, 1u);
     fixture.guard.loop->backend.shutdown();
     fixture.guard.initialized = false;
     CHECK_FALSE(fixture.guard.loop->backend.deferred_downstream_recv.active);
@@ -48107,6 +48109,8 @@ TEST(iouring_downstream_recv_barrier, absolute_cq_positions_wrap_and_shutdown_cl
                   << "\n";
     }
     REQUIRE(reinit_result.has_value());
+    CHECK_EQ(fixture.guard.loop->backend.pending, 1u);  // the fresh timer read only
+    CHECK(fixture.guard.loop->backend.timer_read_armed);
     CHECK_EQ(fixture.guard.loop->backend.connection_capacity, kCapacity);
     CHECK_EQ(fixture.guard.loop->backend.sq_ring_entries, expected_rings.sq_entries);
     CHECK_EQ(fixture.guard.loop->backend.cq_ring_entries, expected_rings.cq_entries);
