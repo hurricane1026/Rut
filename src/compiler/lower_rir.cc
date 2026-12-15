@@ -7138,9 +7138,20 @@ template <typename Predicate>
             return !has_recovering_or_use(ci) || has_non_recovering_use(ci);
         };
 
-        i64 error_local_count = 0;
-        for (i64 li = 0; li < mir.functions[i].locals.len; li++) {
-            if (local_needs_error_prelude(mir.functions[i].locals[li])) error_local_count++;
+        using ErrorLocalSlots = checked_index_range<MirFunction::kMaxLocals>;
+        ErrorLocalSlots error_local_slots;
+        if (!ErrorLocalSlots::try_make(mir.functions[i].locals.len, &error_local_slots)) {
+            out.destroy();
+            return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+        }
+        ErrorLocalSlots::count_type error_local_count;
+        for (const auto slot : error_local_slots) {
+            if (local_needs_error_prelude(slot.at(mir.functions[i].locals.data)) &&
+                !error_local_count.try_set_at_most(error_local_count + range_constant<1>(),
+                                                   error_local_slots.size())) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+            }
         }
         bool checked_locals = false;
         for (i64 j = 0; j < mir.functions[i].locals.len; ++j)
@@ -7450,6 +7461,13 @@ template <typename Predicate>
         }
         rir::BlockId error_return_block{};
         rir::BlockId error_check_blocks[MirFunction::kMaxLocals]{};
+        ErrorLocalSlots error_check_slots;
+        const auto extra_checks = error_local_count.max(range_constant<1>()) - range_constant<1>();
+        if (has_error_prelude &&
+            !ErrorLocalSlots::try_make(extra_checks.value(), &error_check_slots)) {
+            out.destroy();
+            return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+        }
         if (error_local_count != 0) {
             auto error_block = b.create_block(fn.value(), error_return_label());
             if (!error_block) {
@@ -7457,13 +7475,13 @@ template <typename Predicate>
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
             error_return_block = error_block.value();
-            for (i64 ei = 1; has_error_prelude && ei < error_local_count; ei++) {
+            for (const auto slot : error_check_slots) {
                 auto check_block = b.create_block(fn.value(), error_check_label());
                 if (!check_block) {
                     out.destroy();
                     return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
                 }
-                error_check_blocks[ei - 1] = check_block.value();
+                slot.at(error_check_blocks) = check_block.value();
             }
         }
 
@@ -7569,22 +7587,31 @@ template <typename Predicate>
         };
         const rir::BlockId kLocalContinuation = b.cur_block_id;
         if (has_error_prelude) {
-            u32 error_index = 0;
-            for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
-                const auto& local = mir.functions[i].locals[li];
+            ErrorLocalSlots::count_type emitted;
+            for (const auto slot : error_local_slots) {
+                const auto& local = slot.at(mir.functions[i].locals.data);
                 if (!local_needs_error_prelude(local)) continue;
                 if (local.ref_index >= MirFunction::kMaxLocals) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                 }
-                const rir::BlockId next_block = error_index + 1 < error_local_count
-                                                    ? error_check_blocks[error_index]
-                                                    : block_ids[0];
+                ErrorLocalSlots::index_type ordinal;
+                if (!ordinal.try_set(emitted.value()) || ordinal >= error_local_count.value()) {
+                    out.destroy();
+                    return frontend_error(FrontendError::UnsupportedSyntax, local.span);
+                }
+                const auto next = ordinal + range_constant<1>();
+                const bool more = next < error_local_count.value();
+                const rir::BlockId next_block =
+                    more ? ordinal.at(error_check_blocks) : block_ids[0];
                 auto checked = check_local_error(local, next_block);
                 if (!checked) return checked;
-                error_index++;
-                if (error_index < error_local_count)
-                    b.set_insert_point(fn.value(), error_check_blocks[error_index - 1]);
+                emitted = next;
+                if (more) b.set_insert_point(fn.value(), next_block);
+            }
+            if (emitted != error_local_count.value()) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             }
         }
         if (error_local_count != 0) {
@@ -8047,7 +8074,8 @@ template <typename Predicate>
                         return core::make_unexpected(val.error());
                     }
                     local_vals[local.ref_index] = val.value();
-                    if (lexical_checks && error_local_count && local_needs_error_prelude(local)) {
+                    if (lexical_checks && error_local_count != 0 &&
+                        local_needs_error_prelude(local)) {
                         auto next = b.create_block(fn.value(), error_check_label());
                         if (!next) return frontend_error(FrontendError::OutOfMemory, local.span);
                         auto checked = check_local_error(local, next.value());
