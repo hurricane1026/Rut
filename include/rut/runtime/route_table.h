@@ -1892,6 +1892,16 @@ public:
     }
 
 private:
+    [[nodiscard]] static constexpr bool try_firewall_cidr_mask(u8 prefix_len,
+                                                               IPv4AddressBits* mask) {
+        range_int<0, 33> prefix;
+        if (!prefix.try_set(prefix_len)) return false;
+        const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
+        // RUT_INTEGER_RANGE: Shift is in [0, 31] and unsigned truncation forms the mask.
+        *mask = prefix == 0 ? 0u : (0xffffffffu << shift.to<u32>());
+        return true;
+    }
+
     template <typename T>
     [[nodiscard]] static bool erase_firewall_rule(T (&rules)[kMaxFirewallRules],
                                                   NativeFirewallCount* count,
@@ -2045,9 +2055,8 @@ public:
         return false;
     }
     [[nodiscard]] bool add_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        if (prefix_len > 32) return false;
-        const IPv4AddressBits mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        IPv4AddressBits mask;
+        if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
@@ -2129,9 +2138,8 @@ public:
                                            ntohl(end_ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        if (prefix_len > 32) return false;
-        const IPv4AddressBits mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        IPv4AddressBits mask;
+        if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
@@ -2155,9 +2163,8 @@ public:
         return remove_firewall_allow_cidr(ntohl(ip_network_order), prefix_len);
     }
     [[nodiscard]] bool add_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        if (prefix_len > 32) return false;
-        const IPv4AddressBits mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        IPv4AddressBits mask;
+        if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
@@ -2239,9 +2246,8 @@ public:
                                           ntohl(end_ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        if (prefix_len > 32) return false;
-        const IPv4AddressBits mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        IPv4AddressBits mask;
+        if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
@@ -2406,9 +2412,9 @@ private:
         }
         if (digit_count == 0 || octet != 3) return false;
         octets[3] = current.to<u8>();
-        *out_ip = (range_int{octets[0]}.to<IPv4AddressBits>() << 24) |
-                  (range_int{octets[1]}.to<IPv4AddressBits>() << 16) |
-                  (range_int{octets[2]}.to<IPv4AddressBits>() << 8) | octets[3];
+        *out_ip = range_int{octets[0]}.scaled_by<0x01000000>().to<IPv4AddressBits>() |
+                  range_int{octets[1]}.scaled_by<0x00010000>().to<IPv4AddressBits>() |
+                  range_int{octets[2]}.scaled_by<0x00000100>().to<IPv4AddressBits>() | octets[3];
         return true;
     }
 
