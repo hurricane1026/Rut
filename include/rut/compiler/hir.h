@@ -2001,9 +2001,14 @@ struct HirGeneratedNames {
     HirGeneratedNames(const HirGeneratedNames&) = delete;
     HirGeneratedNames& operator=(const HirGeneratedNames&) = delete;
 
-    void retain() { refs++; }
+    void retain() {
+        if (refs == 0 || !(range_int{refs} + range_constant<1>()).to(&refs))
+            RUT_TRAP("Invalid HIR generated-name retain count");
+    }
     void release() {
-        if (--refs != 0) return;
+        if (!(range_int{refs} - range_constant<1>()).to(&refs))
+            RUT_TRAP("Invalid HIR generated-name release count");
+        if (refs != 0) return;
         arena.destroy();
         this->~HirGeneratedNames();
         munmap(this, sizeof(HirGeneratedNames));
