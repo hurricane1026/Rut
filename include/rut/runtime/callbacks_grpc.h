@@ -3,6 +3,7 @@
 // Included after callbacks_h2.h. All sends copy into the Connection's owned
 // send slice: retiring an RPC never frees memory referenced by an async SQE.
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/callbacks_h2.h"
 #include "rut/runtime/format_integer.h"
@@ -128,16 +129,29 @@ inline void grpc_queue_cancel(Http2Conn& h, u32 stream_id) {
         g.control_len = (offset + written).to<decltype(g.control_len)>();
         return;
     }
-    for (u32 i = 0; i < g.pending_cancel_count; i++)
-        if (g.pending_cancels[i] == stream_id) return;
-    if (g.pending_cancel_count < 64) g.pending_cancels[g.pending_cancel_count++] = stream_id;
+    checked_index_range<GrpcProxyState::kStreamSlots> pending;
+    if (!decltype(pending)::try_make(g.pending_cancel_count, &pending))
+        RUT_TRAP("invalid deferred cancellation count");
+    for (const auto slot : pending)
+        if (slot.at(g.pending_cancels) == stream_id) return;
+    GrpcProxyState::Slot slot;
+    if (slot.try_set(g.pending_cancel_count)) {
+        slot.at(g.pending_cancels) = stream_id;
+        g.pending_cancel_count =
+            (slot + range_constant<1>()).to<decltype(g.pending_cancel_count)>();
+    }
 }
 inline void grpc_flush_pending_cancels(Http2Conn& h) {
     auto& g = h.grpc;
     constexpr Http2RstStreamBytes kRstLength;
     range_int<0, range_constant<sizeof(g.control)>().value() - kRstLength.value() + 1> offset;
     while (g.pending_cancel_count && offset.try_set(g.control_len)) {
-        const u32 stream_id = g.pending_cancels[--g.pending_cancel_count];
+        range_int<1, GrpcProxyState::kStreamSlots + 1> pending;
+        if (!pending.try_set(g.pending_cancel_count))
+            RUT_TRAP("invalid deferred cancellation count");
+        const auto slot = pending - range_constant<1>();
+        g.pending_cancel_count = slot.to<decltype(g.pending_cancel_count)>();
+        const auto stream_id = slot.at(g.pending_cancels);
         const auto written =
             write_rst_stream(g.control + offset.index(), stream_id, Http2Error::Cancel);
         g.control_len = (offset + written).to<decltype(g.control_len)>();
