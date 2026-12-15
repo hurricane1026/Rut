@@ -92,13 +92,17 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     if (!decltype(regex_slots)::try_make(regex_count, &regex_slots)) return false;
     const u32 kEbpfBytes =
         p.has_ebpf_plan ? range_constant<sizeof(ebpf::Plan)>().to<u32>() : u32{0};
+    constexpr auto header_extent = range_constant<sizeof(native::Header)>();
     const auto route_extent = route_slots.size().scaled_by<sizeof(RouteEntry)>();
     const auto metadata_extent = range_int{native::metadata_size(c)};
-    const auto fixed_extent = range_int{kEbpfBytes} + range_constant<sizeof(native::Header)>() +
-                              route_extent + align_up<8>(metadata_extent) +
-                              views.scaled_by<sizeof(native::Relocation)>() +
-                              counted_symbols.scaled_by<sizeof(native::Symbol)>() +
-                              regex_slots.size().scaled_by<sizeof(native::Regex)>() + string_bytes;
+    const auto aligned_metadata_extent = align_up<8>(metadata_extent);
+    const auto reloc_extent = views.scaled_by<sizeof(native::Relocation)>();
+    const auto symbol_extent = counted_symbols.scaled_by<sizeof(native::Symbol)>();
+    const auto regex_extent = regex_slots.size().scaled_by<sizeof(native::Regex)>();
+    const auto ebpf_extent = range_int{kEbpfBytes};
+    const auto fixed_extent = header_extent + route_extent + aligned_metadata_extent +
+                              reloc_extent + symbol_extent + regex_extent + ebpf_extent +
+                              string_bytes;
     ArtifactBytes blob_size;
     if (!blob_size.try_set(fixed_extent.value())) return false;
     const auto regex_budget = range_constant<UINT32_MAX>() - blob_size;
@@ -141,7 +145,17 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     auto* bytes = reinterpret_cast<u8*>(arena.alloc(blob_size));
     if (!bytes) return false;
     memset(bytes, 0, size);
-    auto* h = reinterpret_cast<native::Header*>(bytes);
+    const auto reserve = [](ArtifactBytes& cursor, ArtifactBytes limit, auto extent) {
+        return cursor.try_set_at_most(cursor + extent, limit);
+    };
+    ArtifactBytes pos;
+    const auto take_section = [&](auto extent) -> u8* {
+        const auto start = pos;
+        if (!reserve(pos, blob_size, extent)) return nullptr;
+        return bytes + start.index();
+    };
+    auto* h = reinterpret_cast<native::Header*>(take_section(header_extent));
+    if (!h) return false;
     *h = {native::kMagic,
           native::kVersion,
           sizeof(c),
@@ -156,24 +170,30 @@ bool write_native_program(LoadedProgram& p, const char* output) {
           p.has_listener,
           p.listener,
           p.access_log};
-    u64 pos = sizeof(*h);
-    auto* routes = bytes + pos;
+    auto* routes = take_section(route_extent);
+    if (!routes) return false;
     memcpy(routes, c.routes, route_extent.to_u64());
-    pos = (range_constant<sizeof(*h)>() + route_extent).to_u64();
-    auto* metadata = bytes + pos;
+    auto* metadata = take_section(aligned_metadata_extent);
+    if (!metadata) return false;
     const auto metadata_origin = range_int{native::metadata_offset(c)};
     memcpy(metadata, reinterpret_cast<u8*>(&c) + metadata_origin.index(), h->metadata_size);
-    pos += (h->metadata_size + 7u) & ~7u;
-    auto* relocs = reinterpret_cast<native::Relocation*>(bytes + pos);
-    pos += sizeof(*relocs) * view_count;
-    auto* symbols = reinterpret_cast<native::Symbol*>(bytes + pos);
-    pos += sizeof(*symbols) * symbol_count;
-    auto* regexes = reinterpret_cast<native::Regex*>(bytes + pos);
-    pos += sizeof(*regexes) * regex_count;
+    auto* relocs = reinterpret_cast<native::Relocation*>(take_section(reloc_extent));
+    if (!relocs) return false;
+    auto* symbols = reinterpret_cast<native::Symbol*>(take_section(symbol_extent));
+    if (!symbols) return false;
+    auto* regexes = reinterpret_cast<native::Regex*>(take_section(regex_extent));
+    if (!regexes) return false;
     if (kEbpfBytes) {
-        memcpy(bytes + pos, &p.ebpf_plan, kEbpfBytes);
-        pos += kEbpfBytes;
+        auto* plan = take_section(ebpf_extent);
+        if (!plan) return false;
+        memcpy(plan, &p.ebpf_plan, ebpf_extent.to_u64());
     }
+    ArtifactBytes string_pos = pos;
+    if (!reserve(pos, blob_size, string_bytes)) return false;
+    const auto string_end = pos;
+    ArtifactBytes regex_pos = pos;
+    if (!reserve(pos, blob_size, regex_bytes) || pos != blob_size.value()) return false;
+    const auto regex_end = pos;
     auto field = [&](const void* ptr) {
         const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
         range_int<0, sizeof(c) + 1> checked;
@@ -200,27 +220,36 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         memset(destination, 0, width.to_u64());
         return true;
     };
-    u32 r = 0;
+    ArtifactBytes r;
     if (!native::visit_views(c, [&](const char* const& ptr, i64 length) {
-            range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+            ArtifactBytes checked;
             if (!checked.try_set(length)) return false;
             const u32 len = checked.to<u32>();
             if (!ptr) return true;
-            auto& fix = relocs[r++];
-            fix.field = field(reinterpret_cast<const void*>(&ptr));
-            if (internal(ptr, len))
+            const auto index = r;
+            if (!r.try_set_at_most(index + range_constant<1>(), views)) return false;
+            const auto offset = field(reinterpret_cast<const void*>(&ptr));
+            const bool in_config = internal(ptr, len);
+            const auto start = string_pos;
+            if (!in_config && !reserve(string_pos, string_end, checked + range_constant<1>()))
+                return false;
+            auto& fix = relocs[index.index()];
+            fix.field = offset;
+            if (in_config)
                 fix.config_offset = field(ptr);
             else {
-                fix.blob_offset = pos;
-                memcpy(bytes + pos, ptr, len);
-                pos += checked.to_u64() + 1;
+                fix.blob_offset = start.to_u64();
+                // The reserved final byte stays zero from the blob initialization.
+                memcpy(bytes + start.index(), ptr, len);
             }
             return clear_field(fix.field);
         }))
         return false;
-    u32 s = 0;
+    decltype(counted_symbols) s;
     auto add_symbol = [&](const void* slot, const char* name) {
-        auto& sym = symbols[s++];
+        const auto index = s;
+        if (!s.try_set_at_most(index + range_constant<1>(), counted_symbols)) return false;
+        auto& sym = symbols[index.index()];
         sym.field = field(slot);
         snprintf(sym.name, sizeof(sym.name), "%s", name);
         return clear_field(sym.field);
@@ -283,19 +312,27 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (!destination) return false;
         memcpy(destination, &zero, width.to_u64());
     }
-    for (u32 i = 0; i < regex_count; i++) {
-        auto& regex = regexes[i];
-        snprintf(regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slots[i]->symbol);
-        regex.database_offset = pos;
-        regex.database_size = static_cast<u32>(databases[i].size);
-        memcpy(bytes + pos, databases[i].data, databases[i].size);
-        pos += databases[i].size;
+    for (const auto slot : regex_slots) {
+        const auto& database = databases[slot.index()];
+        ArtifactBytes database_size;
+        if (!database_size.try_set(database.size)) return false;
+        const auto start = regex_pos;
+        if (!reserve(regex_pos, regex_end, database_size)) return false;
+        auto& regex = regexes[slot.index()];
+        snprintf(
+            regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slots[slot.index()]->symbol);
+        regex.database_offset = start.to_u64();
+        regex.database_size = database_size.to<u32>();
+        if (database_size != 0)
+            memcpy(bytes + start.index(), database.data, database_size.to_u64());
         auto db = LLVMGetNamedGlobal(p.native_module, regex.symbol);
         if (!db) return false;
         LLVMSetInitializer(db, LLVMConstNull(LLVMGlobalGetValueType(db)));
         LLVMSetGlobalConstant(db, 0);
     }
-    if (s != symbol_count || pos != size) return false;
+    if (r != views.value() || s != counted_symbols.value() || string_pos != string_end.value() ||
+        regex_pos != regex_end.value())
+        return false;
     auto ctx = LLVMGetModuleContext(p.native_module);
     auto data =
         LLVMConstStringInContext(ctx, reinterpret_cast<const char*>(bytes), blob_size.to<u32>(), 1);
