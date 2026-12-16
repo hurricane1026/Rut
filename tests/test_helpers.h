@@ -119,6 +119,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     AccessLogRing* access_log = nullptr;
     SourceLiveAccessLogProducer* live_access_log = nullptr;
     struct CaptureRing* capture_ring = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
     ShardMetrics* metrics = nullptr;
     ShardMetrics* const* all_shard_metrics = nullptr;
     u32 shard_metrics_count = 0;
@@ -142,17 +143,6 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     alignas(64) u8 ws_terminate_storage[4][SlicePool::kSliceSize];
     bool ws_terminate_in_use = false;
     u32 ws_terminate_owner_id = 0;
-    CaptureSlice capture_storage[kMaxConns];
-
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        for (u32 i = 0; i < kMaxConns; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_storage[i];
-        }
-        return true;
-    }
 
     // The zero-prefix TLS-overflow resume path does not process TLS input,
     // but its template requires the production loop interface to be present.
@@ -192,10 +182,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable)
-            set_capture(nullptr);
-        else if (cap)
-            set_capture(cap);
+        if (cap && !set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     void setup() {
@@ -214,6 +202,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         access_log = nullptr;
         live_access_log = nullptr;
         capture_ring = nullptr;
+        capture_region_.destroy();
         metrics = nullptr;
         all_shard_metrics = nullptr;
         shard_metrics_count = 0;
@@ -312,7 +301,6 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         conns[id].response_header_slice =
             SliceSlot::from_raw(response_header_storage[id], kBufSize);
         conns[id].response_header_buf.bind(response_header_storage[id], kBufSize);
-        if (capture_ring) conns[id].capture_buf = &capture_storage[id];
         return &conns[id];
     }
     void free_conn_impl(Connection& c) {
@@ -669,6 +657,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     AccessLogRing* access_log = nullptr;
     SourceLiveAccessLogProducer* live_access_log = nullptr;
     struct CaptureRing* capture_ring = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
     ShardMetrics* metrics = nullptr;
 
     u8 recv_storage[kMaxConns][kBufSize];
@@ -734,6 +723,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         access_log = nullptr;
         live_access_log = nullptr;
         capture_ring = nullptr;
+        capture_region_.destroy();
         metrics = nullptr;
         config_ptr = nullptr;
         control = nullptr;
@@ -1056,6 +1046,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     AccessLogRing* access_log = nullptr;
     SourceLiveAccessLogProducer* live_access_log = nullptr;
     struct CaptureRing* capture_ring = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
     ShardMetrics* metrics = nullptr;
 
     u8 recv_storage[kMaxConns][kBufSize];

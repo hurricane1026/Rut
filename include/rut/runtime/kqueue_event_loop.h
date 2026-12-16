@@ -185,22 +185,6 @@ public:
     static constexpr u32 kCaptureSliceSize = 8192;
     MappedArray<CaptureSlice> capture_region_;
 
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        if (!capture_region_.initialized()) {
-            if (!capture_region_.init_lazy(kMaxConns)) {
-                capture_ring = nullptr;
-                return false;
-            }
-        }
-        for (u32 i = 0; i < kMaxConns; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_region_[i];
-        }
-        return true;
-    }
-
     ShardMetrics* metrics = nullptr;
     // Registry of every shard's metrics, for the built-in /metrics endpoint to
     // aggregate across shards. Null → endpoint disabled (the default).
@@ -368,11 +352,8 @@ public:
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable) {
-            set_capture(nullptr);
-        } else if (cap) {
-            if (!set_capture(cap)) control->pending_capture.store(cap, std::memory_order_release);
-        }
+        if (cap && !this->set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     void epoch_enter() {
@@ -586,7 +567,6 @@ public:
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 

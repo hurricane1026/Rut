@@ -36657,7 +36657,8 @@ TEST(epoll_loop, callbacks_capture_truncated_entry) {
     REQUIRE(c != nullptr);
     c->fd = dup(2);
     REQUIRE(c->fd >= 0);
-    REQUIRE(c->capture_buf != nullptr);
+    auto* slice = loop->capture_slice(*c);
+    REQUIRE(slice != nullptr);
 
     c->req_start_us = monotonic_us();
     c->req_method = static_cast<u8>(LogHttpMethod::Get);
@@ -36667,7 +36668,7 @@ TEST(epoll_loop, callbacks_capture_truncated_entry) {
     c->upstream_name[0] = 'u';
     c->upstream_name[1] = 'p';
     c->upstream_name[2] = '\0';
-    for (i64 i = 0; i < CaptureEntry::kMaxHeaderLen; i++) c->capture_buf->data[i] = 'A';
+    for (i64 i = 0; i < CaptureEntry::kMaxHeaderLen; i++) slice->data[i] = 'A';
 
     on_request_complete<EpollEventLoop>(loop.get(), *c, 200, 321);
 
@@ -38021,15 +38022,14 @@ TEST(access_log, request_complete_writes_entry) {
     CaptureRing capture;
     capture.init();
     loop.access_log = &ring;
-    loop.capture_ring = &capture;
+    REQUIRE(loop.set_capture(&capture));
     ShardMetrics metrics{};
     loop.metrics = &metrics;
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* c = loop.find_fd(42);
     REQUIRE(c != nullptr);
-    CaptureSlice capture_buf{};
-    c->capture_buf = &capture_buf;
+    REQUIRE(loop.capture_slice(*c) != nullptr);
     c->capture_header_len = 1;
     REQUIRE(dispatch_complete_http1_test_request(loop, *c));
     // Complete the response send
@@ -39639,7 +39639,7 @@ TEST(legacy_loop, poll_command_capture_updates_existing_and_future_connections) 
     auto* existing = loop->alloc_conn();
     REQUIRE(existing != nullptr);
     existing->fd = 42;
-    CHECK_EQ(existing->capture_buf, nullptr);
+    CHECK_EQ(loop->capture_slice(*existing), nullptr);
 
     ShardControlBlock control;
     CaptureRing ring;
@@ -39650,13 +39650,13 @@ TEST(legacy_loop, poll_command_capture_updates_existing_and_future_connections) 
     loop->poll_command();
     CHECK_EQ(loop->capture_ring, &ring);
     CHECK_EQ(control.pending_capture.load(std::memory_order_acquire), nullptr);
-    REQUIRE(existing->capture_buf != nullptr);
+    REQUIRE(loop->capture_slice(*existing) != nullptr);
 
     auto* future = loop->alloc_conn();
     REQUIRE(future != nullptr);
     future->fd = 43;
-    REQUIRE(future->capture_buf != nullptr);
-    CHECK_NE(future->capture_buf, existing->capture_buf);
+    REQUIRE(loop->capture_slice(*future) != nullptr);
+    CHECK_NE(loop->capture_slice(*future), loop->capture_slice(*existing));
 
     control.pending_capture.store(kCaptureDisable, std::memory_order_release);
     loop->poll_command();
@@ -86877,7 +86877,7 @@ TEST(route_coverage, capture_stage_and_write) {
     ring.init();
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(&ring);
+    REQUIRE(loop.set_capture(&ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* c = loop.find_fd(42);
@@ -87855,14 +87855,12 @@ TEST(async_coverage, capture_write) {
     ring.init();
     AsyncSmallLoop loop;
     loop.setup();
-    loop.capture_ring = &ring;
+    REQUIRE(loop.set_capture(&ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* c = loop.find_fd(42);
     REQUIRE(c != nullptr);
-    // Manually set capture_buf since AsyncSmallLoop doesn't have set_capture
-    CaptureSlice cap_buf{};
-    c->capture_buf = &cap_buf;
+    REQUIRE(loop.capture_slice(*c) != nullptr);
 
     c->recv_buf.reset();
     const char req[] = "GET /x HTTP/1.1\r\nHost: x\r\n\r\n";

@@ -364,7 +364,10 @@ struct Shard {
 
     void disable_capture() {
         if (!thread_spawned) {
-            if (loop) loop->set_capture(nullptr);
+            if (loop) {
+                // Detaching never allocates and keeps the existing mapping.
+                [[maybe_unused]] const bool detached = loop->set_capture(nullptr);
+            }
             return;
         }
         control.pending_capture.store(kCaptureDisable, std::memory_order_release);
@@ -576,9 +579,11 @@ struct Shard {
             if (jit) jit_code = jit;
             auto* cap = control.pending_capture.exchange(nullptr, std::memory_order_acq_rel);
             if (cap == kCaptureDisable) {
-                if (loop) loop->set_capture(nullptr);
-            } else if (cap) {
-                if (loop) loop->set_capture(cap);
+                disable_capture();
+            } else if (loop && cap) {
+                // No running loop can retry on allocation failure. Capture remains
+                // disabled and the shard retains its ring for the next enable.
+                [[maybe_unused]] const bool applied = loop->set_capture(cap);
             }
         }
     }

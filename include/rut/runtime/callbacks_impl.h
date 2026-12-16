@@ -1482,7 +1482,7 @@ bool pipeline_stash(Connection& conn);
 // Recover bytes stashed for a successor request. WebSocket post-upgrade bytes
 // use the same storage recovery but are not an HTTP/1 pipeline transition.
 PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transition = true);
-void capture_stage_headers(Connection& conn);
+void capture_stage_headers(Connection& conn, CaptureSlice* slice);
 const char* status_reason(u16 code);
 // Envoy H1 profile: full `CodeUtility::toString` phrase table
 // (source/common/http/codes.cc, Envoy v1.39.1), independent of the much
@@ -3186,7 +3186,9 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
     conn.clear_access_log_target_snapshot();
     clear_access_log_downstream_host_snapshot(conn.access_log_downstream_host_snapshot);
 
-    if (loop->capture_ring && conn.capture_buf && conn.capture_header_len > 0) {
+    if (loop->capture_ring && conn.capture_header_len > 0) {
+        const auto* slice = loop->capture_slice(conn);
+        if (!slice || range_int{conn.capture_header_len}.value() > CaptureSlice::kSize) return;
         CaptureEntry* cap_entry = nullptr;
         u32 expected_wp = 0;
         if (!loop->capture_ring->begin_push(&cap_entry, &expected_wp)) {
@@ -3215,7 +3217,7 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
             cap->upstream_name[i] = conn.upstream_name[i];
             if (conn.upstream_name[i] == '\0') break;
         }
-        __builtin_memcpy(cap->raw_headers, conn.capture_buf->data, conn.capture_header_len);
+        __builtin_memcpy(cap->raw_headers, slice->data, conn.capture_header_len);
         loop->capture_ring->commit_push(expected_wp);
     }
 }
@@ -3518,7 +3520,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     conn.retry_req_snapshot_replayable = true;
     conn.response_mutations_snapshotted = false;
     conn.req_body_streamed = false;
-    if (loop->capture_ring) capture_stage_headers(conn);
+    if (loop->capture_ring) capture_stage_headers(conn, loop->capture_slice(conn));
 
     const bool kKeepAlive = !loop->is_draining();
     conn.keep_alive = kKeepAlive;

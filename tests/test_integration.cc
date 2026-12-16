@@ -8710,7 +8710,7 @@ TEST(shard, affinity_is_applied_before_event_loop_entry) {
         cpu_set_t observed{};
         int result = -1;
         void run() { result = sched_getaffinity(0, sizeof(observed), &observed); }
-        void set_capture(CaptureRing*) {}
+        [[nodiscard]] bool set_capture(CaptureRing*) { return true; }
     } probe;
     Shard<ProbeLoop> shard;
     shard.loop = &probe;
@@ -16047,7 +16047,7 @@ TEST(route, capture_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    loop->set_capture(&ring);
+    REQUIRE(loop->set_capture(&ring));
     LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 

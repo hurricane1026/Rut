@@ -2098,9 +2098,7 @@ struct ConnectionBase {
     char upstream_name[kMaxUpstreamNameLen];
     u64 upstream_start_us;
 
-    // Traffic capture: raw headers staged at on_header_received,
-    // written to CaptureRing at on_request_complete. Null when capture disabled.
-    CaptureSlice* capture_buf;
+    // Bytes staged in the owning loop's capture slice for this request.
     u16 capture_header_len;
 
     // Request timing (for access log)
@@ -2619,7 +2617,6 @@ struct ConnectionBase {
         upstream_us = 0;
         upstream_name[0] = '\0';
         upstream_start_us = 0;
-        capture_buf = nullptr;
         capture_header_len = 0;
         req_start_us = 0;
         epoch_held = false;

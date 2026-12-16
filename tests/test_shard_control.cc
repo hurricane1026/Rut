@@ -788,7 +788,7 @@ TEST(shard_control, spawn_rejects_invalid_seed_without_installing_it) {
 TEST(shard_control, password_config_rejected_for_loop_without_gateway_capability) {
     struct ProbeLoop {
         void run() {}
-        void set_capture(CaptureRing*) {}
+        [[nodiscard]] bool set_capture(CaptureRing*) { return true; }
     } probe;
     RouteConfig cfg;
     REQUIRE(cfg.add_static("/password", kRouteMethodGet, 200));

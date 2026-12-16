@@ -395,6 +395,34 @@ public:
         }
     }
 
+    // Capture storage belongs to the shard. Keep the mapping across toggles
+    // so enabling capture never has to visit existing connections.
+    [[nodiscard]] bool set_capture(CaptureRing* ring) {
+        auto& region = self().capture_region_;
+        if (ring && !region.initialized()) {
+            const auto capacity = [&] {
+                if constexpr (requires { self().connection_capacity; })
+                    return self().connection_capacity;
+                else
+                    return Derived::kMaxConns;
+            }();
+            if (!region.init_lazy(capacity)) {
+                self().capture_ring = nullptr;
+                return false;
+            }
+        }
+        self().capture_ring = ring;
+        return true;
+    }
+
+    // Only borrow a slice for a live connection in this loop. In particular,
+    // a snapshot or another shard can carry the same numeric slot.
+    [[nodiscard]] CaptureSlice* capture_slice(const Connection& c) {
+        auto& region = self().capture_region_;
+        if (c.id >= region.size() || resolve_conn(conn_handle_of(c)) != &c) return nullptr;
+        return &region[c.id];
+    }
+
     [[nodiscard]] H2Handle h2_handle_of(const Connection& c) const { return c.h2.handle(); }
 
     [[nodiscard]] Http2Conn* resolve_h2([[maybe_unused]] H2Handle handle) {
@@ -1460,22 +1488,6 @@ public:
         conns.destroy();
     }
 
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        if (!capture_region_.initialized()) {
-            if (!capture_region_.init_lazy(connection_capacity)) {
-                capture_ring = nullptr;
-                return false;
-            }
-        }
-        for (u32 i = 0; i < connection_capacity; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_region_[i];
-        }
-        return true;
-    }
-
     // Per-shard metrics. Set by Shard before run(). Null = no metrics.
     ShardMetrics* metrics = nullptr;
 
@@ -1612,11 +1624,8 @@ public:
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
 
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable) {
-            set_capture(nullptr);
-        } else if (cap) {
-            if (!set_capture(cap)) control->pending_capture.store(cap, std::memory_order_release);
-        }
+        if (cap && !this->set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     // RCU monotonic epoch. Both enter and leave increment, so the control
@@ -1832,7 +1841,6 @@ public:
         conns[id].json_arena.backend.pool = &pool;
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 
