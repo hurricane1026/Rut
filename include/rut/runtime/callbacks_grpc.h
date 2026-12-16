@@ -1378,12 +1378,11 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     const auto available = kControlCapacity - offset;
-    const auto result = h.process(conn.recv_buf.data(),
-                                  conn.recv_buf.len(),
-                                  g.control + offset.index(),
-                                  available.value(),
-                                  &written,
-                                  &dispatch);
+    range_int<0, kControlCapacity.value()> slot;
+    u8* const output =
+        slot.try_set(offset.value()) ? g.control + slot.index() : g.control + offset.index();
+    const auto result =
+        h.process(conn.recv_buf.data(), conn.recv_buf.len(), output, available.value(), &written, &dispatch);
     // Frame callbacks may have queued a cancel, so append to the current count.
     ControlLength amount, next;
     if (!offset.try_set(g.control_len) || !amount.try_set(written) ||

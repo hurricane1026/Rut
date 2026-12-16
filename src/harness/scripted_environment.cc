@@ -67,7 +67,8 @@ bool ScriptedEnvironment::add_upstream_recv(u32 upstream_id, const u8* bytes, u3
     if (!nonempty.try_set(completion_count.value())) return false;
     const auto last = nonempty - range_constant<1>();
     auto& completion = last.at(base_completions);
-    completion.data = data + offset.index();
+    range_int<0, kMaxDataBytes> slot;
+    completion.data = slot.try_set(offset.value()) ? data + slot.index() : data + offset.index();
     completion.data_len = length.to<decltype(DeterministicCompletion::data_len)>();
     return true;
 }

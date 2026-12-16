@@ -2741,12 +2741,11 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     i64 engine_written = 0;
-    Http2Result r = h2->process(conn.recv_buf.data(),
-                                     conn.recv_buf.len(),
-                                     ctrl + control.index(),
-                                     (range_constant<sizeof(ctrl)>() - control).value(),
-                                     &engine_written,
-                                     &d);
+    const auto available = range_constant<sizeof(ctrl)>() - control;
+    const auto slot = control.min(range_constant<sizeof(ctrl) - 1>());
+    u8* const output = available == 0 ? ctrl + control.index() : ctrl + slot.index();
+    Http2Result r = h2->process(
+        conn.recv_buf.data(), conn.recv_buf.len(), output, available.value(), &engine_written, &d);
     range_int<0, sizeof(ctrl) + 1> engine;
     if (!engine.try_set(engine_written) || !control.try_set((control + engine).value())) {
         h2_clear_outbound(*h2);

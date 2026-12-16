@@ -395,7 +395,10 @@ template <typename Size>
         if (!name_len.try_set(field.name.len.value()) ||
             !value_len.try_set(field.value.len.value()))
             return 0;
-        if (hb + hpack_field_bound(name_len, value_len) + reserve > kCapacity) return 0;
+        range_int<0, kCapacity> slot;
+        const auto room =
+            range_constant<kCapacity>() - hpack_field_bound(name_len, value_len) - reserve;
+        if (!slot.try_set_at_most(hb, room)) return 0;
         // HTTP/2 header names MUST be lowercase (RFC 7540 §8.1.2); the route
         // config (or a proxied upstream) may hold mixed case (HTTP/1 tolerates it).
         // Lowercase into a small buffer before encoding.
@@ -430,14 +433,16 @@ template <typename Size>
                 if (!name_index.try_set(next_name_index.value())) return 0;
             }
         }
-        if (!add_encoded(&hb, enc.encode(hblock + hb.index(), name, field.value))) return 0;
+        if (!add_encoded(&hb, enc.encode(hblock + slot.index(), name, field.value))) return 0;
         if (!header_index.try_set((header_index + range_constant<1>()).value())) break;
     }
     if (has_content_length) {
         char clbuf[kFormatIntegerBufferSize];
         const Str decimal = format_integer(cl_value, clbuf);
-        if (decimal.empty() || hb + reserve > kCapacity ||
-            !add_encoded(&hb, enc.encode(hblock + hb.index(), lit_str("content-length"), decimal)))
+        range_int<0, kCapacity> slot;
+        if (decimal.empty() || !slot.try_set_at_most(hb, range_constant<kCapacity>() - kMaxCl) ||
+            !add_encoded(&hb,
+                         enc.encode(hblock + slot.index(), lit_str("content-length"), decimal)))
             return 0;
     }
 

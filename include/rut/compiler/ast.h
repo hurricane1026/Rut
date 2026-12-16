@@ -1007,6 +1007,12 @@ struct AstFile {
         using PoolOffset = range_int<0, kResponseBodyPoolBytes + 1>;
         PoolOffset used;
         if (!used.try_set(response_body_pool.len)) return false;
+        auto body_origin = [&](PoolOffset offset) {
+            range_int<0, kResponseBodyPoolBytes> slot;
+            // Only an empty body can start at the pool endpoint.
+            return slot.try_set(offset.value()) ? response_body_pool.data + slot.index()
+                                                : response_body_pool.data + offset.index();
+        };
         // Reuse an identical previously decoded body so repeated literals share
         // one pool entry.
         for (u32 i = 0; i < response_body_entries.len; i++) {
@@ -1014,7 +1020,7 @@ struct AstFile {
             if (entry.len != len) continue;
             PoolOffset start;
             if (!start.try_set(entry.offset) || start + body_len > used.value()) return false;
-            const auto* stored = response_body_pool.data + start.index();
+            const auto* stored = body_origin(start);
             bool same = true;
             if (body_len != 0) {
                 BodySlot slot;
@@ -1041,7 +1047,7 @@ struct AstFile {
         }
         if (!response_body_entries.push({start.to<decltype(ResponseBodyEntry::offset)>(), len}))
             return false;
-        out = {reinterpret_cast<const char*>(response_body_pool.data + start.index()), len};
+        out = {reinterpret_cast<const char*>(body_origin(start)), len};
         return true;
     }
 

@@ -403,7 +403,9 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                 reject(400);
                 return true;
             }
-            char* const name = names + start.index();
+            range_int<0, Http2Conn::kHeaderScratchCap> slot;
+            char* const name =
+                slot.try_set(start.value()) ? names + slot.index() : names + start.index();
             for (range_int<0, Http2Conn::kHeaderScratchCap> j; j.value() < name_len.value();) {
                 char ch = h.name.ptr[j.index()];
                 range_int<'A', 'Z' + 1> upper;
@@ -412,9 +414,9 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                 name[j.index()] = ch;
                 if (!j.try_set((j + range_constant<1>()).value())) break;
             }
-            const auto slot = next - range_constant<1>();
+            const auto header_slot = next - range_constant<1>();
             n = next;
-            hs[slot.index()] = {{name, name_len.value()}, h.value};
+            hs[header_slot.index()] = {{name, name_len.value()}, h.value};
         }
         ParsedRequest translated{};
         Str protocol{};

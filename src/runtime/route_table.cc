@@ -1125,10 +1125,16 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
     auto* value_entry = header_values + first_entry.index();
     field = range_constant<0>();
     do {
-        char* key_dst = header_bytes_pool + field.at(offsets).key.index();
-        char* value_dst = header_bytes_pool + field.at(offsets).value.index();
+        constexpr auto last_byte = range_constant<sizeof(header_bytes_pool) - 1>();
+        const auto& offset = field.at(offsets);
+        const auto key_slot = offset.key.min(last_byte);
+        range_int<0, sizeof(header_bytes_pool)> value_slot;
         const auto key_len = range_int{key_lens[field.index()]};
         const auto value_len = range_int{value_lens[field.index()]};
+        char* key_dst = header_bytes_pool + key_slot.index();
+        char* value_dst = value_slot.try_set(offset.value.value())
+                              ? header_bytes_pool + value_slot.index()
+                              : header_bytes_pool + offset.value.index();
         copy_policy_bytes(key_dst, keys[field.index()], key_len);
         copy_policy_bytes(value_dst, values[field.index()], value_len);
         key_entry[field.index()] = {key_dst, key_lens[field.index()]};
@@ -1174,7 +1180,10 @@ u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
     if (!bytes.prepare(used, fields)) return 0;
     auto copy = [&](Str src, Str& dst, range_int<0, kMaxHideFieldCount> field) {
         const auto length = field.at(bytes.lengths);
-        char* out = response_policy_bytes + field.at(bytes.offsets).index();
+        const auto offset = field.at(bytes.offsets);
+        range_int<0, sizeof(response_policy_bytes)> slot;
+        char* out = slot.try_set(offset.value()) ? response_policy_bytes + slot.index()
+                                                 : response_policy_bytes + offset.index();
         copy_policy_bytes(out, src.ptr, length);
         dst = {out, length.value()};
     };
@@ -1390,7 +1399,8 @@ u16 RouteConfig::add_target_transform(const ForwardTargetTransformSpec& spec) {
         !middle.try_set((used + strip).value()) || !end.try_set((middle + replacement).value()))
         return 0;
     auto copy = [&](Str src, PrefixBytes length, PoolBytes cursor, Str& dst) {
-        char* out = target_transform_bytes + cursor.index();
+        const auto slot = cursor.min(range_constant<sizeof(target_transform_bytes) - 1>());
+        char* out = target_transform_bytes + slot.index();
         copy_policy_bytes(out, src.ptr, length);
         dst = {out, length.value()};
     };
