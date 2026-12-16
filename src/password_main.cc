@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/platform/write.h"
@@ -117,6 +118,7 @@ bool read_password(Secret& password) {
     bool ok = false;
     range_int<0, sizeof(password.data) + 1> length;
     if (kInteractive) {
+        range_int<0, sizeof(password.data)> entered;
         char input[128];
         bool too_long = false;
         while (!interrupted && !ok) {
@@ -127,31 +129,37 @@ bool read_password(Secret& password) {
                 ok = true;
                 break;
             }
-            for (i64 i = 0; i < kN; ++i) {
-                const auto kByte = byte_value(input[i]);
+            checked_index_range<sizeof(input)> received;
+            if (!decltype(received)::try_make(kN, &received)) {
+                rut_crypto_clear_v1(input, sizeof(input));
+                break;
+            }
+            for (const auto slot : received) {
+                const char received_byte = slot.at(input);
+                const auto kByte = byte_value(received_byte);
                 if (kByte == '\n' || terminal_control_key(terminal, VEOF, kByte)) {
                     ok = true;
                     break;
                 }
                 if (too_long) continue;
                 if (terminal_control_key(terminal, VERASE, kByte)) {
-                    if (length.value() != 0) {
-                        if (!length.try_set((length - range_constant<1>()).value())) break;
-                        password.data[length.index()] = '\0';
+                    if (entered.value() != 0) {
+                        if (!entered.try_set((entered - range_constant<1>()).value())) break;
+                        entered.at(password.data) = '\0';
                     }
                     continue;
                 }
                 if (terminal_control_key(terminal, VKILL, kByte)) {
-                    rut_crypto_clear_v1(password.data, length.to_u64());
-                    length = {};
+                    rut_crypto_clear_v1(password.data, entered.to_u64());
+                    entered = {};
                     continue;
                 }
-                if (length.value() == kMaxPasswordBytes) {
+                if (entered.value() == kMaxPasswordBytes) {
                     too_long = true;
                     continue;
                 }
-                password.data[length.index()] = input[i];
-                if (!length.try_set((length + range_constant<1>()).value())) {
+                entered.at(password.data) = received_byte;
+                if (!entered.try_set((entered + range_constant<1>()).value())) {
                     too_long = true;
                     break;
                 }
@@ -159,6 +167,7 @@ bool read_password(Secret& password) {
             rut_crypto_clear_v1(input, sizeof(input));
         }
         ok = ok && !too_long;
+        length = entered;
     } else {
         constexpr auto kCapacity = range_constant<sizeof(password.data)>();
         while (!interrupted && length.value() < kCapacity.value()) {

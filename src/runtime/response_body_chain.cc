@@ -1,6 +1,7 @@
 #include "rut/runtime/response_body_chain.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
@@ -59,14 +60,18 @@ namespace {
     // Nodes end at positions 2, 3 and 5 in the unsent suffix.
     const auto retired = range_int{u8{kUsed >= 2}} + range_int{u8{kUsed >= 3}} +
                          range_int{u8{kUsed == 5 && !pinned}};
-    for (i64 i = 0; i < retired.value(); ++i) {
-        if (consume_head(chain, &pending, pinned) != &nodes[i]) return false;
+    checked_index_range<3> retired_slots;
+    if (!decltype(retired_slots)::try_make(retired.value(), &retired_slots)) return false;
+    for (const auto slot : retired_slots) {
+        if (consume_head(chain, &pending, pinned) != &slot.at(nodes)) return false;
     }
     if (consume_head(chain, &pending, pinned) != nullptr ||
         chain.size != (range_constant<5>() - used).value() || pending != (request - used).value() ||
         chain.tail != &nodes[2])
         return false;
-    if (chain.head != (retired == 3 ? nullptr : &nodes[retired.index()])) return false;
+    range_int<0, 3> head_slot;
+    const auto* expected_head = head_slot.try_set(retired.value()) ? &head_slot.at(nodes) : nullptr;
+    if (chain.head != expected_head) return false;
     if (nodes[0].offset != (range_constant<1>() + used.min(range_constant<2>())).value() ||
         nodes[1].offset != (kUsed >= 3 ? 1u : 0u) ||
         nodes[2].offset != (used - range_constant<3>()).max(range_constant<0>()).value())

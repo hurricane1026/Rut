@@ -279,10 +279,11 @@ void tls_capture_server_name(SSL* ssl, char out[254], u16& length) {
     while (size.value() < 254 && name[size.index()]) {
         if (!size.try_set((size + range_constant<1>()).value())) return;
     }
-    if (size.value() == 0 || size.value() >= 254) return;
-    __builtin_memcpy(out, name, size.to_u64());
-    out[size.index()] = '\0';
-    length = size.to<u16>();
+    range_int<1, 254> name_end;
+    if (!name_end.try_set(size.value())) return;
+    __builtin_memcpy(out, name, name_end.to_u64());
+    out[name_end.index()] = '\0';
+    length = name_end.to<u16>();
 }
 
 bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& out_valid) {
@@ -301,11 +302,13 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     if (!kOk) return false;
     static constexpr char kHex[] = "0123456789abcdef";
     constexpr auto kNext = range_int<1, 2>::constant<1>();
-    for (u8 i = 0; i < 32; ++i) {
-        const auto offset = range_int(i).scaled_by<2>();
-        out_hex[offset.index()] = kHex[digest[i] >> 4];
-        out_hex[(offset + kNext).index()] = kHex[digest[i] & 0x0f];
-    }
+    range_int<0, 32> i;
+    do {
+        const auto offset = i.scaled_by<2>();
+        const auto byte = i.at(digest);
+        out_hex[offset.index()] = kHex[byte >> 4];
+        out_hex[(offset + kNext).index()] = kHex[byte & 0x0f];
+    } while (i.try_set((i + kNext).value()));
     out_valid = true;
     return true;
 }

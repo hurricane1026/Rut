@@ -188,14 +188,15 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
                 continue;
             }
             const auto kPosition = i;
-            const auto kSecond = kPosition + range_int<2, 3>{};
-            if (kByte == '%' && kSecond < end.value()) {
+            const auto candidate = kPosition + range_int<2, 3>{};
+            range_int<2, 254> second;
+            if (kByte == '%' && second.try_set_at_most(candidate, output_index - kOne)) {
                 const auto hex = [](char byte) {
                     return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
                 };
-                if (hex(output[(kPosition + range_int<1, 2>{}).index()]) &&
-                    hex(output[kSecond.index()])) {
-                    if (!i.try_set(kSecond.value())) return false;
+                const auto first = second - kOne;
+                if (hex(output[first.index()]) && hex(output[second.index()])) {
+                    if (!i.try_set(second.value())) return false;
                     if (!i.try_set((i + range_constant<1>()).value())) return false;
                     continue;
                 }
