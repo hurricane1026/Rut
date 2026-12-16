@@ -117,9 +117,11 @@ struct Builder {
         if (!sd) return err(RirError::OutOfMemory);
         sd->name = name;
         sd->field_count = count;
-        for (Count i; i < field_count.value();) {
+        constexpr auto kLastSlot = range_constant<UINT32_MAX - 1>();
+        for (Count cursor; cursor < field_count.value();) {
+            const auto i = cursor.min(kLastSlot);
             sd->fields()[i.index()] = fields[i.index()];
-            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
+            cursor = i + range_constant<1>();
         }
         mod->struct_defs[slot.index()] = sd;
         mod->struct_count = (slot + range_constant<1>()).to<decltype(mod->struct_count)>();
@@ -341,9 +343,11 @@ struct Builder {
         const auto new_cap = capacity.scaled_by<2>();
         auto* new_vals = mod->arena->alloc_array<Value>(new_cap);
         if (!new_vals) return err(RirError::OutOfMemory);
-        for (range_int<0, kMaxCap + 1> i; i < count.value();) {
+        constexpr auto kLastSlot = range_constant<kMaxCap - 1>();
+        for (range_int<0, kMaxCap + 1> cursor; cursor < count.value();) {
+            const auto i = cursor.min(kLastSlot);
             new_vals[i.index()] = fn->values[i.index()];
-            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
+            cursor = i + range_constant<1>();
         }
         fn->values = new_vals;
         fn->value_cap = new_cap.to<decltype(fn->value_cap)>();
@@ -359,9 +363,11 @@ struct Builder {
         const auto new_cap = capacity.scaled_by<2>();
         auto* new_insts = mod->arena->alloc_array<Instruction>(new_cap);
         if (!new_insts) return err(RirError::OutOfMemory);
-        for (range_int<0, kMaxCap + 1> i; i < count.value();) {
+        constexpr auto kLastSlot = range_constant<kMaxCap - 1>();
+        for (range_int<0, kMaxCap + 1> cursor; cursor < count.value();) {
+            const auto i = cursor.min(kLastSlot);
             new_insts[i.index()] = blk->insts[i.index()];
-            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
+            cursor = i + range_constant<1>();
         }
         blk->insts = new_insts;
         blk->inst_cap = new_cap.to<decltype(blk->inst_cap)>();
@@ -377,9 +383,11 @@ struct Builder {
         const auto new_cap = capacity.scaled_by<2>();
         auto* new_blocks = mod->arena->alloc_array<Block>(new_cap);
         if (!new_blocks) return err(RirError::OutOfMemory);
-        for (range_int<0, kMaxCap + 1> i; i < count.value();) {
+        constexpr auto kLastSlot = range_constant<kMaxCap - 1>();
+        for (range_int<0, kMaxCap + 1> cursor; cursor < count.value();) {
+            const auto i = cursor.min(kLastSlot);
             new_blocks[i.index()] = fn->blocks[i.index()];
-            if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
+            cursor = i + range_constant<1>();
         }
         fn->blocks = new_blocks;
         fn->block_cap = new_cap.to<decltype(fn->block_cap)>();
