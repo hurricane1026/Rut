@@ -192,9 +192,9 @@ i64 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* outpu
     using Length = range_int<0, max_length + 1>;
     Length written;
     auto append = [&] [[nodiscard]] (Str text) {
-        Length size;
-        if (!size.try_set(text.len.value())) return false;
-        const auto begin = written;
+        range_int<1, max_length + 1> size;
+        range_int<0, max_length> begin;
+        if (!size.try_set(text.len.value()) || !begin.try_set(written.value())) return false;
         const auto next = begin + size;
         if (next > capacity || !written.try_set(next.value())) return false;
         memcpy(output + begin.index(), text.ptr, size.to_u64());
