@@ -1289,7 +1289,7 @@ TEST(response_body_chain, bulk_overwrite_keeps_committed_payload_exact) {
     CHECK_EQ(chain.write_avail(pool), pool.bulk_buffer_size() - ResponseBodyChain::header_size());
     u8* bytes = chain.write_ptr(pool);
     __builtin_memset(bytes, 0x5A, 200u * 1024u);
-    REQUIRE(chain.record_direct_write(chain.tail, bytes, 200u * 1024u, pool));
+    REQUIRE(chain.record_direct_write(bytes, 200u * 1024u, pool));
     REQUIRE(chain.commit(4096));
     CHECK_FALSE(chain.commit(-1));
     CHECK_FALSE(chain.commit(pool.bulk_buffer_size()));
@@ -1387,7 +1387,7 @@ TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) 
     CHECK_EQ(chain.front_size(), 0u);
     CHECK_EQ(chain.recycled, nullptr);
     __builtin_memset(chain.write_ptr(pool), 0x3c, 4096);
-    REQUIRE(chain.record_direct_write(chain.tail, chain.write_ptr(pool), 4096, pool));
+    REQUIRE(chain.record_direct_write(chain.write_ptr(pool), 4096, pool));
     REQUIRE(chain.commit(128));
     chain.release();
     CHECK_EQ(pool.bulk_available(), 1u);
@@ -1440,7 +1440,7 @@ TEST(response_body_chain, pinned_tail_is_not_recycled_before_recv_settles) {
     CHECK_EQ(chain.recycled, nullptr);
     CHECK_EQ(chain.front_size(), 0u);
     __builtin_memset(chain.write_ptr(pool), 0x3c, 16);
-    REQUIRE(chain.record_direct_write(node, chain.write_ptr(pool), 16, pool));
+    REQUIRE(chain.record_direct_write(chain.write_ptr(pool), 16, pool));
     REQUIRE(chain.commit(16));
     chain.consume(16, false, true);
     CHECK_EQ(chain.recycled, node);
@@ -1479,7 +1479,7 @@ TEST(response_body_chain, body_cache_reuse_exposes_only_the_new_prefix) {
     CHECK_EQ(next.front_size(), 7u);
     for (u32 i = 0; i < next.front_size(); ++i) CHECK_EQ(next.data()[i], 0x3c);
     __builtin_memset(next.write_ptr(pool), 0x19, 11);
-    REQUIRE(next.record_direct_write(next.tail, next.write_ptr(pool), 11, pool));
+    REQUIRE(next.record_direct_write(next.write_ptr(pool), 11, pool));
     next.release();
 
     u8* const ordinary = pool.alloc_bulk();
@@ -1667,7 +1667,7 @@ TEST(response_body_chain, direct_dirty_extent_is_zeroed_without_logical_commit) 
     u8* dst = chain.write_ptr(pool);
     constexpr u32 kDirty = 113;
     __builtin_memset(dst, 0xD3, kDirty);
-    REQUIRE(chain.record_direct_write(node, dst, kDirty, pool));
+    REQUIRE(chain.record_direct_write(dst, kDirty, pool));
     CHECK_EQ(chain.size, sizeof(prefix));
     CHECK_EQ(chain.tail->len, 0u);
     CHECK_EQ(chain.tail_dirty_end, kDirty);
@@ -1751,15 +1751,14 @@ TEST(response_body_chain, rejected_direct_write_preserves_logical_and_physical_e
     ResponseBodyChain chain;
     REQUIRE(chain.reserve_tail(pool));
     const u32 kRoom = chain.write_avail(pool);
-    auto* first = chain.tail;
     u8* first_bytes = chain.write_ptr(pool);
     REQUIRE(chain.commit(kRoom));
     REQUIRE(chain.reserve_tail(pool));
     u8* dst = chain.write_ptr(pool);
     const u32 kCapacity = chain.write_avail(pool);
-    REQUIRE(chain.record_direct_write(chain.tail, dst + kCapacity - 2, 1, pool));
-    CHECK(!chain.record_direct_write(first, first_bytes, 1, pool));
-    CHECK(!chain.record_direct_write(chain.tail, dst + kCapacity - 1, 2, pool));
+    REQUIRE(chain.record_direct_write(dst + kCapacity - 2, 1, pool));
+    CHECK(!chain.record_direct_write(first_bytes, 1, pool));
+    CHECK(!chain.record_direct_write(dst + kCapacity - 1, 2, pool));
     CHECK_EQ(chain.tail_dirty_end, kCapacity - 1);
     CHECK_EQ(chain.tail->dirty_end, kCapacity - 1);
     CHECK_EQ(chain.size, kRoom);
@@ -1777,7 +1776,7 @@ TEST(response_body_chain, direct_dirty_extent_resets_when_tail_changes) {
     REQUIRE(chain.reserve_tail(pool));
     u8* dst = chain.write_ptr(pool);
     __builtin_memset(dst, 0xE7, 1);
-    REQUIRE(chain.record_direct_write(chain.tail, dst, 1, pool));
+    REQUIRE(chain.record_direct_write(dst, 1, pool));
     REQUIRE(chain.commit(1));
     REQUIRE(chain.append(pool, prefix, sizeof(prefix) - 1u));
     REQUIRE(chain.append(pool, prefix, 1));

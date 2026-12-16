@@ -1552,17 +1552,18 @@ template <typename Loop>
     x->websocket = kWebsocket;
     ParsedRequest inspected_request;
     const ParsedRequest* opening_request = &req;
-    const RouteEntry* ws_route = (cfg != nullptr && downstream_stream->websocket_route_ref > 0)
-                                     ? cfg->route_at(downstream_stream->websocket_route_ref - 1)
-                                     : nullptr;
+    range_int<1, RouteConfig::kMaxRoutes + 1> route_ref;
+    const i64 route_index = route_ref.try_set(downstream_stream->websocket_route_ref)
+                                ? (route_ref - range_constant<1>()).value()
+                                : -1;
+    const RouteEntry* ws_route = cfg ? cfg->route_at(route_index) : nullptr;
     if (kWebsocket && ws_route != nullptr && ws_route->ws_terminate) {
-        if (!ws_h2_create(loop->pool, *x, *ws_route, down) ||
+        if (!ws_h2_create(loop->pool, *x, *ws_route, down, cfg, route_index) ||
             !ws_h2_prepare_request(*x->ws(), req, &inspected_request)) {
             if (x->ws()) downstream_stream->websocket_open_error = 400;
             grpc_destroy_exchange(loop->pool, *x);
             return false;
         }
-        x->ws()->callback.request_config.set_borrowed(cfg);
         opening_request = &inspected_request;
     }
     i64 offers_len = 0;

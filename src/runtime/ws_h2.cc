@@ -81,7 +81,11 @@ bool fill_closes(WsH2Session& session) {
 [[nodiscard]] bool ws_h2_create(SlicePool& pool,
                                 GrpcExchange& exchange,
                                 const RouteEntry& route,
-                                const Connection& down) {
+                                const Connection& down,
+                                const RouteConfig* config,
+                                i64 route_index) {
+    const bool has_policies = route.ws_forward_text_count || route.ws_close_policy_count;
+    if (has_policies && (!config || config->route_at(route_index) != &route)) return false;
     if (exchange.ws() || !route.ws_terminate || !route.ws_frame_handler ||
         !ws_valid_message_capacity(route.ws_max_message_size))
         return false;
@@ -95,7 +99,11 @@ bool fill_closes(WsH2Session& session) {
     c.peer_port = down.peer_port;
     c.shard_id = down.shard_id;
     c.tls_active = down.tls_active;
-    c.request_config = down.request_config;
+    if (config)
+        c.request_config.set_borrowed(config);
+    else
+        c.request_config = down.request_config;
+    if (has_policies) c.ws_policy_route_index = route_index;
     c.json_arena.backend.pool = &pool;
     c.ws_handler = route.ws_frame_handler;
     c.ws_open_handler = route.ws_open_handler;
@@ -104,11 +112,7 @@ bool fill_closes(WsH2Session& session) {
     c.ws_max_message_size = route.ws_max_message_size;
     c.ws_close_code = route.ws_close_code;
     c.ws_close_reason = route.ws_close_reason;
-    c.ws_close_policies = route.ws_close_policies;
-    c.ws_close_policy_count = route.ws_close_policy_count;
     c.ws_forward_text = route.ws_forward_text;
-    c.ws_forward_texts = route.ws_forward_texts;
-    c.ws_forward_text_count = route.ws_forward_text_count;
     exchange.ws_storage.store_into_empty(storage.transfer());
     return true;
 }

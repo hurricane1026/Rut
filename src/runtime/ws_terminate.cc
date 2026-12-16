@@ -4,8 +4,10 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/utf8.h"
+#include "rut/runtime/connection_base.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/route_table.h"
 #include "rut/runtime/ws_deflate.h"
 #include "rut/runtime/ws_frame.h"
 
@@ -13,6 +15,56 @@
 #include <string.h>
 
 namespace rut {
+
+[[nodiscard]] bool ConnectionBase::ws_has_nonempty_rewrite() const {
+    if (ws_forward_text.source == WsTextSource::Dynamic ||
+        ws_forward_text.prefix.len.value() != 0 || ws_forward_text.suffix.len.value() != 0)
+        return true;
+    if (ws_policy_route_index < 0) return false;
+    const auto* cfg = request_config.config_ptr();
+    const auto* route = cfg ? cfg->route_at(ws_policy_route_index) : nullptr;
+    if (!route || route->ws_forward_text_count > kWsMaxForwardTexts) return true;
+    const i64 count = range_int{route->ws_forward_text_count}.value();
+    for (i64 i = 0; i < count; ++i) {
+        const auto& text = route->ws_forward_texts[i];
+        if (text.prefix.len.value() != 0 || text.suffix.len.value() != 0) return true;
+    }
+    return false;
+}
+
+[[nodiscard]] WsInspectStatus ConnectionBase::ws_inspect_direction(bool from_client,
+                                                                   const u8* input,
+                                                                   i64 length,
+                                                                   i64 output_capacity,
+                                                                   i64 message_capacity,
+                                                                   void* context,
+                                                                   i64* consumed,
+                                                                   i64* produced) {
+    const auto* cfg = request_config.config_ptr();
+    const auto* route =
+        ws_policy_route_index >= 0 && cfg ? cfg->route_at(ws_policy_route_index) : nullptr;
+    if (ws_policy_route_index >= 0 && !route) {
+        *consumed = *produced = 0;
+        return WsInspectStatus::Error;
+    }
+    return ws_inspect(from_client ? ws_c2u : ws_u2c,
+                      input,
+                      length,
+                      from_client ? ws_c2u_out.data() : ws_u2c_out.data(),
+                      output_capacity,
+                      from_client ? ws_c2u_msg.data() : ws_u2c_msg.data(),
+                      message_capacity,
+                      ws_handler,
+                      context,
+                      consumed,
+                      produced,
+                      route ? route->ws_forward_texts : nullptr,
+                      route ? route->ws_forward_text_count : 0,
+                      route ? route->ws_close_policies : nullptr,
+                      route ? route->ws_close_policy_count : 0,
+                      (from_client ? ws_downstream_codec : ws_upstream_codec).get(),
+                      (from_client ? ws_upstream_codec : ws_downstream_codec).get());
+}
 
 namespace {
 using WsControlLength = range_int<0, __int128_t{kWsMaxControlPayload} + 1>;

@@ -1998,7 +1998,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                 const i64 nbytes = cqe->res;
                 if (nbytes > target.dst.len() || response_pool == nullptr ||
                     !conn.response_body_tail.record_direct_write(
-                        target.node, target.dst.data(), nbytes, *response_pool)) {
+                        target.dst.data(), nbytes, *response_pool)) {
                     protocol_failure();
                     break;
                 }
@@ -2018,7 +2018,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             const bool logical_commit =
                 !stale_target &&
                 ResponseBodyChain::direct_receive_fits_body(received, declared, cqe->res) &&
-                target.node == conn.response_body_tail.tail && response_pool != nullptr &&
+                conn.response_body_tail.tail && response_pool != nullptr &&
                 target.dst.data() == conn.response_body_tail.write_ptr(*response_pool);
             const bool deadline_active =
                 (conn.response_read_deadline_state == ResponseReadDeadlineState::Armed ||

@@ -18392,7 +18392,7 @@ TEST(response_body_chain, consumed_tail_stays_allocated_until_direct_receive_set
         CHECK_EQ(chain.write_ptr(pool), destination);
         if (received) {
             __builtin_memset(destination, 0x6b, 16u);
-            REQUIRE(chain.record_direct_write(target, destination, 16u, pool));
+            REQUIRE(chain.record_direct_write(destination, 16u, pool));
             REQUIRE(chain.commit(16u));
             chain.consume(0);
             REQUIRE_EQ(chain.size, 16u);
@@ -45003,10 +45003,8 @@ TEST(iouring_upstream_recv, complete_buffered_direct_body_rejects_same_cqe_overr
         u8* const dst = conn.response_body_tail.write_ptr(loop->pool);
         REQUIRE(backend.add_recv_upstream_direct(
             conn.upstream_fd, conn.id, conn.upstream_episode, dst, kLen));
-        conn.chain_direct_recv_owner = {conn.response_body_tail.tail,
-                                        View::Borrowed::from(dst, kLen),
-                                        conn.upstream_episode,
-                                        true};
+        conn.chain_direct_recv_owner = {
+            View::Borrowed::from(dst, kLen), conn.upstream_episode, true};
         conn.upstream_recv_direct_armed = true;
         conn.upstream_recv_armed = true;
         conn.pending_ops++;
@@ -45081,7 +45079,7 @@ TEST(iouring_upstream_recv, bounded_terminal_discards_late_direct_bytes_without_
     REQUIRE(backend.add_recv_upstream_direct(
         conn.upstream_fd, conn.id, conn.upstream_episode, destination, kLate));
     conn.chain_direct_recv_owner = {
-        node, View::Borrowed::from(destination, kLate), conn.upstream_episode, true};
+        View::Borrowed::from(destination, kLate), conn.upstream_episode, true};
     conn.upstream_recv_direct_armed = true;
     conn.upstream_recv_armed = true;
     conn.pending_ops = 1;
@@ -45129,7 +45127,7 @@ TEST(iouring_upstream_recv, pending_close_retains_chain_target_until_late_write_
     constexpr u32 kLen = 73;
     const u32 episode = conn.upstream_episode;
     REQUIRE(backend.add_recv_upstream_direct(conn.upstream_fd, conn.id, episode, dst, kLen));
-    conn.chain_direct_recv_owner = {node, View::Borrowed::from(dst, kLen), episode, true};
+    conn.chain_direct_recv_owner = {View::Borrowed::from(dst, kLen), episode, true};
     conn.upstream_recv_direct_armed = true;
     conn.upstream_recv_armed = true;
     conn.pending_ops = 1;
@@ -45146,7 +45144,7 @@ TEST(iouring_upstream_recv, pending_close_retains_chain_target_until_late_write_
     Connection& retained = loop->conns[id];
     REQUIRE(retained.chain_direct_recv_owner.active);
     CHECK(retained.upstream_recv_direct_armed);
-    CHECK_EQ(retained.chain_direct_recv_owner.node, node);
+    CHECK_EQ(retained.response_body_tail.tail, node);
     CHECK_EQ(retained.pending_ops, 1u);
 
     __builtin_memset(dst, 0xAC, kLen);  // simulate the late kernel write after close
@@ -45185,12 +45183,11 @@ TEST(iouring_upstream_recv, pending_close_cancel_releases_chain_target_once) {
     REQUIRE(fixture.stage(loop, /*plaintext=*/true));
     Connection& conn = *fixture.conn;
     REQUIRE(conn.response_body_tail.reserve_tail(loop->pool));
-    auto* const node = conn.response_body_tail.tail;
     u8* const dst = conn.response_body_tail.write_ptr(loop->pool);
     constexpr u32 kLen = 73;
     const u32 episode = conn.upstream_episode;
     REQUIRE(backend.add_recv_upstream_direct(conn.upstream_fd, conn.id, episode, dst, kLen));
-    conn.chain_direct_recv_owner = {node, View::Borrowed::from(dst, kLen), episode, true};
+    conn.chain_direct_recv_owner = {View::Borrowed::from(dst, kLen), episode, true};
     conn.upstream_recv_direct_armed = true;
     conn.upstream_recv_armed = true;
     conn.pending_ops = 1;
@@ -69258,7 +69255,8 @@ TEST(response_buffering_runtime, bounded_fragmented_prefix_arms_pinned_direct_bo
     CHECK(conn.upstream_recv_armed);
     CHECK(conn.upstream_recv_direct_armed);
     CHECK(conn.chain_direct_recv_owner.active);
-    CHECK_EQ(conn.chain_direct_recv_owner.node, conn.response_body_tail.tail);
+    CHECK_EQ(conn.chain_direct_recv_owner.dst.data(),
+             conn.response_body_tail.write_ptr(loop->pool));
     CHECK(conn.chain_direct_recv_owner.dst.len() > SlicePool::kSliceSize);
     CHECK_EQ(conn.response_read_deadline_post_commit_phase,
              ResponseReadDeadlinePostCommitPhase::Buffering);

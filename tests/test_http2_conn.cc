@@ -91,6 +91,31 @@ struct WsH2Fixture {
     }
 };
 
+TEST(http2_websocket, branch_tables_require_the_matching_pinned_route) {
+    WsH2Fixture f;
+    auto config = rut::make_mapped<RouteConfig>();
+    REQUIRE(config);
+    config->route_count = 2;
+    auto& route = config->routes[1];
+    route.ws_terminate = true;
+    route.ws_frame_handler = &h2_ws_message;
+    route.ws_max_message_size = f.route.ws_max_message_size;
+    route.ws_forward_text_count = 1;
+    route.ws_forward_texts[0].prefix = lit_str("prefix");
+    CHECK_FALSE(ws_h2_create(f.pool, *f.x, route, *f.down, config.get(), 0));
+    REQUIRE(ws_h2_create(f.pool, *f.x, route, *f.down, config.get(), 1));
+    auto& callback = f.x->ws()->callback;
+    CHECK(callback.ws_has_nonempty_rewrite());
+    callback.request_config = {};
+    i64 consumed = 1;
+    i64 produced = 1;
+    CHECK(callback.ws_inspect_direction(true, nullptr, 0, 0, 0, nullptr, &consumed, &produced) ==
+          WsInspectStatus::Error);
+    CHECK_EQ(consumed, 0);
+    CHECK_EQ(produced, 0);
+    f.destroy();
+}
+
 TEST(http2_websocket, session_cannot_be_overwritten_and_releases_once) {
     WsH2Fixture f;
     const auto in_use = f.pool.in_use();
@@ -404,8 +429,8 @@ TEST(http2_websocket, close_acknowledgements_wait_for_send_completions_and_close
 TEST(http2_websocket, compression_is_negotiated_per_leg_and_resources_roll_back) {
     WsH2Fixture f;
     REQUIRE(f.start(true));
-    CHECK(f.x->ws()->callback.ws_downstream_codec != nullptr);
-    CHECK(f.x->ws()->callback.ws_upstream_codec == nullptr);
+    CHECK(f.x->ws()->callback.ws_downstream_codec.get() != nullptr);
+    CHECK(f.x->ws()->callback.ws_upstream_codec.get() == nullptr);
     CHECK_EQ(ws_h2_seen.opened, 0u);
     f.destroy();
     CHECK_EQ(ws_h2_seen.closed, 0u);
@@ -423,7 +448,9 @@ TEST(http2_websocket, compressed_input_is_decoded_before_callback_and_reencoded_
     WsH2Fixture f;
     REQUIRE(f.start(true));
     REQUIRE(ws_h2_open(*f.x));
-    auto* encoder = ws_deflate_create(f.pool, {});
+    WsDeflateSlot slot;
+    REQUIRE(slot.create(f.pool, {}));
+    auto* encoder = slot.get();
     REQUIRE(encoder != nullptr);
     u8 compressed[128];
     i64 bytes = 0;
@@ -465,7 +492,7 @@ TEST(http2_websocket, compressed_input_is_decoded_before_callback_and_reencoded_
             ParseStatus::Complete);
     CHECK(frame.compressed);
     CHECK_EQ(ws_h2_seen.messages, 2u);
-    ws_deflate_destroy(f.pool, encoder);
+    slot.destroy(f.pool);
 }
 
 TEST(http2_websocket, eof_rejects_incomplete_headers_payloads_and_fragmented_messages) {

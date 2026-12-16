@@ -262,7 +262,6 @@ static_assert(static_cast<u8>(ConnState::Count) == 6u,
 // response chain. The CQE uses this immutable snapshot even after connection
 // teardown resets the logical response-deadline state.
 struct ChainDirectRecvOwner {
-    ResponseBodyChain::Node* node = nullptr;
     View::Borrowed dst{};
     u32 episode = 0;
     bool active = false;
@@ -739,34 +738,20 @@ struct ConnectionBase {
     Str ws_negotiated_subprotocol{};  // borrowed from the retained owned 101 header
     WsDeflateAgreement ws_downstream_deflate{};
     WsDeflateAgreement ws_upstream_deflate{};
-    WsDeflateCodec* ws_downstream_codec = nullptr;
-    WsDeflateCodec* ws_upstream_codec = nullptr;
+    WsDeflateSlot ws_downstream_codec{};
+    WsDeflateSlot ws_upstream_codec{};
     WsMessageHandlerFn ws_open_handler = nullptr;
     WsMessageHandlerFn ws_close_handler = nullptr;
     bool ws_session_started = false;
     bool ws_session_close_notified = false;
     WsMessageHandlerFn ws_handler;  // per-message decision callback (route-supplied)
     i64 ws_max_message_size;        // configured bounded payload size
-    const WsTextRewrite* ws_forward_texts = nullptr;
-    u32 ws_forward_text_count = 0;
+    // Resolve both branch tables from the request's pinned config at inspection time.
+    i64 ws_policy_route_index = -1;
     WsHandlerOutput ws_handler_output{};
     WsTextRewrite ws_forward_text{};  // route-owned replacement view, pinned with the route config
-    bool ws_has_nonempty_rewrite() const {
-        if (ws_forward_text.source == WsTextSource::Dynamic ||
-            ws_forward_text.prefix.len.value() != 0 || ws_forward_text.suffix.len.value() != 0)
-            return true;
-        if (ws_forward_text_count > kWsMaxForwardTexts ||
-            (ws_forward_text_count != 0 && !ws_forward_texts))
-            return true;
-        for (u32 i = 0; i < ws_forward_text_count; i++)
-            if (ws_forward_texts[i].prefix.len.value() != 0 ||
-                ws_forward_texts[i].suffix.len.value() != 0)
-                return true;
-        return false;
-    }
-    Str ws_close_reason{};  // pinned route-owned close reason
-    const WsClosePolicy* ws_close_policies = nullptr;
-    u32 ws_close_policy_count = 0;
+    [[nodiscard]] bool ws_has_nonempty_rewrite() const;
+    Str ws_close_reason{};              // pinned route-owned close reason
     WsClosePayload ws_close_payload{};  // owned across inspector/receive-buffer retirement
     // Received peer statuses are independent of the initiating local policy.
     // Retain them even if an inspector or receive buffer is reset while draining.
@@ -790,27 +775,9 @@ struct ConnectionBase {
                                                        i64 message_capacity,
                                                        void* context,
                                                        i64* consumed,
-                                                       i64* produced) {
-        return ws_inspect(from_client ? ws_c2u : ws_u2c,
-                          input,
-                          length,
-                          from_client ? ws_c2u_out.data() : ws_u2c_out.data(),
-                          output_capacity,
-                          from_client ? ws_c2u_msg.data() : ws_u2c_msg.data(),
-                          message_capacity,
-                          ws_handler,
-                          context,
-                          consumed,
-                          produced,
-                          ws_forward_texts,
-                          ws_forward_text_count,
-                          ws_close_policies,
-                          ws_close_policy_count,
-                          from_client ? ws_downstream_codec : ws_upstream_codec,
-                          from_client ? ws_upstream_codec : ws_downstream_codec);
-    }
+                                                       i64* produced);
     [[nodiscard]] bool ws_receive_compressed(bool from_client) const {
-        return (from_client ? ws_downstream_codec : ws_upstream_codec) != nullptr;
+        return (from_client ? ws_downstream_codec : ws_upstream_codec).get() != nullptr;
     }
     [[nodiscard]] i64 ws_buffer_capacity() const {
         return ws_max_message_size > kWsTerminateMessageCapacity ? SlicePool::kBulkSliceSize
@@ -828,11 +795,12 @@ struct ConnectionBase {
 #if RUT_ENABLE_WEBSOCKET
         const bool kCodecsMatch =
             (ws_downstream_deflate.enabled
-                 ? ws_downstream_codec && ws_deflate_matches(*ws_downstream_codec, kDownstream)
-                 : ws_downstream_codec == nullptr) &&
+                 ? ws_downstream_codec &&
+                       ws_deflate_matches(*ws_downstream_codec.get(), kDownstream)
+                 : !ws_downstream_codec) &&
             (ws_upstream_deflate.enabled
-                 ? ws_upstream_codec && ws_deflate_matches(*ws_upstream_codec, kUpstream)
-                 : ws_upstream_codec == nullptr);
+                 ? ws_upstream_codec && ws_deflate_matches(*ws_upstream_codec.get(), kUpstream)
+                 : !ws_upstream_codec);
 #else
         const bool kCodecsMatch = !ws_downstream_codec && !ws_upstream_codec;
         (void)kDownstream;
@@ -874,22 +842,15 @@ struct ConnectionBase {
             return false;
         }
 #if RUT_ENABLE_WEBSOCKET
-        WsDeflateCodec* const kDownstreamCodec =
-            ws_downstream_deflate.enabled ? ws_deflate_create(pool, kDownstream) : nullptr;
-        WsDeflateCodec* const kUpstreamCodec =
-            ws_upstream_deflate.enabled ? ws_deflate_create(pool, kUpstream) : nullptr;
-        if ((ws_downstream_deflate.enabled && !kDownstreamCodec) ||
-            (ws_upstream_deflate.enabled && !kUpstreamCodec)) {
-            ws_deflate_destroy(pool, kDownstreamCodec);
-            ws_deflate_destroy(pool, kUpstreamCodec);
+        if ((ws_downstream_deflate.enabled && !ws_downstream_codec.create(pool, kDownstream)) ||
+            (ws_upstream_deflate.enabled && !ws_upstream_codec.create(pool, kUpstream))) {
+            free_ws_codecs(pool);
             u2c_out.release(pool);
             c2u_out.release(pool);
             u2c_msg.release(pool);
             c2u_msg.release(pool);
             return false;
         }
-        ws_downstream_codec = kDownstreamCodec;
-        ws_upstream_codec = kUpstreamCodec;
 #endif
         ws_c2u_msg.store_into_empty(c2u_msg.transfer());
         ws_u2c_msg.store_into_empty(u2c_msg.transfer());
@@ -899,13 +860,11 @@ struct ConnectionBase {
     }
     void free_ws_codecs(SlicePool& pool) {
 #if RUT_ENABLE_WEBSOCKET
-        ws_deflate_destroy(pool, ws_downstream_codec);
-        ws_deflate_destroy(pool, ws_upstream_codec);
+        ws_downstream_codec.destroy(pool);
+        ws_upstream_codec.destroy(pool);
 #else
         (void)pool;
 #endif
-        ws_downstream_codec = nullptr;
-        ws_upstream_codec = nullptr;
     }
     i64 ws_c2u_consumed;  // recv_buf bytes consumed by the in-flight c->u send
     i64 ws_u2c_consumed;  // upstream_recv_buf bytes consumed by the in-flight u->c send
@@ -2405,8 +2364,8 @@ struct ConnectionBase {
         ws_negotiated_subprotocol = {};
         ws_downstream_deflate = {};
         ws_upstream_deflate = {};
-        ws_downstream_codec = nullptr;
-        ws_upstream_codec = nullptr;
+        ws_downstream_codec = {};
+        ws_upstream_codec = {};
         ws_handler = nullptr;
         ws_open_handler = nullptr;
         ws_close_handler = nullptr;
@@ -2414,8 +2373,6 @@ struct ConnectionBase {
         ws_session_close_notified = false;
         ws_max_message_size = 0;
         ws_close_reason = {};
-        ws_close_policies = nullptr;
-        ws_close_policy_count = 0;
         ws_close_payload = {};
         ws_client_close_payload = {};
         ws_upstream_close_payload = {};
@@ -2424,8 +2381,7 @@ struct ConnectionBase {
         ws_handler_output = {};
         ws_c2u.dynamic_output = nullptr;
         ws_u2c.dynamic_output = nullptr;
-        ws_forward_texts = nullptr;
-        ws_forward_text_count = 0;
+        ws_policy_route_index = -1;
         ws_c2u.reset();
         ws_u2c.reset();
         ws_c2u.message_len = {};

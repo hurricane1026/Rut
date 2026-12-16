@@ -327,11 +327,9 @@ struct ResponseBodyChain {
     // logical response. Only the current tail can have a direct recv in flight:
     // complete-buffered responses do not consume or send body nodes while the
     // origin recv is active, and close defers chain release until its CQE drains.
-    [[nodiscard]] bool record_direct_write(Node* node,
-                                           const u8* ptr,
-                                           i64 n,
-                                           const SlicePool& pool) {
-        if (!node || node != tail || !ptr) return false;
+    [[nodiscard]] bool record_direct_write(const u8* ptr, i64 n, const SlicePool& pool) {
+        if (!tail || !ptr) return false;
+        auto* node = tail;
         return detail::record_direct_write_extent(reinterpret_cast<u64>(payload(node)),
                                                   reinterpret_cast<u64>(ptr),
                                                   payload_capacity(pool, node),

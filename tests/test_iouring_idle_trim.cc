@@ -1290,7 +1290,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // adding alignment padding.
     // Removing persistent aliases from the connection and its nested state
     // saves 120 bytes in both WebSocket build configurations.
-    CHECK_EQ(sizeof(Connection), 6824u);
+    // Two codec slots, a shared route index and removal of the duplicate
+    // direct-receive node pointer save a further 8 bytes.
+    CHECK_EQ(sizeof(Connection), 6816u);
 }
 
 TEST(iouring_idle_trim,
