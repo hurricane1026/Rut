@@ -1,6 +1,7 @@
 #include "fixtures/nginx270_hide_timeout.inc"
 #include "fixtures/nginx373_hide.inc"
 #include "fixtures/nginx373_nohide.inc"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/strict_local_response.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
@@ -14,12 +15,12 @@
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/listener.h"
+#include "rut/runtime/mapped_array.h"
 #include "test.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <iostream>
-#include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -1568,11 +1569,14 @@ TEST(nginx_http_profile_parser,
         "  }\n"
         "}\n"
         "# trailing only\n";
-    auto storage = std::make_unique<char[]>(commented.size());
-    memcpy(storage.get(), commented.data(), commented.size());
-    auto parsed = nginx::parse_http_profile({storage.get(), static_cast<u32>(commented.size())});
+    rut::MappedArray<char> storage;
+    range_int<1, __int128_t{UINT32_MAX} + 1> checked_size;
+    REQUIRE(checked_size.try_set(commented.size()));
+    REQUIRE(storage.init(checked_size.to<u32>()));
+    memcpy(storage.data(), commented.data(), commented.size());
+    auto parsed = nginx::parse_http_profile({storage.data(), storage.size()});
     REQUIRE(parsed);
-    CHECK_EQ(parsed.value().source.ptr, storage.get());
+    CHECK_EQ(parsed.value().source.ptr, storage.data());
     CHECK(parsed.value().log_format.name.eq(lit_str("compat")));
     CHECK(parsed.value().log_format.value.eq(lit_str("$request_length")));
     CHECK(parsed.value().access_log.path.eq(lit_str("/logs/access.log")));
@@ -1584,8 +1588,8 @@ TEST(nginx_http_profile_parser,
     const auto destination_profile = parsed.value().access_log.destination_profile;
     const u16 listen_port = parsed.value().server.listen.port;
     const u16 upstream_port = parsed.value().server.location.proxy_pass.port;
-    memset(storage.get(), 'x', commented.size());
-    storage.reset();
+    memset(storage.data(), 'x', commented.size());
+    storage.destroy();
     CHECK_EQ(http_span.start, static_cast<u32>(commented.find("http")));
     CHECK_LT(http_span.start, format_span.start);
     CHECK_LT(format_span.end, access_span.start);
@@ -1934,9 +1938,9 @@ TEST(nginx_converter, issue373_http_profile_hide_exact_maximum_fits_and_is_owned
     CHECK_EQ(std::string(lowered.value().data, declaration.size()), declaration);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
-    const auto ast = parse_file(lexed.value());
+    auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    delete ast.value();
+    ast.value().reset();
     std::string owned(lowered.value().data, lowered.value().len);
     std::fill(source.begin(), source.end(), 'x');
     CHECK_EQ(std::string(lowered.value().data, lowered.value().len), owned);
@@ -4209,13 +4213,13 @@ TEST(nginx_converter, http_profile_compares_proxy_buffering_metadata_before_lowe
     REQUIRE(profile_lexed);
     const auto profile_ast = parse_file(profile_lexed.value());
     REQUIRE(profile_ast);
-    std::unique_ptr<AstFile> profile_ast_owned(profile_ast.value());
+    auto& profile_ast_owned = profile_ast.value();
     const auto profile_hir = analyze_file(*profile_ast_owned);
     REQUIRE(profile_hir);
-    std::unique_ptr<HirModule> profile_hir_owned(profile_hir.value());
+    auto& profile_hir_owned = profile_hir.value();
     const auto profile_mir = build_mir(*profile_hir_owned);
     REQUIRE(profile_mir);
-    std::unique_ptr<MirModule> profile_mir_owned(profile_mir.value());
+    auto& profile_mir_owned = profile_mir.value();
     FrontendRirModule profile_rir{};
     RirGuard profile_rir_guard{profile_rir};
     REQUIRE(lower_to_rir(*profile_mir_owned, profile_rir));
@@ -6015,12 +6019,12 @@ TEST(nginx_converter, lowers_bounded_clean_exact_no_content_paths) {
         CHECK(strstr(lowered.value().data, "proxy_pass") == nullptr);
         const auto lexed = lex(lowered.value().view());
         REQUIRE(lexed);
-        const auto ast = parse_file(lexed.value());
+        auto ast = parse_file(lexed.value());
         REQUIRE(ast);
         REQUIRE_EQ(ast.value()->exact_strict_local_response_bindings.len, 1u);
         CHECK_EQ(ast.value()->exact_strict_local_response_bindings[0].path_len,
                  strlen(vector.path));
-        delete ast.value();
+        ast.value().reset();
     }
 }
 
@@ -6708,9 +6712,9 @@ TEST(nginx_converter, exact_local_return_maximum_path_and_body_fit_bounded_sourc
     CHECK_LT(lowered.value().len, nginx::RutSource::kCapacity);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
-    const auto ast = parse_file(lexed.value());
+    auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    delete ast.value();
+    ast.value().reset();
 }
 
 TEST(nginx_converter, normalized_exact_local_return_maximum_path_and_body_fit_bounded_source) {
@@ -6734,9 +6738,9 @@ TEST(nginx_converter, normalized_exact_local_return_maximum_path_and_body_fit_bo
     CHECK(strstr(lowered.value().data, "route exact slash_normalized \"") != nullptr);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
-    const auto ast = parse_file(lexed.value());
+    auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    delete ast.value();
+    ast.value().reset();
 }
 
 TEST(nginx_converter, multiple_space_maximum_path_and_body_keep_exact_source_capacity) {
@@ -6775,9 +6779,9 @@ TEST(nginx_converter, multiple_space_maximum_path_and_body_keep_exact_source_cap
             {body.data(), nginx::kMaxLocalReturnBodyLen})));
         const auto lexed = lex(lowered.value().view());
         REQUIRE(lexed);
-        const auto ast = parse_file(lexed.value());
+        auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        delete ast.value();
+        ast.value().reset();
     }
 }
 
@@ -8636,9 +8640,9 @@ TEST(nginx_converter, exact_no_content_maximum_ports_fit_existing_source_capacit
     CHECK_EQ(nginx::RutSource::kCapacity - lowered.value().len, 7355u);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
-    const auto ast = parse_file(lexed.value());
+    auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    delete ast.value();
+    ast.value().reset();
 }
 
 TEST(nginx_converter, bounded_exact_no_content_maximum_paths_fit_existing_source_capacity) {
@@ -8677,14 +8681,14 @@ TEST(nginx_converter, bounded_exact_no_content_maximum_paths_fit_existing_source
         CHECK(strstr(lowered.value().data, expected_selectors[vector]) != nullptr);
         const auto lexed = lex(lowered.value().view());
         REQUIRE(lexed);
-        const auto ast = parse_file(lexed.value());
+        auto ast = parse_file(lexed.value());
         REQUIRE(ast);
         REQUIRE_EQ(ast.value()->exact_strict_local_response_bindings.len, 1u);
         CHECK_EQ(ast.value()->exact_strict_local_response_bindings[0].path_len,
                  nginx::kMaxExactLocalReturnPathLen);
         CHECK_EQ(ast.value()->exact_strict_local_response_bindings[0].path_view,
                  ExactPathView::SlashNormalized);
-        delete ast.value();
+        ast.value().reset();
     }
 }
 
@@ -8718,9 +8722,9 @@ TEST(nginx_converter, exact_302_redirect_maximum_ports_fit_bounded_source_capaci
     CHECK_EQ(nginx::RutSource::kCapacity, 12887u);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
-    const auto ast = parse_file(lexed.value());
+    auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    delete ast.value();
+    ast.value().reset();
 }
 
 TEST(nginx_converter, api_maximum_ports_fit_bounded_source_capacity) {
@@ -8766,9 +8770,9 @@ TEST(nginx_converter, clean_proxy_uri_maximum_fits_strict_existing_source_capaci
     CHECK_EQ(nginx::RutSource::kCapacity, 12887u);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
-    const auto ast = parse_file(lexed.value());
+    auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    delete ast.value();
+    ast.value().reset();
 }
 
 TEST(nginx_converter, maximum_clean_location_and_uri_fit_strict_existing_source_capacity) {
@@ -8802,9 +8806,9 @@ TEST(nginx_converter, maximum_clean_location_and_uri_fit_strict_existing_source_
     CHECK_EQ(nginx::RutSource::kCapacity, 12887u);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
-    const auto ast = parse_file(lexed.value());
+    auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    delete ast.value();
+    ast.value().reset();
 }
 
 TEST(nginx_converter, maximum_static_query_uri_fits_strict_existing_source_capacity) {
@@ -8847,9 +8851,9 @@ TEST(nginx_converter, maximum_static_query_uri_fits_strict_existing_source_capac
     CHECK_EQ(emitted_uri[nginx::kMaxProxyPassUriLen], '"');
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
-    const auto ast = parse_file(lexed.value());
+    auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    delete ast.value();
+    ast.value().reset();
 
     char oversized_uri[nginx::kMaxProxyPassUriLen + 2u]{};
     oversized_uri[0] = '/';
@@ -8871,7 +8875,7 @@ TEST(nginx_converter, maximum_static_query_uri_fits_strict_existing_source_capac
 }
 
 TEST(nginx_converter, emitted_no_content_source_reaches_independent_owned_runtime_config) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     uintptr_t nginx_begin = 0;
     uintptr_t nginx_end = 0;
     uintptr_t rut_begin = 0;
@@ -8894,7 +8898,7 @@ TEST(nginx_converter, emitted_no_content_source_reaches_independent_owned_runtim
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 10u);
         CHECK(ast_owned->items[9].kind == AstItemKind::ExactStrictLocalResponse);
         REQUIRE_EQ(ast_owned->exact_strict_local_response_bindings.len, 1u);
@@ -8910,7 +8914,7 @@ TEST(nginx_converter, emitted_no_content_source_reaches_independent_owned_runtim
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->routes.len, 3u);
         REQUIRE_EQ(hir_owned->exact_strict_local_response_bindings.len, 1u);
         CHECK_EQ(hir_owned->exact_strict_local_response_bindings[0].method, kRouteMethodGet);
@@ -8921,7 +8925,7 @@ TEST(nginx_converter, emitted_no_content_source_reaches_independent_owned_runtim
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         REQUIRE_EQ(mir_owned->exact_strict_local_response_bindings.len, 1u);
         CHECK_EQ(mir_owned->exact_strict_local_response_bindings[0].method, kRouteMethodGet);
@@ -9047,7 +9051,7 @@ TEST(nginx_converter, emitted_no_content_paths_are_owned_with_normalized_selecti
     for (size_t source_index = 0u; source_index < std::size(sources); source_index++) {
         const std::string& original = sources[source_index];
         const std::string expected_path = source_index < 2u ? "/healthz" : maximum_path;
-        auto populated = std::make_unique<RouteConfig>();
+        auto populated = rut::make_mapped<RouteConfig>();
         uintptr_t nginx_begin = 0;
         uintptr_t nginx_end = 0;
         uintptr_t rut_begin = 0;
@@ -9073,7 +9077,7 @@ TEST(nginx_converter, emitted_no_content_paths_are_owned_with_normalized_selecti
             REQUIRE(lexed);
             const auto ast = parse_file(lexed.value());
             REQUIRE(ast);
-            std::unique_ptr<AstFile> ast_owned(ast.value());
+            auto& ast_owned = ast.value();
             REQUIRE_EQ(ast_owned->exact_strict_local_response_bindings.len, 1u);
             REQUIRE_EQ(ast_owned->strict_local_response_policies.len, 5u);
             const auto& ast_binding = ast_owned->exact_strict_local_response_bindings[0];
@@ -9087,7 +9091,7 @@ TEST(nginx_converter, emitted_no_content_paths_are_owned_with_normalized_selecti
 
             const auto hir = analyze_file(*ast_owned);
             REQUIRE(hir);
-            std::unique_ptr<HirModule> hir_owned(hir.value());
+            auto& hir_owned = hir.value();
             REQUIRE_EQ(hir_owned->routes.len, 3u);
             REQUIRE_EQ(hir_owned->exact_strict_local_response_bindings.len, 1u);
             CHECK_EQ(hir_owned->exact_strict_local_response_bindings[0].method, kRouteMethodGet);
@@ -9096,7 +9100,7 @@ TEST(nginx_converter, emitted_no_content_paths_are_owned_with_normalized_selecti
 
             const auto mir = build_mir(*hir_owned);
             REQUIRE(mir);
-            std::unique_ptr<MirModule> mir_owned(mir.value());
+            auto& mir_owned = mir.value();
             REQUIRE_EQ(mir_owned->functions.len, 3u);
             REQUIRE_EQ(mir_owned->exact_strict_local_response_bindings.len, 1u);
             CHECK_EQ(mir_owned->exact_strict_local_response_bindings[0].method, kRouteMethodGet);
@@ -9203,7 +9207,7 @@ TEST(nginx_converter, emitted_no_content_paths_are_owned_with_normalized_selecti
 }
 
 TEST(nginx_converter, emitted_exact_source_reaches_owned_runtime_config) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     {
         char nginx_source[] =
             "server { listen 8080; location = /a/b { return 200 \"successor-static\"; } "
@@ -9218,7 +9222,7 @@ TEST(nginx_converter, emitted_exact_source_reaches_owned_runtime_config) {
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 10u);
         CHECK(ast_owned->items[2].kind == AstItemKind::PreRoute);
         CHECK(ast_owned->items[9].kind == AstItemKind::ExactStrictLocalResponse);
@@ -9247,7 +9251,7 @@ TEST(nginx_converter, emitted_exact_source_reaches_owned_runtime_config) {
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->routes.len, 3u);
         REQUIRE_EQ(hir_owned->exact_strict_local_response_bindings.len, 1u);
         REQUIRE_EQ(hir_owned->strict_local_response_policies.len, 5u);
@@ -9259,7 +9263,7 @@ TEST(nginx_converter, emitted_exact_source_reaches_owned_runtime_config) {
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         REQUIRE_EQ(mir_owned->exact_strict_local_response_bindings.len, 1u);
         REQUIRE_EQ(mir_owned->strict_local_response_policies.len, 5u);
@@ -9352,7 +9356,7 @@ TEST(nginx_converter, emitted_exact_source_reaches_owned_runtime_config) {
 }
 
 TEST(nginx_converter, emitted_body_space_exact_source_reaches_owned_runtime_config) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     {
         char nginx_source[] =
             "server { listen 8080; location = /static { return 200 \"hello world\"; } "
@@ -9367,7 +9371,7 @@ TEST(nginx_converter, emitted_body_space_exact_source_reaches_owned_runtime_conf
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 10u);
         CHECK(ast_owned->items[2].kind == AstItemKind::PreRoute);
         CHECK(ast_owned->items[9].kind == AstItemKind::ExactStrictLocalResponse);
@@ -9396,7 +9400,7 @@ TEST(nginx_converter, emitted_body_space_exact_source_reaches_owned_runtime_conf
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->routes.len, 3u);
         REQUIRE_EQ(hir_owned->exact_strict_local_response_bindings.len, 1u);
         REQUIRE_EQ(hir_owned->strict_local_response_policies.len, 5u);
@@ -9412,7 +9416,7 @@ TEST(nginx_converter, emitted_body_space_exact_source_reaches_owned_runtime_conf
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         REQUIRE_EQ(mir_owned->exact_strict_local_response_bindings.len, 1u);
         REQUIRE_EQ(mir_owned->strict_local_response_policies.len, 5u);
@@ -9515,7 +9519,7 @@ TEST(nginx_converter, emitted_body_space_exact_source_reaches_owned_runtime_conf
 }
 
 TEST(nginx_converter, emitted_multiple_space_body_reaches_independent_owned_runtime_config) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     uintptr_t nginx_source_begin = 0;
     uintptr_t nginx_source_end = 0;
     uintptr_t rut_source_begin = 0;
@@ -9539,7 +9543,7 @@ TEST(nginx_converter, emitted_multiple_space_body_reaches_independent_owned_runt
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 10u);
         CHECK(ast_owned->items[9].kind == AstItemKind::ExactStrictLocalResponse);
         REQUIRE_EQ(ast_owned->exact_strict_local_response_bindings.len, 1u);
@@ -9554,7 +9558,7 @@ TEST(nginx_converter, emitted_multiple_space_body_reaches_independent_owned_runt
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->exact_strict_local_response_bindings.len, 1u);
         REQUIRE_EQ(hir_owned->strict_local_response_policies.len, 5u);
         CHECK_EQ(hir_owned->exact_strict_local_response_bindings[0].method, kRouteMethodAny);
@@ -9564,7 +9568,7 @@ TEST(nginx_converter, emitted_multiple_space_body_reaches_independent_owned_runt
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->exact_strict_local_response_bindings.len, 1u);
         REQUIRE_EQ(mir_owned->strict_local_response_policies.len, 5u);
         CHECK_EQ(mir_owned->exact_strict_local_response_bindings[0].method, kRouteMethodAny);
@@ -9626,7 +9630,7 @@ TEST(nginx_converter, emitted_multiple_space_body_reaches_independent_owned_runt
 }
 
 TEST(nginx_converter, emitted_normalized_exact_source_reaches_owned_runtime_config) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     {
         char nginx_source[] =
             "server { listen 8080; location = /health/check/ { return 200 "
@@ -9643,7 +9647,7 @@ TEST(nginx_converter, emitted_normalized_exact_source_reaches_owned_runtime_conf
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 10u);
         REQUIRE_EQ(ast_owned->exact_strict_local_response_bindings.len, 1u);
         const auto& ast_binding = ast_owned->exact_strict_local_response_bindings[0];
@@ -9654,7 +9658,7 @@ TEST(nginx_converter, emitted_normalized_exact_source_reaches_owned_runtime_conf
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->exact_strict_local_response_bindings.len, 1u);
         const auto& hir_binding = hir_owned->exact_strict_local_response_bindings[0];
         CHECK_EQ(hir_binding.path_view, ExactPathView::SlashNormalized);
@@ -9664,7 +9668,7 @@ TEST(nginx_converter, emitted_normalized_exact_source_reaches_owned_runtime_conf
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->exact_strict_local_response_bindings.len, 1u);
         const auto& mir_binding = mir_owned->exact_strict_local_response_bindings[0];
         CHECK_EQ(mir_binding.path_view, ExactPathView::SlashNormalized);
@@ -9766,7 +9770,7 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
     static_assert(sizeof(kDecodedGatewayTimeoutBody) - 1u == 167u);
     static_assert(sizeof(kDecodedTraceBody) - 1u == 157u);
     static_assert(sizeof(kDecodedBadRequestBody) - 1u == 157u);
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     {
         nginx::RutSource lowered_source{};
         {
@@ -9784,7 +9788,7 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 9u);
         REQUIRE_EQ(ast_owned->redirect_policies.len, 1u);
         const auto& ast_redirect = ast_owned->redirect_policies[0];
@@ -9799,7 +9803,7 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->routes.len, 3u);
         CHECK_EQ(hir_owned->routes[0].method, kRouteMethodHead);
         CHECK_EQ(hir_owned->routes[1].method, kRouteMethodGet);
@@ -9827,7 +9831,7 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         CHECK_EQ(mir_owned->functions[1].method, kRouteMethodGet);
         CHECK(mir_owned->functions[1].path.eq(lit_str("/")));
@@ -10071,7 +10075,7 @@ TEST(nginx_converter, emitted_exact_302_redirect_reaches_owned_runtime_config) {
         "</body>\r\n"
         "</html>\r\n";
     static_assert(sizeof(kDecodedRedirectBody) - 1u == 145u);
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     {
         nginx::RutSource generated{};
         {
@@ -10091,7 +10095,7 @@ TEST(nginx_converter, emitted_exact_302_redirect_reaches_owned_runtime_config) {
         REQUIRE(lexed);
         const auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 9u);
         REQUIRE_EQ(ast_owned->redirect_policies.len, 1u);
         const auto& ast_policy = ast_owned->redirect_policies[0];
@@ -10113,7 +10117,7 @@ TEST(nginx_converter, emitted_exact_302_redirect_reaches_owned_runtime_config) {
 
         const auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->redirect_policies.len, 1u);
         CHECK_EQ(hir_owned->redirect_policies[0].status_code, 302u);
         CHECK(hir_owned->redirect_policies[0].reason.eq(lit_str("Moved Temporarily")));
@@ -10144,7 +10148,7 @@ TEST(nginx_converter, emitted_exact_302_redirect_reaches_owned_runtime_config) {
 
         const auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->redirect_policies.len, 1u);
         CHECK_EQ(mir_owned->redirect_policies[0].status_code, 302u);
         CHECK(mir_owned->redirect_policies[0].reason.eq(lit_str("Moved Temporarily")));
@@ -10271,7 +10275,7 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     REQUIRE_EQ(ast_owned->items.len, 9u);
     CHECK(ast_owned->items[0].kind == AstItemKind::Listen);
     CHECK_EQ(ast_owned->items[0].listen.port, 8080u);
@@ -10361,7 +10365,7 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
                            StrictLocalResponseHeadMode::SuppressBody);
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE(hir_owned->has_listener);
     CHECK_EQ(hir_owned->listener.port, 8080u);
     REQUIRE_EQ(hir_owned->strict_local_response_policies.len, 4u);
@@ -10413,7 +10417,7 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
           ForwardResponseBufferingMode::None);
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE_EQ(mir_owned->upstreams.len, 1u);
     CHECK_EQ(mir_owned->upstreams[0].ip, 0x7F000001u);
     CHECK_EQ(mir_owned->upstreams[0].port, 9000u);
@@ -10616,7 +10620,7 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
 }
 
 TEST(nginx_converter, root_pre_route_trace_policy_remains_owned_after_frontend_lifetimes) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     {
         char nginx_source[] =
             "server { listen 8080; location / { proxy_pass http://127.0.0.1:9000; } }";
@@ -10630,20 +10634,20 @@ TEST(nginx_converter, root_pre_route_trace_policy_remains_owned_after_frontend_l
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 9u);
         CHECK(ast_owned->items[2].kind == AstItemKind::PreRoute);
         CHECK_EQ(ast_owned->pre_route_policy_ids[kRouteMethodTrace], 1u);
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->upstreams.len, 1u);
         REQUIRE_EQ(hir_owned->routes.len, 3u);
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         for (u32 i = 0; i < mir_owned->functions.len; i++)
             CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
@@ -10695,7 +10699,7 @@ TEST(nginx_converter, emitted_api_source_reaches_rir_with_target_transform) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     REQUIRE_EQ(ast_owned->strict_local_response_policies.len, 4u);
     CHECK_EQ(ast_owned->items[2].kind, AstItemKind::PreRoute);
     CHECK_EQ(ast_owned->pre_route_policy_ids[kRouteMethodTrace], 1u);
@@ -10704,7 +10708,7 @@ TEST(nginx_converter, emitted_api_source_reaches_rir_with_target_transform) {
     CHECK_EQ(ast_owned->unmatched_policy_ids[kRouteMethodAny], 4u);
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE_EQ(hir_owned->strict_local_response_policies.len, 4u);
     CHECK_EQ(hir_owned->pre_route_policy_ids[kRouteMethodTrace], 1u);
     CHECK_EQ(hir_owned->unmatched_policy_ids[kRouteMethodOptions], 2u);
@@ -10726,7 +10730,7 @@ TEST(nginx_converter, emitted_api_source_reaches_rir_with_target_transform) {
 
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE_EQ(mir_owned->strict_local_response_policies.len, 4u);
     CHECK_EQ(mir_owned->pre_route_policy_ids[kRouteMethodTrace], 1u);
     CHECK_EQ(mir_owned->unmatched_policy_ids[kRouteMethodOptions], 2u);
@@ -10844,7 +10848,7 @@ TEST(nginx_converter, emitted_api_source_reaches_rir_with_target_transform) {
 }
 
 TEST(nginx_converter, emitted_generic_non_root_replacement_reaches_owned_runtime_config) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     {
         char nginx_source[] =
             "server { listen 8080; location /service/ { proxy_pass "
@@ -10859,7 +10863,7 @@ TEST(nginx_converter, emitted_generic_non_root_replacement_reaches_owned_runtime
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 7u);
         REQUIRE(ast_owned->items[6].kind == AstItemKind::Route);
         CHECK(ast_owned->items[6].route.path.eq(lit_str("/service")));
@@ -10881,7 +10885,7 @@ TEST(nginx_converter, emitted_generic_non_root_replacement_reaches_owned_runtime
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->routes.len, 1u);
         CHECK(hir_owned->routes[0].path.eq(lit_str("/service")));
         REQUIRE(hir_owned->routes[0].control.kind == HirControlKind::If);
@@ -10902,7 +10906,7 @@ TEST(nginx_converter, emitted_generic_non_root_replacement_reaches_owned_runtime
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 1u);
         CHECK(mir_owned->functions[0].path.eq(lit_str("/service")));
         const MirTerminator* mir_redirect = nullptr;
@@ -11001,7 +11005,7 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
                                                                  u32 expected_owned_bytes,
                                                                  bool exact_loopback = false) {
     const Str expected_replacement{configured_uri, configured_uri_len};
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     uintptr_t nginx_begin = 0;
     uintptr_t nginx_end = 0;
     uintptr_t generated_begin = 0;
@@ -11035,7 +11039,7 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 7u);
         REQUIRE(ast_owned->items[6].kind == AstItemKind::Route);
         CHECK(ast_owned->items[6].route.path.eq(lit_str("/api")));
@@ -11057,7 +11061,7 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->routes.len, 1u);
         CHECK(hir_owned->routes[0].path.eq(lit_str("/api")));
         REQUIRE(hir_owned->routes[0].control.kind == HirControlKind::If);
@@ -11078,7 +11082,7 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 1u);
         CHECK(mir_owned->functions[0].path.eq(lit_str("/api")));
         const MirTerminator* mir_redirect = nullptr;
@@ -11204,7 +11208,7 @@ TEST(nginx_converter, issue372_root_empty_query_reaches_owned_generic_transform_
 }
 
 TEST(nginx_converter, api_pre_route_trace_policy_remains_owned_after_frontend_lifetimes) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     {
         char nginx_source[] =
             "server { listen 8080; location /api/ { proxy_pass http://127.0.0.1:9000/; } }";
@@ -11220,17 +11224,17 @@ TEST(nginx_converter, api_pre_route_trace_policy_remains_owned_after_frontend_li
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->pre_route_policy_ids[kRouteMethodTrace], 1u);
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         CHECK_EQ(hir_owned->pre_route_policy_ids[kRouteMethodTrace], 1u);
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         CHECK_EQ(mir_owned->pre_route_policy_ids[kRouteMethodTrace], 1u);
 
         FrontendRirModule rir{};
@@ -11325,7 +11329,7 @@ TEST(nginx_converter_issue252,
         CHECK_GT(lexed->tokens.len, 0u);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 9u);
         const AstRouteDecl* get_ast = nullptr;
         u32 get_ast_count = 0u;
@@ -11345,7 +11349,7 @@ TEST(nginx_converter_issue252,
 
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->routes.len, 3u);
         const HirRoute* get_hir = nullptr;
         u32 get_hir_count = 0u;
@@ -11380,7 +11384,7 @@ TEST(nginx_converter_issue252,
 
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         const MirFunction* get_mir = nullptr;
         u32 get_mir_count = 0u;
@@ -11438,7 +11442,7 @@ TEST(nginx_converter_issue252,
         CHECK_EQ(bundle.response_read_timeout_seconds, 60u);
         CHECK_EQ(bundle.response_buffering, ForwardResponseBufferingMode::CompleteContentLength);
 
-        auto populated = std::make_unique<RouteConfig>();
+        auto populated = rut::make_mapped<RouteConfig>();
         REQUIRE(populate_route_config(*populated, rir.module));
         REQUIRE_GT(branch_bundle[0], 0);
         REQUIRE_LE(static_cast<u32>(branch_bundle[0]), populated->policy_bundle_count);
@@ -11503,10 +11507,10 @@ TEST(nginx_converter_issue468,
     CHECK_EQ(lexed->tokens.len, 950u);
     const auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     const auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE_EQ(hir_owned->routes.len, 3u);
     const auto& head = hir_owned->routes[0];
     CHECK_EQ(head.method, kRouteMethodHead);
@@ -11537,7 +11541,7 @@ TEST(nginx_converter_issue468,
 
     const auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE_EQ(mir_owned->functions.len, 3u);
     CHECK_EQ(mir_owned->functions[0].forward_preflight_mode,
              ForwardPreflightMode::AfterRequestFramingSelection);
@@ -14260,7 +14264,7 @@ TEST(nginx_parser,
     REQUIRE(projected_lexed);
     const auto projected_parsed = parse_file(projected_lexed.value());
     REQUIRE(projected_parsed);
-    std::unique_ptr<AstFile> projected_ast(projected_parsed.value());
+    auto& projected_ast = projected_parsed.value();
     REQUIRE_GT(projected_ast->items.len, 0u);
     REQUIRE(projected_ast->items[0].kind == AstItemKind::Listen);
     CHECK(projected_ast->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -14268,14 +14272,14 @@ TEST(nginx_parser,
     CHECK_EQ(projected_ast->items[0].listen.port, 65535u);
     const auto projected_analyzed = analyze_file(*projected_ast);
     REQUIRE(projected_analyzed);
-    std::unique_ptr<HirModule> projected_hir(projected_analyzed.value());
+    auto& projected_hir = projected_analyzed.value();
     REQUIRE(projected_hir->has_listener);
     CHECK(projected_hir->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(projected_hir->listener.ipv4_host, 0x7f000001u);
     CHECK_EQ(projected_hir->listener.port, 65535u);
     const auto projected_mir_result = build_mir(*projected_hir);
     REQUIRE(projected_mir_result);
-    std::unique_ptr<MirModule> projected_mir(projected_mir_result.value());
+    auto& projected_mir = projected_mir_result.value();
     FrontendRirModule projected_rir{};
     RirGuard projected_rir_guard{projected_rir};
     REQUIRE(lower_to_rir(*projected_mir, projected_rir));
@@ -14744,9 +14748,9 @@ TEST(nginx_parser,
         CHECK(lowered.value().view().slice(0u, kWildcardListenPrefixLen).eq(lit_str("listen :")));
         const auto lexed = lex(lowered.value().view());
         REQUIRE(lexed);
-        const auto ast = parse_file(lexed.value());
+        auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        delete ast.value();
+        ast.value().reset();
         actual_length = lowered.value().len;
     };
     const auto check_exact = [&](Str source,
@@ -15385,9 +15389,9 @@ TEST(nginx_parser,
         CHECK(lowered.value().view().slice(0u, kWildcardListenPrefixLen).eq(lit_str("listen :")));
         const auto lexed = lex(lowered.value().view());
         REQUIRE(lexed);
-        const auto ast = parse_file(lexed.value());
+        auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        delete ast.value();
+        ast.value().reset();
         actual_length = lowered.value().len;
     };
     const auto check_exact = [&](Str source,
@@ -15418,9 +15422,9 @@ TEST(nginx_parser,
                   .eq(lit_str("listen 127.0.0.1:")));
         const auto lexed = lex(lowered.value().view());
         REQUIRE(lexed);
-        const auto ast = parse_file(lexed.value());
+        auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        delete ast.value();
+        ast.value().reset();
     };
 
     static constexpr char kRepresentativeWildcard[] =
@@ -16108,9 +16112,9 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
         CHECK_FALSE(source_is_canonical(hook));
         const auto hook_lexed = lex({hook.data(), static_cast<u32>(hook.size())});
         REQUIRE(hook_lexed);
-        const auto hook_parsed = parse_file(hook_lexed.value());
+        auto hook_parsed = parse_file(hook_lexed.value());
         REQUIRE(hook_parsed);
-        delete hook_parsed.value();
+        hook_parsed.value().reset();
     }
     const std::string harmless = exact + "// canonical byte equality witness\n";
     REQUIRE(source_is_canonical(harmless));
@@ -16120,7 +16124,7 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
     REQUIRE(lexed);
     const auto parsed = parse_file(lexed.value());
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     REQUIRE_GT(ast->items.len, 0u);
     REQUIRE(ast->items[0].kind == AstItemKind::Listen);
     CHECK(ast->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -16158,7 +16162,7 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
 
     const auto analyzed = analyze_file(*ast);
     REQUIRE(analyzed);
-    std::unique_ptr<HirModule> hir(analyzed.value());
+    auto& hir = analyzed.value();
     REQUIRE(hir->has_listener);
     CHECK(hir->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(hir->listener.ipv4_host, 0x7f000001u);
@@ -16180,7 +16184,7 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
 
     const auto mir_result = build_mir(*hir);
     REQUIRE(mir_result);
-    std::unique_ptr<MirModule> mir(mir_result.value());
+    auto& mir = mir_result.value();
     const MirTerminator* mir_forward = nullptr;
     for (u32 block = 0u; block < mir->functions[0].blocks.len; block++)
         if (mir->functions[0].blocks[block].term.kind == MirTerminatorKind::ForwardUpstream)
@@ -16500,9 +16504,9 @@ TEST(nginx_converter,
         CHECK_FALSE(generic_p63_shape(mutation));
         const auto mutation_lexed = lex({mutation.data(), static_cast<u32>(mutation.size())});
         REQUIRE(mutation_lexed);
-        const auto mutation_parsed = parse_file(mutation_lexed.value());
+        auto mutation_parsed = parse_file(mutation_lexed.value());
         REQUIRE(mutation_parsed);
-        delete mutation_parsed.value();
+        mutation_parsed.value().reset();
     }
 
     std::string maximum_source = make_source(p63, true, "65535", "255.255.255.255:65535");
@@ -16592,7 +16596,7 @@ TEST(nginx_converter,
     REQUIRE(lexed);
     const auto parsed = parse_file(lexed.value());
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     REQUIRE_GT(ast->items.len, 0u);
     REQUIRE(ast->items[0].kind == AstItemKind::Listen);
     CHECK(ast->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -16644,7 +16648,7 @@ TEST(nginx_converter,
         ast->failure_policies[ast_forward->forward_failure_policy_id - 1u]));
     const auto analyzed = analyze_file(*ast);
     REQUIRE(analyzed);
-    std::unique_ptr<HirModule> hir(analyzed.value());
+    auto& hir = analyzed.value();
     REQUIRE(hir->has_listener);
     CHECK(hir->listener.address == ListenerAddress::IPv4Exact);
     REQUIRE_EQ(hir->routes.len, 1u);
@@ -16670,7 +16674,7 @@ TEST(nginx_converter,
         hir->failure_policies[hir_forward.forward_failure_policy_id - 1u]));
     const auto mir_result = build_mir(*hir);
     REQUIRE(mir_result);
-    std::unique_ptr<MirModule> mir(mir_result.value());
+    auto& mir = mir_result.value();
     REQUIRE_EQ(mir->functions.len, 1u);
     const MirTerminator* mir_forward = nullptr;
     for (u32 block = 0u; block < mir->functions[0].blocks.len; block++)
@@ -16959,9 +16963,9 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
         if (mutation_index == 0u || mutation_index == 4u) continue;
         const auto lexed = lex({mutation.data(), static_cast<u32>(mutation.size())});
         REQUIRE(lexed);
-        const auto parsed = parse_file(lexed.value());
+        auto parsed = parse_file(lexed.value());
         REQUIRE(parsed);
-        delete parsed.value();
+        parsed.value().reset();
     }
 
     std::string provenance_source = make_source("*:8080", p63, "127.0.0.1:9000", true);
@@ -17012,7 +17016,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     REQUIRE(lexed);
     const auto parsed = parse_file(lexed.value());
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     REQUIRE_GT(ast->items.len, 0u);
     REQUIRE(ast->items[0].kind == AstItemKind::Listen);
     CHECK(ast->items[0].listen.address == ListenerAddress::IPv4Wildcard);
@@ -17046,7 +17050,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
 
     const auto analyzed = analyze_file(*ast);
     REQUIRE(analyzed);
-    std::unique_ptr<HirModule> hir(analyzed.value());
+    auto& hir = analyzed.value();
     REQUIRE(hir->has_listener);
     CHECK(hir->listener.address == ListenerAddress::IPv4Wildcard);
     CHECK_EQ(hir->listener.ipv4_host, 0u);
@@ -17060,7 +17064,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
 
     const auto mir_result = build_mir(*hir);
     REQUIRE(mir_result);
-    std::unique_ptr<MirModule> mir(mir_result.value());
+    auto& mir = mir_result.value();
     REQUIRE_EQ(mir->functions.len, 1u);
     const MirTerminator* mir_forward = nullptr;
     for (u32 block = 0u; block < mir->functions[0].blocks.len; block++)
@@ -17094,7 +17098,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     }
     CHECK_EQ(redirect_count, 1u);
     CHECK_EQ(forward_count, 1u);
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*populated, rir.module));
     CHECK_EQ(populated->target_transform_count, 0u);
     CHECK_EQ(populated->target_transform_bytes_used, 0u);
@@ -17305,24 +17309,24 @@ TEST(nginx_converter,
     CHECK_FALSE(source_is_canonical(hook));
     const auto hook_lexed = lex({hook.data(), static_cast<u32>(hook.size())});
     REQUIRE(hook_lexed);
-    const auto hook_ast = parse_file(hook_lexed.value());
+    auto hook_ast = parse_file(hook_lexed.value());
     REQUIRE(hook_ast);
-    delete hook_ast.value();
+    hook_ast.value().reset();
 
     const std::string harmless = exact + "// canonical byte equality witness\n";
     REQUIRE_NE(harmless, exact);
     REQUIRE(source_is_canonical(harmless));
     const auto harmless_lexed = lex({harmless.data(), static_cast<u32>(harmless.size())});
     REQUIRE(harmless_lexed);
-    const auto harmless_ast = parse_file(harmless_lexed.value());
+    auto harmless_ast = parse_file(harmless_lexed.value());
     REQUIRE(harmless_ast);
-    delete harmless_ast.value();
+    harmless_ast.value().reset();
 
     const auto lexed = lex({exact.data(), static_cast<u32>(exact.size())});
     REQUIRE(lexed);
     const auto parsed = parse_file(lexed.value());
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     REQUIRE_GT(ast->items.len, 0u);
     REQUIRE(ast->items[0].kind == AstItemKind::Listen);
     CHECK(ast->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -17370,7 +17374,7 @@ TEST(nginx_converter,
 
     const auto analyzed = analyze_file(*ast);
     REQUIRE(analyzed);
-    std::unique_ptr<HirModule> hir(analyzed.value());
+    auto& hir = analyzed.value();
     REQUIRE(hir->has_listener);
     CHECK(hir->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(hir->listener.ipv4_host, 0x7f000001u);
@@ -17834,9 +17838,9 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
         CHECK_FALSE(source_is_canonical(hook));
         const auto hook_lexed = lex({hook.data(), static_cast<u32>(hook.size())});
         REQUIRE(hook_lexed);
-        const auto hook_ast = parse_file(hook_lexed.value());
+        auto hook_ast = parse_file(hook_lexed.value());
         REQUIRE(hook_ast);
-        delete hook_ast.value();
+        hook_ast.value().reset();
     }
 
     const std::string harmless = exact + "// canonical byte equality witness\n";
@@ -17844,15 +17848,15 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
     REQUIRE(source_is_canonical(harmless));
     const auto harmless_lexed = lex({harmless.data(), static_cast<u32>(harmless.size())});
     REQUIRE(harmless_lexed);
-    const auto harmless_ast = parse_file(harmless_lexed.value());
+    auto harmless_ast = parse_file(harmless_lexed.value());
     REQUIRE(harmless_ast);
-    delete harmless_ast.value();
+    harmless_ast.value().reset();
 
     const auto lexed = lex({exact.data(), static_cast<u32>(exact.size())});
     REQUIRE(lexed);
     const auto parsed = parse_file(lexed.value());
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     REQUIRE_GT(ast->items.len, 0u);
     REQUIRE(ast->items[0].kind == AstItemKind::Listen);
     CHECK(ast->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -17900,7 +17904,7 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
 
     const auto analyzed = analyze_file(*ast);
     REQUIRE(analyzed);
-    std::unique_ptr<HirModule> hir(analyzed.value());
+    auto& hir = analyzed.value();
     REQUIRE(hir->has_listener);
     CHECK(hir->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(hir->listener.ipv4_host, 0x7f000001u);
@@ -18782,7 +18786,7 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listen_has_port_only_golden) {
     REQUIRE(wrong_pre_route_lexed);
     const auto wrong_pre_route_parsed = parse_file(wrong_pre_route_lexed.value());
     REQUIRE(wrong_pre_route_parsed);
-    std::unique_ptr<AstFile> wrong_pre_route_ast(wrong_pre_route_parsed.value());
+    auto& wrong_pre_route_ast = wrong_pre_route_parsed.value();
     CHECK_NE(wrong_pre_route_ast->pre_route_policy_ids[kRouteMethodTrace], 0u);
     CHECK(listener_inventory_is_canonical(wrong_pre_route));
     CHECK(upstream_inventory_is_canonical(wrong_pre_route));
@@ -19214,7 +19218,7 @@ route "/" {
     REQUIRE(lexed);
     const auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     REQUIRE_EQ(ast_owned->items.len, 9u);
     REQUIRE(ast_owned->items[0].kind == AstItemKind::Listen);
     CHECK(ast_owned->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -19222,14 +19226,14 @@ route "/" {
     CHECK_EQ(ast_owned->items[0].listen.port, 8080u);
     const auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE(hir_owned->has_listener);
     CHECK(hir_owned->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(hir_owned->listener.ipv4_host, 0x7f000001u);
     CHECK_EQ(hir_owned->listener.port, 8080u);
     const auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE_EQ(mir_owned->functions.len, 3u);
     FrontendRirModule rir{};
     RirGuard rir_guard{rir};
@@ -19549,7 +19553,7 @@ TEST(nginx_converter, issue348_exact_loopback_no_content_has_canonical_ordinary_
     REQUIRE(lexed);
     const auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     REQUIRE_EQ(ast_owned->items.len, 10u);
     REQUIRE(ast_owned->items[0].kind == AstItemKind::Listen);
     CHECK(ast_owned->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -19560,7 +19564,7 @@ TEST(nginx_converter, issue348_exact_loopback_no_content_has_canonical_ordinary_
              ExactPathView::SlashNormalized);
     const auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE(hir_owned->has_listener);
     CHECK(hir_owned->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(hir_owned->listener.ipv4_host, 0x7f000001u);
@@ -19787,9 +19791,9 @@ TEST(nginx_converter, issue349_exact_loopback_bodyful_has_canonical_ordinary_rut
     const auto harmless_lexed =
         lex({harmless_difference.data(), static_cast<u32>(harmless_difference.size())});
     REQUIRE(harmless_lexed);
-    const auto harmless_ast = parse_file(harmless_lexed.value());
+    auto harmless_ast = parse_file(harmless_lexed.value());
     REQUIRE(harmless_ast);
-    delete harmless_ast.value();
+    harmless_ast.value().reset();
 
     const std::string hook_comment = exact + "// nginx_compat workaround marker\n";
     REQUIRE_NE(hook_comment, exact);
@@ -19802,15 +19806,15 @@ TEST(nginx_converter, issue349_exact_loopback_bodyful_has_canonical_ordinary_rut
     CHECK_FALSE(source_is_canonical(hook_comment));
     const auto hook_lexed = lex({hook_comment.data(), static_cast<u32>(hook_comment.size())});
     REQUIRE(hook_lexed);
-    const auto hook_ast = parse_file(hook_lexed.value());
+    auto hook_ast = parse_file(hook_lexed.value());
     REQUIRE(hook_ast);
-    delete hook_ast.value();
+    hook_ast.value().reset();
 
     const auto lexed = lex({exact.data(), static_cast<u32>(exact.size())});
     REQUIRE(lexed);
     const auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     REQUIRE_EQ(ast_owned->items.len, 10u);
     REQUIRE(ast_owned->items[0].kind == AstItemKind::Listen);
     CHECK(ast_owned->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -19834,7 +19838,7 @@ TEST(nginx_converter, issue349_exact_loopback_bodyful_has_canonical_ordinary_rut
     CHECK(ast_policy.body.eq(lit_str("successor-static")));
     const auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE(hir_owned->has_listener);
     CHECK(hir_owned->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(hir_owned->listener.ipv4_host, 0x7f000001u);
@@ -20122,24 +20126,24 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
     CHECK_FALSE(source_is_canonical(hook));
     const auto hook_lexed = lex({hook.data(), static_cast<u32>(hook.size())});
     REQUIRE(hook_lexed);
-    const auto hook_ast = parse_file(hook_lexed.value());
+    auto hook_ast = parse_file(hook_lexed.value());
     REQUIRE(hook_ast);
-    delete hook_ast.value();
+    hook_ast.value().reset();
 
     const std::string harmless = exact + "// canonical byte equality witness\n";
     REQUIRE_NE(harmless, exact);
     REQUIRE(source_is_canonical(harmless));
     const auto harmless_lexed = lex({harmless.data(), static_cast<u32>(harmless.size())});
     REQUIRE(harmless_lexed);
-    const auto harmless_ast = parse_file(harmless_lexed.value());
+    auto harmless_ast = parse_file(harmless_lexed.value());
     REQUIRE(harmless_ast);
-    delete harmless_ast.value();
+    harmless_ast.value().reset();
 
     const auto lexed = lex({exact.data(), static_cast<u32>(exact.size())});
     REQUIRE(lexed);
     const auto parsed = parse_file(lexed.value());
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     REQUIRE_GT(ast->items.len, 0u);
     REQUIRE(ast->items[0].kind == AstItemKind::Listen);
     CHECK(ast->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -20176,7 +20180,7 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
 
     const auto analyzed = analyze_file(*ast);
     REQUIRE(analyzed);
-    std::unique_ptr<HirModule> hir(analyzed.value());
+    auto& hir = analyzed.value();
     REQUIRE(hir->has_listener);
     CHECK(hir->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(hir->listener.ipv4_host, 0x7f000001u);
@@ -20414,16 +20418,16 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
         CHECK_FALSE(has_no_nginx_hook(candidate));
         const auto marker_lexed = lex({candidate.data(), static_cast<u32>(candidate.size())});
         REQUIRE(marker_lexed);
-        const auto marker_parsed = parse_file(marker_lexed.value());
+        auto marker_parsed = parse_file(marker_lexed.value());
         REQUIRE(marker_parsed);
-        delete marker_parsed.value();
+        marker_parsed.value().reset();
     }
 
     const auto lexed = lex({exact.data(), static_cast<u32>(exact.size())});
     REQUIRE(lexed);
     const auto parsed = parse_file(lexed.value());
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     REQUIRE_GT(ast->items.len, 0u);
     REQUIRE(ast->items[0].kind == AstItemKind::Listen);
     CHECK(ast->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -20460,7 +20464,7 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
 
     const auto analyzed = analyze_file(*ast);
     REQUIRE(analyzed);
-    std::unique_ptr<HirModule> hir(analyzed.value());
+    auto& hir = analyzed.value();
     REQUIRE(hir->has_listener);
     CHECK(hir->listener.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(hir->listener.ipv4_host, 0x7f000001u);
@@ -20483,7 +20487,7 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
 
     const auto mir_result = build_mir(*hir);
     REQUIRE(mir_result);
-    std::unique_ptr<MirModule> mir(mir_result.value());
+    auto& mir = mir_result.value();
     REQUIRE_EQ(mir->functions.len, 3u);
     const MirFunction* mir_get = nullptr;
     for (u32 i = 0u; i < mir->functions.len; i++)
@@ -20528,7 +20532,7 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
 }
 
 TEST(nginx_converter, explicit_ipv4_wildcard_listener_survives_frontend_lifetimes) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     ListenerSpec source_listener{};
     {
         char nginx_source[] =
@@ -20544,7 +20548,7 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listener_survives_frontend_lifetime
         REQUIRE(lexed);
         const auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 9u);
         REQUIRE(ast_owned->items[0].kind == AstItemKind::Listen);
         CHECK_EQ(ast_owned->items[0].listen.port, 8080u);
@@ -20557,7 +20561,7 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listener_survives_frontend_lifetime
 
         const auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE(hir_owned->has_listener);
         source_listener.port = hir_owned->listener.port;
         REQUIRE_EQ(hir_owned->upstreams.len, 1u);
@@ -20565,7 +20569,7 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listener_survives_frontend_lifetime
 
         const auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         for (u32 i = 0; i < mir_owned->functions.len; i++)
             CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
@@ -20597,7 +20601,7 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listener_survives_frontend_lifetime
 }
 
 TEST(nginx_converter, asterisk_ipv4_wildcard_listener_survives_frontend_lifetimes) {
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     ListenerSpec source_listener{};
     {
         char nginx_source[] =
@@ -20613,7 +20617,7 @@ TEST(nginx_converter, asterisk_ipv4_wildcard_listener_survives_frontend_lifetime
         REQUIRE(lexed);
         const auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 9u);
         REQUIRE(ast_owned->items[0].kind == AstItemKind::Listen);
         CHECK_EQ(ast_owned->items[0].listen.port, 8080u);
@@ -20626,7 +20630,7 @@ TEST(nginx_converter, asterisk_ipv4_wildcard_listener_survives_frontend_lifetime
 
         const auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE(hir_owned->has_listener);
         source_listener.port = hir_owned->listener.port;
         REQUIRE_EQ(hir_owned->upstreams.len, 1u);
@@ -20634,7 +20638,7 @@ TEST(nginx_converter, asterisk_ipv4_wildcard_listener_survives_frontend_lifetime
 
         const auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         for (u32 i = 0; i < mir_owned->functions.len; i++)
             CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
@@ -20775,7 +20779,7 @@ TEST(nginx_converter_issue373, hide_header_has_independent_full_source_golden) {
     REQUIRE(expected_lexed);
     const auto expected_ast = parse_file(expected_lexed.value());
     REQUIRE(expected_ast);
-    std::unique_ptr<AstFile> expected_ast_owned(expected_ast.value());
+    auto& expected_ast_owned = expected_ast.value();
     const auto expected_hir = analyze_file(*expected_ast_owned);
     REQUIRE(expected_hir);
 
@@ -20856,7 +20860,7 @@ TEST(nginx_converter_issue373, hide_header_policies_are_deduplicated_and_owned_e
         REQUIRE(lexed);
         const auto parsed = parse_file(lexed.value());
         REQUIRE(parsed);
-        std::unique_ptr<AstFile> ast(parsed.value());
+        auto& ast = parsed.value();
         REQUIRE_EQ(ast->response_policies.len, 2u);
         const AstRouteDecl* routes[3]{};
         for (u32 item = 0u; item < ast->items.len; item++) {
@@ -20884,11 +20888,11 @@ TEST(nginx_converter_issue373, hide_header_policies_are_deduplicated_and_owned_e
         }
         const auto hir = analyze_file(*ast);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE_EQ(hir_owned->response_policies.len, 2u);
         const auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->response_policies.len, 2u);
         for (u32 function = 0u; function < mir_owned->functions.len; function++) {
             const auto& term = mir_owned->functions[function].blocks[0].term;
@@ -21487,13 +21491,13 @@ TEST(nginx_converter_issue270, explicit_root_timeout_is_emitted_on_all_proxy_for
         REQUIRE(lexed);
         const auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         const auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         const auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         FrontendRirModule rir{};
         RirGuard guard{rir};
         REQUIRE(lower_to_rir(*mir_owned, rir));
@@ -21610,13 +21614,13 @@ TEST(nginx_converter_issue621, explicit_buffering_custom_hide_timeout_is_byte_id
     REQUIRE(ir_lexed);
     const auto ir_ast = parse_file(ir_lexed.value());
     REQUIRE(ir_ast);
-    std::unique_ptr<AstFile> ir_ast_owned(ir_ast.value());
+    auto& ir_ast_owned = ir_ast.value();
     const auto ir_hir = analyze_file(*ir_ast_owned);
     REQUIRE(ir_hir);
-    std::unique_ptr<HirModule> ir_hir_owned(ir_hir.value());
+    auto& ir_hir_owned = ir_hir.value();
     const auto ir_mir = build_mir(*ir_hir_owned);
     REQUIRE(ir_mir);
-    std::unique_ptr<MirModule> ir_mir_owned(ir_mir.value());
+    auto& ir_mir_owned = ir_mir.value();
     FrontendRirModule ir_rir{};
     RirGuard ir_rir_guard{ir_rir};
     REQUIRE(lower_to_rir(*ir_mir_owned, ir_rir));
@@ -21675,13 +21679,13 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
         REQUIRE(lexed);
         const auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         const auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         const auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         FrontendRirModule rir{};
         RirGuard guard{rir};
         REQUIRE(lower_to_rir(*mir_owned, rir));
@@ -22041,9 +22045,9 @@ TEST(nginx_converter_issue270, explicit_timeout_capacity_boundaries) {
     CHECK_LT(local_lowered.value().len, nginx::RutSource::kCapacity);
     const auto local_lexed = lex(local_lowered.value().view());
     REQUIRE(local_lexed);
-    const auto local_ast = parse_file(local_lexed.value());
+    auto local_ast = parse_file(local_lexed.value());
     REQUIRE(local_ast);
-    delete local_ast.value();
+    local_ast.value().reset();
 
     const std::string maximum_exact_path =
         "/" + std::string(nginx::kMaxExactLocalReturnPathLen - 1u, 'p');
@@ -22063,9 +22067,9 @@ TEST(nginx_converter_issue270, explicit_timeout_capacity_boundaries) {
     CHECK_LT(local_profile_lowered.value().len, nginx::HttpProfileRutSource::kCapacity);
     const auto local_profile_lexed = lex(local_profile_lowered.value().view());
     REQUIRE(local_profile_lexed);
-    const auto local_profile_ast = parse_file(local_profile_lexed.value());
+    auto local_profile_ast = parse_file(local_profile_lexed.value());
     REQUIRE(local_profile_ast);
-    delete local_profile_ast.value();
+    local_profile_ast.value().reset();
 
     const std::string no_content_source =
         std::string("server { listen 65535; location / { proxy_read_timeout 63s; proxy_pass ") +
@@ -22245,7 +22249,7 @@ TEST(nginx_converter_issue398, numeric_ipv4_has_owned_ordinary_rut_golden_and_fr
     CHECK_EQ(numeric.find("nginx.conf"), std::string::npos);
     CHECK_EQ(numeric.find("nginx_compat"), std::string::npos);
 
-    auto populated = std::make_unique<RouteConfig>();
+    auto populated = rut::make_mapped<RouteConfig>();
     ListenerSpec source_listener{};
     {
         std::string nginx_source(kNumeric, sizeof(kNumeric) - 1u);
@@ -22261,7 +22265,7 @@ TEST(nginx_converter_issue398, numeric_ipv4_has_owned_ordinary_rut_golden_and_fr
         REQUIRE(lexed);
         const auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         REQUIRE_EQ(ast_owned->items.len, 9u);
         REQUIRE(ast_owned->items[0].kind == AstItemKind::Listen);
         CHECK(ast_owned->items[0].listen.address == ListenerAddress::IPv4Exact);
@@ -22269,7 +22273,7 @@ TEST(nginx_converter_issue398, numeric_ipv4_has_owned_ordinary_rut_golden_and_fr
         CHECK_EQ(ast_owned->items[0].listen.port, 8080u);
         const auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         REQUIRE(hir_owned->has_listener);
         CHECK(hir_owned->listener.address == ListenerAddress::IPv4Exact);
         CHECK_EQ(hir_owned->listener.ipv4_host, 0xc000020au);
@@ -22279,7 +22283,7 @@ TEST(nginx_converter_issue398, numeric_ipv4_has_owned_ordinary_rut_golden_and_fr
         source_listener.port = hir_owned->listener.port;
         const auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         FrontendRirModule rir{};
         RirGuard rir_guard{rir};
         REQUIRE(lower_to_rir(*mir_owned, rir));

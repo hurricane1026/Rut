@@ -1,9 +1,11 @@
 #pragma once
 
+#include "rut/common/mapped_unique.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_sign_config.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/timer_wheel.h"
 
 // Bridge header: copy the RIR module's declarative content (upstreams
@@ -61,9 +63,6 @@
 #include "rut/jit/jit_engine.h"
 #include "rut/runtime/cache_table.h"
 #include "rut/runtime/route_table.h"
-#include <memory>
-#include <new>
-#include <type_traits>
 
 namespace rut {
 
@@ -234,7 +233,7 @@ inline bool strict_local_response_activation_matches_expected(const RouteConfig&
 
 inline bool strict_local_response_activation_matches(const RouteConfig& cfg,
                                                      const rir::Module& mod) {
-    std::unique_ptr<RouteConfig> expected(new (std::nothrow) RouteConfig());
+    auto expected = make_mapped<RouteConfig>();
     if (!expected) return false;
     if (module_has_strict_local_response_metadata(mod) &&
         !expected->install_strict_local_response_table_with_pre_route(
@@ -250,7 +249,7 @@ inline bool strict_local_response_activation_matches(const RouteConfig& cfg,
 
 inline bool strict_local_response_activation_matches_for_internal_propagation(
     const RouteConfig& cfg, const rir::Module& mod) {
-    std::unique_ptr<RouteConfig> expected(new (std::nothrow) RouteConfig());
+    auto expected = make_mapped<RouteConfig>();
     if (!expected) return false;
     if (module_has_strict_local_response_metadata(mod) &&
         !expected->install_strict_local_response_table_with_pre_route_for_internal_propagation(
@@ -371,8 +370,8 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
         return true;
     };
 
-    RouteConfig* probe = new (std::nothrow) RouteConfig();
-    if (probe == nullptr) return false;
+    auto probe = make_mapped<RouteConfig>();
+    if (!probe) return false;
     // The replay transaction validates typed route metadata against owned
     // policy tables too. Rebuild only those tables through their public owning
     // APIs: RouteConfig is intentionally non-copyable because its dispatch
@@ -396,12 +395,9 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
                                                bundle.response_read_timeout_seconds,
                                                bundle.response_buffering));
     }
-    if (!probe_policies_valid) {
-        delete probe;
-        return false;
-    }
+    if (!probe_policies_valid) return false;
     const bool staged = replay(*probe);
-    delete probe;
+    probe.reset();
     if (!staged) return false;
     return replay(cfg);
 }
@@ -971,9 +967,9 @@ inline bool populate_route_config_impl(RouteConfig& cfg,
                                        bool retain_response_body_views,
                                        bool allow_unresolved_dns) {
     if (!rir::verify_module(mod).ok) return false;
-    std::unique_ptr<RouteConfig> strict_local_response_probe;
+    MappedUnique<RouteConfig> strict_local_response_probe;
     if (module_has_strict_local_response_metadata(mod)) {
-        strict_local_response_probe.reset(new (std::nothrow) RouteConfig());
+        strict_local_response_probe = make_mapped<RouteConfig>();
         if (!strict_local_response_probe ||
             !strict_local_response_probe->install_strict_local_response_table_with_pre_route(
                 mod.strict_local_response_policies,
@@ -988,11 +984,11 @@ inline bool populate_route_config_impl(RouteConfig& cfg,
     // in any unrelated table cannot leave strict-local selectors half-active.
     // The POD configuration prefix is snapshotted; the final owning host
     // indexes are untouched by this metadata-only transaction.
-    static_assert(std::is_trivially_copyable_v<decltype(RouteConfig::routes)>);
+    static_assert(__is_trivially_copyable(decltype(RouteConfig::routes)));
     const u32 snapshot_bytes = cfg.metadata_snapshot_size();
-    std::unique_ptr<u8[]> before(new (std::nothrow) u8[snapshot_bytes]);
-    if (!before) return false;
-    __builtin_memcpy(before.get(), static_cast<const void*>(&cfg), snapshot_bytes);
+    MappedArray<u8> before;
+    if (!before.init_lazy(snapshot_bytes)) return false;
+    __builtin_memcpy(before.data(), &cfg, snapshot_bytes);
     const bool populated = detail::populate_verified_route_config(
         cfg, mod, retain_response_body_views, allow_unresolved_dns);
     const bool strict_copied =
@@ -1001,7 +997,7 @@ inline bool populate_route_config_impl(RouteConfig& cfg,
          cfg.copy_strict_local_response_table_from_owned(*strict_local_response_probe));
     const bool auth_copied = strict_copied && detail::populate_rs256_configurations(cfg, mod) &&
                              detail::populate_es256_configurations(cfg, mod);
-    if (!auth_copied) __builtin_memcpy(static_cast<void*>(&cfg), before.get(), snapshot_bytes);
+    if (!auth_copied) __builtin_memcpy(&cfg, before.data(), snapshot_bytes);
     return auth_copied;
 }
 
@@ -1030,9 +1026,9 @@ inline bool populate_route_config_with_retained_body_views(RouteConfig& cfg,
 inline bool populate_route_config_for_internal_propagation(RouteConfig& cfg,
                                                            const rir::Module& mod) {
     if (!rir::verify_module_for_internal_propagation(mod).ok) return false;
-    std::unique_ptr<RouteConfig> strict_local_response_probe;
+    MappedUnique<RouteConfig> strict_local_response_probe;
     if (module_has_strict_local_response_metadata(mod)) {
-        strict_local_response_probe.reset(new (std::nothrow) RouteConfig());
+        strict_local_response_probe = make_mapped<RouteConfig>();
         if (!strict_local_response_probe ||
             !strict_local_response_probe
                  ->install_strict_local_response_table_with_pre_route_for_internal_propagation(
@@ -1050,11 +1046,11 @@ inline bool populate_route_config_for_internal_propagation(RouteConfig& cfg,
     // on the heap and restore it on every later failure.
     // The POD configuration prefix is snapshotted; the final owning host
     // indexes are untouched by this metadata-only transaction.
-    static_assert(std::is_trivially_copyable_v<decltype(RouteConfig::routes)>);
+    static_assert(__is_trivially_copyable(decltype(RouteConfig::routes)));
     const u32 snapshot_bytes = cfg.metadata_snapshot_size();
-    std::unique_ptr<u8[]> before(new (std::nothrow) u8[snapshot_bytes]);
-    if (!before) return false;
-    __builtin_memcpy(before.get(), static_cast<const void*>(&cfg), snapshot_bytes);
+    MappedArray<u8> before;
+    if (!before.init_lazy(snapshot_bytes)) return false;
+    __builtin_memcpy(before.data(), &cfg, snapshot_bytes);
     const bool populated = detail::populate_verified_route_config(cfg, mod);
     const bool strict_copied =
         populated && (!strict_local_response_probe ||
@@ -1062,7 +1058,7 @@ inline bool populate_route_config_for_internal_propagation(RouteConfig& cfg,
                           *strict_local_response_probe));
     if (!strict_copied || !detail::populate_rs256_configurations(cfg, mod) ||
         !detail::populate_es256_configurations(cfg, mod)) {
-        __builtin_memcpy(static_cast<void*>(&cfg), before.get(), snapshot_bytes);
+        __builtin_memcpy(&cfg, before.data(), snapshot_bytes);
         return false;
     }
     return true;

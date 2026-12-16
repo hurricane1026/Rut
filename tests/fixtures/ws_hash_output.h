@@ -1,10 +1,10 @@
 #pragma once
+#include "rut/common/mapped_unique.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/slice_pool.h"
 #include <initializer_list>
-#include <memory>
 #endif
 
 namespace rut::test::ws_hash_output {
@@ -41,7 +41,7 @@ void check(const Config& config, TestCase* _tc) {
     REQUIRE_EQ(config.route_count, 5u);
     SlicePool pool;
     REQUIRE(pool.init(4));
-    auto conn = std::make_unique<ConnectionBase>();
+    auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     const u8 input[] = {'a', 0, 'b'};
     const Str hash = lit_str("59b271ae1bbcb1d31d41929817f4b16fb439eb4f31520b5ad1d5ce98920a7138");

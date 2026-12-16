@@ -1,5 +1,7 @@
 #include "posix.h"
 #include "route_config_fixture.h"
+#include "rut/common/mapped_unique.h"
+#include "rut/runtime/mapped_array.h"
 // Mock tests — no real sockets. Ported from libuv/libevent scenarios.
 #include "fault_injection.h"
 #include "rut/common/http_query.h"
@@ -41,7 +43,6 @@ static rut::u64 checked_rate_limit_key(rut::u64 id,
     }
     return out;
 }
-#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -454,7 +455,7 @@ TEST(listener_context, loop_allocators_copy_reset_and_preserve_context) {
     CHECK(second_context.equivalent(expected));
 
     // The legacy template loop is still used by a few embedders and tests.
-    auto legacy = std::make_unique<EventLoop<MockBackend>>();
+    auto legacy = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(legacy->init(0, -1).has_value());
     legacy->listener_context = expected;
     auto* legacy_conn = legacy->alloc_conn();
@@ -475,7 +476,7 @@ TEST(listener_context, loop_allocators_copy_reset_and_preserve_context) {
     legacy->shutdown();
 
     // Both production loop implementations use the same value-copy contract.
-    auto epoll = std::make_unique<EpollEventLoop>();
+    auto epoll = rut::make_mapped<EpollEventLoop>();
     REQUIRE(epoll->init(0, -1).has_value());
     epoll->listener_context = expected;
     epoll->shutdown();
@@ -488,7 +489,7 @@ TEST(listener_context, loop_allocators_copy_reset_and_preserve_context) {
     epoll->free_conn(*epoll_conn);
     epoll->shutdown();
 
-    auto io_uring = std::make_unique<IoUringEventLoop>();
+    auto io_uring = rut::make_mapped<IoUringEventLoop>();
     REQUIRE(io_uring->init(0, -1).has_value());
     io_uring->listener_context = expected;
     io_uring->shutdown();
@@ -556,6 +557,13 @@ TEST(event_loop, default_alloc_h2_refuses) {
 }
 
 // === forward(set_header:) request mutation ===
+
+namespace {
+void recycle_tls_context(rut::TlsServerContext* ctx) noexcept {
+    rut::destroy_tls_server_context(ctx);
+}
+using TestTlsContext = rut::UniquePtr<rut::TlsServerContext, recycle_tls_context>;
+}  // namespace
 
 namespace {
 // Count non-overlapping occurrences of `needle` in buf[0..len).
@@ -3667,7 +3675,7 @@ TEST(response_read_timeout, h1_rejects_before_every_forward_effect_and_preserves
     config.upstreams[0].max_inflight = 1;
     REQUIRE_EQ(config.add_target_transform({{"/api/", 5}, {"/v1/", 4}}), 1u);
     REQUIRE_EQ(config.add_policy_bundle(0, 0, 0, 5), 1u);
-    auto forged = std::make_unique<RouteConfig>();
+    auto forged = rut::make_mapped<RouteConfig>();
     REQUIRE(forged->add_upstream("backend", 0x7F000001, 9000).has_value());
     forged->upstreams[0].max_inflight = 1;
     REQUIRE_EQ(forged->add_target_transform({{"/api/", 5}, {"/v1/", 4}}), 1u);
@@ -3808,7 +3816,7 @@ TEST(response_read_timeout,
         loop.setup();
         loop.listener_context = {
             ListenerAddress::IPv4Wildcard, ListenerTransport::Cleartext, static_cast<u16>(8080)};
-        auto config = std::make_unique<RouteConfig>();
+        auto config = rut::make_mapped<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
@@ -3843,7 +3851,7 @@ TEST(response_read_timeout,
         loop.setup();
         loop.listener_context = {
             ListenerAddress::IPv4Wildcard, ListenerTransport::Cleartext, static_cast<u16>(8080)};
-        auto config = std::make_unique<RouteConfig>();
+        auto config = rut::make_mapped<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
@@ -3879,7 +3887,7 @@ TEST(response_read_timeout,
                                DeferredPreflightTestOutcome::WrongBundle}) {
         DeferredPreflightMockLoop loop;
         loop.setup();
-        auto config = std::make_unique<RouteConfig>();
+        auto config = rut::make_mapped<RouteConfig>();
         REQUIRE(configure_deferred_preflight_test_route(*config));
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
         loop.config_ptr = &active;
@@ -3903,7 +3911,7 @@ TEST(response_read_timeout,
 
     DeferredPreflightMockLoop loop;
     loop.setup();
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(configure_deferred_preflight_test_route(*config));
     auto* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
@@ -4783,7 +4791,7 @@ TEST(target_transform, h1_static_query_invalid_specs_and_capacity_fail_atomicall
         loop.free_conn(*conn);
     };
 
-    const auto kQueryStripOwner = std::make_unique<RouteConfig>();
+    const auto kQueryStripOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& query_strip = *kQueryStripOwner;
     REQUIRE(query_strip.add_upstream("backend", 0x7F000001, 8080).has_value());
     REQUIRE_EQ(query_strip.add_target_transform({{"/api/", 5}, {"/v1/?fixed=1", 12}}), 1u);
@@ -4792,7 +4800,7 @@ TEST(target_transform, h1_static_query_invalid_specs_and_capacity_fail_atomicall
     CHECK_FALSE(query_strip.target_transform_id_is_valid(1));
     reject_forged_spec(query_strip);
 
-    const auto kSecondDelimiterOwner = std::make_unique<RouteConfig>();
+    const auto kSecondDelimiterOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& second_delimiter = *kSecondDelimiterOwner;
     REQUIRE(second_delimiter.add_upstream("backend", 0x7F000001, 8080).has_value());
     REQUIRE_EQ(second_delimiter.add_target_transform({{"/api/", 5}, {"/v1/?fixed=1", 12}}), 1u);
@@ -4802,7 +4810,7 @@ TEST(target_transform, h1_static_query_invalid_specs_and_capacity_fail_atomicall
     CHECK_FALSE(second_delimiter.target_transform_id_is_valid(1));
     reject_forged_spec(second_delimiter);
 
-    const auto kCapacityCfgOwner = std::make_unique<RouteConfig>();
+    const auto kCapacityCfgOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& capacity_cfg = *kCapacityCfgOwner;
     REQUIRE(capacity_cfg.add_upstream("backend", 0x7F000001, 8080).has_value());
     REQUIRE_EQ(capacity_cfg.add_target_transform({{"/api/", 5}, {"/v1/?fixed=1", 12}}), 1u);
@@ -7989,7 +7997,7 @@ TEST(response_read_timeout, h2_forged_outcomes_set_sticky_close_without_local_st
 
     // A forged bundle is rejected at the same zero-byte boundary.
     {
-        auto forged = std::make_unique<RouteConfig>();
+        auto forged = rut::make_mapped<RouteConfig>();
         REQUIRE(forged->add_upstream("backend", 0x7F000001, 9000).has_value());
         REQUIRE_EQ(forged->add_policy_bundle(0, 0, 0, 5), 1u);
         forged->policy_bundles[0].response_read_timeout_seconds = 64;
@@ -10219,7 +10227,7 @@ TEST(websocket, pipeline_recover_preserves_raced_recv_bytes) {
 // The legacy loop's timer tick must NOT close a WebSocket tunnel on idle timeout
 // (the is_ws_tunnel exemption). Covers event_loop.h's `if (is_ws_tunnel) return`.
 TEST(legacy_loop, ws_tunnel_exempt_from_idle_timeout) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
@@ -10238,7 +10246,7 @@ TEST(legacy_loop, ws_tunnel_exempt_from_idle_timeout) {
 
 // Cover the legacy EventLoop<Backend> accessors + free_conn slice release.
 TEST(legacy_loop, accessors_and_free_release_slices) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     CHECK(!loop->is_draining());
     loop->clear_upstream_fd(0);
@@ -11330,7 +11338,7 @@ TEST(http2, bodyless_then_owned_response_appends_transactionally) {
     h2_emit_status(dispatch, 1, 204);
     const u32 bodyless_len = dispatch.resp_len;
     REQUIRE_GT(bodyless_len, 0u);
-    auto route_cfg = std::make_unique<RouteConfig>();
+    auto route_cfg = rut::make_mapped<RouteConfig>();
     route_cfg->response_bodies[0] = {reinterpret_cast<const char*>(body), sizeof(body), 0};
     route_cfg->response_body_count = 1;
     REQUIRE(h2_stage_owned_response(dispatch,
@@ -14419,8 +14427,7 @@ TEST(tls_iouring, staged_502_uses_one_shot_ciphertext_submit_and_terminal_comple
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init(/*capacity=*/2));
     IoUringEventLoop& loop = *guard.loop;
@@ -14606,8 +14613,7 @@ TEST(tls_iouring, strict_tls_logical_send_completion_bridges_each_phase_after_ra
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
     static constexpr ResponseReadDeadlineSendKind kKinds[] = {
         ResponseReadDeadlineSendKind::Header,
         ResponseReadDeadlineSendKind::Body,
@@ -14750,8 +14756,7 @@ TEST(tls_iouring, strict_tls_parked_needread_close_cancels_recv_only_with_corrup
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
 
     for (const bool corrupt_tls_generation : {false, true}) {
         for (const bool cancel_first : {false, true}) {
@@ -14837,8 +14842,7 @@ TEST(tls_iouring, strict_tls_constrained_output_needroom_keeps_raw_owner_and_rec
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     IoUringEventLoop& loop = *guard.loop;
@@ -14957,8 +14961,7 @@ TEST(tls_iouring, closing_single_shot_defers_first_drain_and_keepalive_stays_cap
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     IoUringEventLoop& loop = *guard.loop;
@@ -15041,8 +15044,7 @@ TEST(tls_engine, websocket_shutdown_retries_without_faking_sent_alert) {
     auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                             RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(result.value());
     const int versions[] = {TLS1_2_VERSION, TLS1_3_VERSION};
     for (int version : versions) {
         struct OwnedEngine {
@@ -15091,8 +15093,7 @@ TEST(tls_iouring, websocket_alert_is_owned_until_raw_completion_before_fin) {
     auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                             RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(result.value());
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     auto& loop = *guard.loop;
@@ -15103,7 +15104,7 @@ TEST(tls_iouring, websocket_alert_is_owned_until_raw_completion_before_fin) {
     int sockets[2];
     REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets), 0);
     conn.fd = sockets[0];
-    std::unique_ptr<int, void (*)(int*)> peer(&sockets[1], [](int* fd) { close(*fd); });
+    auto peer = rut::UniquePtr<int, [](int* fd) noexcept { close(*fd); }>::adopt(&sockets[1]);
     loop.tls_server = context.get();
     REQUIRE(loop.tls_setup(conn));
     TlsMemoryClientPeer client;
@@ -15146,8 +15147,7 @@ TEST(tls_iouring, websocket_notify_and_tcp_eof_leave_other_leg_draining) {
         auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                 RUT_TESTDATA_DIR "/localhost_key.pem");
         REQUIRE(result.has_value());
-        std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-            result.value(), destroy_tls_server_context);
+        auto context = TestTlsContext::adopt(result.value());
         ScopedTlsRawSendLoop guard;
         REQUIRE(guard.init());
         auto& loop = *guard.loop;
@@ -15196,8 +15196,7 @@ TEST(tls_iouring, websocket_shutdown_cancel_keeps_alert_until_both_completions) 
         auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                 RUT_TESTDATA_DIR "/localhost_key.pem");
         REQUIRE(result.has_value());
-        std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-            result.value(), destroy_tls_server_context);
+        auto context = TestTlsContext::adopt(result.value());
         ScopedTlsRawSendLoop guard;
         REQUIRE(guard.init());
         auto& loop = *guard.loop;
@@ -15237,8 +15236,7 @@ TEST(tls_iouring, websocket_shutdown_sq_full_has_no_raw_owner_or_fin) {
     auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                             RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(result.value());
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     auto& loop = *guard.loop;
@@ -15411,8 +15409,7 @@ TEST(tls_iouring, ws_send_sq_full_closes_the_connection_once_after_encryption) {
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
 
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init(/*capacity=*/2));
@@ -23880,8 +23877,8 @@ TEST(exact_local_response, scoped_validation_rechecks_mutation_and_config_identi
     static_assert(!std::is_default_constructible_v<RouteConfig::StrictLocalResponseView>);
     static_assert(!std::is_copy_constructible_v<RouteConfig::StrictLocalResponseView>);
     static_assert(!std::is_move_constructible_v<RouteConfig::StrictLocalResponseView>);
-    auto config = std::make_unique<RouteConfig>();
-    auto other = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
+    auto other = rut::make_mapped<RouteConfig>();
     REQUIRE(install_representation200_exact(*config, "/static"));
     REQUIRE(install_representation200_exact(*other, "/other"));
     {
@@ -23920,7 +23917,7 @@ TEST(exact_local_response, scoped_validation_rechecks_mutation_and_config_identi
 }
 
 TEST(exact_local_response, scoped_normalized_inventory_rechecks_between_scopes) {
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(install_representation200_exact(*config, "/static"));
     {
         const auto raw = config->strict_local_response_view();
@@ -24014,7 +24011,7 @@ TEST(rate_limit, http1_dispatch_emits_retry_after_and_metrics) {
 TEST(request_admission, origin_connect_rejected_before_handler_or_upstream) {
     SmallLoop loop;
     loop.setup();
-    const auto kConfigOwner = std::make_unique<RouteConfig>();
+    const auto kConfigOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(config.add_upstream("backend", 0x7f000001, 9000).has_value());
     REQUIRE(config.add_jit_handler("/", kRouteMethodAny, &pre_route_root_handler, false));
@@ -24045,7 +24042,7 @@ TEST(request_admission, origin_connect_rejected_before_handler_or_upstream) {
             make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
         CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     }
-    const auto kProxyOwner = std::make_unique<RouteConfig>();
+    const auto kProxyOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& proxy = *kProxyOwner;
     REQUIRE(proxy.add_upstream("backend", 0x7f000001, 9000).has_value());
     REQUIRE(proxy.add_proxy("/", kRouteMethodAny, 0));
@@ -24055,7 +24052,7 @@ TEST(request_admission, origin_connect_rejected_before_handler_or_upstream) {
     CHECK_EQ(proxied->resp_status, 400u);
     CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
     loop.close_conn(*proxied);
-    const auto kLocalOwner = std::make_unique<RouteConfig>();
+    const auto kLocalOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& local = *kLocalOwner;
     REQUIRE(local.add_static("/", kRouteMethodAny, 204));
     auto* rejected = dispatch_unmatched_request(loop, local, requests[0]);
@@ -24153,7 +24150,7 @@ TEST(request_admission, origin_connect_rejected_before_handler_or_upstream) {
 TEST(request_admission, absolute_target_rejected_before_handler_or_upstream) {
     SmallLoop loop;
     loop.setup();
-    const auto kConfigOwner = std::make_unique<RouteConfig>();
+    const auto kConfigOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(config.add_upstream("backend", 0x7f000001, 9000).has_value());
     REQUIRE(config.add_jit_handler("/", kRouteMethodAny, &pre_route_root_handler, false));
@@ -24197,7 +24194,7 @@ TEST(request_admission, absolute_target_rejected_before_handler_or_upstream) {
             make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
         CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     }
-    const auto kProxyOwner = std::make_unique<RouteConfig>();
+    const auto kProxyOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& proxy = *kProxyOwner;
     REQUIRE(proxy.add_upstream("backend", 0x7f000001, 9000).has_value());
     REQUIRE(proxy.add_proxy("/", kRouteMethodAny, 0));
@@ -24207,7 +24204,7 @@ TEST(request_admission, absolute_target_rejected_before_handler_or_upstream) {
     CHECK_EQ(proxied->resp_status, 400u);
     CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
     loop.close_conn(*proxied);
-    const auto kLocalOwner = std::make_unique<RouteConfig>();
+    const auto kLocalOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& local = *kLocalOwner;
     REQUIRE(local.add_static("/", kRouteMethodAny, 204));
     auto* rejected = dispatch_unmatched_request(loop, local, requests[0]);
@@ -24251,7 +24248,7 @@ TEST(request_admission, absolute_target_unmatched_and_exact_inventory_precedence
     SmallLoop loop;
     loop.setup();
     const char* request = "GET http://example.test/ HTTP/1.1\r\nHost: x\r\n\r\n";
-    auto fallback_owner = std::make_unique<RouteConfig>();
+    auto fallback_owner = rut::make_mapped<RouteConfig>();
     auto& fallback = *fallback_owner;
     auto* unmatched = dispatch_unmatched_request(loop, fallback, request);
     REQUIRE(unmatched != nullptr);
@@ -24262,7 +24259,7 @@ TEST(request_admission, absolute_target_unmatched_and_exact_inventory_precedence
     u16 unmatched_ids[kStrictLocalResponseMethodSlots]{};
     ExactStrictLocalResponseBinding exact[kMaxExactStrictLocalResponseBindings]{};
     exact[0] = make_exact_local_binding("/", kRouteMethodAny, 1);
-    auto strict_owner = std::make_unique<RouteConfig>();
+    auto strict_owner = rut::make_mapped<RouteConfig>();
     auto& strict = *strict_owner;
     REQUIRE(strict.install_strict_local_response_table(&policy, 1, unmatched_ids, exact, 1));
     loop.backend.clear_ops();
@@ -24273,7 +24270,7 @@ TEST(request_admission, absolute_target_unmatched_and_exact_inventory_precedence
     CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
 
     StrictLocalResponsePolicySpec pre_route = make_representation200_policy();
-    auto pre_route_config_owner = std::make_unique<RouteConfig>();
+    auto pre_route_config_owner = rut::make_mapped<RouteConfig>();
     auto& pre_route_config = *pre_route_config_owner;
     REQUIRE_EQ(pre_route_config.add_strict_local_response_policy(pre_route), 1u);
     REQUIRE(pre_route_config.set_pre_route_policy_id(kRouteMethodGet, 1));
@@ -24285,7 +24282,7 @@ TEST(request_admission, absolute_target_unmatched_and_exact_inventory_precedence
     CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
     loop.close_conn(*pre_route_rejected);
 
-    auto connect_pre_route_owner = std::make_unique<RouteConfig>();
+    auto connect_pre_route_owner = rut::make_mapped<RouteConfig>();
     auto& connect_pre_route = *connect_pre_route_owner;
     REQUIRE_EQ(connect_pre_route.add_strict_local_response_policy(pre_route), 1u);
     REQUIRE(connect_pre_route.set_pre_route_policy_id(kRouteMethodConnect, 1));
@@ -24323,7 +24320,7 @@ TEST(request_admission, absolute_target_unmatched_and_exact_inventory_precedence
 TEST(request_admission, fragment_rejected_before_handler_or_upstream) {
     SmallLoop loop;
     loop.setup();
-    const auto kConfigOwner = std::make_unique<RouteConfig>();
+    const auto kConfigOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(config.add_upstream("backend", 0x7f000001, 9000).has_value());
     REQUIRE(config.add_jit_handler("/", kRouteMethodAny, &pre_route_root_handler, false));
@@ -24372,14 +24369,14 @@ TEST(request_admission, fragment_rejected_before_handler_or_upstream) {
         CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     }
 
-    const auto kLocalOwner = std::make_unique<RouteConfig>();
+    const auto kLocalOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& local = *kLocalOwner;
     REQUIRE(local.add_static("/admin", kRouteMethodGet, 204));
     Connection* rejected = dispatch_unmatched_request(loop, local, requests[0]);
     REQUIRE(rejected != nullptr);
     CHECK_EQ(rejected->resp_status, 400u);
     loop.close_conn(*rejected);
-    const auto kFallbackOwner = std::make_unique<RouteConfig>();
+    const auto kFallbackOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& fallback = *kFallbackOwner;
     rejected = dispatch_unmatched_request(loop, fallback, requests[0]);
     REQUIRE(rejected != nullptr);
@@ -24610,9 +24607,9 @@ static void check_transfer_encoding_rejection_response_version(rut::test::TestCa
                                                                const char* request,
                                                                const char* status_line,
                                                                u8 expected_request_version) {
-    auto loop = std::make_unique<Loop>();
+    auto loop = rut::make_mapped<Loop>();
     loop->setup();
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(config->add_upstream("backend", 0x7f000001, 9000).has_value());
     REQUIRE(config->add_proxy("/", kRouteMethodAny, 0));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(config.get());
@@ -25058,7 +25055,7 @@ TEST(pre_route_local_response,
     // admission directly so a future routing refactor cannot accidentally turn
     // a half-active request into a response or upstream action.
     auto admission = [&](const char* raw, u8 selected_method, auto mutate) -> bool {
-        auto candidate = std::make_unique<Connection>();
+        auto candidate = rut::make_mapped<Connection>();
         candidate->reset();
         u8 recv_storage[1024]{};
         u8 send_storage[1024]{};
@@ -25180,7 +25177,7 @@ TEST(pre_route_local_response,
     static constexpr u32 kPartial = 11;
     loop.inject_and_dispatch(make_ev(trace_id, IoEventType::Send, kPartial));
     CHECK_EQ(trace->send_progress, kPartial);
-    auto replacement = std::make_unique<RouteConfig>();
+    auto replacement = rut::make_mapped<RouteConfig>();
     PinnedConfigSlot replacement_active = PinnedConfigSlot::borrowed(replacement.get());
     loop.config_ptr = &replacement_active;
     CHECK_EQ(trace->request_config.config_ptr(), &config);
@@ -25245,7 +25242,7 @@ TEST(pre_route_local_response,
     metrics_pre_route[kRouteMethodGet] = 1;
     u16 metrics_unmatched[kStrictLocalResponseMethodSlots]{};
     ExactStrictLocalResponseBinding metrics_exact[kMaxExactStrictLocalResponseBindings]{};
-    auto metrics_config = std::make_unique<RouteConfig>();
+    auto metrics_config = rut::make_mapped<RouteConfig>();
     REQUIRE(metrics_config->add_jit_handler("/", kRouteMethodAny, &pre_route_root_handler, false));
     REQUIRE(metrics_config->install_strict_local_response_table_with_pre_route(
         &metrics_policy, 1, metrics_pre_route, metrics_unmatched, metrics_exact, 0));
@@ -25283,7 +25280,7 @@ TEST(pre_route_local_response,
     u16 precedence_unmatched[kStrictLocalResponseMethodSlots]{};
     precedence_unmatched[kRouteMethodTrace] = 2;
     ExactStrictLocalResponseBinding precedence_exact[kMaxExactStrictLocalResponseBindings]{};
-    auto precedence_config = std::make_unique<RouteConfig>();
+    auto precedence_config = rut::make_mapped<RouteConfig>();
     REQUIRE(precedence_config->install_strict_local_response_table_with_pre_route(
         precedence_policies, 2, precedence_pre_route, precedence_unmatched, precedence_exact, 0));
     loop.backend.clear_ops();
@@ -25419,7 +25416,7 @@ TEST(pre_route_local_response,
     CHECK_EQ(root->resp_status, 0u);
     loop.close_conn(*root);
 
-    auto partial = std::make_unique<RouteConfig>();
+    auto partial = rut::make_mapped<RouteConfig>();
     partial->pre_route_policy_ids[kRouteMethodTrace] = 1;
     const u64 partial_requests_before = metrics.requests_total;
     const u64 partial_epoch_before = epoch.epoch.load(std::memory_order_acquire);
@@ -25449,7 +25446,7 @@ TEST(exact_local_response,
     loop.epoch = &epoch;
     REQUIRE(loop.set_capture(&capture));
 
-    auto valid = std::make_unique<RouteConfig>();
+    auto valid = rut::make_mapped<RouteConfig>();
     REQUIRE(valid->add_static("/", kRouteMethodGet, 204));
     const auto policy = make_representation200_policy();
     const StrictLocalResponsePolicySpec policies[2] = {policy, policy};
@@ -25845,7 +25842,7 @@ TEST(exact_local_response,
     closes_without_effect(
         *valid, "GET /static HTTP/1.1\r\nHost: x\r\n\r\nGET /next HTTP/1.1\r\nHost: x\r\n\r\n", 2);
 
-    auto firewall = std::make_unique<RouteConfig>();
+    auto firewall = rut::make_mapped<RouteConfig>();
     REQUIRE(firewall->copy_strict_local_response_table_from_owned(*valid));
     REQUIRE(firewall->add_static("/", kRouteMethodGet, 204));
     REQUIRE(firewall->add_firewall_deny_ip("0.0.0.0"));
@@ -25858,17 +25855,17 @@ TEST(exact_local_response,
     dispatch_and_finish(
         *firewall, "PATCH /static HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", 403, false);
 
-    auto forged_tail = std::make_unique<RouteConfig>();
+    auto forged_tail = rut::make_mapped<RouteConfig>();
     forged_tail->exact_strict_local_response_bindings[15].reserved1 = 1;
     CHECK(forged_tail->has_exact_strict_local_response_inventory());
     closes_without_effect(*forged_tail, "POST /miss HTTP/1.1\r\nHost: x\r\n\r\n", 0);
 
-    auto forged_count = std::make_unique<RouteConfig>();
+    auto forged_count = rut::make_mapped<RouteConfig>();
     forged_count->exact_strict_local_response_binding_count =
         kMaxExactStrictLocalResponseBindings + 1;
     closes_without_effect(*forged_count, "GET /miss HTTP/1.1\r\nHost: x\r\n\r\n", 0);
 
-    auto omitted = std::make_unique<RouteConfig>();
+    auto omitted = rut::make_mapped<RouteConfig>();
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(valid.get());
     ShardControlBlock control{};
     loop.config_ptr = &active;
@@ -25889,7 +25886,7 @@ TEST(exact_local_response,
     SmallLoop loop;
     loop.setup();
 
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(config->add_static("/", kRouteMethodGet, 204));
     StrictLocalResponsePolicySpec policies[4] = {
         make_unmatched_policy(410, "Raw Get", "raw-get"),
@@ -25977,7 +25974,7 @@ TEST(exact_local_response,
                         204,
                         {kOverflowTarget, static_cast<u32>(sizeof(kOverflowTarget) - 1)});
 
-    auto normalized_only = std::make_unique<RouteConfig>();
+    auto normalized_only = rut::make_mapped<RouteConfig>();
     REQUIRE(normalized_only->add_static("/", kRouteMethodGet, 204));
     ExactStrictLocalResponseBinding
         normalized_only_bindings[kMaxExactStrictLocalResponseBindings]{};
@@ -26099,7 +26096,7 @@ TEST(exact_local_response,
     loop.config_ptr = nullptr;
 
     // Concrete pre_route remains ahead of both exact views.
-    auto pre_route_config = std::make_unique<RouteConfig>();
+    auto pre_route_config = rut::make_mapped<RouteConfig>();
     StrictLocalResponsePolicySpec pre_policies[2] = {
         make_unmatched_policy(414, "Pre Route", "pre-route"), policies[1]};
     u16 pre_route[kStrictLocalResponseMethodSlots]{};
@@ -26356,7 +26353,7 @@ TEST(exact_local_response,
     loop.epoch = &epoch;
     REQUIRE(loop.set_capture(&capture));
 
-    const auto kConfigOwner = std::make_unique<RouteConfig>();
+    const auto kConfigOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
@@ -26412,7 +26409,7 @@ TEST(exact_local_response,
 
     // Once staged, the selected response remains owned by the request's pinned
     // config even if the active pointer changes before partial Send retirement.
-    const auto kReplacementOwner = std::make_unique<RouteConfig>();
+    const auto kReplacementOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& replacement = *kReplacementOwner;
     auto replacement_policy = make_representation200_policy();
     replacement_policy.body = {"replacement-body", 16};
@@ -26504,7 +26501,7 @@ TEST(exact_local_response,
     loop.epoch = &epoch;
     REQUIRE(loop.set_capture(&capture));
 
-    const auto kConfigOwner = std::make_unique<RouteConfig>();
+    const auto kConfigOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
@@ -26559,7 +26556,7 @@ TEST(exact_local_response,
 
     // The response stays bound to the request's pinned config through partial
     // Send even if the active config changes after staging.
-    const auto kReplacementOwner = std::make_unique<RouteConfig>();
+    const auto kReplacementOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& replacement = *kReplacementOwner;
     auto replacement_policy = make_representation200_policy();
     replacement_policy.body = {"replacement-body", 16};
@@ -26651,7 +26648,7 @@ TEST(exact_local_response,
     loop.epoch = &epoch;
     REQUIRE(loop.set_capture(&capture));
 
-    const auto kConfigOwner = std::make_unique<RouteConfig>();
+    const auto kConfigOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     REQUIRE(install_representation200_exact(config, "/static"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
@@ -26707,7 +26704,7 @@ TEST(exact_local_response,
 
     // The response stays bound to the request's pinned config through partial
     // Send even if the active config changes after staging.
-    const auto kReplacementOwner = std::make_unique<RouteConfig>();
+    const auto kReplacementOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& replacement = *kReplacementOwner;
     auto replacement_policy = make_representation200_policy();
     replacement_policy.body = {"replacement-body", 16};
@@ -27296,7 +27293,7 @@ TEST(unmatched_local_response, connect_exact_and_strict_gate_fail_closed_without
     partial.unmatched_policy_ids[kRouteMethodConnect] = 1;
     closes_zero("CONNECT example.test:443 HTTP/1.1\r\nHost: x\r\n\r\n", partial);
 
-    auto oversized_wire = std::make_unique<RouteConfig>();
+    auto oversized_wire = rut::make_mapped<RouteConfig>();
     const std::string large_body(kMaxStrictLocalResponseBodyLen, 'x');
     auto large = make_unmatched_policy(400, "Bad", "x");
     large.body = {large_body.data(), static_cast<u32>(large_body.size())};
@@ -27398,7 +27395,7 @@ TEST(unmatched_local_response,
     loop.epoch = &epoch;
     REQUIRE(loop.set_capture(&capture));
 
-    const auto kConfigOwner = std::make_unique<RouteConfig>();
+    const auto kConfigOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& config = *kConfigOwner;
     const auto policy = make_representation200_policy();
     REQUIRE_EQ(config.add_strict_local_response_policy(policy), 1u);
@@ -27545,7 +27542,7 @@ TEST(unmatched_local_response,
     };
     closes_before_bytes(config, "GET /miss HTTP/1.0\r\nHost: x\r\n\r\n");
 
-    const auto kForgedOwner = std::make_unique<RouteConfig>();
+    const auto kForgedOwner = rut::make_mapped<RouteConfig>();
     RouteConfig& forged = *kForgedOwner;
     REQUIRE_EQ(forged.add_strict_local_response_policy(policy), 1u);
     REQUIRE(forged.set_unmatched_policy_id(kRouteMethodAny, 1));
@@ -28095,12 +28092,12 @@ TEST(unmatched_local_response, envoy_header_order_survives_config_copy_and_502_s
     unmatched[kRouteMethodAny] = 1;
     u16 pre_route[kStrictLocalResponseMethodSlots]{};
     ExactStrictLocalResponseBinding exact[kMaxExactStrictLocalResponseBindings]{};
-    auto source = std::make_unique<RouteConfig>();
+    auto source = rut::make_mapped<RouteConfig>();
     REQUIRE(source->install_strict_local_response_table_with_pre_route(
         &envoy_404, 1, pre_route, unmatched, exact, 0));
     REQUIRE(source->strict_local_response_table_is_valid());
 
-    auto copied = std::make_unique<RouteConfig>();
+    auto copied = rut::make_mapped<RouteConfig>();
     REQUIRE(copied->copy_strict_local_response_table_from_owned(*source));
     REQUIRE(copied->strict_local_response_table_is_valid());
     REQUIRE_EQ(copied->strict_local_response_policy_count, 1u);
@@ -28676,8 +28673,8 @@ TEST(strict_local_response,
 TEST(unmatched_local_response, reload_publication_is_consumed_and_inflight_request_stays_pinned) {
     SmallLoop loop;
     loop.setup();
-    auto omitted = std::make_unique<RouteConfig>();
-    auto configured = std::make_unique<RouteConfig>();
+    auto omitted = rut::make_mapped<RouteConfig>();
+    auto configured = rut::make_mapped<RouteConfig>();
     const auto policy = make_unmatched_policy(400, "Bad", "reload");
     REQUIRE_EQ(configured->add_strict_local_response_policy(policy), 1u);
     REQUIRE(configured->set_unmatched_policy_id(kRouteMethodOptions, 1));
@@ -28732,8 +28729,8 @@ TEST(unmatched_local_response, reload_publication_is_consumed_and_inflight_reque
 TEST(unmatched_local_response, representation200_reload_keeps_owned_bytes_pinned_until_send) {
     SmallLoop loop;
     loop.setup();
-    auto omitted = std::make_unique<RouteConfig>();
-    auto configured = std::make_unique<RouteConfig>();
+    auto omitted = rut::make_mapped<RouteConfig>();
+    auto configured = rut::make_mapped<RouteConfig>();
     const auto policy = make_representation200_policy();
     REQUIRE_EQ(configured->add_strict_local_response_policy(policy), 1u);
     REQUIRE(configured->set_unmatched_policy_id(kRouteMethodAny, 1));
@@ -28883,10 +28880,10 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
         }
     };
 
-    auto omitted = std::make_unique<RouteConfig>();
+    auto omitted = rut::make_mapped<RouteConfig>();
     run(*omitted, "/miss", false, false, 200, 0);
 
-    auto configured = std::make_unique<RouteConfig>();
+    auto configured = rut::make_mapped<RouteConfig>();
     const auto policy = make_unmatched_policy(400, "Bad", "h2");
     REQUIRE_EQ(configured->add_strict_local_response_policy(policy), 1u);
     REQUIRE(configured->set_unmatched_policy_id(kRouteMethodOptions, 1));
@@ -28896,14 +28893,14 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
     run(*configured, "/hit", false, false, 204, 1);
     run(*configured, "/hit", true, true, 0, 1);
 
-    auto representation200 = std::make_unique<RouteConfig>();
+    auto representation200 = rut::make_mapped<RouteConfig>();
     const auto representation_policy = make_representation200_policy();
     REQUIRE_EQ(representation200->add_strict_local_response_policy(representation_policy), 1u);
     REQUIRE(representation200->set_unmatched_policy_id(kRouteMethodAny, 1));
     REQUIRE(representation200->unmatched_policy_table_is_valid());
     run(*representation200, "/miss", false, true, 0, 0);
 
-    auto partial = std::make_unique<RouteConfig>();
+    auto partial = rut::make_mapped<RouteConfig>();
     REQUIRE(
         partial->add_jit_handler("/hit", kRouteMethodGet, &unmatched_h2_outer_hit_handler, false));
     partial->unmatched_policy_ids[kRouteMethodOptions] = 1;
@@ -28911,7 +28908,7 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
     // stream closes before the otherwise matching JIT handler can run.
     run(*partial, "/hit", true, true, 0, 0);
 
-    auto exact_inactive = std::make_unique<RouteConfig>();
+    auto exact_inactive = rut::make_mapped<RouteConfig>();
     u16 no_unmatched[kStrictLocalResponseMethodSlots]{};
     ExactStrictLocalResponseBinding exact_bindings[kMaxExactStrictLocalResponseBindings]{};
     exact_bindings[0] = make_exact_local_binding("/hit", kRouteMethodGet, 1);
@@ -28925,7 +28922,7 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
     // Raw-only exact inventory retains its established unambiguous-miss path.
     run(*exact_inactive, "/miss", false, false, 200, 0);
 
-    auto normalized_inactive = std::make_unique<RouteConfig>();
+    auto normalized_inactive = rut::make_mapped<RouteConfig>();
     ExactStrictLocalResponseBinding normalized_bindings[kMaxExactStrictLocalResponseBindings]{};
     normalized_bindings[0] =
         make_exact_local_binding("/hit", kRouteMethodGet, 1, ExactPathView::SlashNormalized);
@@ -31629,15 +31626,16 @@ TEST(access_log_snapshot, bounded_capture_is_owned_and_access_disabled_does_not_
 }
 
 TEST(access_log_snapshot, path_only_preserves_encoded_path_and_applies_bound_after_split) {
-    auto connection = std::make_unique<Connection>();
-    auto storage = std::make_unique<u8[]>(SlicePool::kSliceSize);
+    auto connection = rut::make_mapped<Connection>();
+    rut::MappedArray<u8> storage;
+    REQUIRE(storage.init(SlicePool::kSliceSize));
     Connection& conn = *connection;
     const std::string path = "/users//raw%3F";
     const std::string suffixes[] = {"", "?", "?a=b?other", "?" + std::string(1024, 'q')};
     for (const auto& suffix : suffixes) {
         const std::string target = path + suffix;
         REQUIRE(
-            load_access_log_snapshot_request(conn, storage.get(), SlicePool::kSliceSize, target));
+            load_access_log_snapshot_request(conn, storage.data(), SlicePool::kSliceSize, target));
         conn.capture_access_log_target_snapshot(true);
         const auto& snapshot = conn.access_log_target_snapshot;
         CHECK_EQ(snapshot.target_state, AccessLogTargetState::Complete);
@@ -31649,7 +31647,7 @@ TEST(access_log_snapshot, path_only_preserves_encoded_path_and_applies_bound_aft
         std::string long_path(length, 'p');
         long_path[0] = '/';
         REQUIRE(load_access_log_snapshot_request(
-            conn, storage.get(), SlicePool::kSliceSize, long_path + "?private=fixture"));
+            conn, storage.data(), SlicePool::kSliceSize, long_path + "?private=fixture"));
         conn.capture_access_log_target_snapshot(true);
         const auto& snapshot = conn.access_log_target_snapshot;
         CHECK_EQ(snapshot.target_length, length);
@@ -31674,7 +31672,7 @@ TEST(access_log_snapshot, path_only_preserves_encoded_path_and_applies_bound_aft
         "http://example.invalid/path?private=fixture", "example.invalid:80", "*"};
     for (const char* target : unsupported) {
         CHECK_FALSE(
-            load_access_log_snapshot_request(conn, storage.get(), SlicePool::kSliceSize, target));
+            load_access_log_snapshot_request(conn, storage.data(), SlicePool::kSliceSize, target));
         conn.capture_access_log_target_snapshot();
         const auto expected = conn.access_log_target_snapshot.target_state;
         CHECK(expected == AccessLogTargetState::Invalid ||
@@ -34948,7 +34946,7 @@ bool recv_exact_stream_to_eof(i32 peer, const u8* expected, u32 expected_len) {
 
 #ifdef __linux__
 TEST(epoll_episode, dispatch_rejects_stale_tag_before_callback) {
-    auto loop = std::make_unique<EpollEventLoop>();
+    auto loop = rut::make_mapped<EpollEventLoop>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -37735,7 +37733,7 @@ TEST(local_response_persistence, ordinary_jit_connection_close_owns_send_until_t
 
 TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_decision) {
     auto make_loop = [] {
-        auto loop = std::make_unique<SmallLoop>();
+        auto loop = rut::make_mapped<SmallLoop>();
         loop->setup();
         return loop;
     };
@@ -37823,7 +37821,7 @@ TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_de
     }
     {
         auto loop = make_loop();
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         REQUIRE(config.add_static("/local", kRouteMethodGet, 204));
         Connection* conn = dispatch(*loop,
@@ -37839,7 +37837,7 @@ TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_de
     }
     {
         auto loop = make_loop();
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         REQUIRE(config.add_static("/local", kRouteMethodHead, 200));
         Connection* conn = dispatch(*loop, &config, "HEAD /local HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -37851,7 +37849,7 @@ TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_de
     }
     {
         auto loop = make_loop();
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         REQUIRE(config.add_jit_handler(
             "/local", kRouteMethodGet, &response_read_timeout_later_handler, false));
@@ -37866,7 +37864,7 @@ TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_de
     }
     {
         auto loop = make_loop();
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         REQUIRE(config.add_jit_handler(
             "/local", kRouteMethodGet, &response_read_timeout_later_handler, false));
@@ -37929,7 +37927,7 @@ TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_de
     }
     {
         auto loop = make_loop();
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         REQUIRE(config.add_static("/local", kRouteMethodGet, 204));
         loop->draining = true;
@@ -39225,7 +39223,7 @@ static u64 state_invariant_wait_recv_then_status(
     void*, jit::HandlerCtx* ctx, const u8*, u32, void*);
 
 TEST(legacy_loop, alloc_upstream_buf) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     auto* c = loop->alloc_conn();
@@ -39240,7 +39238,7 @@ TEST(legacy_loop, alloc_upstream_buf) {
 }
 
 TEST(legacy_loop, lazy_aux_buffers_handle_exhaustion_atomically) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
@@ -39332,7 +39330,7 @@ TEST(legacy_loop, ws_arm_terminate_rejects_invalid_limits_before_allocating) {
 #endif
 
 TEST(legacy_async_loop, immediate_free_releases_all_lazy_buffers) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
@@ -39355,7 +39353,7 @@ TEST(legacy_async_loop, immediate_free_releases_all_lazy_buffers) {
 }
 
 TEST(legacy_async_loop, websocket_output_waits_for_pending_io) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
@@ -39385,7 +39383,7 @@ static void legacy_noop_recv_cb(void*, rut::ConnectionBase&, rut::IoEvent) {}
 // resume, an idle conn → close. Refresh: a throttle_paused conn's timer is NOT
 // bumped (so the byte-rate window owns it); a non-paused one is.
 TEST(legacy_loop, timer_tick_and_refresh_throttle_proxy_branches) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     ShardMetrics metrics;
     metrics.init();
@@ -39456,7 +39454,7 @@ TEST(legacy_loop, timer_tick_and_refresh_throttle_proxy_branches) {
 }
 
 TEST(legacy_loop, sync_submit_and_close_paths) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     ShardMetrics metrics;
@@ -39501,7 +39499,7 @@ TEST(legacy_loop, sync_submit_and_close_paths) {
 }
 
 TEST(legacy_loop, dispatch_event_unhandled_recv_paths) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     auto* c = loop->alloc_conn();
@@ -39530,7 +39528,7 @@ TEST(legacy_loop, dispatch_event_unhandled_recv_paths) {
 }
 
 TEST(legacy_loop, dispatch_event_unhandled_upstream_recv_paths) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
 
@@ -39557,7 +39555,7 @@ TEST(legacy_loop, dispatch_event_unhandled_upstream_recv_paths) {
 }
 
 TEST(legacy_loop, run_exits_during_empty_drain) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     i32 listen_fd = dup(2);
     REQUIRE(listen_fd >= 0);
     auto initialized = loop->init(0, listen_fd);
@@ -39573,7 +39571,7 @@ TEST(legacy_loop, run_exits_during_empty_drain) {
 }
 
 TEST(legacy_loop, dispatch_accept_paths) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
 
@@ -39596,7 +39594,7 @@ TEST(legacy_loop, dispatch_accept_paths) {
 }
 
 TEST(legacy_loop, timeout_drain_closes_idle_connection) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
 
@@ -39617,7 +39615,7 @@ TEST(legacy_loop, timeout_drain_closes_idle_connection) {
 
 #ifdef __linux__
 TEST(legacy_loop, drain_wakes_valid_timerfd) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     int timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
@@ -39637,7 +39635,7 @@ TEST(legacy_loop, drain_wakes_valid_timerfd) {
 #endif
 
 TEST(legacy_loop, poll_command_updates_control_slots) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
 
@@ -39670,7 +39668,7 @@ TEST(legacy_loop, poll_command_updates_control_slots) {
 }
 
 TEST(legacy_loop, poll_command_capture_updates_existing_and_future_connections) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
 
@@ -39707,7 +39705,7 @@ TEST(legacy_loop, poll_command_capture_updates_existing_and_future_connections) 
 }
 
 TEST(legacy_loop, async_submit_and_close_paths) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     auto* c = loop->alloc_conn();
@@ -39739,7 +39737,7 @@ TEST(legacy_loop, async_submit_and_close_paths) {
 }
 
 TEST(legacy_loop, async_reclaim_pending_reclaims_ready_slots) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     auto* ready = loop->alloc_conn();
@@ -39823,7 +39821,7 @@ static void check_matching_response_read_timer_mutations_do_not_consume(rut::tes
 }
 
 TEST(legacy_async_loop, response_read_timer_owner_blocks_reuse_until_exact_expiry) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -39890,7 +39888,7 @@ TEST(legacy_async_loop, response_read_timer_owner_blocks_reuse_until_exact_expir
 
 TEST(legacy_async_loop, response_read_timer_cancel_requires_both_completions) {
     for (const bool cancel_first : {false, true}) {
-        auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+        auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
         REQUIRE(loop->init(0, -1).has_value());
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
@@ -39923,7 +39921,7 @@ TEST(legacy_async_loop, response_read_timer_cancel_requires_both_completions) {
 }
 
 TEST(legacy_loop, async_dispatch_stale_cqe_reclaims_slot) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     auto* c = loop->alloc_conn();
@@ -39945,7 +39943,7 @@ TEST(legacy_loop, async_dispatch_stale_cqe_reclaims_slot) {
 }
 
 TEST(legacy_loop, async_dispatch_clears_send_and_upstream_armed_flags) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     auto* c = loop->alloc_conn();
@@ -39975,7 +39973,7 @@ TEST(legacy_loop, async_dispatch_clears_send_and_upstream_armed_flags) {
 }
 
 TEST(legacy_loop, async_retry_deferred_accepts_reuses_reclaimed_slot) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     auto* c = loop->alloc_conn();
@@ -40004,7 +40002,7 @@ TEST(legacy_loop, async_retry_deferred_accepts_reuses_reclaimed_slot) {
 }
 
 TEST(legacy_loop, event_yield_fails_fast) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     auto initialized = loop->init(0, -1);
     REQUIRE(initialized);
     auto* c = loop->alloc_conn();
@@ -41148,7 +41146,7 @@ static void check_event_yield_502_body(rut::test::TestCase* _tc,
                                        u32 failure_case,
                                        bool is_head,
                                        bool request_http10 = false) {
-    auto loop_storage = std::make_unique<Loop>();
+    auto loop_storage = rut::make_mapped<Loop>();
     Loop& loop = *loop_storage;
     loop.setup();
     Connection* conn = loop.alloc_conn();
@@ -41159,9 +41157,9 @@ static void check_event_yield_502_body(rut::test::TestCase* _tc,
         static_cast<u8>(request_http10 ? HttpVersion::Http10 : HttpVersion::Http11);
     loop.timer.add(conn, loop.keepalive_timeout);
 
-    std::unique_ptr<RouteConfig> cfg;
+    rut::MappedUnique<RouteConfig> cfg;
     if (failure_case == 1 || failure_case == 4) {
-        cfg = std::make_unique<RouteConfig>();
+        cfg = rut::make_mapped<RouteConfig>();
         REQUIRE(cfg->add_upstream("api", 0x7F000001, 9000).has_value());
         conn->request_config.set_borrowed(cfg.get());
     }
@@ -49037,8 +49035,7 @@ TEST(tls_iouring, strict_bodyless_get_tls_preflight_reaches_precise_owner) {
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
 
     for (const RequestPolicyId policy :
          {RequestPolicyId::Http11FixedStrip, RequestPolicyId::Http11FixedTrimSpPreserveHtab}) {
@@ -49087,8 +49084,7 @@ TEST(tls_iouring, coalesced_bodyless_get_stashes_successor_and_begins_tls_504) {
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
     static constexpr u8 kRequest1[] =
         "GET /one?q=1 HTTP/1.1\r\nHost: client.example\r\nX-Test:\t keep \t\r\n\r\n";
     static constexpr u8 kRequest2[] = "GET /one HTTP/1.1\r\nHost: client.example\r\n\r\n";
@@ -49208,8 +49204,7 @@ TEST(tls_iouring, deferred_504_boundary_decrypts_successor_tail_buffered_during_
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
     static constexpr u8 kRequest1[] = "GET /one HTTP/1.1\r\nHost: client.example\r\n\r\n";
     static constexpr u8 kRequest2[] = "GET /one HTTP/1.1\r\nHost: client.example\r\n\r\n";
     constexpr u32 kRequest1Len = sizeof(kRequest1) - 1u;
@@ -49349,8 +49344,7 @@ TEST(tls_iouring, strict_bodyless_get_504_bridges_tls_send_and_retirement_in_bot
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
 
     for (const RequestPolicyId policy :
          {RequestPolicyId::Http11FixedStrip, RequestPolicyId::Http11FixedTrimSpPreserveHtab}) {
@@ -49447,8 +49441,7 @@ TEST(tls_iouring, strict_bodyless_get_504_rejects_wrong_token_and_timeout_proof)
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
     enum class Corruption : u8 {
         LogicalToken,
         Layout,
@@ -60869,8 +60862,7 @@ TEST(response_read_deadline, tls_complete_get_copy_owner_requires_full_profile_w
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
 
     for (const RequestPolicyId policy :
          {RequestPolicyId::Http11FixedStrip, RequestPolicyId::Http11FixedTrimSpPreserveHtab}) {
@@ -60949,8 +60941,7 @@ TEST(tls_iouring, deferred_boundary_drains_buffered_next_request_with_recv_still
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    std::unique_ptr<TlsServerContext, decltype(&destroy_tls_server_context)> context(
-        context_result.value(), destroy_tls_server_context);
+    auto context = TestTlsContext::adopt(context_result.value());
 
     ScopedIoUringLoopForRetirement guard;
     if (!guard.init()) SKIP("io_uring unavailable");
@@ -63035,7 +63026,7 @@ TEST(response_read_deadline_fixed_upload_head_policy_id2,
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(
@@ -63096,7 +63087,7 @@ TEST(response_read_deadline_fixed_upload_head_policy_id2,
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(
@@ -63114,7 +63105,7 @@ TEST(response_read_deadline_fixed_upload_head_policy_id2,
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(
@@ -63130,7 +63121,7 @@ TEST(response_read_deadline_fixed_upload_head_policy_id2,
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(
@@ -64999,7 +64990,7 @@ TEST(response_read_deadline_fixed_upload,
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
         REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(
@@ -65064,7 +65055,7 @@ TEST(response_read_deadline_fixed_upload,
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
         REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(
@@ -65099,7 +65090,7 @@ TEST(response_read_deadline_fixed_upload,
             ScopedIoUringLoopForRetirement guard;
             if (!guard.init()) SKIP("io_uring unavailable");
             auto* loop = guard.loop;
-            auto config_owner = std::make_unique<RouteConfig>();
+            auto config_owner = rut::make_mapped<RouteConfig>();
             auto& config = *config_owner;
             REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
             REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(
@@ -65162,7 +65153,7 @@ TEST(response_read_deadline_fixed_upload,
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
         REQUIRE(add_bodyless_non_head_response_read_deadline_bundle(
@@ -77107,7 +77098,7 @@ TEST(iouring_timeout_policy, timer_rearm_bounds_a_stuck_rendezvous) {
 }
 
 TEST(timeout_policy, explicit_policy_epoll_remains_zero_byte_fail_closed) {
-    auto loop = std::make_unique<EpollEventLoop>();
+    auto loop = rut::make_mapped<EpollEventLoop>();
     REQUIRE(loop->init(0, -1).has_value());
     Connection* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -79401,7 +79392,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
@@ -79444,7 +79435,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
@@ -79485,7 +79476,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
@@ -79533,7 +79524,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop->config_ptr = &active;
@@ -80995,7 +80986,7 @@ TEST(iouring_episode, current_partial_send_resubmits_with_current_episode) {
 #endif
 
 TEST(iouring_episode, generic_async_dispatch_fences_stale_and_neutral_events) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -81046,7 +81037,7 @@ TEST(iouring_episode, generic_async_dispatch_fences_stale_and_neutral_events) {
 }
 
 TEST(iouring_episode, generic_async_dispatch_reclaims_closed_stale_slot_once) {
-    auto loop = std::make_unique<EventLoop<AsyncMockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
@@ -89599,7 +89590,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(loop, config, kRouteMethodAny, &fixture));
@@ -89645,7 +89636,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(loop, config, kRouteMethodAny, &fixture));
@@ -89676,7 +89667,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(loop, config, kRouteMethodAny, &fixture));
@@ -89729,7 +89720,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(loop, config, kRouteMethodAny, &fixture));
@@ -89904,7 +89895,7 @@ TEST(response_read_deadline_fixed_upload_head_batch,
                     ScopedIoUringLoopForRetirement guard;
                     if (!guard.init()) SKIP("io_uring unavailable");
                     auto* loop = guard.loop;
-                    auto config_owner = std::make_unique<RouteConfig>();
+                    auto config_owner = rut::make_mapped<RouteConfig>();
                     auto& config = *config_owner;
                     PrebuiltD2Fixture fixture{};
                     REQUIRE(stage_unreachable_fixed_upload_head_wait(
@@ -90053,7 +90044,7 @@ TEST(response_read_deadline_fixed_upload_head_batch,
             ScopedIoUringLoopForRetirement guard;
             if (!guard.init()) SKIP("io_uring unavailable");
             auto* loop = guard.loop;
-            auto config_owner = std::make_unique<RouteConfig>();
+            auto config_owner = rut::make_mapped<RouteConfig>();
             auto& config = *config_owner;
             PrebuiltD2Fixture fixture{};
             REQUIRE(stage_unreachable_fixed_upload_head_wait(loop, config, route_method, &fixture));
@@ -90126,7 +90117,7 @@ TEST(response_read_deadline_fixed_upload_head_batch,
                 ScopedIoUringLoopForRetirement guard;
                 if (!guard.init()) SKIP("io_uring unavailable");
                 auto* loop = guard.loop;
-                auto config_owner = std::make_unique<RouteConfig>();
+                auto config_owner = rut::make_mapped<RouteConfig>();
                 auto& config = *config_owner;
                 PrebuiltD2Fixture fixture{};
                 REQUIRE(
@@ -90175,7 +90166,7 @@ TEST(response_read_deadline_fixed_upload_head_batch,
         ScopedIoUringLoopForRetirement guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto* loop = guard.loop;
-        auto config_owner = std::make_unique<RouteConfig>();
+        auto config_owner = rut::make_mapped<RouteConfig>();
         auto& config = *config_owner;
         PrebuiltD2Fixture fixture{};
         REQUIRE(stage_unreachable_fixed_upload_head_wait(loop, config, route_method, &fixture));
@@ -92340,7 +92331,7 @@ TEST(epoll_splice, relay_read_and_write_tokens_keep_episode_and_independent_fd_s
 #endif
 
 TEST(http2, buffered_upload_during_send_preserves_headroom_and_send_owner) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     // The legacy mock loop has no bulk budget; match production pool support.
     loop->pool.destroy();
@@ -92371,7 +92362,7 @@ TEST(http2, buffered_upload_during_send_preserves_headroom_and_send_owner) {
 }
 
 TEST(http2, buffered_upload_promotion_failure_closes_once) {
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     // The legacy mock loop has no bulk budget; match production pool support.
     loop->pool.destroy();
@@ -93038,7 +93029,7 @@ TEST(passive_health, timer_dispatch_records_pre_response_timeout_and_reclaims_at
     owner.config->upstreams[0].passive_health = test_passive_policy();
     owner.config->upstreams[0].passive_health.timeouts = 1;
     PinnedConfigSlot current = PinnedConfigSlot::borrowed(owner.config);
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     loop->config_ptr = &current;
     i32 client[2], origin[2];

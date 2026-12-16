@@ -14,7 +14,6 @@
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/ws_terminate.h"
 #endif
-#include <memory>
 
 namespace rut {
 
@@ -5391,7 +5390,8 @@ struct Parser {
         auto name = expect(TokenType::Ident);
         if (!name) return core::make_unexpected(name.error());
 
-        auto item = std::make_unique<AstItem>();
+        auto item = make_mapped<AstItem>();
+        if (!item) return frontend_error(FrontendError::OutOfMemory, span_from(*kw.value()));
         AstItem& out = *item;
         out.kind = AstItemKind::Func;
         out.func.name = name.value()->text;
@@ -7204,8 +7204,10 @@ struct Parser {
 
 }  // namespace
 
-[[nodiscard]] FrontendResult<AstFile*> parse_file(const LexedTokens& tokens, AstLimits limits) {
-    auto file = std::make_unique<AstFile>();
+[[nodiscard]] FrontendResult<MappedUnique<AstFile>> parse_file(const LexedTokens& tokens,
+                                                               AstLimits limits) {
+    auto file = make_mapped<AstFile>();
+    if (!file) return frontend_error(FrontendError::OutOfMemory);
     if (limits.max_upstream_backends == 0 ||
         limits.max_upstream_backends > AstUpstreamDecl::kMaxBackends)
         limits.max_upstream_backends = AstUpstreamDecl::kMaxBackends;
@@ -7356,7 +7358,7 @@ struct Parser {
         if (!p.push_file_item(item.value()))
             return frontend_error(FrontendError::TooManyItems, item.value().span);
     }
-    return file.release();
+    return file;
 }
 
 }  // namespace rut

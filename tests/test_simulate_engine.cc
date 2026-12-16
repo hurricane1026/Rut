@@ -13,7 +13,6 @@
 #include "rut/runtime/slice_pool.h"
 #include "rut/sim/simulate_engine.h"
 #include "test.h"
-#include <memory>
 
 #include <errno.h>
 #include <poll.h>
@@ -572,17 +571,17 @@ static bool compile_to_rir(const char* src, FrontendRirModule& rir) {
     if (!ast) {
         return false;
     }
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     if (!hir) {
         return false;
     }
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     if (!mir) {
         return false;
     }
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     auto lowered = lower_to_rir(*mir_owned, rir);
     if (!lowered) {
         return false;
@@ -596,7 +595,7 @@ static bool compile_to_rir(const char* src, FrontendRirModule& rir) {
         REQUIRE(lexed);                                              \
         auto ast = parse_file(lexed.value());                        \
         REQUIRE(ast);                                                \
-        std::unique_ptr<AstFile> ast_owned(ast.value());             \
+        auto& ast_owned = ast.value();                               \
         auto hir = analyze_file(*ast_owned);                         \
         REQUIRE_FALSE(hir);                                          \
         CHECK_EQ(static_cast<u8>(hir.error().code),                  \

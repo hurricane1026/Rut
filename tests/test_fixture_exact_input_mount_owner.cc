@@ -1,12 +1,12 @@
 #include "fixture_exact_input_mount_owner.h"
 #include "fixture_ipv4_topology.h"
+#include "rut/common/mapped_unique.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <limits>
-#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -1123,7 +1123,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    auto controller = std::make_unique<ExactInputMountRecoveryController>();
+    auto controller = rut::make_mapped<ExactInputMountRecoveryController>();
     ExactInputMountHandle handle;
     ExactInputMountDiagnostic diagnostic;
     if (!controller->start(kConfig.data(), kConfig.size(), handle, diagnostic)) {

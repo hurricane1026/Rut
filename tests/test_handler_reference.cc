@@ -50,9 +50,9 @@ constexpr Case kCases[] = {
 // All source/contract storage stays alive through checking and serialization.
 struct Fixture {
     char source[4096]{};
-    AstFile* ast = nullptr;
-    HirModule* hir = nullptr;
-    MirModule* mir = nullptr;
+    MappedUnique<AstFile> ast;
+    MappedUnique<HirModule> hir;
+    MappedUnique<MirModule> mir;
     FrontendRirModule rir{};
     VerifyHandlerAutomaton automaton{};
     VerifyPeerBinding bindings[3]{};
@@ -63,12 +63,7 @@ struct Fixture {
     VerifyResult compiler_result{};
     u32 root = 0;
 
-    ~Fixture() {
-        rir.destroy();
-        delete mir;
-        delete hir;
-        delete ast;
-    }
+    ~Fixture() { rir.destroy(); }
 
     bool prepare(const Case& test_case) {
         char path[1024];
@@ -85,13 +80,13 @@ struct Fixture {
         if (!lexed) return false;
         auto parsed = parse_file(lexed.value());
         if (!parsed) return false;
-        ast = parsed.value();
+        ast = parsed.value().take();
         auto analyzed = analyze_file(*ast);
         if (!analyzed) return false;
-        hir = analyzed.value();
+        hir = analyzed.value().take();
         auto lowered = build_mir(*hir);
         if (!lowered) return false;
-        mir = lowered.value();
+        mir = lowered.value().take();
         if (!lower_to_rir(*mir, rir) || rir.module.func_count != 1) return false;
         auto& fn = rir.module.functions[0];
         // Verify real lowered RIR before composing, including the codegen root.

@@ -10,7 +10,6 @@
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/route_method.h"
-#include <memory>
 #include <vector>
 
 namespace rut {
@@ -1689,9 +1688,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
 
 }  // namespace
 
-static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
-                                                 bool internal_strict_local_response_propagation,
-                                                 const HirRoute* standalone_route = nullptr) {
+[[nodiscard]] static FrontendResult<MappedUnique<MirModule>> build_mir_impl(
+    const HirModule& module,
+    bool internal_strict_local_response_propagation,
+    const HirRoute* standalone_route = nullptr) {
     for (u32 i = 0; i < module.functions.len; ++i)
         if (!module.functions[i].exprs.ok()) return frontend_error(FrontendError::OutOfMemory);
     for (u32 i = 0; i < module.routes.len; ++i)
@@ -1727,7 +1727,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                   module.exact_strict_local_response_bindings.len,
                   kMaxExactStrictLocalResponseBindings);
     if (!strict_table_valid) return frontend_error(FrontendError::UnsupportedSyntax, {});
-    auto mir = std::make_unique<MirModule>();
+    auto mir = make_mapped<MirModule>();
+    if (!mir) return frontend_error(FrontendError::OutOfMemory);
 
     for (u32 i = 0; i < module.response_policies.len; i++) {
         if (!mir->response_policies.push(module.response_policies[i]))
@@ -6824,18 +6825,20 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
     }
 
     if (invalid_redirect_policy) return frontend_error(FrontendError::UnsupportedSyntax);
-    return mir.release();
+    return mir;
 }
 
-FrontendResult<MirModule*> build_mir(const HirModule& module) {
+[[nodiscard]] FrontendResult<MappedUnique<MirModule>> build_mir(const HirModule& module) {
     return build_mir_impl(module, false);
 }
 
-FrontendResult<MirModule*> build_mir_route(const HirModule& module, const HirRoute& route) {
+[[nodiscard]] FrontendResult<MappedUnique<MirModule>> build_mir_route(const HirModule& module,
+                                                                      const HirRoute& route) {
     return build_mir_impl(module, false, &route);
 }
 
-FrontendResult<MirModule*> build_mir_for_internal_propagation(const HirModule& module) {
+[[nodiscard]] FrontendResult<MappedUnique<MirModule>> build_mir_for_internal_propagation(
+    const HirModule& module) {
     return build_mir_impl(module, true);
 }
 

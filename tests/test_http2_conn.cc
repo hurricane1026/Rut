@@ -4,6 +4,7 @@
 // built with the engine's own response writers (HPACK encoder), fed through
 // process(), and the decoded callbacks + emitted control frames are asserted.
 
+#include "rut/common/mapped_unique.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/callbacks_grpc.h"
 #include "rut/runtime/callbacks_h2.h"
@@ -11,7 +12,6 @@
 #include "rut/runtime/http2_frame.h"
 #include "rut/runtime/timer_wheel.h"
 #include "test.h"
-#include <memory>
 #ifdef __linux__
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -54,8 +54,8 @@ WsFrameAction h2_ws_close(void* ctx, WsOpcode, const u8*, u64, bool) {
 struct WsH2Fixture {
     SlicePool pool;
     RouteEntry route{};
-    std::unique_ptr<Connection> down = std::make_unique<Connection>();
-    std::unique_ptr<GrpcExchange> x = std::make_unique<GrpcExchange>();
+    rut::MappedUnique<Connection> down = rut::make_mapped<Connection>();
+    rut::MappedUnique<GrpcExchange> x = rut::make_mapped<GrpcExchange>();
     WsH2Fixture(u32 ordinary = 32, u32 bulk = 12) {
         if (!pool.init(ordinary, 0, SlicePool::kMaxCachedSlices, bulk).has_value())
             RUT_TRAP("HTTP/2 WebSocket fixture pool initialization failed");
@@ -166,7 +166,7 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
     WsH2Fixture f;
     REQUIRE(f.start());
     REQUIRE(ws_h2_open(*f.x));
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init_client();
     auto* stream = h2->open_stream(1);
     REQUIRE(stream != nullptr);
@@ -486,7 +486,7 @@ TEST(http2_websocket, required_subprotocol_rejects_before_accepting_and_at_upstr
 #endif
 
 TEST(http2_websocket, h1_response_translation_owns_accept_and_excludes_hop_fields) {
-    auto connection = std::make_unique<Connection>();
+    auto connection = rut::make_mapped<Connection>();
     connection->reset();
     u8 expected[] = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
     connection->ws_handshake_slice = SliceSlot::from_raw(expected, SlicePool::kSliceSize);
@@ -3730,12 +3730,12 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         return Result{d.resp_len, d.close_after_process};
     };
 
-    auto omitted = std::make_unique<RouteConfig>();
+    auto omitted = rut::make_mapped<RouteConfig>();
     const auto legacy = dispatch(omitted.get(), "/miss");
     CHECK_GT(legacy.response_len, 0u);
     CHECK_FALSE(legacy.close);
 
-    auto configured = std::make_unique<RouteConfig>();
+    auto configured = rut::make_mapped<RouteConfig>();
     StrictLocalResponsePolicySpec policy{};
     policy.version = StrictLocalResponseVersion::Http11;
     policy.status_code = 400;
@@ -3758,7 +3758,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     CHECK_GT(matched.response_len, 0u);
     CHECK_FALSE(matched.close);
 
-    auto partial = std::make_unique<RouteConfig>();
+    auto partial = rut::make_mapped<RouteConfig>();
     partial->unmatched_policy_ids[kRouteMethodOptions] = 1;
     const auto partial_miss = dispatch(partial.get(), "/miss");
     CHECK_EQ(partial_miss.response_len, 0u);
@@ -3767,7 +3767,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     // H2 exact matches fail closed until a strict H2 serializer exists. A raw
     // nonmatch still reaches the existing prefix route, while invalid inventory
     // and fragments close before staging a frame.
-    auto exact = std::make_unique<RouteConfig>();
+    auto exact = rut::make_mapped<RouteConfig>();
     StrictLocalResponsePolicySpec exact_policy = policy;
     exact_policy.status_code = 200;
     exact_policy.reason = {"OK", 2};
@@ -3800,7 +3800,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     // H2 has no checked H1 raw-target witness. Presence of normalized exact
     // inventory is therefore terminal even for a nonmatching path; it may not
     // be ignored in favor of Raw/prefix/unmatched routing.
-    auto normalized_exact = std::make_unique<RouteConfig>();
+    auto normalized_exact = rut::make_mapped<RouteConfig>();
     ExactStrictLocalResponseBinding normalized_bindings[kMaxExactStrictLocalResponseBindings]{};
     __builtin_memcpy(normalized_bindings[0].path, "/health/check/", 14);
     normalized_bindings[0].path_len = 14;
@@ -3818,13 +3818,13 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     CHECK_EQ(normalized_miss.response_len, 0u);
     CHECK(normalized_miss.close);
 
-    auto exact_tail = std::make_unique<RouteConfig>();
+    auto exact_tail = rut::make_mapped<RouteConfig>();
     exact_tail->exact_strict_local_response_bindings[15].reserved1 = 1;
     const auto tail_result = dispatch(exact_tail.get(), "/miss");
     CHECK_EQ(tail_result.response_len, 0u);
     CHECK(tail_result.close);
 
-    auto exact_count = std::make_unique<RouteConfig>();
+    auto exact_count = rut::make_mapped<RouteConfig>();
     exact_count->exact_strict_local_response_binding_count =
         kMaxExactStrictLocalResponseBindings + 1;
     const auto count_result = dispatch(exact_count.get(), "/miss");
@@ -3854,7 +3854,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
         h2_dispatch_request(d, 1, headers, 4, true);
         return Result{d.resp_len, d.close_after_process};
     };
-    auto pre_route = std::make_unique<RouteConfig>();
+    auto pre_route = rut::make_mapped<RouteConfig>();
     u16 pre_route_ids[kStrictLocalResponseMethodSlots]{};
     pre_route_ids[kRouteMethodTrace] = 1;
     u16 no_unmatched_pre[kStrictLocalResponseMethodSlots]{};
@@ -3954,7 +3954,7 @@ TEST(h2_serving, unmatched_metadata_miss_fail_closes_while_omitted_and_matched_a
     dispatch_while_forward_prepared("TRACE", true);
     dispatch_while_forward_prepared("GET", false);
 
-    auto forged_pre_route = std::make_unique<RouteConfig>();
+    auto forged_pre_route = rut::make_mapped<RouteConfig>();
     forged_pre_route->pre_route_policy_ids[kRouteMethodAny] = 1;
     const auto forged_pre_route_result = dispatch_method(forged_pre_route.get(), "GET", "/other");
     CHECK_EQ(forged_pre_route_result.response_len, 0u);

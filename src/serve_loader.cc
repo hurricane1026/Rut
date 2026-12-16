@@ -23,9 +23,6 @@
 #include "rut/runtime/ws_terminate.h"  // WsMessageHandlerFn
 #endif
 
-#include <memory>
-#include <new>
-
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -101,7 +98,7 @@ bool map_source(const char* path, LoadedProgram& out) {
     return true;
 }
 
-// Owns the heap-allocated intermediate IR (AST/HIR/MIR) and frees it when
+// Owns the mapped intermediate IR (AST/HIR/MIR) and frees it when
 // load_rut_program returns. These must outlive jit::codegen(): lowering
 // can leave RIR Str immediates (ConstStr, header/query names, regex
 // patterns) as views into HirModule::owned_strings — notably the bytes of
@@ -109,18 +106,9 @@ bool map_source(const char* path, LoadedProgram& out) {
 // Freeing earlier would JIT from dangling pointers. Frees in reverse
 // construction order on scope exit (covers every return path).
 struct HeapIR {
-    AstFile* ast = nullptr;
-    HirModule* hir = nullptr;
-    MirModule* mir = nullptr;
-
-    HeapIR() = default;
-    HeapIR(const HeapIR&) = delete;
-    HeapIR& operator=(const HeapIR&) = delete;
-    ~HeapIR() {
-        delete mir;
-        delete hir;
-        delete ast;
-    }
+    MappedUnique<AstFile> ast;
+    MappedUnique<HirModule> hir;
+    MappedUnique<MirModule> mir;
 };
 
 // Record a frontend diagnostic, copying its detail bytes into the
@@ -239,7 +227,7 @@ bool load_rut_program(const char* path,
             set_load_diag(err, ast.error());
             return false;
         }
-        ir.ast = ast.value();
+        ir.ast = ast.value().take();
     }
 
     err.stage = LoadStage::Analyze;
@@ -259,7 +247,7 @@ bool load_rut_program(const char* path,
         set_load_diag(err, hir.error());
         return false;
     }
-    ir.hir = hir.value();
+    ir.hir = hir.value().take();
 #if RUT_ENABLE_WEBSOCKET
     // Admission is already lowered through the ordinary HTTP handler. Keep
     // the ownership invariant at publication, without excluding its effects,
@@ -289,7 +277,7 @@ bool load_rut_program(const char* path,
         set_load_diag(err, mir.error());
         return false;
     }
-    ir.mir = mir.value();
+    ir.mir = mir.value().take();
 
     err.stage = LoadStage::Lower;
     auto lowered = lower_to_rir(*ir.mir, out.rir);
@@ -341,7 +329,7 @@ bool load_rut_program(const char* path,
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
                 }
-                auto callback = std::unique_ptr<HirRoute>(new (std::nothrow) HirRoute{});
+                auto callback = make_mapped<HirRoute>();
                 if (!callback) {
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
@@ -373,7 +361,7 @@ bool load_rut_program(const char* path,
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
                 }
-                const std::unique_ptr<MirModule> kCallbackMir(built.value());
+                const auto kCallbackMir = built.value().borrow();
                 FrontendRirModule callback_rir{};
                 err.stage = LoadStage::Lower;
                 auto lowered_callback = lower_to_rir(*kCallbackMir, callback_rir);

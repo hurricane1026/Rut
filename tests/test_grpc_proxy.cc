@@ -1,5 +1,6 @@
 #include "posix.h"
 #include "route_config_fixture.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/types.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/epoll_event_loop.h"
@@ -21,7 +22,6 @@
 #endif
 #include <atomic>
 #include <cstdlib>
-#include <memory>
 
 #include <errno.h>
 #include <poll.h>
@@ -91,7 +91,7 @@ struct WebSocketWireProgram {
     using Program = LoadedProgram;
     static constexpr bool kNative = false;
 #endif
-    std::unique_ptr<Program> program = std::make_unique<Program>();
+    rut::MappedUnique<Program> program = rut::make_mapped<Program>();
     ~WebSocketWireProgram() { program->destroy(); }
     bool load(const char* source, u32 length) {
         char path[256];
@@ -1092,20 +1092,20 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                        bool opening_timeout = false,
                        bool http1 = false) {
 #if RUT_ENABLE_WEBSOCKET
-    auto server = std::make_unique<EchoServer>();
+    auto server = rut::make_mapped<EchoServer>();
     server->websocket = true;
     server->http1 = http1;
     server->connect_protocol = upstream_support;
     if (opening_timeout) server->reply_mode = 6;
     REQUIRE(server->start(tls, false, !http1));
-    auto shard = std::make_unique<Shard<Loop>>();
+    auto shard = rut::make_mapped<Shard<Loop>>();
     const int lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
     if (!shard->init(0, lfd).has_value()) {
         close(lfd);
         SKIP("backend unavailable");
     }
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(cfg->add_upstream("chat", 0x7f000001, get_port(server->listen_fd)).has_value());
     cfg->upstreams[0].http2 = !http1;
     if (tls) {
@@ -1484,11 +1484,11 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
                           bool upstream_support = true,
                           bool opening_timeout = false) {
 #if RUT_ENABLE_WEBSOCKET
-    auto server = std::make_unique<EchoServer>();
+    auto server = rut::make_mapped<EchoServer>();
     server->websocket = true;
     server->connect_protocol = upstream_support;
     REQUIRE(server->start(tls));
-    auto shard = std::make_unique<Shard<Loop>>();
+    auto shard = rut::make_mapped<Shard<Loop>>();
     const int lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
     if (!shard->init(0, lfd).has_value()) {
@@ -1498,7 +1498,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
     UpstreamConcurrency concurrency{};
     concurrency.reset();
     shard->loop->upstream_cc = &concurrency;
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(config->add_upstream("chat", 0x7f000001, get_port(server->listen_fd)).has_value());
     config->upstreams[0].http2 = true;
     config->upstreams[0].max_inflight = 2;
@@ -1775,9 +1775,9 @@ void streaming_case(rut::test::TestCase* _tc,
                     bool large_first = false,
                     bool upstream_tls = false,
                     bool mutual = false) {
-    auto server = std::make_unique<EchoServer>();
+    auto server = rut::make_mapped<EchoServer>();
     REQUIRE(server->start(upstream_tls, mutual));
-    auto shard = std::make_unique<Shard<Loop>>();
+    auto shard = rut::make_mapped<Shard<Loop>>();
     const int lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
     if (!shard->init(0, lfd).has_value()) {
@@ -1808,7 +1808,7 @@ void streaming_case(rut::test::TestCase* _tc,
         LoadedProgram program;
         ~Program() { program.destroy(); }
     };
-    auto compiled = std::make_unique<Program>();
+    auto compiled = rut::make_mapped<Program>();
     if (tls || upstream_tls) {
         char path[256];
         REQUIRE(grpc_temp_template(path, sizeof(path), "rut-grpc-XXXXXX"));
@@ -2052,9 +2052,10 @@ void streaming_case(rut::test::TestCase* _tc,
 }
 
 TEST(grpc_proxy, echo_reference_backpressures_upload_until_response_window_opens) {
-    auto server = std::make_unique<EchoServer>();
-    std::unique_ptr<nghttp2_session, decltype(&nghttp2_session_del)> upstream(
-        server->create_session(), &nghttp2_session_del);
+    auto server = rut::make_mapped<EchoServer>();
+    auto upstream = rut::UniquePtr<nghttp2_session, [](nghttp2_session* session) noexcept {
+        nghttp2_session_del(session);
+    }>::adopt(server->create_session());
     REQUIRE(upstream != nullptr);
     Client client;
     REQUIRE(client.init_session());
@@ -2333,9 +2334,9 @@ TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
 TEST(http2_websocket, h1_closing_deadline_cancels_blocked_send_and_reclaims_session) {
     SyncCloseGrpcDriveFixture loop;
     REQUIRE(loop.pool_ready);
-    auto down = std::make_unique<Connection>();
+    auto down = rut::make_mapped<Connection>();
     down->reset();
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init_client();
     h2->grpc.websocket_http1_downstream = true;
     REQUIRE(h2->open_stream(1) != nullptr);
@@ -2360,7 +2361,7 @@ TEST(http2_websocket, h1_closing_deadline_cancels_blocked_send_and_reclaims_sess
 TEST(http2_websocket, reset_releases_stream_slot_and_all_buffered_credit) {
     GrpcDriveFixture loop;
     REQUIRE(loop.pool_ready);
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init_client();
     h2->grpc.busy = true;
     Connection down;
@@ -3012,15 +3013,15 @@ TEST(http2_websocket, upstream_failure_after_response_half_close_releases_live_u
     for (u32 mode = 0; mode < 3; ++mode) {
         GrpcDriveFixture loop;
         REQUIRE(loop.pool_ready);
-        auto upstream = std::make_unique<Connection>();
+        auto upstream = rut::make_mapped<Connection>();
         upstream->reset();
-        auto h2 = std::make_unique<Http2Conn>();
+        auto h2 = rut::make_mapped<Http2Conn>();
         h2->init_client();
         h2->grpc.upstream = true;
         loop.bind_h2(*upstream, h2.get());
         loop.grpc_upstreams = loop.conn_handle_of(*upstream);
         REQUIRE(h2->open_stream(1) != nullptr);
-        auto x = std::make_unique<GrpcExchange>();
+        auto x = rut::make_mapped<GrpcExchange>();
         x->init();
         x->websocket = x->ws_accepted = x->response_end = true;
         x->upstream = loop.conn_handle_of(*upstream);
@@ -3474,7 +3475,7 @@ TEST(grpc_proxy, first_large_streaming_rpc_iouring) {
 }
 TEST(grpc_proxy, failed_connect_ejects_selected_backend) {
     GrpcBackendHealthReset health_reset{};
-    auto loop = std::make_unique<EventLoop<MockBackend>>();
+    auto loop = rut::make_mapped<EventLoop<MockBackend>>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* health = backend_health(0, 0);
     REQUIRE(health != nullptr);
@@ -3493,7 +3494,7 @@ TEST(grpc_proxy, failed_connect_ejects_selected_backend) {
 }
 TEST(grpc_proxy, successful_rpc_clears_consecutive_failures) {
     GrpcBackendHealthReset health_reset{};
-    auto loop = std::make_unique<EpollEventLoop>();
+    auto loop = rut::make_mapped<EpollEventLoop>();
     REQUIRE(loop->init(0, -1).has_value());
     auto* health = backend_health(0, 0);
     REQUIRE(health != nullptr);
@@ -5028,7 +5029,7 @@ namespace {
 // missing CA file, or a mismatched client key.
 template <typename Loop>
 void tls_rejection_case(rut::test::TestCase* _tc, u32 mode) {
-    auto server = std::make_unique<EchoServer>();
+    auto server = rut::make_mapped<EchoServer>();
     REQUIRE(server->start(true, mode == 1, mode != 2));
     struct TemporaryCa {
         char path[256]{};
@@ -5087,7 +5088,7 @@ void tls_rejection_case(rut::test::TestCase* _tc, u32 mode) {
         EVP_PKEY_free(key);
         REQUIRE(written);
     }
-    auto shard = std::make_unique<Shard<Loop>>();
+    auto shard = rut::make_mapped<Shard<Loop>>();
     const i32 listener = create_listen_socket(0).value_or(-1);
     REQUIRE(listener >= 0);
     if (!shard->init(0, listener)) {
@@ -5196,16 +5197,21 @@ TEST(grpc_proxy, path_only_log_validates_the_complete_target_before_redaction) {
     CHECK(memchr(entry.path, '?', sizeof(entry.path)) == nullptr);
 
     entry = {};
-    const std::string long_query = "/service/Method?private=" + std::string(256, 'q');
-    grpc_log_target(entry, {long_query.data(), static_cast<u32>(long_query.size())}, true);
+    constexpr char kPrefix[] = "/service/Method?private=";
+    char long_query[sizeof(kPrefix) - 1 + 256];
+    memcpy(long_query, kPrefix, sizeof(kPrefix) - 1);
+    memset(long_query + sizeof(kPrefix) - 1, 'q', 256);
+    grpc_log_target(entry, {long_query, sizeof(long_query)}, true);
     CHECK_EQ(entry.target_state, AccessLogTargetState::Complete);
     CHECK((Str{entry.path, entry.target_length}.eq(lit_str("/service/Method"))));
 
     entry = {};
-    std::string long_path(129u, 'p');
+    constexpr char kSuffix[] = "?private=fixture";
+    char long_path[129 + sizeof(kSuffix) - 1];
+    memset(long_path, 'p', 129);
     long_path[0] = '/';
-    long_path += "?private=fixture";
-    grpc_log_target(entry, {long_path.data(), static_cast<u32>(long_path.size())}, true);
+    memcpy(long_path + 129, kSuffix, sizeof(kSuffix) - 1);
+    grpc_log_target(entry, {long_path, sizeof(long_path)}, true);
     CHECK_EQ(entry.target_state, AccessLogTargetState::OverLimit);
     CHECK_EQ(entry.target_length, 129u);
     CHECK_EQ(entry.path[0], '\0');
@@ -5222,9 +5228,9 @@ TEST(grpc_proxy, path_only_log_validates_the_complete_target_before_redaction) {
 
 template <typename Loop>
 static void grpc_path_only_log_case(rut::test::TestCase* _tc) {
-    auto server = std::make_unique<EchoServer>();
+    auto server = rut::make_mapped<EchoServer>();
     REQUIRE(server->start());
-    auto shard = std::make_unique<Shard<Loop>>();
+    auto shard = rut::make_mapped<Shard<Loop>>();
     const int lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
     if (!shard->init(0, lfd).has_value()) {
@@ -5282,7 +5288,7 @@ TEST(grpc_proxy, path_only_legacy_log_iouring) {
 TEST(grpc_proxy, log_overflow_does_not_duplicate_or_lose_rpc_accounting) {
     ShardMetrics metrics;
     metrics.init();
-    auto ring = std::make_unique<AccessLogRing>();
+    auto ring = rut::make_mapped<AccessLogRing>();
     ring->init();
     AccessLogEntry entry{};
     for (u32 i = 0; i < AccessLogRing::kCapacity; i++) CHECK(ring->push(entry));
@@ -5291,7 +5297,7 @@ TEST(grpc_proxy, log_overflow_does_not_duplicate_or_lose_rpc_accounting) {
         AccessLogRing* access_log;
         SourceLiveAccessLogProducer* live_access_log;
     } loop{&metrics, ring.get(), nullptr};
-    auto exchange = std::make_unique<GrpcExchange>();
+    auto exchange = rut::make_mapped<GrpcExchange>();
     exchange->init();
     exchange->observed = true;
     exchange->started_us = monotonic_us();
@@ -5307,7 +5313,7 @@ TEST(grpc_proxy, log_overflow_does_not_duplicate_or_lose_rpc_accounting) {
 }
 
 TEST(grpc_proxy, late_failed_upload_data_is_included_in_access_log) {
-    auto transport = std::make_unique<EpollEventLoop>();
+    auto transport = rut::make_mapped<EpollEventLoop>();
     REQUIRE(transport->init(0, -1).has_value());
     Connection* down = transport->alloc_conn();
     REQUIRE(down != nullptr);
@@ -5315,7 +5321,7 @@ TEST(grpc_proxy, late_failed_upload_data_is_included_in_access_log) {
     Http2Conn* h2 = transport->resolve_h2(*down);
     REQUIRE(h2 != nullptr);
     h2->init();
-    auto exchange = std::make_unique<GrpcExchange>();
+    auto exchange = rut::make_mapped<GrpcExchange>();
     exchange->init();
     exchange->request_bytes = 100;
     exchange->failure = 14;
@@ -5326,7 +5332,7 @@ TEST(grpc_proxy, late_failed_upload_data_is_included_in_access_log) {
     exchange->observed = true;
     exchange->response_end_sent = true;
     exchange->started_us = monotonic_us();
-    auto ring = std::make_unique<AccessLogRing>();
+    auto ring = rut::make_mapped<AccessLogRing>();
     ring->init();
     struct LogLoop {
         ShardMetrics* metrics;
@@ -5444,7 +5450,7 @@ TEST(http2_websocket, h1_receive_returns_after_pending_send_timer_close) {
 }
 
 TEST(grpc_proxy, live_log_keeps_bytes_only_output) {
-    auto ring = std::make_unique<LiveAccessLogRing>();
+    auto ring = rut::make_mapped<LiveAccessLogRing>();
     ring->init();
     i32 fds[2];
     REQUIRE(rut::test::nonblocking_pipe(fds) == 0);
@@ -5464,7 +5470,7 @@ TEST(grpc_proxy, live_log_keeps_bytes_only_output) {
         AccessLogRing* access_log;
         SourceLiveAccessLogProducer* live_access_log;
     } loop{&metrics, nullptr, &producer};
-    auto exchange = std::make_unique<GrpcExchange>();
+    auto exchange = rut::make_mapped<GrpcExchange>();
     exchange->init();
     exchange->observed = true;
     exchange->started_us = monotonic_us();
@@ -5505,7 +5511,7 @@ TEST(grpc_proxy, live_host_log_skips_http2_publication) {
         AccessLogRing* access_log;
         SourceLiveAccessLogProducer* live_access_log;
     } loop{&metrics, nullptr, &producer};
-    auto exchange = std::make_unique<GrpcExchange>();
+    auto exchange = rut::make_mapped<GrpcExchange>();
     exchange->init();
     exchange->observed = true;
     exchange->started_us = monotonic_us();
@@ -5529,8 +5535,8 @@ int main(int argc, char** argv) {
 }
 
 TEST(load_balance, sites_shards_shared_load_and_config_lifetimes) {
-    auto cfg = std::make_unique<RouteConfig>();
-    auto next = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
+    auto next = rut::make_mapped<RouteConfig>();
     // Selection now reads endpoint weights from the declared upstream metadata.
     for (auto* snapshot : {cfg.get(), next.get()}) {
         REQUIRE(snapshot->add_upstream("api", 0x7f000001, 9001));
@@ -5555,7 +5561,7 @@ TEST(load_balance, sites_shards_shared_load_and_config_lifetimes) {
     // A failed connect can release its active count before retry selection. Keep
     // that endpoint out of this request's retry candidates even when it now
     // appears to have the fewest active requests.
-    auto retry_cfg = std::make_unique<RouteConfig>();
+    auto retry_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(retry_cfg->add_upstream("api", 0x7f000001, 9001));
     REQUIRE(retry_cfg->add_upstream_backend(0, 0x7f000001, 9002));
     retry_cfg->backend_selection[0].active[0][1] = 1;
@@ -5580,8 +5586,8 @@ TEST(load_balance, sites_shards_shared_load_and_config_lifetimes) {
 TEST(load_balance, grpc_rpc_count_is_independent_of_connection_and_optional_cap) {
     GrpcDriveFixture loop;
     u32 active = 2;
-    auto x = std::make_unique<GrpcExchange>();
-    auto y = std::make_unique<GrpcExchange>();
+    auto x = rut::make_mapped<GrpcExchange>();
+    auto y = rut::make_mapped<GrpcExchange>();
     x->init();
     y->init();
     x->backend_active = y->backend_active = &active;
@@ -5600,7 +5606,7 @@ TEST(load_balance, grpc_dispatch_balances_independent_rpcs_and_releases_on_close
         bool submit_connect(Connection&, const void*, u32) { return true; }
     } loop;
     REQUIRE(loop.init(0, -1).has_value());
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(cfg->add_upstream("grpc", 0x7f000001, 9001).has_value());
     REQUIRE(cfg->upstreams[0].add_addr(0x7f000001, 9002));
     cfg->upstreams[0].http2 = true;
@@ -5681,7 +5687,7 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
         bool submit_connect(Connection&, const void*, u32) { return true; }
     } loop;
     REQUIRE(loop.init(0, -1).has_value());
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(cfg->add_upstream("grpc", 0x7f000001, 9001).has_value());
     REQUIRE(cfg->upstreams[0].add_addr(0x7f000001, 9002));
     cfg->upstreams[0].http2 = true;

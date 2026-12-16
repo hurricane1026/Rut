@@ -1,3 +1,4 @@
+#include "rut/common/mapped_unique.h"
 #include "rut/common/rate_limit_key_spec.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/ast.h"
@@ -7,7 +8,6 @@
 #include "rut/compiler/rir_printer.h"
 #include "rut/compiler/verifier.h"
 #include "test.h"
-#include <memory>
 #include <string>
 
 using namespace rut;
@@ -2832,20 +2832,20 @@ TEST(RirPrinter, StrictLocalResponseForgedMetadataPrintsOneSafeMarker) {
     REQUIRE(mod.strict_local_response_policies[0].reason.try_set_len(
         kMaxStrictLocalResponseReasonLen + 1));
     check_marker(mod);
-    auto empty_forgery = std::make_unique<Module>();
+    auto empty_forgery = rut::make_mapped<Module>();
     empty_forgery->unmatched_policy_ids[kRouteMethodOptions] = 1;
     check_marker(*empty_forgery);
-    empty_forgery = std::make_unique<Module>();
+    empty_forgery = rut::make_mapped<Module>();
     empty_forgery->exact_strict_local_response_bindings[3].reserved1 = 1;
     check_marker(*empty_forgery);
-    empty_forgery = std::make_unique<Module>();
+    empty_forgery = rut::make_mapped<Module>();
     empty_forgery->exact_strict_local_response_bindings[3].path_view =
         static_cast<ExactPathView>(255);
     check_marker(*empty_forgery);
-    empty_forgery = std::make_unique<Module>();
+    empty_forgery = rut::make_mapped<Module>();
     empty_forgery->pre_route_policy_ids[kRouteMethodAny] = 0xffffu;
     check_marker(*empty_forgery);
-    empty_forgery = std::make_unique<Module>();
+    empty_forgery = rut::make_mapped<Module>();
     empty_forgery->pre_route_policy_ids[kRouteMethodTrace] = 0xffffu;
     check_marker(*empty_forgery);
 }

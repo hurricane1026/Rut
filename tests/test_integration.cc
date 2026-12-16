@@ -4,6 +4,7 @@
 #include "fixtures/envoy_oracle_milestone_s.inc"
 #include "framing_selection_preflight_fixture.h"
 #include "route_config_fixture.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -11,6 +12,7 @@
 #include "rut/compiler/parser.h"
 #include "rut/compiler/rir_builder.h"
 #include "rut/compiler/verifier.h"
+#include "rut/runtime/mapped_array.h"
 #if RUT_ENABLE_JIT_TESTS
 #include "rut/jit/codegen.h"
 #include "rut/jit/jit_engine.h"
@@ -40,7 +42,6 @@
 #include <climits>
 #include <cstdint>
 #include <filesystem>
-#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -1394,13 +1395,13 @@ TEST(rate_limit_dsl, decorator_compiles_to_route_limit) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -1435,13 +1436,13 @@ TEST(rate_limit_dsl, accepts_exact_u32_second_window_boundary) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     CHECK_EQ(rir.module.functions[0].rate_limit.rules[0].window_sec, 0xffffffffu);
@@ -1457,13 +1458,13 @@ TEST(rate_limit_dsl, accepts_one_millisecond_past_legacy_u32_second_boundary) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     CHECK_EQ(rir.module.functions[0].rate_limit.rules[0].window_sec, 4294967296);
@@ -1490,13 +1491,13 @@ TEST(rate_limit_dsl, preserves_representable_large_tau) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     const auto& rule = rir.module.functions[0].rate_limit.rules[0];
@@ -1538,13 +1539,13 @@ TEST(timer_dsl, compiles_to_timer_function) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -1569,13 +1570,13 @@ TEST(timer_dsl, registration_idempotent_for_timer_only) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -1612,7 +1613,7 @@ TEST(timer_dsl, rejects_body_without_terminal) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     CHECK(!hir);
 }
@@ -1626,7 +1627,7 @@ TEST(timer_dsl, rejects_req_access_in_body) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(!hir);
     CHECK(hir.error().detail.eq(
@@ -1644,7 +1645,7 @@ TEST(timer_dsl, rejects_req_header_mutation_in_body) {
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = analyze_file(*ast_owned);
         REQUIRE(!hir);
         CHECK(hir.error().detail.eq(
@@ -1662,7 +1663,7 @@ TEST(timer_dsl, rejects_wait_in_body) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(!hir);
     CHECK(hir.error().detail.len.value() != 0);
@@ -1684,13 +1685,13 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -1748,13 +1749,13 @@ TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_itera
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -1811,13 +1812,13 @@ TEST(timer_dsl, static_loop_if_effects_run_only_on_selected_returning_branch) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -1874,13 +1875,13 @@ TEST(timer_dsl, compound_timer_continue_and_break_preserve_effect_counts) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -1937,13 +1938,13 @@ TEST(timer_dsl, compound_timer_break_targets_innermost_loop) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -2002,13 +2003,13 @@ TEST(timer_dsl, scalar_match_timer_continue_and_break_preserve_effect_counts) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -2065,13 +2066,13 @@ TEST(timer_dsl, scalar_match_timer_break_targets_innermost_loop) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -2131,13 +2132,13 @@ TEST(timer_dsl, static_loop_match_effects_respect_arm_and_prelude_guards) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -2193,13 +2194,13 @@ TEST(timer_dsl, timer_body_guard_failure_skips_later_effects_and_success_reuses_
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -2266,13 +2267,13 @@ TEST(timer_dsl, wait_frame_preserves_handle_and_rejects_short_frames_before_effe
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE(rir::verify_module(rir.module).ok);
@@ -2377,13 +2378,13 @@ TEST(timer_dsl, body_compiles_to_executable_handler) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE_EQ(rir.module.func_count, 1u);
@@ -2414,13 +2415,13 @@ TEST(timer_dsl, body_guard_else_path_executes) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -2453,7 +2454,7 @@ TEST(timer_dsl, rejects_guard_match_forward_in_body) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(!hir);
     CHECK(hir.error().detail.len.value() != 0);
@@ -2472,7 +2473,7 @@ TEST(timer_dsl, rejects_websocket_terminate_in_body) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(!hir);
 }
@@ -2489,10 +2490,10 @@ TEST(timer_dsl, timer_before_routes_does_not_consume_http_capacity) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     // 1 timer + 3 HTTP routes all present.
     CHECK_EQ(hir_owned->routes.len, 4u);
 }
@@ -2506,10 +2507,10 @@ TEST(timer_dsl, accepts_millisecond_intervals) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE_EQ(hir_owned->routes.len, 2u);
     CHECK_EQ(hir_owned->routes[0].timer_interval_ms, 500u);
     CHECK_EQ(hir_owned->routes[1].timer_interval_ms, 1500u);
@@ -2524,7 +2525,7 @@ TEST(timer_dsl, rejects_shard_selector_beyond_max_shards) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(!hir);
     CHECK(hir.error().detail.len.value() != 0);
@@ -2538,13 +2539,13 @@ TEST(timer_dsl, shard_selector_threads_to_rir) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE_EQ(rir.module.func_count, 1u);
@@ -2560,13 +2561,13 @@ TEST(timer_dsl, no_shard_selector_defaults_to_every_shard) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
     REQUIRE_EQ(rir.module.func_count, 1u);
@@ -2581,7 +2582,7 @@ TEST(timer_dsl, no_shard_selector_defaults_to_every_shard) {
 // structural headroom that makes the independence hold.
 TEST(timer_dsl, timers_have_dedicated_route_headroom) {
     using namespace rut;
-    auto mod = std::make_unique<HirModule>();  // HirModule is too large for the stack
+    auto mod = rut::make_mapped<HirModule>();  // HirModule is too large for the stack
     const u32 cap = sizeof(mod->routes.data) / sizeof(mod->routes.data[0]);
     CHECK_EQ(cap, HirModule::kMaxRoutes + HirModule::kMaxTimers);
 }
@@ -2600,7 +2601,7 @@ TEST(timer_dsl, rejects_more_than_max_timers) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     CHECK(!hir);  // >kMaxTimers rejected in the frontend, before JIT/config
 }
@@ -2671,8 +2672,8 @@ TEST(timer, shard_pinned_timer_fires_on_matching_shard_only) {
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1000, &timer_probe_fn, /*shard=*/1));
 
-    auto loop0 = std::make_unique<EpollEventLoop>();
-    auto loop1 = std::make_unique<EpollEventLoop>();
+    auto loop0 = rut::make_mapped<EpollEventLoop>();
+    auto loop1 = rut::make_mapped<EpollEventLoop>();
     REQUIRE(loop0->pool.init(8));
     REQUIRE(loop1->pool.init(8));
     loop0->shard_id = 0;
@@ -2700,8 +2701,8 @@ TEST(timer, coordinator_dispatches_and_coalesces_by_config) {
     RouteConfig replacement{};
     REQUIRE(replacement.add_timer("replacement", 11, 1000, &timer_probe_fn, 1));
 
-    auto scheduler = std::make_unique<EpollEventLoop>();
-    auto worker = std::make_unique<EpollEventLoop>();
+    auto scheduler = rut::make_mapped<EpollEventLoop>();
+    auto worker = rut::make_mapped<EpollEventLoop>();
     REQUIRE(scheduler->pool.init(8));
     REQUIRE(worker->pool.init(8));
     ShardMetrics scheduler_metrics{}, worker_metrics{};
@@ -2769,7 +2770,7 @@ TEST(timer, event_loop_fires_due_timer) {
     using namespace rut;
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1000, &timer_probe_fn));
-    auto loop = std::make_unique<EpollEventLoop>();
+    auto loop = rut::make_mapped<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
@@ -2789,7 +2790,7 @@ TEST(timer, event_loop_timer_json_allocates_scratch_and_counts_invocation) {
     using namespace rut;
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("json", 1, 1000, &timer_json_fn));
-    auto loop = std::make_unique<EpollEventLoop>();
+    auto loop = rut::make_mapped<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
@@ -2808,7 +2809,7 @@ TEST(timer, event_loop_timer_pool_failure_skips_and_reschedules) {
     using namespace rut;
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("json", 1, 1000, &timer_json_fn));
-    auto loop = std::make_unique<EpollEventLoop>();
+    auto loop = rut::make_mapped<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
@@ -2843,7 +2844,7 @@ TEST(timer, io_uring_loop_fires_due_timer) {
     using namespace rut;
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("t", 1, /*interval_ms=*/1000, &timer_probe_fn));
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     REQUIRE(loop->pool.init(8));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop->config_ptr = &active;
@@ -2869,7 +2870,7 @@ template <typename Loop>
 static void test_precise_background_timer_on_idle_shard(rut::test::TestCase* _tc, bool remote) {
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("pulse", 5, 25, &precise_timer_probe, remote ? 1 : -1));
-    auto loop = std::make_unique<Loop>();
+    auto loop = rut::make_mapped<Loop>();
     const i32 listener = create_listen_socket(0).value_or(-1);
     REQUIRE(listener >= 0);
     const auto init = loop->init(remote ? 1 : 0, listener, 0, 32);
@@ -2887,7 +2888,7 @@ static void test_precise_background_timer_on_idle_shard(rut::test::TestCase* _tc
     loop->config_ptr = &active;
     BackgroundTimerDispatch dispatch{};
     dispatch.shard_count = 2;
-    auto scheduler = remote ? std::make_unique<Loop>() : nullptr;
+    auto scheduler = remote ? rut::make_mapped<Loop>() : rut::MappedUnique<Loop>{};
     if (remote) {
         const bool attached = loop->attach_shard_work(dispatch);
         if (!attached) {
@@ -2939,7 +2940,7 @@ template <typename Loop>
 static void check_dynamic_timer_wakes_idle_loop(rut::test::TestCase* _tc) {
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("callback", 8, 60000, &precise_timer_probe));
-    auto loop = std::make_unique<Loop>();
+    auto loop = rut::make_mapped<Loop>();
     const i32 listener = create_listen_socket(0).value_or(-1);
     REQUIRE(listener >= 0);
     const auto initialized = loop->init(0, listener, 0, 32);
@@ -3014,7 +3015,7 @@ TEST(timer, rearms_on_config_swap) {
     RouteConfig cfg_b{};
     REQUIRE(cfg_b.add_timer("b", 1, /*interval_ms=*/1000, &timer_probe_fn));
 
-    auto loop = std::make_unique<EpollEventLoop>();
+    auto loop = rut::make_mapped<EpollEventLoop>();
     REQUIRE(loop->pool.init(8));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg_a);
     loop->config_ptr = &active;
@@ -3045,13 +3046,13 @@ TEST(rate_limit_dsl, by_clause_compiles_to_key_spec) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -3149,13 +3150,13 @@ TEST(rate_limit_dsl, by_single_source) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -3177,13 +3178,13 @@ TEST(rate_limit_dsl, stacked_decorators_compile_to_rules) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -3209,13 +3210,13 @@ TEST(rate_limit_dsl, scope_global_compiles) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -3237,13 +3238,13 @@ TEST(rate_limit_dsl, default_scope_is_shard) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -3265,13 +3266,13 @@ TEST(rate_limit_dsl, burst_compiles) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -3322,13 +3323,13 @@ TEST(rate_limit_dsl, e2e_429_over_limit) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -3396,13 +3397,13 @@ TEST(throttle_dsl, decorator_compiles_to_bps) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -6903,9 +6904,12 @@ TEST(uring, simultaneous_peer_close_burst_does_not_fail_backend) {
         return;
     }
 
-    auto conns = std::make_unique<Connection[]>(kPeers);
-    auto local = std::make_unique<i32[]>(kPeers);
-    auto peer = std::make_unique<i32[]>(kPeers);
+    rut::MappedArray<Connection> conns;
+    REQUIRE(conns.init(kPeers));
+    rut::MappedArray<i32> local;
+    REQUIRE(local.init(kPeers));
+    rut::MappedArray<i32> peer;
+    REQUIRE(peer.init(kPeers));
     u32 made = 0;
     for (; made < kPeers; ++made) {
         i32 fds[2];
@@ -6935,7 +6939,7 @@ TEST(uring, simultaneous_peer_close_burst_does_not_fail_backend) {
         // hang guard; a healthy run drains all terminals in a handful of waits.
         for (u32 attempt = 0; attempt < 64 && eofs < kPeers && backend.failure_code() == 0;
              ++attempt) {
-            const u32 n = backend.wait(events, kMaxEventsPerWait, conns.get(), kPeers);
+            const u32 n = backend.wait(events, kMaxEventsPerWait, conns.data(), kPeers);
             // Real add_recv tokens are all in range: the linear fallback scan
             // must stay off for the whole burst.
             out_of_range_seen |= backend.downstream_recv_terminal_out_of_range_windows != 0;
@@ -7472,7 +7476,7 @@ static void arm_paused_upstream(Connection& conn) {
 // Cancel wins, recv CQE arrives first: account the recv, but DON'T re-arm until the
 // cancel's own CQE drains.
 TEST(uring, upstream_recv_pause_cancel_wins_recv_first_rearms_on_cancel) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);  // no io_uring here — add_recv_upstream can't queue; skip
         return;
@@ -7498,7 +7502,7 @@ TEST(uring, upstream_recv_pause_cancel_wins_recv_first_rearms_on_cancel) {
 // Cancel wins, the cancel's CQE arrives first: don't re-arm yet (recv still armed),
 // then re-arm when the recv CQE lands.
 TEST(uring, upstream_recv_pause_cancel_cqe_first_rearms_on_recv) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7525,7 +7529,7 @@ TEST(uring, upstream_recv_pause_cancel_cqe_first_rearms_on_recv) {
 // fresh recv would be armed and the stale -ECANCELED would then clobber it. The
 // cancel_inflight flag (not the early-cleared armed flag) is what holds the re-arm back.
 TEST(uring, upstream_recv_pause_cancel_first_armed_cleared_waits_for_recv) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7552,7 +7556,7 @@ TEST(uring, upstream_recv_pause_cancel_first_armed_cleared_waits_for_recv) {
 // the re-arm (via cancel_inflight), or the stale -ECANCELED clears armed with no re-arm
 // scheduled and the upstream direction stalls forever.
 TEST(uring, upstream_recv_pause_submit_in_window_remembers_rearm) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7579,7 +7583,7 @@ TEST(uring, upstream_recv_pause_submit_in_window_remembers_rearm) {
 // but its bytes are stale and the slot may point at the next request — suppress
 // delivery, and still re-arm on the cancel's own CQE.
 TEST(uring, upstream_recv_pause_cancel_loses_suppresses_stale_and_rearms) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7603,7 +7607,7 @@ TEST(uring, upstream_recv_pause_cancel_loses_suppresses_stale_and_rearms) {
 // Cancel loses while the response body is STILL streaming (watermark/throttle pause):
 // the terminal carries real body bytes, so it MUST be delivered (P1-B regression).
 TEST(uring, upstream_recv_pause_active_response_terminal_is_delivered) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7624,7 +7628,7 @@ TEST(uring, upstream_recv_pause_active_response_terminal_is_delivered) {
 // captured at PAUSE time, not the live resp_fully_buffered — else a stale post-body
 // terminal is delivered to the next request's repointed slot and corrupts it.
 TEST(uring, upstream_recv_stale_terminal_suppressed_after_resp_cleared) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7647,7 +7651,7 @@ TEST(uring, upstream_recv_stale_terminal_suppressed_after_resp_cleared) {
 // be discarded AND rolled back — not just the final terminal — or the next pipelined
 // request parses the leftover bytes as its response.
 TEST(uring, upstream_recv_stale_data_cqe_discarded_and_rolled_back) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7683,7 +7687,7 @@ TEST(uring, upstream_recv_stale_data_cqe_discarded_and_rolled_back) {
 // then completes and re-pauses while that first cancel is still in flight, the early
 // return must upgrade the stale marker (resp_fully_buffered is now true).
 TEST(uring, upstream_recv_repause_after_body_done_upgrades_stale) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7702,7 +7706,7 @@ TEST(uring, upstream_recv_repause_after_body_done_upgrades_stale) {
 // When the connection is being torn down (upstream_fd < 0), the cancel's own CQE must
 // account the cancel but NOT re-arm a recv on the dead fd.
 TEST(uring, upstream_recv_pause_cancel_no_rearm_after_close) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7724,7 +7728,7 @@ TEST(uring, upstream_recv_pause_cancel_no_rearm_after_close) {
 // break before the generic pending_ops==0 reclaim, so without an inline reclaim the slot
 // leaks and proxy close churn eventually exhausts the connection table.
 TEST(uring, upstream_recv_cancel_on_closed_conn_reclaims_slot) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -7786,7 +7790,7 @@ static void disable_conn_hugepages(IoUringEventLoop& loop) {
 
 // A fresh loop has touched no slot, and an idle loop can be shut down as-is.
 TEST(uring, lazy_slots_fresh_loop_has_zero_watermark) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) {
         SKIP("io_uring cannot initialize in this environment");
     }
@@ -7802,7 +7806,7 @@ TEST(uring, lazy_slots_fresh_loop_has_zero_watermark) {
 // The watermark tracks the peak number of simultaneously allocated slots, not
 // the capacity; freed slots are reused without advancing it.
 TEST(uring, lazy_slots_watermark_tracks_peak_and_survives_churn) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) {
         SKIP("io_uring cannot initialize in this environment");
     }
@@ -7862,7 +7866,7 @@ TEST(uring, lazy_slots_watermark_tracks_peak_and_survives_churn) {
 // allocated. They are dropped as stale: no read of the untouched slot, no close
 // of "fd 0", no state change anywhere.
 TEST(uring, lazy_slots_event_beyond_watermark_is_ignored) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) {
         SKIP("io_uring cannot initialize in this environment");
     }
@@ -7922,7 +7926,7 @@ TEST(uring, lazy_slots_event_beyond_watermark_is_ignored) {
 // untouched slot. Assert the batch neither creates owners/pins nor touches the
 // suffix pages.
 TEST(uring, lazy_slots_response_read_batch_ignores_unallocated_slots) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) {
         SKIP("io_uring cannot initialize in this environment");
     }
@@ -7956,7 +7960,7 @@ TEST(uring, lazy_slots_response_read_batch_ignores_unallocated_slots) {
 // upstream fds in the used prefix are closed, and the untouched suffix is left
 // alone.
 TEST(uring, lazy_slots_force_close_all_with_partial_array) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) {
         SKIP("io_uring cannot initialize in this environment");
     }
@@ -7992,7 +7996,7 @@ TEST(uring, lazy_slots_force_close_all_with_partial_array) {
 // [0, watermark) (no fd 0 close, no page of the untouched suffix faulted in),
 // and leaves the loop with nothing active so run() can finish draining.
 TEST(uring, lazy_slots_drain_tick_with_partial_array) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) {
         SKIP("io_uring cannot initialize in this environment");
     }
@@ -8033,7 +8037,7 @@ TEST(uring, lazy_slots_drain_tick_with_partial_array) {
 // UpstreamRecv cancel for a newer upstream_fd on the same conn_id. The original
 // parked recv owns upstream_recv_* until try_deferred_upstream_rearm drains it.
 TEST(uring, close_with_idle_return_drain_skips_second_upstream_recv_cancel) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!loop->init(0, -1)) {
         CHECK(true);
         return;
@@ -8085,7 +8089,7 @@ TEST(uring, close_with_idle_return_drain_skips_second_upstream_recv_cancel) {
 // pending, and re-arms once the late cancel CQE arrives after the handler has
 // already asked to keep reading.
 TEST(uring, pause_recv_defers_rearm_until_send_completes) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     auto rc = loop->init(0, -1);
     if (!rc) {
         CHECK(true);
@@ -8168,7 +8172,7 @@ TEST(uring, pause_recv_defers_rearm_until_send_completes) {
 }
 
 TEST(uring, lossy_pause_survives_plain_and_tls_send_dispatch) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) SKIP("io_uring unavailable in this environment");
     test_initialize_slots(*loop, 3);
     Connection& plain = loop->conns[0];
@@ -8248,7 +8252,7 @@ TEST(uring, lossy_pause_survives_plain_and_tls_send_dispatch) {
 }
 
 TEST(uring, tls_send_want_read_recv_survives_send_pause) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     auto rc = loop->init(0, -1);
     if (!rc) {
         CHECK(true);
@@ -8285,7 +8289,7 @@ TEST(uring, tls_send_want_read_recv_survives_send_pause) {
 }
 
 TEST(uring, tls_want_read_clears_send_pause_across_cancel_orders) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     auto rc = loop->init(0, -1);
     if (!rc) {
         CHECK(true);
@@ -8364,7 +8368,7 @@ static u64 upstream_recv_yield_handler(void* /*conn*/,
 // recv_pause_cancel_pending), so handle_jit_outcome's upstream arm must mark
 // recv_pause_rearm_pending for the eventual cancel completion to re-arm on.
 TEST(uring, send_wait_into_upstream_wait_rearms_downstream_recv) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     auto rc = loop->init(0, -1);
     if (!rc) {
         CHECK(true);
@@ -8431,7 +8435,7 @@ Connection* make_uploading_conn(IoUringEventLoop& loop, u32 buffered, u32 remain
 // provided buffers of room remain the recv is paused (resumed by the send
 // completion) so the next CQE cannot overflow recv_buf.
 TEST(uring, request_body_recv_paused_before_recv_buf_fills) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) SKIP("io_uring unavailable in this environment");
 
     // Plenty of room left (3000 of 16384 used): nothing to do, and the bytes stay
@@ -8466,7 +8470,7 @@ TEST(uring, request_body_recv_paused_before_recv_buf_fills) {
 // tail) can no longer be forwarded intact: the client gets 413 + close, not a
 // silent close, and later recv events do not cut that response short.
 TEST(uring, request_body_overflow_chunked_final_send_cancels_recv_immediately) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) SKIP("io_uring unavailable in this environment");
     Connection* c = make_uploading_conn(*loop, 16384, 0);
     REQUIRE(c != nullptr);
@@ -8509,7 +8513,7 @@ TEST(uring, request_body_overflow_chunked_final_send_cancels_recv_immediately) {
 }
 
 TEST(uring, initial_request_overflow_cancels_recv_before_send_completion) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) SKIP("io_uring unavailable in this environment");
     Connection* c = make_uploading_conn(*loop, 4, 0);
     REQUIRE(c != nullptr);
@@ -8551,7 +8555,7 @@ TEST(uring, initial_request_overflow_cancels_recv_before_send_completion) {
 }
 
 TEST(uring, abandoned_upload_discards_late_recv_cqes_during_response) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) SKIP("io_uring unavailable in this environment");
     Connection* c = make_uploading_conn(*loop, 0, 40000);
     REQUIRE(c != nullptr);
@@ -8600,7 +8604,7 @@ TEST(uring, abandoned_upload_discards_late_recv_cqes_during_response) {
 }
 
 TEST(uring, request_body_overflow_is_answered_with_413) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) SKIP("io_uring unavailable in this environment");
 
     for (u32 via_body_slot = 0; via_body_slot < 2; via_body_slot++) {
@@ -8639,7 +8643,7 @@ TEST(uring, request_body_overflow_is_answered_with_413) {
 // 413: the overflow leaves the connection alone and its buffered response is delivered
 // by the upstream send completion, which abandons the rest of the body.
 TEST(uring, request_body_overflow_defers_to_an_early_upstream_response) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) SKIP("io_uring unavailable in this environment");
 
     Connection* c = make_uploading_conn(*loop, 16384, 40000);
@@ -8660,7 +8664,7 @@ TEST(uring, request_body_overflow_defers_to_an_early_upstream_response) {
 // After the in-flight chunk is sent, what arrived behind it is forwarded as the next
 // chunk, the recv pause is lifted, and the multishot recv is re-armed.
 TEST(uring, request_body_sent_forwards_surplus_and_resumes_recv) {
-    auto loop = std::make_unique<IoUringEventLoop>();
+    auto loop = rut::make_mapped<IoUringEventLoop>();
     if (!init_iouring_loop_with_retry(*loop)) SKIP("io_uring unavailable in this environment");
 
     // 6000 bytes are being sent; 3000 more arrived behind them. The recv was paused
@@ -8892,7 +8896,9 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE_EQ(setenv("MTLS_CONSUMER_ID", "test-client", 1), 0);
     REQUIRE_EQ(setenv("MTLS_CREDENTIAL_ID", "fixture-cert-v1", 1), 0);
 
-    LoadedProgram program;
+    auto program_owner = rut::make_mapped<LoadedProgram>();
+    REQUIRE(program_owner);
+    auto& program = *program_owner;
     LoadError load_error{};
     char fixture_path[512]{};
     REQUIRE(create_test_mtls_source(fixture_path));
@@ -9141,7 +9147,9 @@ TEST(shard, mtls_pinned_identity_and_client_rejection_iouring) {
     REQUIRE_EQ(setenv("MTLS_CLIENT_PIN", fingerprint, 1), 0);
     REQUIRE_EQ(setenv("MTLS_CONSUMER_ID", "test-client", 1), 0);
     REQUIRE_EQ(setenv("MTLS_CREDENTIAL_ID", "fixture-cert-v1", 1), 0);
-    LoadedProgram program;
+    auto program_owner = rut::make_mapped<LoadedProgram>();
+    REQUIRE(program_owner);
+    auto& program = *program_owner;
     LoadError load_error{};
     char fixture_path[512]{};
     REQUIRE(create_test_mtls_source(fixture_path));
@@ -12992,7 +13000,7 @@ TEST(tls_handshake_driver, fatal_ssl_error_is_not_retried_and_restores_fd_flags)
 }
 
 static void run_tls_iouring_exact_local_response_body(u32 body_size, rut::test::TestCase* _tc) {
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     std::vector<char> body(body_size, 'x');
     StrictLocalResponsePolicySpec policy{};
     policy.version = StrictLocalResponseVersion::Http11;
@@ -14150,7 +14158,9 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
     REQUIRE_EQ(setenv("MTLS_CLIENT_PIN", fingerprint, 1), 0);
     REQUIRE_EQ(setenv("MTLS_CONSUMER_ID", "test-client", 1), 0);
     REQUIRE_EQ(setenv("MTLS_CREDENTIAL_ID", "fixture-cert-v1", 1), 0);
-    LoadedProgram program;
+    auto program_owner = rut::make_mapped<LoadedProgram>();
+    REQUIRE(program_owner);
+    auto& program = *program_owner;
     LoadError load_error{};
     char fixture_path[512]{};
     REQUIRE(create_test_mtls_source(fixture_path));
@@ -14371,7 +14381,9 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
     REQUIRE_EQ(write(source_fd, kSource, sizeof(kSource) - 1),
                static_cast<ssize_t>(sizeof(kSource) - 1));
     close(source_fd);
-    LoadedProgram program;
+    auto program_owner = rut::make_mapped<LoadedProgram>();
+    REQUIRE(program_owner);
+    auto& program = *program_owner;
     LoadError load_error{};
     const bool loaded = load_rut_program(path, program, load_error, jit::OptLevel::O0);
     unlink(path);
@@ -16167,13 +16179,13 @@ TEST(route, wait_jit_handler_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -16241,13 +16253,13 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -16372,13 +16384,13 @@ TEST(shard, serves_http2_async_wait_sequential) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -16453,13 +16465,13 @@ TEST(shard, serves_http2_async_wait_coalesced) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -16531,13 +16543,13 @@ TEST(route, wait_ms_precision_sub_second) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -16622,13 +16634,13 @@ TEST(route, let_across_wait_drives_return_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -16709,13 +16721,13 @@ TEST(route, wait_longer_than_keepalive_not_resumed_by_wheel) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -24188,13 +24200,13 @@ TEST(route, dsl_response_body_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -24269,13 +24281,13 @@ TEST(route, dsl_response_205_large_body_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -24374,13 +24386,13 @@ TEST(route, dsl_response_byte_body_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -24473,13 +24485,13 @@ TEST(route, dsl_response_headers_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -24583,13 +24595,13 @@ route GET "/old" {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -24816,13 +24828,13 @@ TEST(route, dsl_return_forward_enters_proxy_state) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -24909,13 +24921,13 @@ TEST(route, dsl_return_websocket_enters_proxy_state) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -24982,11 +24994,11 @@ TEST(route, websocket_is_not_a_reserved_identifier) {
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);  // parses: `upstream websocket` + `forward(websocket, load_balance: .roundRobin)`
                    // use it as an ident
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);  // analyzes: forward(websocket, load_balance: .roundRobin) resolves the upstream
                    // named "websocket"
-    delete hir.value();
+    hir.value().reset();
 }
 
 // Regression: `.websocket` must still parse as a variant literal — it broke when
@@ -25001,7 +25013,7 @@ TEST(route, dot_websocket_variant_literal_parses) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);  // `.websocket` parses as a variant literal; `websocket` is not a keyword
-    delete ast.value();
+    ast.value().reset();
 }
 
 #if !RUT_ENABLE_WEBSOCKET
@@ -25028,20 +25040,20 @@ TEST(route, populate_route_config_rejects_partial_cfg) {
     using namespace rut;
     FrontendRirModule rir{};
     REQUIRE(rir.init(1, 8));
-    auto cfg_with_route_owner = std::make_unique<RouteConfig>();
+    auto cfg_with_route_owner = rut::make_mapped<RouteConfig>();
     auto& cfg_with_route = *cfg_with_route_owner;
     REQUIRE(cfg_with_route.add_static("/x", 0, 200));
     CHECK(!populate_route_config(cfg_with_route, rir.module));
     // upstream_count == 1 but module has 0 → mismatch, reject.
-    auto cfg_upstream_mismatch_owner = std::make_unique<RouteConfig>();
+    auto cfg_upstream_mismatch_owner = rut::make_mapped<RouteConfig>();
     auto& cfg_upstream_mismatch = *cfg_upstream_mismatch_owner;
     REQUIRE(cfg_upstream_mismatch.add_upstream("x", 0x7F000001, 1).has_value());
     CHECK(!populate_route_config(cfg_upstream_mismatch, rir.module));
-    auto cfg_with_body_owner = std::make_unique<RouteConfig>();
+    auto cfg_with_body_owner = rut::make_mapped<RouteConfig>();
     auto& cfg_with_body = *cfg_with_body_owner;
     REQUIRE_EQ(cfg_with_body.add_response_body("hi", 2), 1u);
     CHECK(!populate_route_config(cfg_with_body, rir.module));
-    auto cfg_with_headers_owner = std::make_unique<RouteConfig>();
+    auto cfg_with_headers_owner = rut::make_mapped<RouteConfig>();
     auto& cfg_with_headers = *cfg_with_headers_owner;
     const char* keys[1] = {"X-Foo"};
     u32 klens[1] = {5};
@@ -25107,13 +25119,13 @@ TEST(route, populate_route_config_accepts_pre_bound_upstreams) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25195,13 +25207,13 @@ TEST(route, upstream_backends_list_compiles) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25239,13 +25251,13 @@ TEST(route, upstream_health_check_compiles) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25286,13 +25298,13 @@ TEST(route, upstream_health_check_status_defaults_to_200) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25359,13 +25371,13 @@ TEST(route, populate_route_config_rejects_pre_bound_name_mismatch) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25398,13 +25410,13 @@ TEST(route, populate_route_config_rejects_pre_bound_over_long_name) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25456,13 +25468,13 @@ static bool run_jit_real_socket_status_cases(const char* src,
     if (!lexed) return false;
     auto ast = parse_file(lexed.value());
     if (!ast) return false;
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     if (!hir) return false;
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     if (!mir) return false;
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     if (!lowered) {
@@ -25550,13 +25562,13 @@ TEST(route, register_jit_routes_selects_segment_trie_and_adds_param_route) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25598,13 +25610,13 @@ TEST(route, register_jit_routes_marks_req_body_dependency) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25634,13 +25646,13 @@ TEST(route, req_param_jit_handler_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25708,13 +25720,13 @@ TEST(route, req_header_jit_handler_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25784,13 +25796,13 @@ TEST(route, req_cookie_jit_handler_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -25999,13 +26011,13 @@ TEST(route, req_query_or_allows_expected_alternative) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26075,13 +26087,13 @@ TEST(route, req_query_all_allows_expected_alternative) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26151,7 +26163,6 @@ TEST(route, req_query_rejects_or_function_call_form) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE_FALSE(ast);
-    std::unique_ptr<AstFile> ast_guard(ast ? ast.value() : nullptr);
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK(ast.error().detail.eq(Str{"`or` is not Rut syntax; use `||`", 32}));
 }
@@ -26165,7 +26176,6 @@ TEST(route, req_query_rejects_and_function_call_form) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE_FALSE(ast);
-    std::unique_ptr<AstFile> ast_guard(ast ? ast.value() : nullptr);
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK(ast.error().detail.eq(Str{"`and` is not Rut syntax; use `&&`", 33}));
 }
@@ -26180,7 +26190,6 @@ TEST(route, req_header_rejects_or_function_call_form) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE_FALSE(ast);
-    std::unique_ptr<AstFile> ast_guard(ast ? ast.value() : nullptr);
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK(ast.error().detail.eq(Str{"`or` is not Rut syntax; use `||`", 32}));
 }
@@ -26195,7 +26204,6 @@ TEST(route, req_header_rejects_and_function_call_form) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE_FALSE(ast);
-    std::unique_ptr<AstFile> ast_guard(ast ? ast.value() : nullptr);
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK(ast.error().detail.eq(Str{"`and` is not Rut syntax; use `&&`", 33}));
 }
@@ -26210,7 +26218,6 @@ TEST(route, req_cookie_rejects_or_function_call_form) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE_FALSE(ast);
-    std::unique_ptr<AstFile> ast_guard(ast ? ast.value() : nullptr);
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK(ast.error().detail.eq(Str{"`or` is not Rut syntax; use `||`", 32}));
 }
@@ -26225,7 +26232,6 @@ TEST(route, req_cookie_rejects_and_function_call_form) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE_FALSE(ast);
-    std::unique_ptr<AstFile> ast_guard(ast ? ast.value() : nullptr);
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK(ast.error().detail.eq(Str{"`and` is not Rut syntax; use `&&`", 33}));
 }
@@ -26239,10 +26245,9 @@ TEST(route, req_query_accepts_double_ampersand_operator) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
 }
 
 TEST(route, req_query_accepts_double_pipe_operator) {
@@ -26254,10 +26259,9 @@ TEST(route, req_query_accepts_double_pipe_operator) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
 }
 
 TEST(route, req_query_rejects_pipe_rhs_with_bool_operator) {
@@ -26283,13 +26287,13 @@ TEST(route, req_query_accepts_parenthesized_pipe_with_bool_operator_real_socket)
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26358,13 +26362,13 @@ TEST(route, req_query_jit_handler_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26436,13 +26440,13 @@ TEST(route, req_query_all_non_short_circuit_eager_rhs_is_observed_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26514,13 +26518,13 @@ TEST(route, req_query_any_non_short_circuit_eager_rhs_is_observed_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26591,13 +26595,13 @@ TEST(route, req_header_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26668,13 +26672,13 @@ TEST(route, req_header_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26745,13 +26749,13 @@ TEST(route, req_cookie_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26824,13 +26828,13 @@ TEST(route, req_cookie_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -26904,13 +26908,13 @@ TEST(route, req_query_string_all_non_short_circuit_eager_rhs_is_observed_real_so
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -27066,13 +27070,13 @@ TEST(route, forward_set_path_rewrites_upstream_request) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -27141,13 +27145,13 @@ TEST(route, set_path_does_not_leak_across_keepalive) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -27216,13 +27220,13 @@ TEST(route, target_transform_effect_does_not_leak_across_keepalive) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -27435,13 +27439,13 @@ TEST(route, forward_set_path_streaming_post_body) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -28344,13 +28348,13 @@ route POST "/mpost" use chain access {
         if (!lexed) return false;
         auto ast = parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!lower_to_rir(*mir_owned, rir)) return false;
         auto cg = jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -29348,10 +29352,10 @@ route "/" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
 
         // Inspect the source-level branch operands before HIR/MIR storage is
         // discarded.  This proves the public if/else selection, rather than
@@ -29377,7 +29381,7 @@ route "/" {
 
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         if (rir.module.response_policy_count != 2 || rir.module.failure_policy_count != 3 ||
             rir.module.policy_bundle_count != 2)
@@ -29453,13 +29457,13 @@ route HEAD "/deadline" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -29497,13 +29501,13 @@ struct PublicFixedUploadHeadResponseReadDeadlineSourceResources
             return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         ast_item_count = ast_owned->items.len;
         if (ast_item_count != 2u) return false;
 
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         if (hir_owned->upstreams.len != 1u || hir_owned->routes.len != 1u) return false;
         const auto& hir_route = hir_owned->routes[0];
         const auto& hir_then = hir_route.control.then_term;
@@ -29534,7 +29538,7 @@ struct PublicFixedUploadHeadResponseReadDeadlineSourceResources
 
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (mir_owned->functions.len != 1u) return false;
         const auto& mir_function = mir_owned->functions[0];
         if (mir_function.blocks.len != 3u) return false;
@@ -29637,13 +29641,13 @@ route HEAD "/long-deadline" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -29708,10 +29712,10 @@ route GET "/deadline" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         if (hir_owned->routes.len != 1 ||
             hir_owned->routes[0].control.kind != rut::HirControlKind::Direct ||
             hir_owned->routes[0].control.direct_term.kind !=
@@ -29720,7 +29724,7 @@ route GET "/deadline" {
         hir_request_policy_id = hir_owned->routes[0].control.direct_term.forward_request_policy_id;
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -29875,13 +29879,13 @@ route GET "/deadline" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -29961,13 +29965,13 @@ route GET "/buffered" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30010,13 +30014,13 @@ route GET "/buffered" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30059,13 +30063,13 @@ route PUT "/buffered" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30108,13 +30112,13 @@ route PATCH "/buffered" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30163,13 +30167,13 @@ route GET "/static" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30220,13 +30224,13 @@ route exact GET "/static" { return local_response({
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30499,13 +30503,13 @@ route POST "/buffered" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30554,13 +30558,13 @@ route "/buffered" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30602,13 +30606,13 @@ route POST "/deadline" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -30649,13 +30653,13 @@ route "/deadline" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -31156,13 +31160,13 @@ route "/" { return forward(backend, load_balance: .roundRobin) }
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     REQUIRE_EQ(ast_owned->strict_local_response_policies.len, 1u);
     CHECK_EQ(ast_owned->unmatched_policy_ids[kRouteMethodOptions], 1u);
 
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE(hir_owned->has_listener);
     CHECK_EQ(hir_owned->listener.port, 0u);
     REQUIRE_EQ(hir_owned->strict_local_response_policies.len, 1u);
@@ -31171,7 +31175,7 @@ route "/" { return forward(backend, load_balance: .roundRobin) }
 
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE_EQ(mir_owned->strict_local_response_policies.len, 1u);
     CHECK_EQ(mir_owned->unmatched_policy_ids[kRouteMethodOptions], 1u);
 
@@ -31374,14 +31378,14 @@ route "/" { return forward(backend, load_balance: .roundRobin) }
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     REQUIRE_EQ(ast_owned->strict_local_response_policies.len, 1u);
     check_connect_table(ast_owned->unmatched_policy_ids);
     check_connect_policy(ast_owned->strict_local_response_policies[0]);
 
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     REQUIRE(hir_owned->has_listener);
     CHECK_EQ(hir_owned->listener.port, 0u);
     REQUIRE_EQ(hir_owned->strict_local_response_policies.len, 1u);
@@ -31391,7 +31395,7 @@ route "/" { return forward(backend, load_balance: .roundRobin) }
 
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE_EQ(mir_owned->strict_local_response_policies.len, 1u);
     check_connect_table(mir_owned->unmatched_policy_ids);
     check_connect_policy(mir_owned->strict_local_response_policies[0]);
@@ -34162,13 +34166,13 @@ TEST(route, target_transform_public_source_reaches_h1_backend_wire) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE(lower_to_rir(*mir_owned, resources.rir));
     REQUIRE_EQ(resources.rir.module.target_transform_count, 1u);
     CHECK(resources.rir.module.target_transforms[0].strip_prefix.eq({"/api/", 5}));
@@ -35280,13 +35284,13 @@ TEST(route, forward_request_policy_rebuilds_nginx_h11_headers) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     auto& rir = resources.rir;
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -35430,13 +35434,13 @@ TEST(route, forward_request_policy_preserve_host_lowercase_h11_wire) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     auto& rir = resources.rir;
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -35573,13 +35577,13 @@ TEST(route, forward_request_policy_preserve_host_lowercase_strips_client_envoy_i
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     auto& rir = resources.rir;
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -35681,13 +35685,13 @@ TEST(route, forward_request_policy_preserve_host_lowercase_post_fixed_with_respo
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     auto& rir = resources.rir;
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -35788,13 +35792,13 @@ TEST(route, forward_request_policy_preserve_host_lowercase_post_fixed_never_reus
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     auto& rir = resources.rir;
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -35960,13 +35964,13 @@ TEST(route, forward_response_policy_upstream_order_wire) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     auto& rir = resources.rir;
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -36214,13 +36218,13 @@ TEST(route, envoy_milestone_s_local_replies_match_oracle) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     auto& rir = resources.rir;
     REQUIRE(lower_to_rir(*mir_owned, rir));
     auto cg = jit::codegen(rir.module);
@@ -36550,17 +36554,19 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
                                             "POST /api HTTP/1.1\r\nHost: x\r\n"
                                             "Content-Length: %u\r\n\r\n",
                                             body_len);
-    REQUIRE_GT(request_header_len, 0);
-    const u32 request_len = static_cast<u32>(request_header_len) + body_len;
-    std::unique_ptr<u8[]> request(new u8[request_len]);
-    memcpy(request.get(), request_header, static_cast<size_t>(request_header_len));
+    range_int<1, sizeof(request_header)> checked_request_header;
+    REQUIRE(checked_request_header.try_set(request_header_len));
+    const u32 request_len = checked_request_header.to<u32>() + body_len;
+    rut::MappedArray<u8> request;
+    REQUIRE(request.init(request_len));
+    memcpy(request.data(), request_header, checked_request_header.to_u64());
     for (u32 i = 0; i < body_len; i++)
         request[request_header_len + i] = static_cast<u8>(i * 29u + 7u);
 
     i32 client = connect_to(proxy.port);
     REQUIRE_GE(client, 0);
     set_socket_timeouts(client, 3);
-    REQUIRE(send_all(client, reinterpret_cast<const char*>(request.get()), request_len));
+    REQUIRE(send_all(client, reinterpret_cast<const char*>(request.data()), request_len));
     char response[512];
     const i32 response_len = recv_timeout(client, response, sizeof(response), 3000);
     REQUIRE_GT(response_len, 0);
@@ -36590,15 +36596,17 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
                                          "POST /api HTTP/1.1\r\nHost: x\r\n"
                                          "Content-Length: %u\r\n\r\n",
                                          over_body_len);
-    REQUIRE_GT(over_header_len, 0);
-    const u32 over_len = static_cast<u32>(over_header_len) + over_body_len;
-    std::unique_ptr<u8[]> over_request(new u8[over_len]);
-    memcpy(over_request.get(), over_header, static_cast<size_t>(over_header_len));
-    memset(over_request.get() + over_header_len, 0xA5, over_body_len);
+    range_int<1, sizeof(over_header)> checked_over_header;
+    REQUIRE(checked_over_header.try_set(over_header_len));
+    const u32 over_len = checked_over_header.to<u32>() + over_body_len;
+    rut::MappedArray<u8> over_request;
+    REQUIRE(over_request.init(over_len));
+    memcpy(over_request.data(), over_header, checked_over_header.to_u64());
+    memset(over_request.data() + checked_over_header.index(), 0xA5, over_body_len);
     client = connect_to(proxy.port);
     REQUIRE_GE(client, 0);
     set_socket_timeouts(client, 2);
-    REQUIRE(send_all(client, reinterpret_cast<const char*>(over_request.get()), over_len));
+    REQUIRE(send_all(client, reinterpret_cast<const char*>(over_request.data()), over_len));
     char rejected[512];
     const i32 rejected_len = recv_timeout(client, rejected, sizeof(rejected), 2000);
     CHECK(rejected_len > 0 && buf_contains(rejected, static_cast<u32>(rejected_len), "400", 3));
@@ -36912,7 +36920,7 @@ TEST(route, failure_policy_connect_error_envoy_503_records_matching_resp_status)
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     ScopedProxyLoop proxy;
     REQUIRE(proxy.setup(&active, 1000));
-    auto ring = std::make_unique<AccessLogRing>();
+    auto ring = rut::make_mapped<AccessLogRing>();
     ring->init();
     proxy.loop->access_log = ring.get();
 
@@ -38431,13 +38439,13 @@ static bool run_set_header_case(const char* echo_header,
     if (!lexed) return false;
     auto ast = parse_file(lexed.value());
     if (!ast) return false;
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     if (!hir) return false;
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     if (!mir) return false;
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     if (!lowered) return false;
@@ -38483,13 +38491,13 @@ TEST(route, req_query_string_any_non_short_circuit_eager_rhs_is_observed_real_so
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -38607,13 +38615,13 @@ TEST(route, populate_route_config_binds_upstream_from_dsl) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -38716,13 +38724,13 @@ TEST(route, dsl_req_method_guard_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -38805,13 +38813,13 @@ TEST(route, dsl_regex_guard_real_socket) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir_owned, rir);
     REQUIRE(lowered);
@@ -39045,13 +39053,13 @@ route "/api" {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE(lower_to_rir(*mir_owned, resources.rir));
 
     const auto& module = resources.rir.module;
@@ -52550,13 +52558,13 @@ route GET "/old" {
         if (!lexed) return false;
         auto ast = rut::parse_file(lexed.value());
         if (!ast) return false;
-        std::unique_ptr<rut::AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = rut::analyze_file(*ast_owned);
         if (!hir) return false;
-        std::unique_ptr<rut::HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = rut::build_mir(*hir_owned);
         if (!mir) return false;
-        std::unique_ptr<rut::MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         if (!rut::lower_to_rir(*mir_owned, rir)) return false;
         auto cg = rut::jit::codegen(rir.module);
         if (!cg.ok || !engine.init()) return false;
@@ -55608,27 +55616,27 @@ static void check_preserve_host_connection_proto_tls_to_plain_origin(rut::test::
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
     REQUIRE(lower_to_rir(*mir_owned, resources.rir));
     auto cg = jit::codegen(resources.rir.module);
     REQUIRE(cg.ok);
     REQUIRE(resources.engine.init());
     REQUIRE(resources.engine.compile(cg.mod, cg.ctx));
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*cfg, resources.rir.module));
     REQUIRE(register_jit_routes(*cfg, resources.rir.module, resources.engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(cfg.get());
     auto tls = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls.has_value());
     {
-        auto proxy = std::make_unique<ScopedProxyLoop>();
-        auto uring = std::make_unique<IoUringBodyProxy>();
+        auto proxy = rut::make_mapped<ScopedProxyLoop>();
+        auto uring = rut::make_mapped<IoUringBodyProxy>();
         u16 port = 0;
         if (use_iouring) {
             if (!uring->setup(upstream.port, true, cfg.get()))

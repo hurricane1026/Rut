@@ -1,9 +1,9 @@
 #pragma once
 
+#include "rut/common/mapped_unique.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
 #include "rut/runtime/rate_limit.h"
-#include <memory>
 
 namespace rut {
 struct CacheLocalState;
@@ -22,7 +22,7 @@ enum class StateIsolation : u8 {
 // per-thread/per-shard in the runtime; this object controls their reset boundary
 // and directly owns the scenario's per-shard/global rate-limit buckets.
 struct ScenarioState {
-    std::unique_ptr<RateLimiter> rate_limiters[kMaxShards]{};
+    MappedUnique<RateLimiter> rate_limiters[kMaxShards]{};
     GlobalRateLimiter global_rate_limiter{};
     bool initialized = false;
     u64 active_group = 0;

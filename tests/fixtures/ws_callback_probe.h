@@ -1,17 +1,17 @@
 #pragma once
+#include "rut/common/mapped_unique.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_terminate.h"
-#include <memory>
 
 namespace rut::test {
 // General callbacks need their real arena/publication context. Check observable
 // bytes instead of requiring a particular specialized policy-table layout.
 struct WsCallbackProbe {
     SlicePool pool;
-    std::unique_ptr<ConnectionBase> conn = std::make_unique<ConnectionBase>();
+    rut::MappedUnique<ConnectionBase> conn = rut::make_mapped<ConnectionBase>();
     bool init() { return pool.init(8) && conn->json_arena.init(&pool); }
     ~WsCallbackProbe() {
         conn->json_arena.destroy();

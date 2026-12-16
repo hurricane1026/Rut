@@ -1,10 +1,10 @@
 #pragma once
+#include "rut/common/mapped_unique.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/slice_pool.h"
 #include <initializer_list>
-#include <memory>
 #endif
 
 namespace rut::test::ws_general_json {
@@ -53,7 +53,7 @@ void check(const Config& config, TestCase* _tc) {
     REQUIRE_EQ(config.route_count, 5u);
     SlicePool pool;
     REQUIRE(pool.init(8));
-    auto conn = std::make_unique<ConnectionBase>();
+    auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     const Str path_input = lit_str(R"({"name":"a\u0000b","reply":"back"})");
     const Str payload_input = lit_str(R"({"label":"a\u0000b","count":3})");

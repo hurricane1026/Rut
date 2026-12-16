@@ -1,7 +1,7 @@
 #include "rut/compiler/ast.h"
 #include "rut/compiler/verifier.h"
+#include "rut/runtime/mapped_array.h"
 #include "test_helpers.h"
-#include <memory>
 
 #include <sys/socket.h>
 
@@ -70,11 +70,12 @@ void publish(SmallLoop& loop, Connection& c, u32 id) {
 // backend's 64 socket slots. These handlers never submit kernel operations.
 struct Owners {
     SmallLoop loop;
-    std::unique_ptr<Connection[]> nodes;
+    rut::MappedArray<Connection> nodes;
     u32 count;
-    explicit Owners(u32 n) : nodes(std::make_unique<Connection[]>(n)), count(n) {
+    explicit Owners(u32 n) : count(n) {
+        if (!nodes.init(n)) RUT_TRAP("Failed to map test connections");
         loop.setup();
-        loop.setup_external_conns(nodes.get(), n);
+        loop.setup_external_conns(nodes.data(), n);
         calls = 0;
         for (u32 i = 0; i < n; ++i) publish(loop, nodes[i], i);
     }

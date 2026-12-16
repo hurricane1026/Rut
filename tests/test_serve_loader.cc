@@ -17,6 +17,7 @@
 #include "fixtures/ws_nominal_selector.h"
 #include "fixtures/ws_optional_values.h"
 #include "fixtures/ws_scalar_helpers.h"
+#include "rut/common/mapped_unique.h"
 // Tests for the .rut program loader (src/serve_loader.cc): the bridge that
 // compiles a source file end to end (lex -> parse -> analyze -> MIR -> RIR ->
 // JIT) into a RouteConfig, plus its fail-closed error reporting.
@@ -43,7 +44,6 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -411,14 +411,14 @@ unmatched POST { return local_response({
     REQUIRE(rir::verify_module_for_internal_propagation(mod).ok);
     REQUIRE(rir::verify_module(mod).ok);
 
-    auto public_cfg = std::make_unique<RouteConfig>();
+    auto public_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*public_cfg, mod));
     REQUIRE(public_cfg->strict_local_response_table_is_valid());
     REQUIRE_EQ(public_cfg->strict_local_response_policy_count, 1u);
     CHECK(public_cfg->strict_local_response_policies[0].content_type.ptr != nullptr);
     CHECK(public_cfg->strict_local_response_policies[0].body.ptr != nullptr);
 
-    auto internal_cfg = std::make_unique<RouteConfig>();
+    auto internal_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config_for_internal_propagation(*internal_cfg, mod));
     REQUIRE(internal_cfg->strict_local_response_table_is_valid());
     REQUIRE_EQ(internal_cfg->strict_local_response_policy_count, 1u);
@@ -441,7 +441,7 @@ unmatched POST { return local_response({
     auto mismatched = mod;
     mismatched.strict_local_response_policies[0].server = {"rut", 3};
     REQUIRE(rir::verify_module_for_internal_propagation(mismatched).ok);
-    auto mismatch_cfg = std::make_unique<RouteConfig>();
+    auto mismatch_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config_for_internal_propagation(*mismatch_cfg, mod));
     std::vector<u8> mismatch_before(sizeof(RouteConfig));
     __builtin_memcpy(mismatch_before.data(), mismatch_cfg.get(), sizeof(RouteConfig));
@@ -450,7 +450,7 @@ unmatched POST { return local_response({
 
     auto forged = mod;
     forged.strict_local_response_policies[0].body = {nullptr, 1};
-    auto rejected = std::make_unique<RouteConfig>();
+    auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> rejected_before(sizeof(RouteConfig));
     __builtin_memcpy(rejected_before.data(), rejected.get(), sizeof(RouteConfig));
@@ -527,7 +527,7 @@ TEST(serve_loader, public_and_internal_no_content_population_roll_back_late_pool
     REQUIRE(rir::verify_module(mod).ok);
 
     auto rejects_atomically = [&](bool internal_propagation) {
-        auto destination = std::make_unique<RouteConfig>();
+        auto destination = rut::make_mapped<RouteConfig>();
         REQUIRE(destination->add_upstream("sentinel", 0x7f000001u, 9000).has_value());
         REQUIRE(destination->add_timer("kept", 4, 1000, sentinel_timer_handler));
         destination->firewall_default_allow = false;
@@ -602,7 +602,7 @@ route GET "/plain" { return 204 }
     CHECK_EQ(program.config.policy_bundles[0].response_buffering,
              ForwardResponseBufferingMode::CompleteContentLength);
 
-    auto unpublished = std::make_unique<RouteConfig>();
+    auto unpublished = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*unpublished, program.rir.module));
     REQUIRE_EQ(unpublished->route_count, 0u);
     const u32 upstream_count = unpublished->upstream_count;
@@ -4733,7 +4733,7 @@ TEST(serve_loader, websocket_terminate_rewrites_fixed_text) {
                                  " guard message.fromClient else { message.forward() }\n"
                                  " guard message.isText else { message.drop() }\n"
                                  " message.forward(\"rewritten\\0text\")\n} }\n");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
@@ -4784,7 +4784,7 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 4b) { message in
 } }
 )rut");
     // The default must fit the route limit too.
-    auto invalid = std::make_unique<LoadedProgram>();
+    auto invalid = rut::make_mapped<LoadedProgram>();
     LoadError err;
     CHECK_FALSE(load_rut_program(path.c_str(), *invalid, err));
     invalid->destroy();
@@ -4798,7 +4798,7 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
     message.forward(b"\x80\x00end")
 } }
 )rut");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     REQUIRE(load_rut_program(valid_path.c_str(), *program, err));
     REQUIRE_EQ(unlink(valid_path.c_str()), 0);
     const auto& route = program->config.routes[0];
@@ -4849,7 +4849,7 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
                    " guard message.text != \"c\" else { message.forward(\"pre\" + message.text) }\n"
                    " guard message.text != \"d\" else { message.forward(\"fixed\") }\n"
                    " message.forward(\"[\" + message.text + \"]\") } }\n");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
@@ -4915,7 +4915,7 @@ TEST(serve_loader, websocket_terminate_empty_rewrite_and_invalid_config) {
         "app.rut",
         "upstream backend at \"127.0.0.1:9999\"\n"
         "route GET \"/ws\" { return websocket(backend) { message in message.forward(\"\") } }\n");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
@@ -4942,7 +4942,7 @@ TEST(serve_loader, attach_ws_terminate_to_jit_is_exact_and_fail_atomic) {
         "app.rut",
         "upstream backend at \"127.0.0.1:9999\"\n"
         "route GET \"/ws\" { return websocket(backend) { message in message.forward() } }\n");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const RouteEntry& source_route = program->config.routes[0];
@@ -5086,7 +5086,7 @@ route GET "/ws" { return websocket(ws) { message in
  guard message.text.matches(re".+") && text.matches(re"a\x00€b") else { message.drop() }
  message.forward(text)
 } })rut");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto handler = program->config.routes[0].ws_frame_handler;
@@ -5390,7 +5390,7 @@ route GET "/ws" { return websocket(backend) { message in
         source += conditions[c];
         source += " else { message.close(1008) }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_fields", "app.rut", source.c_str());
-        auto program = std::make_unique<LoadedProgram>();
+        auto program = rut::make_mapped<LoadedProgram>();
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), *program, err));
         const auto& route = program->config.routes[0];
@@ -5710,7 +5710,7 @@ TEST(serve_loader, websocket_json_bool_alias_comparison_truth_table) {
         source += kCases[i].condition;
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_bool_truth_table", "app.rut", source.c_str());
-        auto program = std::make_unique<LoadedProgram>();
+        auto program = rut::make_mapped<LoadedProgram>();
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), *program, err));
         const auto& route = program->config.routes[0];
@@ -5803,7 +5803,7 @@ TEST(serve_loader, websocket_json_int_alias_uses_exact_signed64_comparisons) {
         source += kCases[c].condition;
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_int_comparisons", "app.rut", source.c_str());
-        auto program = std::make_unique<LoadedProgram>();
+        auto program = rut::make_mapped<LoadedProgram>();
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), *program, err));
         const auto& route = program->config.routes[0];
@@ -5972,7 +5972,7 @@ TEST(serve_loader, websocket_json_kind_and_count_guards_use_exact_types) {
             source.replace(pos, 6, test.literal);
             source += " else { message.drop() }\nmessage.forward() } }\n";
             auto path = write_file("/tmp/rut_ws_json_kind_policy", "app.rut", source.c_str());
-            auto program = std::make_unique<LoadedProgram>();
+            auto program = rut::make_mapped<LoadedProgram>();
             LoadError err;
             REQUIRE(load_rut_program(path.c_str(), *program, err));
             const auto handler = program->config.routes[0].ws_frame_handler;
@@ -6011,7 +6011,7 @@ route GET "/ws" { return websocket(backend) { message in
 } }
 )rut";
     auto kind_or_path = write_file("/tmp/rut_ws_json_kind_or", "app.rut", kind_or_source);
-    auto kind_or_program = std::make_unique<LoadedProgram>();
+    auto kind_or_program = rut::make_mapped<LoadedProgram>();
     LoadError kind_or_err;
     REQUIRE(load_rut_program(kind_or_path.c_str(), *kind_or_program, kind_or_err));
     const auto kind_or_handler = kind_or_program->config.routes[0].ws_frame_handler;
@@ -6068,7 +6068,7 @@ route GET "/ws" { return websocket(backend) { message in
         source += test.condition;
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_count_policy", "app.rut", source.c_str());
-        auto program = std::make_unique<LoadedProgram>();
+        auto program = rut::make_mapped<LoadedProgram>();
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), *program, err));
         const auto handler = program->config.routes[0].ws_frame_handler;
@@ -6110,7 +6110,7 @@ route GET "/ws" { return websocket(backend) { message in
 } }
 )rut";
     auto path = write_file("/tmp/rut_ws_json_count_root", "app.rut", root_count_source);
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto handler = program->config.routes[0].ws_frame_handler;
@@ -6137,7 +6137,7 @@ route GET "/ws" { return websocket(backend) { message in
 } }
 )rut";
     auto path = write_file("/tmp/rut_ws_typed_helpers", "app.rut", source);
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     REQUIRE_EQ(program->config.route_count, 2u);
@@ -6183,7 +6183,7 @@ TEST(serve_loader, websocket_typed_boolean_comparisons_and_constants) {
         source += conditions[i];
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_typed_bools", "app.rut", source.c_str());
-        auto program = std::make_unique<LoadedProgram>();
+        auto program = rut::make_mapped<LoadedProgram>();
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), *program, err));
         const auto handler = program->config.routes[0].ws_frame_handler;
@@ -6441,7 +6441,7 @@ route POST "/http" {
         source += test.comparison;
         source += " else { return 403 }\nreturn 200\n}\n";
         auto path = write_file(dir, "app.rut", source.c_str());
-        auto program = std::make_unique<LoadedProgram>();
+        auto program = rut::make_mapped<LoadedProgram>();
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), *program, err));
         std::filesystem::remove(path);
@@ -6480,7 +6480,7 @@ route GET "/ws" { return websocket(ws) { msg in
     msg.forward(text)
 } })rut";
     auto path = write_file(dir, "pointer.rut", source);
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     std::filesystem::remove(path);
@@ -7811,7 +7811,7 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
                                  "upstream backend at \"127.0.0.1:9999\"\n"
                                  "route GET \"/ws\" { return websocket(backend) { message in "
                                  "message.close(1008, \"policy\\0\\u{20ac}\") } }\n");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
@@ -7866,7 +7866,7 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
         "guard !message.fromClient || !message.text.hasPrefix(\"d\") else { message.close(4001, "
         "\"fourth\") }\n"
         "message.close(1000, \"default\") } }\n");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
@@ -8371,7 +8371,7 @@ TEST(serve_loader, unmatched_representation200_is_deep_owned_and_copyable) {
     CHECK(program.config.strict_local_response_policy_id_is_owned(1));
     CHECK(program.config.unmatched_policy_table_is_valid());
 
-    auto copied = std::make_unique<RouteConfig>();
+    auto copied = rut::make_mapped<RouteConfig>();
     REQUIRE(copied->copy_unmatched_policy_table_from_owned(program.config));
     REQUIRE(copied->unmatched_policy_table_is_valid());
     const auto& copied_policy = copied->strict_local_response_policies[0];
@@ -8412,7 +8412,7 @@ TEST(serve_loader, unmatched_population_owns_valid_table_and_rejects_forgery_bef
     mod.upstreams[0].port = 9000;
     REQUIRE(rir::verify_module(mod).ok);
 
-    auto valid_cfg = std::make_unique<RouteConfig>();
+    auto valid_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*valid_cfg, mod));
     CHECK_EQ(valid_cfg->route_count, 0u);
     CHECK_EQ(valid_cfg->upstream_count, 1u);
@@ -8425,7 +8425,7 @@ TEST(serve_loader, unmatched_population_owns_valid_table_and_rejects_forgery_bef
     const StrictLocalResponsePolicySpec valid_policy = policy;
 
     mod.strict_local_response_policy_count = 0;
-    auto forged_cfg = std::make_unique<RouteConfig>();
+    auto forged_cfg = rut::make_mapped<RouteConfig>();
     CHECK_FALSE(populate_route_config(*forged_cfg, mod));
     CHECK_EQ(forged_cfg->route_count, 0u);
     CHECK_EQ(forged_cfg->upstream_count, 0u);
@@ -8434,21 +8434,21 @@ TEST(serve_loader, unmatched_population_owns_valid_table_and_rejects_forgery_bef
 
     mod.strict_local_response_policy_count = 1;
     mod.strict_local_response_policies[0].reason = {nullptr, 1};
-    auto null_pointer_cfg = std::make_unique<RouteConfig>();
+    auto null_pointer_cfg = rut::make_mapped<RouteConfig>();
     CHECK_FALSE(populate_route_config(*null_pointer_cfg, mod));
     CHECK_EQ(null_pointer_cfg->upstream_count, 0u);
     CHECK_FALSE(null_pointer_cfg->has_unmatched_metadata());
     mod.strict_local_response_policies[0].reason = valid_policy.reason;
 
     mod.strict_local_response_policies[0].head_mode = static_cast<StrictLocalResponseHeadMode>(255);
-    auto enum_cfg = std::make_unique<RouteConfig>();
+    auto enum_cfg = rut::make_mapped<RouteConfig>();
     CHECK_FALSE(populate_route_config(*enum_cfg, mod));
     CHECK_EQ(enum_cfg->upstream_count, 0u);
     CHECK_FALSE(enum_cfg->has_unmatched_metadata());
     mod.strict_local_response_policies[0].head_mode = StrictLocalResponseHeadMode::Reject;
 
     mod.strict_local_response_policy_count = kMaxStrictLocalResponsePolicies + 1;
-    auto count_cfg = std::make_unique<RouteConfig>();
+    auto count_cfg = rut::make_mapped<RouteConfig>();
     CHECK_FALSE(populate_route_config(*count_cfg, mod));
     CHECK_EQ(count_cfg->upstream_count, 0u);
     CHECK_FALSE(count_cfg->has_unmatched_metadata());
@@ -8468,7 +8468,7 @@ TEST(serve_loader, unmatched_population_owns_valid_table_and_rejects_forgery_bef
     second.server = {"x", 1};
     second.body = {body2.data(), static_cast<u32>(body2.size())};
     mod.unmatched_policy_ids[kRouteMethodConnect] = 2;
-    auto capacity_cfg = std::make_unique<RouteConfig>();
+    auto capacity_cfg = rut::make_mapped<RouteConfig>();
     CHECK_FALSE(populate_route_config(*capacity_cfg, mod));
     CHECK_EQ(capacity_cfg->upstream_count, 0u);
     CHECK_FALSE(capacity_cfg->has_unmatched_metadata());
@@ -8477,7 +8477,7 @@ TEST(serve_loader, unmatched_population_owns_valid_table_and_rejects_forgery_bef
     mod.unmatched_policy_ids[kRouteMethodOptions] = 0;
     mod.unmatched_policy_ids[kRouteMethodConnect] = 0;
     mod.upstream_count = 0;
-    auto omitted_cfg = std::make_unique<RouteConfig>();
+    auto omitted_cfg = rut::make_mapped<RouteConfig>();
     CHECK(populate_route_config(*omitted_cfg, mod));
     CHECK_EQ(omitted_cfg->route_count, 0u);
     CHECK_EQ(omitted_cfg->upstream_count, 0u);
@@ -8510,7 +8510,7 @@ TEST(serve_loader, exact_strict_local_response_metadata_installs_atomically) {
     mod.upstreams[0].port = 9000;
     REQUIRE(rir::verify_module(mod).ok);
 
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*cfg, mod));
     CHECK_EQ(cfg->upstream_count, 1u);
     CHECK_EQ(cfg->route_count, 0u);
@@ -8522,7 +8522,7 @@ TEST(serve_loader, exact_strict_local_response_metadata_installs_atomically) {
 
     rir::Module hidden{};
     hidden.exact_strict_local_response_bindings[7].reserved1 = 1;
-    auto hidden_cfg = std::make_unique<RouteConfig>();
+    auto hidden_cfg = rut::make_mapped<RouteConfig>();
     CHECK_FALSE(populate_route_config(*hidden_cfg, hidden));
     CHECK_EQ(hidden_cfg->upstream_count, 0u);
     CHECK_EQ(hidden_cfg->route_count, 0u);
@@ -8535,7 +8535,7 @@ TEST(serve_loader, exact_strict_local_response_metadata_installs_atomically) {
     normalized.exact_strict_local_response_bindings[1].policy_id = 2;
     normalized.exact_strict_local_response_binding_count = 2;
     REQUIRE(rir::verify_module(normalized).ok);
-    auto normalized_cfg = std::make_unique<RouteConfig>();
+    auto normalized_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*normalized_cfg, normalized));
     REQUIRE(normalized_cfg->strict_local_response_table_is_valid());
     CHECK_EQ(normalized_cfg->upstream_count, 1u);
@@ -8588,7 +8588,7 @@ route exact slash_normalized "/health/any" { return local_response({
 
     // Both public activation paths admit the verified owned table.
     REQUIRE_EQ(program.rir.module.func_count, 0u);
-    auto direct_cfg = std::make_unique<RouteConfig>();
+    auto direct_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*direct_cfg, program.rir.module));
     REQUIRE(register_jit_routes(*direct_cfg, program.rir.module, program.engine));
     CHECK_EQ(direct_cfg->route_count, 0u);
@@ -8645,7 +8645,7 @@ route GET "/sentinel" { return 204 }
     // Direct registration cannot omit or substitute the module's verified
     // strict inventory. Both failures precede lookup/replay and leave every
     // destination byte unchanged.
-    auto omitted_cfg = std::make_unique<RouteConfig>();
+    auto omitted_cfg = rut::make_mapped<RouteConfig>();
     std::vector<u8> omitted_before(sizeof(RouteConfig));
     __builtin_memcpy(omitted_before.data(), omitted_cfg.get(), sizeof(RouteConfig));
     CHECK_FALSE(register_jit_routes(*omitted_cfg, program.rir.module, program.engine));
@@ -8654,7 +8654,7 @@ route GET "/sentinel" { return 204 }
     auto mismatched_module = program.rir.module;
     mismatched_module.strict_local_response_policies[0].body = {"different", 9};
     REQUIRE(rir::verify_module(mismatched_module).ok);
-    auto mismatched_cfg = std::make_unique<RouteConfig>();
+    auto mismatched_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*mismatched_cfg, mismatched_module));
     std::vector<u8> mismatched_before(sizeof(RouteConfig));
     __builtin_memcpy(mismatched_before.data(), mismatched_cfg.get(), sizeof(RouteConfig));
@@ -8664,7 +8664,7 @@ route GET "/sentinel" { return 204 }
 
     // A separately populated destination activates the normalized selector and
     // ordinary route in the same transactional registration step.
-    auto direct_cfg = std::make_unique<RouteConfig>();
+    auto direct_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*direct_cfg, program.rir.module));
     REQUIRE(register_jit_routes(*direct_cfg, program.rir.module, program.engine));
     CHECK_EQ(direct_cfg->route_count, 1u);
@@ -8695,7 +8695,7 @@ TEST(serve_loader, exact_strict_local_response_source_reaches_runtime_config) {
     // Raw exact metadata remains admissible through both public activation
     // steps, including a direct register_jit_routes call on an independently
     // populated destination.
-    auto direct_cfg = std::make_unique<RouteConfig>();
+    auto direct_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*direct_cfg, program.rir.module));
     REQUIRE(register_jit_routes(*direct_cfg, program.rir.module, program.engine));
     CHECK_EQ(direct_cfg->route_count, 1u);
@@ -8765,7 +8765,7 @@ unmatched TRACE { return local_response({
     CHECK(owned.content_type.eq({"text/html", 9}));
     CHECK(owned.body.eq({"trace-rejected", 14}));
 
-    auto copied = std::make_unique<RouteConfig>();
+    auto copied = rut::make_mapped<RouteConfig>();
     REQUIRE(copied->copy_strict_local_response_table_from_owned(program.config));
     REQUIRE(copied->strict_local_response_table_is_valid());
     CHECK(copied->strict_local_response_policies[0].body.ptr != owned.body.ptr);
@@ -8778,7 +8778,7 @@ unmatched TRACE { return local_response({
     // changes, even though the module also contains an upstream and route.
     auto forged = program.rir.module;
     forged.pre_route_policy_ids[kRouteMethodAny] = 1;
-    auto destination = std::make_unique<RouteConfig>();
+    auto destination = rut::make_mapped<RouteConfig>();
     REQUIRE(destination->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> before(sizeof(RouteConfig));
     __builtin_memcpy(before.data(), destination.get(), sizeof(RouteConfig));
@@ -8853,7 +8853,7 @@ TEST(serve_loader, verified_deferred_preflight_route_owns_identity_after_compile
 
     // Native/legacy APIs cannot opt into deferred execution even when handed a
     // superficially valid bundle. Only verified RIR publication can do so.
-    auto native = std::make_unique<RouteConfig>();
+    auto native = rut::make_mapped<RouteConfig>();
     REQUIRE(native->add_response_policy(program.config.response_policies[0]) == 1u);
     REQUIRE(native->add_failure_policy(program.config.failure_policies[0]) == 1u);
     REQUIRE(native->add_failure_policy(program.config.failure_policies[1]) == 2u);
@@ -8892,7 +8892,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
     CHECK_EQ(program.config.policy_bundles[0].response_buffering,
              ForwardResponseBufferingMode::None);
 
-    auto native = std::make_unique<RouteConfig>();
+    auto native = rut::make_mapped<RouteConfig>();
     REQUIRE(native->add_response_policy(program.config.response_policies[0]) == 1u);
     REQUIRE(native->add_failure_policy(program.config.failure_policies[0]) == 1u);
     REQUIRE(native->add_failure_policy(program.config.failure_policies[1]) == 2u);
@@ -9237,7 +9237,7 @@ route GET "/old" { return redirect({scheme: .http, authority: .static,
   target_path: "/new", body: b"fixed-302"}) }
 )rut";
     const std::string path = write_file("/tmp/rut_serve_loader_fixed_302", "app.rut", source);
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     REQUIRE(std::filesystem::remove(path));
@@ -9273,7 +9273,7 @@ route GET "/old" { return redirect({scheme: .http, authority: .static,
 )rut";
     const std::string invalid_path =
         write_file("/tmp/rut_serve_loader_fixed_303", "app.rut", invalid_source);
-    auto rejected = std::make_unique<LoadedProgram>();
+    auto rejected = rut::make_mapped<LoadedProgram>();
     LoadError rejected_error;
     CHECK_FALSE(load_rut_program(invalid_path.c_str(), *rejected, rejected_error));
     CHECK_EQ(rejected->config.redirect_policy_count, 0u);
@@ -9567,7 +9567,7 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
                    " guard message.text != \"c\" else { message.forward(\"third\") }\n"
                    " guard message.text != \"d\" else { message.forward(\"fourth\") }\n"
                    " message.forward(\"default\") } }\n");
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     const auto& route = program->config.routes[0];
@@ -9910,13 +9910,13 @@ TEST(serve_loader, websocket_connection_context_keeps_owned_metadata_and_helper_
 TEST(serve_loader, websocket_cache_effects_keep_identity_and_clock_across_messages) {
     const auto path =
         write_file("/tmp/rut_ws_cache_context", "app.rut", test::ws_cache_context::kSource);
-    auto program = std::make_unique<LoadedProgram>();
+    auto program = rut::make_mapped<LoadedProgram>();
     LoadError error;
     REQUIRE(load_rut_program(path.c_str(), *program, error));
     activate_rut_program(*program);
     const auto changed_path = write_file(
         "/tmp/rut_ws_cache_context", "changed.rut", test::ws_cache_context::kReorderedSource);
-    auto changed = std::make_unique<LoadedProgram>();
+    auto changed = rut::make_mapped<LoadedProgram>();
     REQUIRE(load_rut_program(changed_path.c_str(), *changed, error));
     REQUIRE_EQ(unlink(path.c_str()), 0);
     REQUIRE_EQ(unlink(changed_path.c_str()), 0);

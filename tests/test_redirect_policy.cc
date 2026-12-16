@@ -9,7 +9,6 @@
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/route_table.h"
 #include "test.h"
-#include <memory>
 
 using namespace rut;
 
@@ -666,13 +665,13 @@ TEST(redirect_policy, source_redirect_reaches_owned_route_config) {
     REQUIRE(lexed);
     auto ast_result = parse_file(lexed.value());
     REQUIRE(ast_result);
-    std::unique_ptr<AstFile> ast(ast_result.value());
+    auto& ast = ast_result.value();
     auto hir_result = analyze_file(*ast);
     REQUIRE(hir_result);
-    std::unique_ptr<HirModule> hir(hir_result.value());
+    auto& hir = hir_result.value();
     auto mir_result = build_mir(*hir);
     REQUIRE(mir_result);
-    std::unique_ptr<MirModule> mir(mir_result.value());
+    auto& mir = mir_result.value();
 
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir, rir));
@@ -705,13 +704,13 @@ TEST(redirect_policy, fixed_source_reaches_rir_and_owned_route_config) {
     REQUIRE(lexed);
     auto ast_result = parse_file(lexed.value());
     REQUIRE(ast_result);
-    std::unique_ptr<AstFile> ast(ast_result.value());
+    auto& ast = ast_result.value();
     auto hir_result = analyze_file(*ast);
     REQUIRE(hir_result);
-    std::unique_ptr<HirModule> hir(hir_result.value());
+    auto& hir = hir_result.value();
     auto mir_result = build_mir(*hir);
     REQUIRE(mir_result);
-    std::unique_ptr<MirModule> mir(mir_result.value());
+    auto& mir = mir_result.value();
 
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir, rir));
@@ -747,13 +746,13 @@ TEST(redirect_policy, fixed_302_source_reaches_rir_and_owned_route_config) {
     REQUIRE(lexed);
     auto ast_result = parse_file(lexed.value());
     REQUIRE(ast_result);
-    std::unique_ptr<AstFile> ast(ast_result.value());
+    auto& ast = ast_result.value();
     auto hir_result = analyze_file(*ast);
     REQUIRE(hir_result);
-    std::unique_ptr<HirModule> hir(hir_result.value());
+    auto& hir = hir_result.value();
     auto mir_result = build_mir(*hir);
     REQUIRE(mir_result);
-    std::unique_ptr<MirModule> mir(mir_result.value());
+    auto& mir = mir_result.value();
 
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir, rir));

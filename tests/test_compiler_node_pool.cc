@@ -1,4 +1,5 @@
 #include "fault_injection.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/compiler/hir.h"
 #include "rut/compiler/lower_rir.h"
 #include "rut/compiler/mir.h"
@@ -7,6 +8,12 @@
 
 using namespace rut;
 using rut::test_fault::ScopedMemoryFault;
+
+TEST(node_pool, mapped_owner_reports_allocation_failure) {
+    ScopedMemoryFault fault(1);
+    auto owner = make_mapped<HirModule>();
+    CHECK(!owner);
+}
 
 TEST(node_pool, growth_keeps_addresses_and_reports_allocation_failure) {
     NodePool<u64> pool;

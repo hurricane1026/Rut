@@ -31,6 +31,7 @@
 #include "fixtures/ws_scalar_helpers.h"
 #include "framing_selection_preflight_fixture.h"
 #include "rs256_fixture.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/types.h"
 #include "rut/jit/native_helper_symbols.h"
 #include "rut/jit/runtime_helpers.h"
@@ -41,11 +42,11 @@
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/ebpf_plan.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/password_gateway.h"
 #include "rut/runtime/slice_pool.h"
 #include "test.h"
 #include <filesystem>
-#include <memory>
 #include <string>
 
 #include <errno.h>
@@ -4181,7 +4182,7 @@ TEST(native_program, string_slice_returns_checked_borrowed_text_without_arena_st
         const auto handler = program.p->config.routes[0].fn;
         jit::HandlerCtx ctx{};
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_slice::kCases) {
             std::string request =
                 "POST / HTTP/1.1\r\nHost: local\r\nX-Start: " + std::to_string(item.start) +
@@ -4289,7 +4290,7 @@ TEST(native_program, string_find_returns_absolute_optional_offsets_without_arena
         const auto handler = program.p->config.routes[0].fn;
         jit::HandlerCtx ctx{};
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_find::kCases) {
             std::string request =
                 "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " +
@@ -4425,7 +4426,7 @@ TEST(native_program, string_core_executes_owned_and_borrowed_results_without_sou
         REQUIRE(pool.init(16));
         SliceArena arena;
         REQUIRE(arena.init(&pool));
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_ops::kCases) {
             arena.reset();
             std::string request = "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: " +
@@ -4504,7 +4505,7 @@ TEST(native_program, integer_literals_execute_at_both_optimization_levels) {
         auto handler = program.p->config.routes[0].fn;
         REQUIRE(handler);
         jit::HandlerCtx ctx{};
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::integer_literals::kCases) {
             std::string request =
                 std::string("GET / HTTP/1.1\r\nHost: local\r\nX-Value: ") + item.value + "\r\n\r\n";
@@ -4593,12 +4594,16 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
 }
 
 TEST(native_program, raw_string_slots_reject_negative_before_copy) {
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     const u64 metadata_len = native::metadata_size(*config);
-    auto route_bytes = std::make_unique<u8[]>(sizeof(RouteEntry));
-    auto metadata_bytes = std::make_unique<u8[]>(metadata_len);
-    __builtin_memset(route_bytes.get(), 0, sizeof(RouteEntry));
-    __builtin_memset(metadata_bytes.get(), 0, metadata_len);
+    rut::MappedArray<u8> route_bytes;
+    REQUIRE(route_bytes.init(sizeof(RouteEntry)));
+    rut::MappedArray<u8> metadata_bytes;
+    range_int<1, __int128_t{UINT32_MAX} + 1> checked_size;
+    REQUIRE(checked_size.try_set(metadata_len));
+    REQUIRE(metadata_bytes.init(checked_size.to<u32>()));
+    __builtin_memset(route_bytes.data(), 0, sizeof(RouteEntry));
+    __builtin_memset(metadata_bytes.data(), 0, metadata_len);
     auto* metadata_dest = reinterpret_cast<u8*>(config.get()) + native::metadata_offset(*config);
 
     auto check_region = [&](void* destination, u64 size, u8* source, auto enumerate, u32 expected) {
@@ -4634,13 +4639,13 @@ TEST(native_program, raw_string_slots_reject_negative_before_copy) {
     check_region(
         &config->routes[0],
         sizeof(RouteEntry),
-        route_bytes.get(),
+        route_bytes.data(),
         [&](auto visit) { return native::visit_all_route_string_slots(config->routes[0], visit); },
         21);
     check_region(
         metadata_dest,
         metadata_len,
-        metadata_bytes.get(),
+        metadata_bytes.data(),
         [&](auto visit) { return native::visit_all_metadata_string_slots(*config, visit); },
         416);
 }

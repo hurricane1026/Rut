@@ -1,9 +1,9 @@
+#include "rut/common/mapped_unique.h"
 #include "rut/runtime/password_gateway.h"
 #include "test_helpers.h"
 #ifdef __linux__
 #include "rut/runtime/iouring_event_loop.h"
 #endif
-#include <memory>
 #include <string>
 
 namespace {
@@ -43,8 +43,8 @@ u64 password_handler(void* connection, jit::HandlerCtx*, const u8* data, u32 len
 
 template <typename Loop>
 struct PasswordServer {
-    std::unique_ptr<Loop> loop = std::make_unique<Loop>();
-    std::unique_ptr<RouteConfig> config = std::make_unique<RouteConfig>();
+    rut::MappedUnique<Loop> loop = rut::make_mapped<Loop>();
+    rut::MappedUnique<RouteConfig> config = rut::make_mapped<RouteConfig>();
     PinnedConfigSlot current = PinnedConfigSlot::borrowed(config.get());
     PasswordGateway gateway;
     pthread_t thread{};
@@ -176,7 +176,7 @@ TEST(password_gateway, real_iouring_http1) {
 #endif
 
 TEST(password_gateway, native_binding_and_close_cleanup) {
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
@@ -219,7 +219,7 @@ TEST(password_gateway, native_binding_and_close_cleanup) {
 }
 
 TEST(password_gateway, timer_failure_cancels_before_response) {
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
@@ -253,7 +253,7 @@ TEST(password_gateway, timer_failure_cancels_before_response) {
 }
 
 TEST(password_gateway, terminal_handler_abandons_pending_task) {
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
@@ -437,7 +437,7 @@ TEST(password_gateway, real_iouring_http2) {
 #endif
 
 TEST(password_gateway, h2_stream_binding_busy_context_and_reset_isolation) {
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
@@ -446,7 +446,7 @@ TEST(password_gateway, h2_stream_binding_busy_context_and_reset_isolation) {
     REQUIRE(conn != nullptr);
     conn->fd = 42;
     conn->protocol = ConnProtocol::Http2;
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init();
     h2->nstreams = 2;
     h2->streams[0] = {1, Http2StreamState::HalfClosedRemote, 65535, 65535, true};

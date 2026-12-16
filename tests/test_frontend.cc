@@ -25,6 +25,7 @@
 #include "framing_selection_preflight_fixture.h"
 #include "route_config_fixture.h"
 #include "rs256_fixture.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -40,7 +41,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -123,75 +123,39 @@ static rir::Instruction* find_first_op(rir::Function& fn, rir::Opcode op) {
     return find_nth_op(fn, op, 0);
 }
 
-// RAII wrapper for FrontendResult<T*>. The frontend APIs (parse_file,
-// analyze_file, build_mir) all .release() a unique_ptr and hand back a raw
-// pointer. Tests allocated hundreds of these without ever deleting; before
-// this guard the test binaries leaked ~75 MB per test case, pushing the full
-// test_frontend suite to ~44 GB resident and tripping CI OOM kills.
+// Present the owned frontend result as a reference to the test helpers.
 template <typename T>
 struct HeapFrontendResult {
-    FrontendResult<T*> inner;
+    FrontendResult<MappedUnique<T>> inner;
 
-    HeapFrontendResult() = default;
-    HeapFrontendResult(FrontendResult<T*> v) : inner(std::move(v)) {}
-    HeapFrontendResult(const HeapFrontendResult&) = delete;
-    HeapFrontendResult& operator=(const HeapFrontendResult&) = delete;
-    HeapFrontendResult(HeapFrontendResult&& other) noexcept : inner(std::move(other.inner)) {
-        other.inner = core::make_unexpected(Diagnostic{});
-    }
-    HeapFrontendResult& operator=(HeapFrontendResult&& other) noexcept {
-        if (this != &other) {
-            reset();
-            inner = std::move(other.inner);
-            other.inner = core::make_unexpected(Diagnostic{});
-        }
-        return *this;
-    }
-    ~HeapFrontendResult() { reset(); }
-
-    void reset() {
-        if (inner.has_value()) {
-            delete inner.value();
-            inner = core::make_unexpected(Diagnostic{});
-        }
-    }
-
-    bool has_value() const { return inner.has_value(); }
-    explicit operator bool() const { return static_cast<bool>(inner); }
-    T* operator->() { return inner.value(); }
-    const T* operator->() const { return inner.value(); }
+    void reset() { inner = core::make_unexpected(Diagnostic{}); }
+    bool has_value() const { return inner && inner.value(); }
+    explicit operator bool() const { return has_value(); }
+    T* operator->() { return inner.value().get(); }
+    const T* operator->() const { return inner.value().get(); }
     T& value() { return *inner.value(); }
     const T& value() const { return *inner.value(); }
     Diagnostic& error() { return inner.error(); }
     const Diagnostic& error() const { return inner.error(); }
 };
+
 static HeapFrontendResult<AstFile> parse_file_heap(const LexedTokens& tokens) {
-    auto ast = parse_file(tokens);
-    if (!ast) return {core::make_unexpected(ast.error())};
-    return {ast.value()};
+    return {parse_file(tokens)};
 }
 static HeapFrontendResult<HirModule> analyze_file_heap(const AstFile& file) {
-    auto hir = analyze_file(file);
-    if (!hir) return {core::make_unexpected(hir.error())};
-    return {hir.value()};
+    return {analyze_file(file)};
 }
 static HeapFrontendResult<HirModule> analyze_file_heap_for_internal_propagation(
     const AstFile& file) {
-    auto hir = analyze_file_for_internal_propagation(file);
-    if (!hir) return {core::make_unexpected(hir.error())};
-    return {hir.value()};
+    return {analyze_file_for_internal_propagation(file)};
 }
 static HeapFrontendResult<HirModule> analyze_file_heap_with_path(const AstFile& file,
                                                                  const std::string& source_path) {
     Str path{source_path.c_str(), static_cast<u32>(source_path.size())};
-    auto hir = analyze_file(file, path);
-    if (!hir) return {core::make_unexpected(hir.error())};
-    return {hir.value()};
+    return {analyze_file(file, path)};
 }
 static HeapFrontendResult<MirModule> build_mir_heap(const HirModule& module) {
-    auto mir = build_mir(module);
-    if (!mir) return {core::make_unexpected(mir.error())};
-    return {mir.value()};
+    return {build_mir(module)};
 }
 
 TEST(frontend, lexer_rejects_unrepresentable_eof_position) {
@@ -395,9 +359,7 @@ route GET "/rand" {
 
 static HeapFrontendResult<MirModule> build_mir_heap_for_internal_propagation(
     const HirModule& module) {
-    auto mir = build_mir_for_internal_propagation(module);
-    if (!mir) return {core::make_unexpected(mir.error())};
-    return {mir.value()};
+    return {build_mir_for_internal_propagation(module)};
 }
 
 #if RUT_ENABLE_WEBSOCKET
@@ -417,7 +379,7 @@ func score(_ msg: WebSocketMessage) -> i64 {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->functions.len, 1u);
-    auto callback = std::make_unique<HirRoute>();
+    auto callback = rut::make_mapped<HirRoute>();
     callback->path = lit("/message");
     callback->is_ws_callback = true;
     HirLocal result{};
@@ -434,7 +396,7 @@ func score(_ msg: WebSocketMessage) -> i64 {
     callback->control.direct_term.local_ref_index = 0;
     auto lowered = build_mir_route(hir.value(), *callback);
     REQUIRE(lowered);
-    HeapFrontendResult<MirModule> mir{lowered.value()};
+    HeapFrontendResult<MirModule> mir{lowered.value().take()};
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir::verify_module(rir.module).ok);
@@ -503,7 +465,7 @@ route GET "/selected" {
     REQUIRE_EQ(hir->routes.len, 3u);
     auto lowered = build_mir_route(hir.value(), hir->routes[2]);
     REQUIRE(lowered);
-    HeapFrontendResult<MirModule> mir{lowered.value()};
+    HeapFrontendResult<MirModule> mir{lowered.value().take()};
     REQUIRE_EQ(mir->functions.len, 1u);
     CHECK(mir->functions[0].path.eq(lit("/selected")));
     CHECK_FALSE(mir->functions[0].is_timer);
@@ -1801,7 +1763,7 @@ TEST(frontend, listener_analyzer_revalidates_forged_ast_metadata_before_narrowin
         {static_cast<ListenerAddress>(0xff), 80u, 0u},
     };
     for (const auto& tc : invalid) {
-        auto ast = std::make_unique<AstFile>();
+        auto ast = rut::make_mapped<AstFile>();
         AstItem item{};
         item.kind = AstItemKind::Listen;
         item.span = {40u, 61u, 3u, 5u};
@@ -2080,7 +2042,7 @@ TEST(frontend, access_log_exact_field_inventory_and_profiles_reject_mutations) {
     CHECK_EQ(duplicate_hir.error().span.line, 2u);
     CHECK_EQ(duplicate_hir.error().span.col, 1u);
 
-    auto forged = std::make_unique<AstFile>();
+    auto forged = rut::make_mapped<AstFile>();
     AstItem item{};
     item.kind = AstItemKind::AccessLog;
     item.span = {0u, 80u, 1u, 1u};
@@ -2823,7 +2785,7 @@ static void* run_import_chain(void* arg) {
     static constexpr char kMain[] =
         "import \"m1.rut\"\n"
         "route GET \"/\" { guard req.http11 else { return 400 } return 200 }\n";
-    std::unique_ptr<AstFile> ast;
+    rut::MappedUnique<AstFile> ast;
     {
         MappedArray<LexedTokens> tokens;
         auto lexed = lex_mapped({kMain, sizeof(kMain) - 1}, tokens);
@@ -2836,7 +2798,7 @@ static void* run_import_chain(void* arg) {
             run.error = parsed.error();
             return nullptr;
         }
-        ast.reset(parsed.value());
+        ast = parsed.value().take();
     }
     reset_import_analysis_counter();
     auto hir = analyze_file(
@@ -2852,7 +2814,7 @@ static void* run_import_chain(void* arg) {
     if (run.route_count != 0) {
         run.first_route_guard_count = hir.value()->routes[0].guards.len;
     }
-    delete hir.value();
+    hir.value().reset();
     run.analyzed = true;
     return nullptr;
 }
@@ -3027,24 +2989,23 @@ TEST(frontend, nested_import_source_budget_is_diagnosed_on_default_linux_stack) 
     std::filesystem::remove_all(dir);
 }
 
-static FrontendResult<HirModule*> analyze_source_with_budget(const char* source,
-                                                             SourceBudget& budget) {
+static FrontendResult<MappedUnique<HirModule>> analyze_source_with_budget(const char* source,
+                                                                          SourceBudget& budget) {
     auto tokens = lex(lit(source));
     if (!tokens) return core::make_unexpected(tokens.error());
     auto ast = parse_file(tokens.value());
     if (!ast) return core::make_unexpected(ast.error());
-    std::unique_ptr<AstFile> owned_ast(ast.value());
+    auto& owned_ast = ast.value();
     return analyze_file(*owned_ast, {}, &budget);
 }
 
-static FrontendResult<HirModule*> analyze_source_with_path_and_budget(const char* source,
-                                                                      const std::string& path,
-                                                                      SourceBudget& budget) {
+static FrontendResult<MappedUnique<HirModule>> analyze_source_with_path_and_budget(
+    const char* source, const std::string& path, SourceBudget& budget) {
     auto tokens = lex(lit(source));
     if (!tokens) return core::make_unexpected(tokens.error());
     auto ast = parse_file(tokens.value());
     if (!ast) return core::make_unexpected(ast.error());
-    std::unique_ptr<AstFile> owned_ast(ast.value());
+    auto& owned_ast = ast.value();
     return analyze_file(*owned_ast, {path.c_str(), static_cast<u32>(path.size())}, &budget);
 }
 
@@ -3063,13 +3024,13 @@ TEST(frontend, crypto_system_import_charges_source_budget_once) {
     REQUIRE(single);
     CHECK(single_budget.used_bytes > 0u);
     const u64 crypto_source_bytes = single_budget.used_bytes;
-    delete single.value();
+    single.value().reset();
 
     SourceBudget duplicate_budget{};
     auto duplicate = analyze_source_with_budget("import Crypto\nimport Crypto\n", duplicate_budget);
     REQUIRE(duplicate);
     CHECK_EQ(duplicate_budget.used_bytes, crypto_source_bytes);
-    delete duplicate.value();
+    duplicate.value().reset();
 
     const std::string dir = std::filesystem::temp_directory_path().string() +
                             "/rut_frontend_crypto_budget_" +
@@ -3113,7 +3074,7 @@ TEST(frontend, extensionless_import_prefers_rut_then_falls_back_to_existing_path
         budget);
     REQUIRE(result);
     CHECK_EQ(budget.used_bytes, sizeof(kSource) - 1u);
-    delete result.value();
+    result.value().reset();
     {
         std::ofstream out(dir + "/middleware/legacy", std::ios::binary);
         out << "func legacyValue() -> i32 => 777\n";
@@ -3125,7 +3086,7 @@ TEST(frontend, extensionless_import_prefers_rut_then_falls_back_to_existing_path
         dir + "/main.rut",
         legacy_budget);
     REQUIRE(legacy);
-    delete legacy.value();
+    legacy.value().reset();
     {
         std::ofstream out(dir + "/middleware/cycle.rut", std::ios::binary);
         out << "import \"cycle\"\n";
@@ -6876,7 +6837,7 @@ TEST(frontend, copied_hir_keeps_byte_body_after_original_destroyed) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
-    auto copy = std::make_unique<HirModule>(hir.value());
+    auto copy = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     auto mir = build_mir_heap(*copy);
     REQUIRE(mir);
@@ -7224,7 +7185,7 @@ TEST(frontend, websocket_scalar_helpers_preserve_reached_paths_types_and_wide_bo
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -7258,7 +7219,7 @@ static void check_general_ws_rir(const HirModule& module,
         if (only_route != 0xffffffffu && index != only_route) continue;
         const auto& route = module.routes[index];
         REQUIRE(route.ws_handler.general_body_expr < route.exprs.len);
-        auto callback = std::make_unique<HirRoute>();
+        auto callback = rut::make_mapped<HirRoute>();
         callback->is_ws_callback = true;
         HirLocal result{};
         result.is_runtime_synthetic = true;
@@ -7271,7 +7232,7 @@ static void check_general_ws_rir(const HirModule& module,
         callback->control.direct_term.local_ref_index = 0;
         auto built = build_mir_route(module, *callback);
         REQUIRE(built);
-        std::unique_ptr<MirModule> mir(built.value());
+        auto& mir = built.value();
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(*mir, rir));
         CHECK(rir::verify_module(rir.module).ok);
@@ -7360,7 +7321,7 @@ TEST(frontend, websocket_bool_select_uses_ordinary_helpers_lets_and_optional_sel
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -7444,7 +7405,7 @@ TEST(frontend, websocket_borrowed_binary_uses_message_values_and_owned_recipes) 
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -7493,7 +7454,7 @@ TEST(frontend, websocket_optional_values_keep_owned_proofs_and_plain_concept_typ
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -7623,7 +7584,7 @@ route GET "/bare" { return websocket(ws) { msg in
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -7798,7 +7759,7 @@ route GET "/different" { return websocket(ws) { msg in
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -7901,7 +7862,7 @@ route GET "/scalar" { return websocket(ws) { msg in
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -8018,7 +7979,7 @@ route GET "/siblings" { return websocket(ws) { msg in
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -8161,7 +8122,7 @@ route GET "/root-iflet" { return websocket(backend) { msg in
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -8317,7 +8278,7 @@ route GET "/close" { return websocket(backend) { msg in
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -8469,9 +8430,9 @@ route GET "/close" { return websocket(backend) { msg in
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
-    auto moved = std::make_unique<AstFile>(std::move(*copied));
+    auto moved = rut::make_mapped<AstFile>([&] { return AstFile(std::move(*copied)); });
     copied.reset();
     auto hir = analyze_file_heap(*moved);
     REQUIRE(hir);
@@ -8655,7 +8616,7 @@ route GET "/ws" {
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copied);
     REQUIRE(hir);
@@ -9160,7 +9121,7 @@ route GET "/ws" { return websocket(ws) { message in
     CHECK(block.block_stmts[2]->expr.is_synthesized_negation);
     CHECK(block.block_stmts[3]->expr.is_synthesized_negation);
     CHECK_FALSE(block.block_stmts[2]->expr.lhs->is_synthesized_negation);
-    auto copy = std::make_unique<AstFile>(ast.value());
+    auto copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     const auto& copied = *copy->items[1].route.statements[0]->then_stmt;
     CHECK_FALSE(copied.block_stmts[1]->expr.is_synthesized_negation);
     CHECK(copied.block_stmts[2]->expr.is_synthesized_negation);
@@ -11514,25 +11475,26 @@ route GET "/ws" { return websocket(ws) { message in
         CHECK(static_cast<u8>(nonempty.ptr[1]) == 0xff);
     };
 
-    auto copy_constructed = std::make_unique<AstFile>(original.value());
+    auto copy_constructed = rut::make_mapped<AstFile>([&] { return AstFile(original.value()); });
     check_owned(*copy_constructed, original.value());
 
     const AstFile& copy_source = *copy_constructed;
-    auto move_constructed = std::make_unique<AstFile>(std::move(*copy_constructed));
+    auto move_constructed =
+        rut::make_mapped<AstFile>([&] { return AstFile(std::move(*copy_constructed)); });
     check_owned(*move_constructed, copy_source);
     check_owned(*move_constructed, original.value());
 
-    auto copy_assigned = std::make_unique<AstFile>();
+    auto copy_assigned = rut::make_mapped<AstFile>();
     *copy_assigned = original.value();
     check_owned(*copy_assigned, original.value());
 
     const AstFile& assignment_source = *copy_assigned;
-    auto move_assigned = std::make_unique<AstFile>();
+    auto move_assigned = rut::make_mapped<AstFile>();
     *move_assigned = std::move(*copy_assigned);
     check_owned(*move_assigned, assignment_source);
     check_owned(*move_assigned, original.value());
 
-    auto surviving_copy = std::make_unique<AstFile>();
+    auto surviving_copy = rut::make_mapped<AstFile>();
     {
         const char isolated_source[] =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in "
@@ -23205,7 +23167,7 @@ TEST(frontend, analyze_rejects_route_match_arm_guard_without_wildcard) {
     CHECK_EQ(static_cast<u8>(hir.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
 }
 TEST(frontend, build_mir_rejects_last_match_arm_guard_fallthrough) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -23235,7 +23197,7 @@ TEST(frontend, build_mir_rejects_last_match_arm_guard_fallthrough) {
 }
 
 TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -23393,12 +23355,12 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     rir.destroy();
 
     auto expect_bad = [&](auto mutate) {
-        auto bad = std::make_unique<HirModule>(*hir);
+        auto bad = rut::make_mapped<HirModule>([&] { return HirModule(*hir); });
         mutate(bad->routes[0]);
         CHECK_FALSE(build_mir_heap(*bad).has_value());
     };
     auto expect_lower_bad = [&](auto mutate) {
-        auto bad = std::make_unique<HirModule>(*hir);
+        auto bad = rut::make_mapped<HirModule>([&] { return HirModule(*hir); });
         mutate(bad->routes[0]);
         auto bad_mir = build_mir_heap(*bad);
         REQUIRE(bad_mir);
@@ -23438,7 +23400,7 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     expect_bad([&](HirRoute& r) {
         r.exprs[r.waits[0].arms[0].request_expr_index].type = HirTypeKind::Str;
     });
-    auto timer_hir = std::make_unique<HirModule>(*hir);
+    auto timer_hir = rut::make_mapped<HirModule>([&] { return HirModule(*hir); });
     timer_hir->routes[0].waits[0].arms[1].kind = WaitArmKind::Timer;
     timer_hir->routes[0].waits[0].arms[1].payload = 250;
     timer_hir->routes[0].waits[0].arms[1].policy_expr_index = 0xffffffffu;
@@ -24081,7 +24043,7 @@ TEST(frontend, guard_let_on_known_error_alias_folds_to_else_branch) {
     CHECK_FALSE(hir->routes[0].guards[0].cond.bool_value);
 }
 TEST(frontend, build_mir_preserves_runtime_or_value) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -24135,7 +24097,7 @@ TEST(frontend, build_mir_preserves_runtime_or_value) {
 }
 
 TEST(frontend, build_mir_preserves_runtime_all_value) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -24213,7 +24175,7 @@ TEST(frontend, build_mir_preserves_runtime_all_value) {
              static_cast<u8>(MirValueKind::MissingOf));
 }
 TEST(frontend, build_mir_preserves_runtime_no_error_guard) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -24258,7 +24220,7 @@ TEST(frontend, build_mir_preserves_runtime_no_error_guard) {
              static_cast<u8>(MirValueKind::LocalRef));
 }
 TEST(frontend, lower_to_rir_supports_runtime_optional_or_value) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -24317,7 +24279,7 @@ TEST(frontend, lower_to_rir_supports_runtime_optional_or_value) {
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_error_or_value) {
-    auto mir = std::make_unique<MirModule>();
+    auto mir = rut::make_mapped<MirModule>();
     MirFunction fn{};
     fn.span = Span{0, 0, 1, 1};
     fn.method = 'G';
@@ -24382,7 +24344,7 @@ TEST(frontend, lower_to_rir_supports_runtime_error_or_value) {
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_optional_error_or_value) {
-    auto mir = std::make_unique<MirModule>();
+    auto mir = rut::make_mapped<MirModule>();
     MirFunction fn{};
     fn.span = Span{0, 0, 1, 1};
     fn.method = 'G';
@@ -24448,7 +24410,7 @@ TEST(frontend, lower_to_rir_supports_runtime_optional_error_or_value) {
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_optional_str_or_value) {
-    auto mir = std::make_unique<MirModule>();
+    auto mir = rut::make_mapped<MirModule>();
     MirFunction fn{};
     fn.span = Span{0, 0, 1, 1};
     fn.method = 'G';
@@ -24514,7 +24476,7 @@ TEST(frontend, lower_to_rir_supports_runtime_optional_str_or_value) {
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_all_int_value) {
-    auto mir = std::make_unique<MirModule>();
+    auto mir = rut::make_mapped<MirModule>();
     MirFunction fn{};
     fn.span = Span{0, 0, 1, 1};
     fn.method = 'G';
@@ -24649,7 +24611,7 @@ TEST(frontend, lower_to_rir_supports_runtime_all_optional_query_fallback_call_ea
 }
 
 TEST(frontend, lower_to_rir_supports_runtime_no_error_guard) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -24698,7 +24660,7 @@ TEST(frontend, lower_to_rir_supports_runtime_no_error_guard) {
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_no_error_guard_on_optional_error) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -24748,7 +24710,7 @@ TEST(frontend, lower_to_rir_supports_runtime_no_error_guard_on_optional_error) {
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_error_code_field) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -24794,7 +24756,7 @@ TEST(frontend, lower_to_rir_supports_runtime_error_code_field) {
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_error_kind_match) {
-    auto mir = std::make_unique<MirModule>();
+    auto mir = rut::make_mapped<MirModule>();
     MirVariant err_variant{};
     err_variant.span = {1, 1, 1, 1};
     err_variant.name = lit("AuthError");
@@ -41826,7 +41788,7 @@ TEST(response_policy, head_mode_is_owned_deduplicated_and_printed) {
     invalid.head_mode = static_cast<ResponsePolicyHeadMode>(3);
     CHECK_FALSE(response_policy_spec_valid(invalid));
 
-    auto ast = std::make_unique<AstFile>();
+    auto ast = rut::make_mapped<AstFile>();
     CHECK_EQ(ast->add_response_policy(reject), 1u);
     CHECK_EQ(ast->add_response_policy(reject), 1u);
     CHECK_EQ(ast->add_response_policy(suppress), 2u);
@@ -43618,7 +43580,7 @@ TEST(frontend, failure_policy_rejects_invalid_fields_and_caps) {
     auto empty_ast = parse_file_heap(empty_lexed.value());
     REQUIRE(empty_ast);
     CHECK_EQ(empty_ast->failure_policies[0].body.len.value(), 0u);
-    auto empty_copy = std::make_unique<AstFile>(empty_ast.value());
+    auto empty_copy = rut::make_mapped<AstFile>([&] { return AstFile(empty_ast.value()); });
     CHECK(empty_copy->failure_policies[0].body.ptr != empty_ast->failure_policies[0].body.ptr);
     CHECK_EQ(empty_copy->failure_policies[0].body.len.value(), 0u);
 
@@ -43812,7 +43774,7 @@ TEST(frontend, failure_policy_head_mode_is_owned_deduplicated_and_printed) {
     suppress.head_mode = FailurePolicyHeadMode::SuppressBody;
     CHECK(forward_failure_policy_spec_valid(reject));
     CHECK(forward_failure_policy_spec_valid(suppress));
-    auto ast = std::make_unique<AstFile>();
+    auto ast = rut::make_mapped<AstFile>();
     CHECK_EQ(ast->add_failure_policy(reject), 1u);
     CHECK_EQ(ast->add_failure_policy(reject), 1u);
     CHECK_EQ(ast->add_failure_policy(suppress), 2u);
@@ -43970,7 +43932,7 @@ TEST(frontend, query_prefix_variants_reach_owned_config_after_source_destruction
     } variants[] = {{"/v1/?fixed=1", 12}, {"/v1/?", 5}};
 
     for (const auto& variant : variants) {
-        auto config = std::make_unique<RouteConfig>();
+        auto config = rut::make_mapped<RouteConfig>();
         {
             std::string source =
                 "upstream backend at \"127.0.0.1:9000\"\n"
@@ -44490,10 +44452,10 @@ TEST(frontend, inline_redirect_source_reaches_rir_and_owned_config) {
     CHECK_EQ(ast->redirect_policies[0].status_code, 301u);
     CHECK_EQ(ast->redirect_policies[0].body.len.value(), 4u);
     CHECK_EQ(static_cast<unsigned char>(ast->redirect_policies[0].body.ptr[3]), 0u);
-    auto* ast_copy = new AstFile(ast.value());
+    auto ast_copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     CHECK(ast_copy->redirect_policies[0].body.ptr != ast->redirect_policies[0].body.ptr);
     CHECK_EQ(ast_copy->redirect_policies[0].body.ptr[0], 'O');
-    delete ast_copy;
+    ast_copy.reset();
     auto* ast_stmt = ast->items[1].route.statements[0];
     ast_stmt->redirect_policy_id = 2;
     auto forged_hir = analyze_file_heap(ast.value());
@@ -44592,7 +44554,7 @@ TEST(frontend, build_mir_releases_provisional_module_on_post_allocation_errors) 
     REQUIRE(redirect_policy_spec_valid(hir->redirect_policies[0]));
 
     {
-        auto forged = std::make_unique<HirModule>(hir.value());
+        auto forged = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
         forged->redirect_policies[0].status_code = 303;
         REQUIRE_FALSE(redirect_policy_spec_valid(forged->redirect_policies[0]));
         auto rejected = build_mir(*forged);
@@ -44607,7 +44569,7 @@ TEST(frontend, build_mir_releases_provisional_module_on_post_allocation_errors) 
     }
 
     {
-        auto forged = std::make_unique<HirModule>(hir.value());
+        auto forged = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
         auto& init = forged->routes[0].locals[0].init;
         const Span init_span = init.span;
         init.kind = HirExprKind::ArrayLit;
@@ -45046,7 +45008,7 @@ unmatched { return local_response({
     CHECK_EQ(ast->unmatched_policy_ids[kRouteMethodConnect], 2u);
     CHECK_EQ(ast->unmatched_policy_ids[kRouteMethodTrace], 3u);
 
-    auto ast_copy = std::make_unique<AstFile>(ast.value());
+    auto ast_copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     REQUIRE_EQ(ast_copy->strict_local_response_policies[3].body.len.value(), 4u);
     CHECK(ast_copy->strict_local_response_policies[3].body.ptr !=
           ast->strict_local_response_policies[3].body.ptr);
@@ -45136,28 +45098,28 @@ route exact GET "/health" { return local_response({
     CHECK((Str{get.path, get.path_len}.eq(lit("/health"))));
     for (u32 i = any.path_len; i < sizeof(any.path); i++) CHECK_EQ(any.path[i], 0);
 
-    auto copied = std::make_unique<AstFile>(ast.value());
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     CHECK_EQ(copied->exact_strict_local_response_bindings.len, 2u);
     CHECK((Str{copied->exact_strict_local_response_bindings[0].path,
                copied->exact_strict_local_response_bindings[0].path_len}
                .eq(lit("/static"))));
-    auto moved = std::make_unique<AstFile>(std::move(*copied));
+    auto moved = rut::make_mapped<AstFile>([&] { return AstFile(std::move(*copied)); });
     REQUIRE_EQ(moved->exact_strict_local_response_bindings.len, 2u);
     CHECK((Str{moved->exact_strict_local_response_bindings[1].path,
                moved->exact_strict_local_response_bindings[1].path_len}
                .eq(lit("/health"))));
-    auto forged_ast = std::make_unique<AstFile>(ast.value());
+    auto forged_ast = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     forged_ast->exact_strict_local_response_bindings[0].reserved1 = 1;
     CHECK_FALSE(analyze_file_heap(*forged_ast).has_value());
-    forged_ast = std::make_unique<AstFile>(ast.value());
+    forged_ast = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     forged_ast->exact_strict_local_response_bindings[0].path_view = static_cast<ExactPathView>(255);
     CHECK_FALSE(analyze_file_heap(*forged_ast).has_value());
-    forged_ast = std::make_unique<AstFile>(ast.value());
+    forged_ast = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     forged_ast->exact_strict_local_response_bindings[0].path_view = ExactPathView::SlashNormalized;
     forged_ast->exact_strict_local_response_bindings[0].path[2] = '/';
     forged_ast->exact_strict_local_response_bindings[0].path[3] = '/';
     CHECK_FALSE(analyze_file_heap(*forged_ast).has_value());
-    forged_ast = std::make_unique<AstFile>(ast.value());
+    forged_ast = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     forged_ast->items[1].exact_strict_local_response.method = static_cast<u8>(TokenType::KwPost);
     CHECK_FALSE(analyze_file_heap(*forged_ast).has_value());
 
@@ -45165,10 +45127,10 @@ route exact GET "/health" { return local_response({
     REQUIRE(hir);
     CHECK_EQ(hir->routes.len, 0u);
     REQUIRE_EQ(hir->exact_strict_local_response_bindings.len, 2u);
-    auto forged_hir = std::make_unique<HirModule>(hir.value());
+    auto forged_hir = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     forged_hir->exact_strict_local_response_bindings[0].policy_id = 2;
     CHECK_FALSE(build_mir_heap(*forged_hir).has_value());
-    forged_hir = std::make_unique<HirModule>(hir.value());
+    forged_hir = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     forged_hir->exact_strict_local_response_bindings[0].path_view = ExactPathView::SlashNormalized;
     forged_hir->exact_strict_local_response_bindings[0].path[2] = '/';
     forged_hir->exact_strict_local_response_bindings[0].path[3] = '/';
@@ -45177,7 +45139,7 @@ route exact GET "/health" { return local_response({
     REQUIRE(mir);
     CHECK_EQ(mir->functions.len, 0u);
     REQUIRE_EQ(mir->exact_strict_local_response_bindings.len, 2u);
-    auto forged_mir = std::make_unique<MirModule>(mir.value());
+    auto forged_mir = rut::make_mapped<MirModule>([&] { return MirModule(mir.value()); });
     forged_mir->exact_strict_local_response_bindings.data[5].path_view =
         static_cast<ExactPathView>(255);
     FrontendRirModule forged_lowered{};
@@ -45618,7 +45580,7 @@ unmatched { return local_response({
     CHECK(ast_policy.server.eq(lit("nginx/1.29.7")));
     CHECK(ast_policy.body.eq(lit("successor-static")));
 
-    auto ast_copy = std::make_unique<AstFile>(ast.value());
+    auto ast_copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     CHECK(ast_copy->strict_local_response_policies[0].body.ptr != ast_policy.body.ptr);
     CHECK(ast_copy->strict_local_response_policies[0].body.eq(lit("successor-static")));
 
@@ -45999,10 +45961,10 @@ TEST(frontend, strict_local_response_no_content_synthetic_pipeline_is_explicit_a
     policy.server = {server.data(), static_cast<u32>(server.size())};
     policy.body = {&empty_anchor, 0};
 
-    auto public_ast = std::make_unique<AstFile>();
+    auto public_ast = rut::make_mapped<AstFile>();
     CHECK_EQ(public_ast->add_strict_local_response_policy(policy), 1u);
 
-    auto ast = std::make_unique<AstFile>();
+    auto ast = rut::make_mapped<AstFile>();
     REQUIRE_EQ(ast->add_strict_local_response_policy_for_internal_propagation(policy), 1u);
     ast->unmatched_policy_ids[kRouteMethodAny] = 1;
     AstItem item{};
@@ -46089,7 +46051,7 @@ TEST(frontend, strict_local_response_representation200_rejection_matrix_is_centr
 
     auto rejects = [&](const StrictLocalResponsePolicySpec& forged) {
         CHECK_FALSE(strict_local_response_policy_spec_valid(forged));
-        auto ast = std::make_unique<AstFile>();
+        auto ast = rut::make_mapped<AstFile>();
         CHECK_EQ(ast->add_strict_local_response_policy(forged), 0u);
     };
     for (const u16 status : {199u, 201u, 204u, 205u, 206u, 304u}) {
@@ -46231,20 +46193,21 @@ unmatched CONNECT { return local_response({
         CHECK(static_cast<u8>(nonempty.ptr[2]) == 'B');
     };
 
-    auto copy_constructed = std::make_unique<AstFile>(original.value());
+    auto copy_constructed = rut::make_mapped<AstFile>([&] { return AstFile(original.value()); });
     check_owned(*copy_constructed, original.value());
 
     const AstFile& copy_source = *copy_constructed;
-    auto move_constructed = std::make_unique<AstFile>(std::move(*copy_constructed));
+    auto move_constructed =
+        rut::make_mapped<AstFile>([&] { return AstFile(std::move(*copy_constructed)); });
     check_owned(*move_constructed, copy_source);
     check_owned(*move_constructed, original.value());
 
-    auto copy_assigned = std::make_unique<AstFile>();
+    auto copy_assigned = rut::make_mapped<AstFile>();
     *copy_assigned = original.value();
     check_owned(*copy_assigned, original.value());
 
     const AstFile& assignment_source = *copy_assigned;
-    auto move_assigned = std::make_unique<AstFile>();
+    auto move_assigned = rut::make_mapped<AstFile>();
     *move_assigned = std::move(*copy_assigned);
     check_owned(*move_assigned, assignment_source);
     check_owned(*move_assigned, original.value());
@@ -46635,18 +46598,18 @@ unmatched TRACE { return local_response({
                                                    ast->exact_strict_local_response_bindings.data,
                                                    ast->exact_strict_local_response_bindings.len));
 
-    auto ast_copy = std::make_unique<AstFile>(ast.value());
+    auto ast_copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     CHECK_EQ(ast_copy->pre_route_policy_ids[kRouteMethodTrace], 1u);
     CHECK(ast_copy->strict_local_response_policies[0].body.eq(lit("trace-pre")));
     CHECK(ast_copy->strict_local_response_policies[0].body.ptr !=
           ast->strict_local_response_policies[0].body.ptr);
-    auto ast_move = std::make_unique<AstFile>(std::move(*ast_copy));
+    auto ast_move = rut::make_mapped<AstFile>([&] { return AstFile(std::move(*ast_copy)); });
     CHECK_EQ(ast_move->pre_route_policy_ids[kRouteMethodOptions], 2u);
     CHECK(ast_move->strict_local_response_policies[1].body.eq(lit("options-pre")));
-    auto ast_assigned = std::make_unique<AstFile>();
+    auto ast_assigned = rut::make_mapped<AstFile>();
     *ast_assigned = ast.value();
     CHECK_EQ(ast_assigned->pre_route_policy_ids[kRouteMethodTrace], 1u);
-    auto ast_move_assigned = std::make_unique<AstFile>();
+    auto ast_move_assigned = rut::make_mapped<AstFile>();
     *ast_move_assigned = std::move(*ast_assigned);
     CHECK_EQ(ast_move_assigned->pre_route_policy_ids[kRouteMethodOptions], 2u);
 
@@ -46654,23 +46617,23 @@ unmatched TRACE { return local_response({
     REQUIRE(hir);
     CHECK_EQ(hir->pre_route_policy_ids[kRouteMethodTrace], 1u);
     CHECK_EQ(hir->pre_route_policy_ids[kRouteMethodOptions], 2u);
-    auto hir_copy = std::make_unique<HirModule>(hir.value());
+    auto hir_copy = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     CHECK_EQ(hir_copy->pre_route_policy_ids[kRouteMethodTrace], 1u);
-    auto hir_assigned = std::make_unique<HirModule>();
+    auto hir_assigned = rut::make_mapped<HirModule>();
     *hir_assigned = hir.value();
     CHECK_EQ(hir_assigned->pre_route_policy_ids[kRouteMethodOptions], 2u);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     CHECK_EQ(mir->pre_route_policy_ids[kRouteMethodTrace], 1u);
     CHECK_EQ(mir->pre_route_policy_ids[kRouteMethodOptions], 2u);
-    auto mir_copy = std::make_unique<MirModule>(mir.value());
+    auto mir_copy = rut::make_mapped<MirModule>([&] { return MirModule(mir.value()); });
     CHECK_EQ(mir_copy->pre_route_policy_ids[kRouteMethodOptions], 2u);
-    auto mir_move = std::make_unique<MirModule>(std::move(*mir_copy));
+    auto mir_move = rut::make_mapped<MirModule>([&] { return MirModule(std::move(*mir_copy)); });
     CHECK_EQ(mir_move->pre_route_policy_ids[kRouteMethodTrace], 1u);
-    auto mir_assigned = std::make_unique<MirModule>();
+    auto mir_assigned = rut::make_mapped<MirModule>();
     *mir_assigned = mir.value();
     CHECK_EQ(mir_assigned->pre_route_policy_ids[kRouteMethodTrace], 1u);
-    auto mir_move_assigned = std::make_unique<MirModule>();
+    auto mir_move_assigned = rut::make_mapped<MirModule>();
     *mir_move_assigned = std::move(*mir_assigned);
     CHECK_EQ(mir_move_assigned->pre_route_policy_ids[kRouteMethodOptions], 2u);
 
@@ -46751,10 +46714,10 @@ TEST(frontend, pre_route_shape_head_and_parser_transaction_fail_closed) {
     CHECK_EQ(recovered->strict_local_response_body_pool.len, 2u);
     CHECK_EQ(recovered->pre_route_policy_ids[kRouteMethodTrace], 1u);
 
-    auto forged_item = std::make_unique<AstFile>(recovered.value());
+    auto forged_item = rut::make_mapped<AstFile>([&] { return AstFile(recovered.value()); });
     forged_item->items[0].pre_route.method_slot = kRouteMethodConnect;
     CHECK_FALSE(analyze_file_heap(*forged_item).has_value());
-    auto forged_table = std::make_unique<AstFile>(recovered.value());
+    auto forged_table = rut::make_mapped<AstFile>([&] { return AstFile(recovered.value()); });
     forged_table->pre_route_policy_ids[kRouteMethodTrace] = 0;
     forged_table->pre_route_policy_ids[kRouteMethodAny] = 1;
     CHECK_FALSE(analyze_file_heap(*forged_table).has_value());
@@ -49015,14 +48978,14 @@ TEST(frontend, websocket_general_expressions_preserve_owned_ir_after_copy) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     ast.reset();
-    auto copied = std::make_unique<HirModule>(hir.value());
+    auto copied = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     REQUIRE_EQ(copied->routes.len, 4u);
     for (u32 route_index : {1u, 2u, 3u}) {
         const auto& route = copied->routes[route_index];
         REQUIRE_EQ(route.locals.len, 0u);
         REQUIRE(route.ws_handler.general_body_expr < route.exprs.len);
-        auto callback = std::make_unique<HirRoute>();
+        auto callback = rut::make_mapped<HirRoute>();
         callback->is_ws_callback = true;
         HirLocal result{};
         result.is_runtime_synthetic = true;
@@ -49035,11 +48998,12 @@ TEST(frontend, websocket_general_expressions_preserve_owned_ir_after_copy) {
         callback->control.direct_term.local_ref_index = 0;
         auto mir = build_mir_route(*copied, *callback);
         REQUIRE(mir);
-        HeapFrontendResult<MirModule> owner{mir.value()};
+        HeapFrontendResult<MirModule> owner{mir.value().take()};
         REQUIRE(owner->functions[0].is_ws_callback);
-        auto function_copy = std::make_unique<MirFunction>(owner->functions[0]);
+        auto function_copy =
+            rut::make_mapped<MirFunction>([&] { return MirFunction(owner->functions[0]); });
         auto function_move =
-            std::make_unique<MirFunction>(static_cast<MirFunction&&>(*function_copy));
+            rut::make_mapped<MirFunction>([&] { return MirFunction(std::move(*function_copy)); });
         CHECK(function_move->is_ws_callback);
         *function_copy = *function_move;
         CHECK(function_copy->is_ws_callback);
@@ -49082,7 +49046,7 @@ TEST(frontend, websocket_eager_bindings_keep_owned_initializer_identities) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     ast.reset();
-    auto copied = std::make_unique<HirModule>(hir.value());
+    auto copied = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     REQUIRE_EQ(copied->routes.len, 4u);
     for (const auto& route : copied->routes) {
@@ -49099,7 +49063,7 @@ TEST(frontend, websocket_eager_bindings_keep_owned_initializer_identities) {
                 CHECK(route.exprs.index_of(expr.lhs) != 0xffffffffu);
         }
         CHECK(initializers != 0u);
-        auto callback = std::make_unique<HirRoute>();
+        auto callback = rut::make_mapped<HirRoute>();
         callback->is_ws_callback = true;
         HirLocal result{};
         result.type = HirTypeKind::I32;
@@ -49112,7 +49076,7 @@ TEST(frontend, websocket_eager_bindings_keep_owned_initializer_identities) {
         callback->control.direct_term.local_ref_index = 0;
         auto built = build_mir_route(*copied, *callback);
         REQUIRE(built);
-        std::unique_ptr<MirModule> mir(built.value());
+        auto& mir = built.value();
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(*mir, rir));
         CHECK(rir::verify_module(rir.module).ok);
@@ -49174,13 +49138,13 @@ TEST(frontend, websocket_dynamic_outputs_preserve_owned_ir_and_reject_phase_leak
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
         ast.reset();
-        auto copied = std::make_unique<HirModule>(hir.value());
+        auto copied = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
         hir.reset();
         REQUIRE_EQ(copied->routes.len, 5u);
         for (const auto& route : copied->routes) {
             REQUIRE(route.ws_handler.general_body_expr < route.exprs.len);
             CHECK(route.ws_handler.forward_payload.source == HirWsTextSource::Dynamic);
-            auto callback = std::make_unique<HirRoute>();
+            auto callback = rut::make_mapped<HirRoute>();
             callback->is_ws_callback = true;
             HirLocal result{};
             result.is_runtime_synthetic = true;
@@ -49193,8 +49157,9 @@ TEST(frontend, websocket_dynamic_outputs_preserve_owned_ir_and_reject_phase_leak
             callback->control.direct_term.local_ref_index = 0;
             auto mir = build_mir_route(*copied, *callback);
             REQUIRE(mir);
-            HeapFrontendResult<MirModule> owner{mir.value()};
-            auto function = std::make_unique<MirFunction>(owner->functions[0]);
+            HeapFrontendResult<MirModule> owner{mir.value().take()};
+            auto function =
+                rut::make_mapped<MirFunction>([&] { return MirFunction(owner->functions[0]); });
             owner->functions[0] = static_cast<MirFunction&&>(*function);
             FrontendRirModule rir{};
             REQUIRE(lower_to_rir(owner.value(), rir));
@@ -49236,12 +49201,12 @@ TEST(frontend, websocket_general_json_keeps_owned_values_after_ast_and_hir_copy)
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto ast_copy = std::make_unique<AstFile>(ast.value());
+    auto ast_copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*ast_copy);
     REQUIRE(hir);
     ast_copy.reset();
-    auto copy = std::make_unique<HirModule>(hir.value());
+    auto copy = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     check_general_ws_rir(*copy, _tc);
 }
@@ -49321,7 +49286,7 @@ func messageOnly(_ req: WebSocketMessage) -> i64 => req.len
     for (u32 i : {1u, 2u, 3u}) CHECK(hir->functions[i].uses_http_values);
     CHECK_FALSE(hir->functions[0].uses_http_values);
     CHECK_FALSE(hir->functions[4].uses_http_values);
-    auto copy = std::make_unique<HirModule>(hir.value());
+    auto copy = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     for (u32 i : {1u, 2u, 3u}) CHECK(copy->functions[i].uses_http_values);
     source = helpers;
     source += R"rut(route GET "/" { return websocket(ws) { req in
@@ -49344,12 +49309,12 @@ TEST(frontend, websocket_general_regex_keeps_owned_ir_and_unwrapped_string_types
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto copy = std::make_unique<AstFile>(ast.value());
+    auto copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*copy);
     REQUIRE(hir);
     copy.reset();
-    auto owned = std::make_unique<HirModule>(hir.value());
+    auto owned = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     check_general_ws_rir(*owned, _tc);
 }
@@ -49361,17 +49326,17 @@ TEST(frontend, websocket_helper_lexical_values_keep_owned_binders_and_types) {
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto ast_copy = std::make_unique<AstFile>(ast.value());
+    auto ast_copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*ast_copy);
     REQUIRE(hir);
     ast_copy.reset();
-    auto owned = std::make_unique<HirModule>(hir.value());
+    auto owned = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     for (u32 i = 0; i < owned->functions.len; ++i)
         CHECK(owned->functions[i].lexical_body_index < owned->functions[i].exprs.len);
-    auto function = std::make_unique<HirFunction>(owned->functions[0]);
-    auto moved = std::make_unique<HirFunction>(std::move(*function));
+    auto function = rut::make_mapped<HirFunction>([&] { return HirFunction(owned->functions[0]); });
+    auto moved = rut::make_mapped<HirFunction>([&] { return HirFunction(std::move(*function)); });
     function.reset();
     CHECK(moved->lexical_body_index < moved->exprs.len);
     bool bound = false;
@@ -49507,12 +49472,12 @@ TEST(frontend, websocket_nominal_match_binders_survive_owning_ast_and_hir_copies
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto ast_copy = std::make_unique<AstFile>(ast.value());
+    auto ast_copy = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*ast_copy);
     REQUIRE(hir);
     ast_copy.reset();
-    auto copy = std::make_unique<HirModule>(hir.value());
+    auto copy = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     check_general_ws_rir(*copy, _tc);
 }
@@ -49526,12 +49491,12 @@ TEST(frontend, websocket_error_value_aliases_keep_owned_ir_and_require_unwrappin
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
         REQUIRE(ast);
-        auto copied_ast = std::make_unique<AstFile>(ast.value());
+        auto copied_ast = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
         ast.reset();
         auto hir = analyze_file_heap(*copied_ast);
         REQUIRE(hir);
         copied_ast.reset();
-        auto copy = std::make_unique<HirModule>(hir.value());
+        auto copy = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
         hir.reset();
         check_general_ws_rir(*copy, _tc);
     }
@@ -49601,12 +49566,12 @@ TEST(frontend, websocket_connection_context_preserves_owned_receivers_and_reject
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto owned_ast = std::make_unique<AstFile>(ast.value());
+    auto owned_ast = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*owned_ast);
     REQUIRE(hir);
     owned_ast.reset();
-    auto owned_hir = std::make_unique<HirModule>(hir.value());
+    auto owned_hir = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     check_general_ws_rir(*owned_hir, _tc);
     for (const char* body : {
@@ -49662,12 +49627,12 @@ TEST(frontend, websocket_cache_values_and_effects_preserve_owned_ir_and_statemen
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    auto owned_ast = std::make_unique<AstFile>(ast.value());
+    auto owned_ast = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     ast.reset();
     auto hir = analyze_file_heap(*owned_ast);
     REQUIRE(hir);
     owned_ast.reset();
-    auto owned_hir = std::make_unique<HirModule>(hir.value());
+    auto owned_hir = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     check_general_ws_rir(*owned_hir, _tc);
     for (const char* body : {
@@ -49876,7 +49841,7 @@ route POST "/" {
             }
         CHECK(saw_success);
     }
-    auto rir_module = std::make_unique<FrontendRirModule>();
+    auto rir_module = rut::make_mapped<FrontendRirModule>();
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), *rir_module));
     i64 stringify_count = 0;
     for (i64 bi = 0; bi < rir_module->module.functions[0].block_count; ++bi)
@@ -50104,7 +50069,7 @@ route GET "/" { let value = req.path return 204 }
     CHECK_EQ(pseudo_moved.exprs.index_of(pseudo_moved.terminal_decisions[0].arms[0].arm_guard.lhs),
              0u);
 
-    auto module_copy = std::make_unique<HirModule>(hir.value());
+    auto module_copy = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     REQUIRE(module_copy->routes[0].terminal_decisions.ok());
     CHECK_EQ(module_copy->routes[0].exprs.index_of(
@@ -51694,14 +51659,14 @@ func answer(_ value: Box) -> Answer { Answer.found(value) }
         REQUIRE(lower_to_rir(mir.value(), rir));
         CHECK(rir::verify_module(rir.module).ok);
         rir.destroy();
-        delete hir.value();
+        hir.value().reset();
         SourceBudget invalid_budget{};
         const std::string invalid_source = imports + "route GET \"/\" { let wrong = " + prefix +
                                            "echo(" + prefix + "Inner(value: 7)) return 204 }";
         auto invalid = analyze_source_with_path_and_budget(
             invalid_source.c_str(), directory + "/main.rut", invalid_budget);
         CHECK_FALSE(invalid);
-        if (invalid) delete invalid.value();
+        if (invalid) invalid.value().reset();
     }
     std::filesystem::remove_all(directory);
 }
@@ -52351,7 +52316,7 @@ route GET "/" {
         REQUIRE(ast);
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
-        auto copied = std::make_unique<HirModule>(hir.value());
+        auto copied = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
         hir.reset();
         auto mir = build_mir_heap(*copied);
         REQUIRE(mir);
@@ -52420,7 +52385,7 @@ TEST(frontend, request_query_all_lowers_owned_collections_through_helpers) {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
-    auto copy = std::make_unique<HirModule>(hir.value());
+    auto copy = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
     auto mir = build_mir_heap(*copy);
     REQUIRE(mir);
@@ -54561,7 +54526,7 @@ TEST(frontend, configurable_ast_limits_and_var_range_loops) {
     custom_limits.max_route_statements = 32;
     auto custom_parsed = parse_file(many_lexed.value(), custom_limits);
     REQUIRE(custom_parsed);
-    delete custom_parsed.value();
+    custom_parsed.value().reset();
 
     // Top-level var is rejected.
     auto top_var = lex(lit("var g = 0\nroute GET \"/\" { return 200 }\n"));

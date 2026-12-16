@@ -28,7 +28,7 @@ void ScenarioState::reset() {
 RateLimiter* ScenarioState::rate_limiter_for_shard(u32 shard_id) {
     if (shard_id >= kMaxShards) return nullptr;
     auto& limiter = rate_limiters[shard_id];
-    if (!limiter) limiter = std::make_unique<RateLimiter>();
+    if (!limiter) limiter = make_mapped<RateLimiter>();
     return limiter.get();
 }
 

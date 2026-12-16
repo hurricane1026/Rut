@@ -3,10 +3,10 @@
 // ART-specific coverage for node-type upgrades, root upgrades, and
 // the partial-snapshot rollback.
 
+#include "rut/common/mapped_unique.h"
 #include "rut/runtime/route_art.h"
 #include "rut/runtime/route_table.h"  // RouteConfig::kMaxRoutes
 #include "test.h"
-#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -30,7 +30,7 @@ constexpr Str S(const char* s) {
 // ============================================================================
 
 TEST(route_art, response_body_signed_lengths_are_bounded_and_failure_atomic) {
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     static const char data[1 << 20]{};
     CHECK_EQ(cfg->add_response_body(data, -1), 0);
     CHECK_EQ(cfg->add_response_body(data, 1LL << 32), 0);
@@ -609,7 +609,7 @@ TEST(route_config, unmatched_owned_table_exact_pool_dedup_and_atomic_rejection) 
     u16 ids[kStrictLocalResponseMethodSlots]{};
     ids[kRouteMethodOptions] = 1;
     ids[kRouteMethodConnect] = 2;
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(cfg->add_static("/kept", kRouteMethodGet, 204));
     REQUIRE(cfg->install_unmatched_policy_table(exact, 2, ids));
     CHECK_EQ(cfg->strict_local_response_bytes_used, 8192u);
@@ -620,10 +620,10 @@ TEST(route_config, unmatched_owned_table_exact_pool_dedup_and_atomic_rejection) 
 
     const std::string body_over(4091, 'z');
     exact[1].body = {body_over.data(), static_cast<u32>(body_over.size())};
-    auto overflow = std::make_unique<RouteConfig>();
+    auto overflow = rut::make_mapped<RouteConfig>();
     CHECK_FALSE(overflow->install_unmatched_policy_table(exact, 2, ids));
     CHECK_FALSE(overflow->has_unmatched_metadata());
-    auto unrelated = std::make_unique<RouteConfig>();
+    auto unrelated = rut::make_mapped<RouteConfig>();
     REQUIRE(unrelated->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> unrelated_before(sizeof(RouteConfig));
     __builtin_memcpy(unrelated_before.data(), unrelated.get(), sizeof(RouteConfig));
@@ -637,7 +637,7 @@ TEST(route_config, unmatched_owned_table_exact_pool_dedup_and_atomic_rejection) 
     StrictLocalResponsePolicySpec duplicate[2] = {
         local_policy({"Bad", 3}, {"text/plain", 10}, {"rut", 3}, {"x", 1}),
         local_policy({"Bad", 3}, {"text/plain", 10}, {"rut", 3}, {"x", 1})};
-    auto dedup = std::make_unique<RouteConfig>();
+    auto dedup = rut::make_mapped<RouteConfig>();
     REQUIRE(dedup->install_unmatched_policy_table(duplicate, 2, ids));
     CHECK_EQ(dedup->strict_local_response_policy_count, 1u);
     CHECK_EQ(dedup->unmatched_policy_ids[kRouteMethodOptions], 1u);
@@ -646,7 +646,7 @@ TEST(route_config, unmatched_owned_table_exact_pool_dedup_and_atomic_rejection) 
 }
 
 TEST(route_config, unmatched_empty_body_lifetime_owned_ranges_and_reset) {
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     {
         std::string reason = "Nope";
         std::string type = "text/plain";
@@ -693,7 +693,7 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
         local_policy({"d", 1}, {"e", 1}, {"f", 1}, {body2.data(), 4087}),
         local_policy({"g", 1}, {"h", 1}, {"i", 1}, {nullptr, 0}),
     };
-    auto source = std::make_unique<RouteConfig>();
+    auto source = rut::make_mapped<RouteConfig>();
     u16 ids[kStrictLocalResponseMethodSlots]{};
     ids[kRouteMethodOptions] = 1;
     ids[kRouteMethodConnect] = 2;
@@ -722,7 +722,7 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
         reinterpret_cast<const char*>(source_base + source->strict_local_response_bytes_used), 0};
     REQUIRE(source->unmatched_policy_table_is_valid());
 
-    auto copied = std::make_unique<RouteConfig>();
+    auto copied = rut::make_mapped<RouteConfig>();
     REQUIRE(copied->copy_unmatched_policy_table_from_owned(*source));
     REQUIRE(copied->unmatched_policy_table_is_valid());
     CHECK(copied->strict_local_response_policies[0].reason.eq({"a", 1}));
@@ -732,7 +732,7 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
     // The actual array-one-past numeric address is only valid for an empty view.
     // A nonempty view must reject before any destination byte changes.
     REQUIRE(one_past.try_set_len(1));
-    auto rejected = std::make_unique<RouteConfig>();
+    auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> before(sizeof(RouteConfig));
     __builtin_memcpy(before.data(), rejected.get(), sizeof(RouteConfig));
@@ -747,7 +747,7 @@ TEST(route_config, unmatched_complete_install_rejects_partial_destination_and_ba
     options[kRouteMethodOptions] = 1;
 
     auto rejects_unchanged = [&](auto prepopulate) {
-        auto cfg = std::make_unique<RouteConfig>();
+        auto cfg = rut::make_mapped<RouteConfig>();
         prepopulate(*cfg);
         std::vector<u8> before(sizeof(RouteConfig));
         __builtin_memcpy(before.data(), cfg.get(), sizeof(RouteConfig));
@@ -758,14 +758,14 @@ TEST(route_config, unmatched_complete_install_rejects_partial_destination_and_ba
     rejects_unchanged([](RouteConfig& c) { c.strict_local_response_bytes_used = 1; });
     rejects_unchanged([](RouteConfig& c) { c.unmatched_policy_ids[kRouteMethodOptions] = 1; });
 
-    auto invalid_id = std::make_unique<RouteConfig>();
+    auto invalid_id = rut::make_mapped<RouteConfig>();
     u16 bad[kStrictLocalResponseMethodSlots]{};
     bad[kRouteMethodOptions] = 2;
     CHECK_FALSE(invalid_id->install_unmatched_policy_table(&reject, 1, bad));
     CHECK_FALSE(invalid_id->has_unmatched_metadata());
 
     for (u8 slot : {kRouteMethodAny, kRouteMethodHead}) {
-        auto invalid_head = std::make_unique<RouteConfig>();
+        auto invalid_head = rut::make_mapped<RouteConfig>();
         u16 mapped[kStrictLocalResponseMethodSlots]{};
         mapped[slot] = 1;
         CHECK_FALSE(invalid_head->install_unmatched_policy_table(&reject, 1, mapped));
@@ -789,7 +789,7 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
     exact[0] = exact_local_binding("/static", kRouteMethodGet, 2);
     exact[1] = exact_local_binding("/submit", kRouteMethodPost, 3);
 
-    auto installed = std::make_unique<RouteConfig>();
+    auto installed = rut::make_mapped<RouteConfig>();
     REQUIRE(installed->install_strict_local_response_table(policies, 3, unmatched, exact, 2));
     REQUIRE(installed->strict_local_response_table_is_valid());
     CHECK(installed->has_exact_strict_local_response_inventory());
@@ -816,7 +816,7 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
     CHECK_EQ(
         __builtin_memcmp(installed->exact_strict_local_response_bindings[0].path, "/static", 7), 0);
 
-    auto copied = std::make_unique<RouteConfig>();
+    auto copied = rut::make_mapped<RouteConfig>();
     REQUIRE(copied->copy_strict_local_response_table_from_owned(*installed));
     REQUIRE(copied->strict_local_response_table_is_valid());
     CHECK(copied->strict_local_response_policies[0].body.ptr >=
@@ -830,7 +830,7 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
                               sizeof(copied->exact_strict_local_response_bindings)),
              0);
 
-    auto partial_destination = std::make_unique<RouteConfig>();
+    auto partial_destination = rut::make_mapped<RouteConfig>();
     partial_destination->exact_strict_local_response_bindings[15].reserved1 = 1;
     std::vector<u8> before(sizeof(RouteConfig));
     __builtin_memcpy(before.data(), partial_destination.get(), sizeof(RouteConfig));
@@ -844,7 +844,7 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
     invalid_source[1].path_len = invalid_source[0].path_len;
     __builtin_memcpy(
         invalid_source[1].path, invalid_source[0].path, sizeof(invalid_source[1].path));
-    auto rejected = std::make_unique<RouteConfig>();
+    auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> rejected_before(sizeof(RouteConfig));
     __builtin_memcpy(rejected_before.data(), rejected.get(), sizeof(RouteConfig));
@@ -855,7 +855,7 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
     ExactStrictLocalResponseBinding reused_source_id[kMaxExactStrictLocalResponseBindings]{};
     __builtin_memcpy(reused_source_id, exact, sizeof(reused_source_id));
     reused_source_id[1].policy_id = 2;
-    auto source_contract_rejected = std::make_unique<RouteConfig>();
+    auto source_contract_rejected = rut::make_mapped<RouteConfig>();
     CHECK_FALSE(source_contract_rejected->install_strict_local_response_table(
         policies, 3, unmatched, reused_source_id, 2));
     CHECK_FALSE(source_contract_rejected->has_strict_local_response_table_inventory());
@@ -868,7 +868,7 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
     normalized_source[1].path_view = ExactPathView::SlashNormalized;
     REQUIRE(strict_local_response_source_table_valid(
         normalized_policies, 2, normalized_unmatched, normalized_source, 2));
-    auto normalized_installed = std::make_unique<RouteConfig>();
+    auto normalized_installed = rut::make_mapped<RouteConfig>();
     REQUIRE(normalized_installed->install_strict_local_response_table(
         normalized_policies, 2, normalized_unmatched, normalized_source, 2));
     REQUIRE(normalized_installed->strict_local_response_table_is_valid());
@@ -881,7 +881,7 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
     CHECK_EQ(normalized_installed->exact_strict_local_response_bindings[0].policy_id, 1u);
     CHECK_EQ(normalized_installed->exact_strict_local_response_bindings[1].policy_id, 1u);
 
-    auto normalized_copy = std::make_unique<RouteConfig>();
+    auto normalized_copy = rut::make_mapped<RouteConfig>();
     REQUIRE(normalized_copy->copy_strict_local_response_table_from_owned(*normalized_installed));
     REQUIRE(normalized_copy->strict_local_response_table_is_valid());
     CHECK_EQ(__builtin_memcmp(normalized_copy->exact_strict_local_response_bindings,
@@ -896,13 +896,13 @@ TEST(route_config, exact_strict_runtime_validator_rejects_every_binding_forgery_
     ExactStrictLocalResponseBinding exact[kMaxExactStrictLocalResponseBindings]{};
     exact[0] = exact_local_binding("/static", kRouteMethodGet, 1);
 
-    auto valid = std::make_unique<RouteConfig>();
+    auto valid = rut::make_mapped<RouteConfig>();
     REQUIRE(valid->install_strict_local_response_table(&policy, 1, unmatched, exact, 1));
     REQUIRE(valid->strict_local_response_table_is_valid());
     CHECK_FALSE(valid->unmatched_policy_table_is_valid());
 
     auto rejects = [&](auto forge) {
-        auto candidate = std::make_unique<RouteConfig>();
+        auto candidate = rut::make_mapped<RouteConfig>();
         REQUIRE(candidate->copy_strict_local_response_table_from_owned(*valid));
         forge(*candidate);
         CHECK(candidate->has_exact_strict_local_response_inventory());
@@ -934,14 +934,14 @@ TEST(route_config, exact_strict_runtime_validator_rejects_every_binding_forgery_
     });
     rejects([](RouteConfig& c) { c.exact_strict_local_response_bindings[1].reserved1 = 1; });
 
-    auto duplicate = std::make_unique<RouteConfig>();
+    auto duplicate = rut::make_mapped<RouteConfig>();
     REQUIRE(duplicate->copy_strict_local_response_table_from_owned(*valid));
     duplicate->exact_strict_local_response_bindings[1] =
         duplicate->exact_strict_local_response_bindings[0];
     duplicate->exact_strict_local_response_binding_count = 2;
     CHECK_FALSE(duplicate->strict_local_response_table_is_valid());
 
-    auto method_plus_any = std::make_unique<RouteConfig>();
+    auto method_plus_any = rut::make_mapped<RouteConfig>();
     REQUIRE(method_plus_any->copy_strict_local_response_table_from_owned(*valid));
     auto any = method_plus_any->exact_strict_local_response_bindings[0];
     any.method = kRouteMethodAny;
@@ -959,7 +959,7 @@ TEST(route_config, exact_strict_runtime_validator_rejects_every_binding_forgery_
     precedence_bindings[0] = exact_local_binding("/priority", kRouteMethodGet, 1);
     precedence_bindings[1] = exact_local_binding("/priority", kRouteMethodAny, 2);
     u16 precedence_unmatched[kStrictLocalResponseMethodSlots]{};
-    auto precedence = std::make_unique<RouteConfig>();
+    auto precedence = rut::make_mapped<RouteConfig>();
     REQUIRE(precedence->install_strict_local_response_table(
         precedence_policies, 2, precedence_unmatched, precedence_bindings, 2));
     CHECK_EQ(precedence->match_exact_strict_local_response({"/priority", 9}, kRouteMethodGet), 1u);
@@ -992,7 +992,7 @@ TEST(route_config, exact_strict_mixed_views_are_owned_and_match_with_explicit_pr
     bindings[3] =
         exact_local_binding("/health/check/", kRouteMethodAny, 4, ExactPathView::SlashNormalized);
 
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(config->install_strict_local_response_table(policies, 4, unmatched, bindings, 4));
     REQUIRE(config->strict_local_response_table_is_valid());
     CHECK(config->has_slash_normalized_exact_strict_local_response_inventory());
@@ -1045,7 +1045,7 @@ TEST(route_config, exact_strict_mixed_views_are_owned_and_match_with_explicit_pr
     const char too_long[63] = {'/'};
     invalid({too_long, 63});
 
-    auto copied = std::make_unique<RouteConfig>();
+    auto copied = rut::make_mapped<RouteConfig>();
     REQUIRE(copied->copy_strict_local_response_table_from_owned(*config));
     config.reset();
     REQUIRE(copied->strict_local_response_table_is_valid());
@@ -1061,7 +1061,7 @@ TEST(route_config, exact_strict_mixed_views_are_owned_and_match_with_explicit_pr
     CHECK_EQ(invalid_table.state, ExactStrictLocalResponseMatchState::InvalidInput);
     CHECK_EQ(invalid_table.policy_id, 0u);
 
-    auto forged_count = std::make_unique<RouteConfig>();
+    auto forged_count = rut::make_mapped<RouteConfig>();
     forged_count->exact_strict_local_response_binding_count =
         kMaxExactStrictLocalResponseBindings + 1;
     CHECK_FALSE(forged_count->has_slash_normalized_exact_strict_local_response_inventory());
@@ -1081,7 +1081,7 @@ TEST(route_config, exact_strict_mixed_view_capacity_and_normalized_duplicates_ar
             (i & 1u) == 0u ? ExactPathView::Raw : ExactPathView::SlashNormalized);
     }
     u16 unmatched[kStrictLocalResponseMethodSlots]{};
-    auto full = std::make_unique<RouteConfig>();
+    auto full = rut::make_mapped<RouteConfig>();
     REQUIRE(full->install_strict_local_response_table(policies,
                                                       kMaxStrictLocalResponsePolicies,
                                                       unmatched,
@@ -1091,7 +1091,7 @@ TEST(route_config, exact_strict_mixed_view_capacity_and_normalized_duplicates_ar
     CHECK_EQ(full->exact_strict_local_response_binding_count, kMaxExactStrictLocalResponseBindings);
     CHECK_EQ(full->strict_local_response_policy_count, 1u);
 
-    auto overflow = std::make_unique<RouteConfig>();
+    auto overflow = rut::make_mapped<RouteConfig>();
     REQUIRE(overflow->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> overflow_before(sizeof(RouteConfig));
     __builtin_memcpy(overflow_before.data(), overflow.get(), sizeof(RouteConfig));
@@ -1109,7 +1109,7 @@ TEST(route_config, exact_strict_mixed_view_capacity_and_normalized_duplicates_ar
         exact_local_binding("/duplicate", kRouteMethodGet, 1, ExactPathView::SlashNormalized);
     duplicate[1] =
         exact_local_binding("/duplicate", kRouteMethodGet, 2, ExactPathView::SlashNormalized);
-    auto rejected = std::make_unique<RouteConfig>();
+    auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept-duplicate", kRouteMethodGet, 208));
     std::vector<u8> rejected_before(sizeof(RouteConfig));
     __builtin_memcpy(rejected_before.data(), rejected.get(), sizeof(RouteConfig));
@@ -1143,7 +1143,7 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
     ExactStrictLocalResponseBinding exact[kMaxExactStrictLocalResponseBindings]{};
     exact[0] = exact_local_binding("/static", kRouteMethodAny, 4);
 
-    auto installed = std::make_unique<RouteConfig>();
+    auto installed = rut::make_mapped<RouteConfig>();
     REQUIRE(installed->add_static("/", kRouteMethodAny, 207));
     REQUIRE(installed->install_strict_local_response_table_with_pre_route(
         policies, 4, pre_route, unmatched, exact, 1));
@@ -1159,7 +1159,7 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
     trace_body.assign("overwritten!");
     CHECK(installed->strict_local_response_policies[0].body.eq({"trace-owned", 11}));
 
-    auto copied = std::make_unique<RouteConfig>();
+    auto copied = rut::make_mapped<RouteConfig>();
     REQUIRE(copied->copy_strict_local_response_table_from_owned(*installed));
     REQUIRE(copied->strict_local_response_table_is_valid());
     CHECK_EQ(copied->pre_route_policy_ids[kRouteMethodTrace], 1u);
@@ -1191,7 +1191,7 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
     dedup_unmatched[kRouteMethodOptions] = 2;
     ExactStrictLocalResponseBinding dedup_exact[kMaxExactStrictLocalResponseBindings]{};
     dedup_exact[0] = exact_local_binding("/dedup", kRouteMethodAny, 3);
-    auto deduplicated = std::make_unique<RouteConfig>();
+    auto deduplicated = rut::make_mapped<RouteConfig>();
     REQUIRE(deduplicated->install_strict_local_response_table_with_pre_route(
         equal_policies, 3, dedup_pre_route, dedup_unmatched, dedup_exact, 1));
     REQUIRE(deduplicated->strict_local_response_table_is_valid());
@@ -1205,7 +1205,7 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
     CHECK_EQ(
         __builtin_memcmp(deduplicated->exact_strict_local_response_bindings[0].path, "/dedup", 6),
         0);
-    auto dedup_copy = std::make_unique<RouteConfig>();
+    auto dedup_copy = rut::make_mapped<RouteConfig>();
     REQUIRE(dedup_copy->copy_strict_local_response_table_from_owned(*deduplicated));
     REQUIRE(dedup_copy->strict_local_response_table_is_valid());
     CHECK_EQ(dedup_copy->strict_local_response_policy_count, 1u);
@@ -1218,7 +1218,7 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
           deduplicated->strict_local_response_policies[0].body.ptr);
     CHECK(dedup_copy->strict_local_response_policies[0].body.eq({"same-owned", 10}));
 
-    auto dedup_rejected = std::make_unique<RouteConfig>();
+    auto dedup_rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(dedup_rejected->add_static("/kept-dedup", kRouteMethodGet, 208));
     std::vector<u8> dedup_before(sizeof(RouteConfig));
     __builtin_memcpy(dedup_before.data(), dedup_rejected.get(), sizeof(RouteConfig));
@@ -1230,7 +1230,7 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
     CHECK(deduplicated->strict_local_response_policies[0].body.eq({"same-owned", 10}));
     CHECK(dedup_copy->strict_local_response_policies[0].body.eq({"same-owned", 10}));
 
-    auto forged = std::make_unique<RouteConfig>();
+    auto forged = rut::make_mapped<RouteConfig>();
     REQUIRE(forged->copy_strict_local_response_table_from_owned(*installed));
     forged->pre_route_policy_ids[kRouteMethodAny] = 1;
     CHECK_FALSE(forged->strict_local_response_table_is_valid());
@@ -1238,7 +1238,7 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
     forged->pre_route_policy_ids[kRouteMethodTrace] = 9;
     CHECK_FALSE(forged->strict_local_response_table_is_valid());
 
-    auto rejected = std::make_unique<RouteConfig>();
+    auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 209));
     std::vector<u8> before(sizeof(RouteConfig));
     __builtin_memcpy(before.data(), rejected.get(), sizeof(RouteConfig));
@@ -1277,13 +1277,13 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     ExactStrictLocalResponseBinding exact[kMaxExactStrictLocalResponseBindings]{};
     exact[0] = exact_local_binding("/distinct", kRouteMethodGet, 4);
 
-    auto public_add = std::make_unique<RouteConfig>();
+    auto public_add = rut::make_mapped<RouteConfig>();
     REQUIRE_EQ(public_add->add_strict_local_response_policy(policies[0]), 1u);
     REQUIRE_EQ(public_add->add_strict_local_response_policy_for_internal_propagation(policies[0]),
                1u);
     CHECK(public_add->strict_local_response_policy_id_is_owned(1));
 
-    auto public_install = std::make_unique<RouteConfig>();
+    auto public_install = rut::make_mapped<RouteConfig>();
     REQUIRE(public_install->install_strict_local_response_table_with_pre_route(
         policies, 4, pre_route, unmatched, exact, 1));
     REQUIRE(public_install->strict_local_response_table_is_valid());
@@ -1292,13 +1292,13 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     u16 public_unmatched[kStrictLocalResponseMethodSlots]{};
     public_unmatched[kRouteMethodAny] = 1;
     ExactStrictLocalResponseBinding public_exact[kMaxExactStrictLocalResponseBindings]{};
-    auto public_unmatched_config = std::make_unique<RouteConfig>();
+    auto public_unmatched_config = rut::make_mapped<RouteConfig>();
     REQUIRE(public_unmatched_config->install_strict_local_response_table(
         policies, 1, public_unmatched, public_exact, 0));
-    auto public_unmatched_alias = std::make_unique<RouteConfig>();
+    auto public_unmatched_alias = rut::make_mapped<RouteConfig>();
     REQUIRE(public_unmatched_alias->install_unmatched_policy_table(policies, 1, public_unmatched));
 
-    auto installed = std::make_unique<RouteConfig>();
+    auto installed = rut::make_mapped<RouteConfig>();
     REQUIRE(installed->install_strict_local_response_table_with_pre_route_for_internal_propagation(
         policies, 4, pre_route, unmatched, exact, 1));
     REQUIRE(installed->strict_local_response_table_is_valid());
@@ -1320,7 +1320,7 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
         CHECK(installed->strict_local_response_bytes_owned(owned.body));
     }
 
-    auto copied = std::make_unique<RouteConfig>();
+    auto copied = rut::make_mapped<RouteConfig>();
     REQUIRE(copied->copy_strict_local_response_table_from_owned(*installed));
     REQUIRE(copied->strict_local_response_table_is_valid());
     CHECK_EQ(copied->strict_local_response_bytes_used, 35u);
@@ -1329,7 +1329,7 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     CHECK(copied->strict_local_response_policies[0].content_type.ptr != nullptr);
     CHECK(copied->strict_local_response_policies[0].body.ptr != nullptr);
 
-    auto internal_copy = std::make_unique<RouteConfig>();
+    auto internal_copy = rut::make_mapped<RouteConfig>();
     REQUIRE(internal_copy->copy_strict_local_response_table_from_owned_for_internal_propagation(
         *installed));
     REQUIRE(internal_copy->strict_local_response_table_is_valid());
@@ -1341,7 +1341,7 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     CHECK(installed->strict_local_response_policies[0].reason.eq({"No Content", 10}));
     CHECK(copied->strict_local_response_policies[1].server.eq({"rut", 3}));
 
-    auto rejected = std::make_unique<RouteConfig>();
+    auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
     std::vector<u8> before(sizeof(RouteConfig));
     __builtin_memcpy(before.data(), rejected.get(), sizeof(RouteConfig));
@@ -1412,7 +1412,7 @@ TEST(route_art, segment_prefix_promoted_nodes) {
 TEST(route_config, jwt_configuration_pools_bound_signed_lengths_and_preserve_deduplication) {
     static_assert(Rs256Policy::kMaxText == Es256Policy::kMaxText);
     static_assert(Rs256Policies::kMaxPolicies == Es256Policies::kMaxPolicies);
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     std::string text(Rs256Policy::kMaxText + 1, 'x');
     static constexpr char kNames[] = "abcdefgh";
     for (i64 i = 0; i < Rs256Policies::kMaxPolicies; ++i) {
@@ -1437,7 +1437,7 @@ TEST(route_config, jwt_configuration_pools_bound_signed_lengths_and_preserve_ded
     CHECK_EQ(cfg->rs256_configuration_count, Rs256Policies::kMaxPolicies);
     CHECK_EQ(cfg->es256_configuration_count, Es256Policies::kMaxPolicies);
 
-    auto partial = std::make_unique<RouteConfig>();
+    auto partial = rut::make_mapped<RouteConfig>();
     partial->rs256_configuration_bytes_used = sizeof(partial->rs256_configuration_bytes) - 1;
     partial->es256_configuration_bytes_used = sizeof(partial->es256_configuration_bytes) - 1;
     const Str two = lit_str("ab");
