@@ -202,12 +202,15 @@ struct SlabPool {
             quarantine_slot();
             return;
         }
-        const auto position = checked_free_count();
-        FreeCount next;
-        if (!next.try_set((position + range_constant<1>()).value()))
-            RUT_TRAP("SlabPool free count exceeds capacity");
-        free_stack[position.index()] = slot.to<decltype(free_top)>();
-        free_top = next.template to<decltype(free_top)>();
+        if constexpr (Cap > 0) {
+            const auto count = checked_free_count();
+            range_int<1, __int128_t{Cap} + 1> next;
+            if (!next.try_set((count + range_constant<1>()).value()))
+                RUT_TRAP("SlabPool free count exceeds capacity");
+            const auto position = next - range_constant<1>();
+            free_stack[position.index()] = slot.to<decltype(free_top)>();
+            free_top = next.template to<decltype(free_top)>();
+        }
     }
 
     void free(PoolHandle<T> handle) {
