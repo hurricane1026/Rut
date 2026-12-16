@@ -373,10 +373,15 @@ const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, i64* length) {
         exchange.failure = 13;
         return nullptr;
     }
+    if (window.remaining == 0) return nullptr;
+    range_int<0, SlicePool::kBulkSliceSize> source;
+    if (!source.try_set(window.offset.value())) {
+        exchange.failure = 13;
+        return nullptr;
+    }
     *length = window.remaining.value();
-    if (!*length) return nullptr;
     return (from_client ? session.callback.ws_c2u_out.data() : session.callback.ws_u2c_out.data()) +
-           window.offset.index();
+           source.index();
 }
 
 bool ws_h2_consume_output(GrpcExchange& exchange, bool from_client, i64 length) {

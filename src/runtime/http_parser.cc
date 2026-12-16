@@ -253,7 +253,9 @@ inline void match_upgrade(const u8* data, FieldCursor cursor, ParsedRequest* req
         cursor.skip_while(data, [](u8 ch) { return ch != ','; });
         const auto end = trim_end(data, start, cursor.pos);
         if (end > start.value()) req->has_upgrade_header = true;
-        if (end - start == 9 && str_ci_eq(data + start.index(), "websocket"))
+        ScanSlot item;
+        if (end - start == 9 && item.try_set(start.value()) &&
+            str_ci_eq(data + item.index(), "websocket"))
             req->upgrade_is_websocket = true;
         if (cursor.more()) cursor.advance();
     }
@@ -452,9 +454,10 @@ template <bool Response, typename Message, typename End>
     const auto after_version = pos + range_constant<10>();
     if (UNLIKELY(after_version > len)) return incomplete_or_error(buf, scan_length);
     {
-        u64 ver = load_u64(buf + pos.index());
+        const auto version = pos.min(range_constant<UINT32_MAX - 10>());
+        u64 ver = load_u64(buf + version.index());
         u16 crlf_val;
-        __builtin_memcpy(&crlf_val, buf + (pos + range_constant<8>()).index(), 2);
+        __builtin_memcpy(&crlf_val, buf + (version + range_constant<8>()).index(), 2);
         if (UNLIKELY(crlf_val != kCRLF)) return ParseStatus::Error;
         if (LIKELY(ver == kHttp11)) {
             req->version = HttpVersion::Http11;
