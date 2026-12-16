@@ -108,7 +108,9 @@ struct YieldHeap {
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
         const auto limit = range_int{capacity} + range_constant<256>();
         if (capacity == 0 || limit <= size) return false;
-        const auto position = checked_size();
+        yield_heap::Index position;
+        if (!position.try_set(size)) RUT_TRAP("yield heap insertion is not a writable index");
+        if (position > entries.size()) RUT_TRAP("yield heap exceeds mapped capacity");
         const auto next =
             yield_heap::advance_count(position, yield_heap::checked_count(entries.size()));
         entries.data()[position.index()] = {deadline_ns, handler_gen, conn_id};
@@ -140,7 +142,7 @@ private:
         return count;
     }
 
-    void sift_up(yield_heap::Count i) {
+    void sift_up(yield_heap::Index i) {
         while (i > 0) {
             const auto parent = (i.max(range_constant<1>()) - range_constant<1>()).divided_by<2>();
             if (entries.data()[parent.index()].deadline_ns <= entries.data()[i.index()].deadline_ns)
