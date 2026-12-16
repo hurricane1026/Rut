@@ -24,7 +24,7 @@ inline constexpr bool kCacheMappings = false;
 #else
 inline constexpr bool kCacheMappings = true;
 #endif
-inline constexpr size_t kMaxCachedMapping = 20 * 1024 * 1024;
+inline constexpr size_t kMaxCachedMapping = size_t{20} * 1024 * 1024;
 
 [[nodiscard]] constexpr size_t mapping_capacity(i64 index) noexcept {
     return index == kLargeMappingIndex ? kMaxCachedMapping : kMinimumMapping << index;

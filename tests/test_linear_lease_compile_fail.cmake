@@ -140,7 +140,7 @@ void bad_case(SlabPool<SampleObj, 4>& pool, bool c) {
 }
 #elif defined(BAD_RETURN_LOCAL_BORROW)
 Borrow<i64> bad_case(i64* value) {
-    auto owner = UniquePtr<i64>::adopt_in_place(value);
+    auto owner = BorrowablePtr<i64>::adopt_in_place(value);
     return owner.borrow();
 }
 #elif defined(BAD_HANDLE_CROSS_TYPE)

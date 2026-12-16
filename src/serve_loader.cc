@@ -361,7 +361,8 @@ bool load_rut_program(const char* path,
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
                 }
-                const auto kCallbackMir = built.value().borrow();
+                auto callback_owner = built.value().into_borrowable();
+                const auto kCallbackMir = callback_owner.borrow();
                 FrontendRirModule callback_rir{};
                 err.stage = LoadStage::Lower;
                 auto lowered_callback = lower_to_rir(*kCallbackMir, callback_rir);

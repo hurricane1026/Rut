@@ -5,7 +5,7 @@ namespace rut::borrow_tests {
 struct Entry {
     i64 value;
 };
-using Owner = UniquePtr<Entry>;
+using Owner = BorrowablePtr<Entry>;
 
 void valid(Owner& owner, Owner& other, bool early) {
     {
