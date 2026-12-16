@@ -161,7 +161,8 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     const auto take_section = [&](auto extent) -> u8* {
         const auto start = pos;
         if (!reserve(pos, blob_size, extent)) return nullptr;
-        return bytes + start.index();
+        ArtifactSlot origin;
+        return origin.try_set(start.value()) ? bytes + origin.index() : bytes + start.index();
     };
     auto* h = reinterpret_cast<native::Header*>(take_section(header_extent));
     if (!h) return false;
