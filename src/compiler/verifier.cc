@@ -188,12 +188,11 @@ namespace rut::rir {
                     return true;
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term->imm.i64_val)) return true;
-                const auto state =
+                const auto decoded_state =
                     bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
-                if (state.value() == 0 || state.value() > fn.yield_count ||
-                    state.value() >= Function::kMaxResumeBlocks)
-                    return true;
-                if (!successors.push({fn.resume_blocks[state.index()]})) return true;
+                range_int<1, Function::kMaxResumeBlocks> state;
+                if (!state.try_set(decoded_state.value()) || state > fn.yield_count) return true;
+                if (!successors.push({state.at(fn.resume_blocks)})) return true;
             } else if (term->op == Opcode::YieldTimer) {
                 if (!fn.has_explicit_resume_blocks || !fn.resume_blocks || fn.yield_count == 0)
                     return true;
@@ -331,12 +330,11 @@ namespace rut::rir {
             else {
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term.imm.i64_val)) return false;
-                const auto state =
+                const auto decoded_state =
                     bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
-                if (state.value() == 0 || state.value() > fn.yield_count ||
-                    state.value() >= Function::kMaxResumeBlocks)
-                    return false;
-                raw_target = fn.resume_blocks[state.index()];
+                range_int<1, Function::kMaxResumeBlocks> state;
+                if (!state.try_set(decoded_state.value()) || state > fn.yield_count) return false;
+                raw_target = state.at(fn.resume_blocks);
             }
             verifier_detail::NodeIndex target;
             if (!target.try_set(raw_target) || target >= blocks.value() || target.at(color) == 1)
@@ -1534,10 +1532,10 @@ VerifyResult verify_module_impl(const Module& mod,
             const auto& term = block.insts[last.index()];
             if (term.op == Opcode::RetRedirect) {
                 const i64 id = term.imm.i32_val;
-                range_int<1, __int128_t{INT32_MAX} + 1> policy;
+                range_int<1, __int128_t{kMaxRedirectPolicies} + 1> policy;
                 if (!policy.try_set(id) || policy > mod.redirect_policy_count ||
                     !redirect_policy_spec_valid(
-                        mod.redirect_policies[(policy - range_constant<1>()).index()]))
+                        (policy - range_constant<1>()).at(mod.redirect_policies)))
                     return verify_fail(summary,
                                        VerifyIssueCode::InvalidRedirectPolicyId,
                                        fi,

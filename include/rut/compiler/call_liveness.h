@@ -129,12 +129,12 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 if (!fn.has_explicit_resume_blocks) return false;
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term->imm.i64_val)) return false;
-                const auto next_state =
+                const auto decoded_state =
                     bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
-                if (next_state.value() == 0 || next_state.value() > fn.yield_count ||
-                    next_state.value() >= Function::kMaxResumeBlocks)
+                range_int<1, Function::kMaxResumeBlocks> next_state;
+                if (!next_state.try_set(decoded_state.value()) || next_state > fn.yield_count)
                     return false;
-                targets[0] = fn.resume_blocks[next_state.index()];
+                targets[0] = next_state.at(fn.resume_blocks);
                 successors = 1;
             }
             for (i64 edge = 0; edge < successors; ++edge) {

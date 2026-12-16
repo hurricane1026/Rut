@@ -468,10 +468,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 // not (`!x`) never directly follows a value token without
                 // whitespace, so "value token immediately before, no gap"
                 // identifies the postfix reading.
-                range_int<1, __int128_t{UINT32_MAX} + 1> token_count;
-                const Token* last = token_count.try_set(out.tokens.len)
-                                        ? &out.tokens[(token_count - kOne).index()]
-                                        : nullptr;
+                const Token* last = out.tokens.empty() ? nullptr : &out.tokens.back();
                 // String/regex tokens store `end` at the closing quote, so
                 // the character after the literal starts at end + 1.
                 const bool last_is_quoted =
