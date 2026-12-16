@@ -1099,7 +1099,8 @@ private:
             return invalid_integer(value.span, lit_str("invalid proxy_read_timeout value"));
         if (status == TimeoutParseStatus::Unsupported)
             return unsupported(value.span, lit_str("proxy_read_timeout value form is unsupported"));
-        if (seconds == 0 || seconds > 63)
+        range_int<1, 64> timeout_seconds;
+        if (!timeout_seconds.try_set(seconds))
             return unsupported(value.span,
                                lit_str("only proxy_read_timeout 1s through 63s is supported"));
 
@@ -1119,7 +1120,10 @@ private:
         const Span end = cur_.span;
         advance();
         return ProxyReadTimeout{
-            true, seconds * 1000u, Span{start.start, end.end, start.line, start.col}, value.span};
+            true,
+            timeout_seconds.scaled_by<1000>().to<decltype(ProxyReadTimeout::milliseconds)>(),
+            Span{start.start, end.end, start.line, start.col},
+            value.span};
     }
 
     FrontendResult<ProxyBuffering> parse_proxy_buffering() {
@@ -1233,7 +1237,8 @@ private:
 
         i64 pos = 0;
         while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') pos++;
-        if (pos + 1 == text.len.value() && text.ptr[pos] == 's') {
+        const auto last = text.len.max(range_constant<1>()) - range_constant<1>();
+        if (pos == last.value() && text.ptr[last.index()] == 's') {
             if (text.ptr[0] == '0' && pos > 1) return TimeoutParseStatus::Unsupported;
             if (pos > 2) {
                 *out = 64;
