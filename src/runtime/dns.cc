@@ -324,14 +324,20 @@ void DnsResolver::init() {
         q.valid_until = add_overflow(now, u64{60000}, &next_valid) ? ~u64{0} : next_valid;
         q.phase = 1;
     }
-    const u32 kAvailable = server ? 1 : count;
+    constexpr i64 kServerSlots = sizeof(servers) / sizeof(servers[0]);
+    range_int<1, kServerSlots + 1> available;
+    range_int<0, kServerSlots> server_slot;
+    if (!available.try_set(server ? 1u : count) || !server_slot.try_set(q.server) ||
+        server_slot >= available.value())
+        return -1;
     auto retry = [&]() {
         q.close();
         q.sent = q.received = q.size = 0;
         q.phase = 1;
-        return ++q.server < kAvailable ? 0 : -1;
+        const auto next = server_slot + range_constant<1>();
+        q.server = next.to<decltype(q.server)>();
+        return next < available.value() ? 0 : -1;
     };
-    if (!kAvailable) return -1;
     u64 attempt_age = 0;
     if (q.fd >= 0 && (sub_overflow(now, q.attempt, &attempt_age) || attempt_age >= 1000))
         return retry();
@@ -352,7 +358,7 @@ void DnsResolver::init() {
         sockaddr_in peer{};
         peer.sin_family = AF_INET;
         peer.sin_port = htons(port);
-        peer.sin_addr.s_addr = server ? server : servers[q.server];
+        peer.sin_addr.s_addr = server ? server : server_slot.at(servers);
         if (connect(q.fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer))) return retry();
         q.attempt = now;
         q.phase = 2;
@@ -443,7 +449,7 @@ void DnsResolver::init() {
         sockaddr_in peer{};
         peer.sin_family = AF_INET;
         peer.sin_port = htons(port);
-        peer.sin_addr.s_addr = server ? server : servers[q.server];
+        peer.sin_addr.s_addr = server ? server : server_slot.at(servers);
         if (connect(q.fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) && errno != EINPROGRESS)
             return retry();
         q.phase = 4;
