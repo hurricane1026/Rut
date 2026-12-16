@@ -7707,7 +7707,7 @@ void resume_request_body_tls_overflow(Loop* loop, Connection& conn) {
 inline bool rewrite_request_line_path(Connection& conn) {
     if (!conn.req_path_overridden) return true;
     if (!forward_target_valid(conn.req_path_override)) return false;
-    u8* buf = conn.recv_slice.data();
+    u8* buf = conn.recv_buf.mutable_data();
     const i64 total = range_int{conn.recv_buf.len()}.value();
     range_int<0> bounded_initial;
     if (buf == nullptr || total == 0 || !bounded_initial.try_set(conn.req_initial_send_len) ||
@@ -7782,7 +7782,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_body_override_failed) return false;
     if (conn.req_header_override_count == 0 && !conn.req_header_override_overflow) return true;
     if (conn.req_header_override_overflow) return false;
-    u8* buf = conn.recv_slice.data();
+    u8* buf = conn.recv_buf.mutable_data();
     if (buf == nullptr) return false;
 
     // Validate every resulting extent before moving any bytes. The buffer may

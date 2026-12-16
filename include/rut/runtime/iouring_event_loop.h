@@ -3187,28 +3187,17 @@ public:
             if (!tls_engine_init_client(c.tls_engine, *client, server_name)) return false;
         } else if (!tls_engine_init(c.tls_engine, tls_server))
             return false;
-        void* in_region = mmap(
-            nullptr, kTlsInputSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (in_region == MAP_FAILED) {
+        if (!c.tls_in_slice.map_anonymous(kTlsInputSize)) {
             tls_engine_free(c.tls_engine);
             return false;
         }
-        u8* in = static_cast<u8*>(in_region);
-        // Owned ciphertext output buffer (kTlsOutBufCap, mmap like tls_in) — see
-        // docs/iouring-tls-output-buffer.md. tls_out_slice holds the mmap base
-        // for teardown; tls_out_buf is the Buffer view used for staging+draining.
-        void* out_region = mmap(
-            nullptr, kTlsOutBufCap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (out_region == MAP_FAILED) {
-            munmap(in, kTlsInputSize);
+        if (!c.tls_out_slice.map_anonymous(kTlsOutBufCap)) {
+            c.tls_in_slice.unmap();
             tls_engine_free(c.tls_engine);
             return false;
         }
-        u8* out = static_cast<u8*>(out_region);
-        c.tls_in_slice = SliceSlot::from_raw(in, kTlsInputSize);
-        c.tls_in_buf.bind(in, kTlsInputSize);
-        c.tls_out_slice = SliceSlot::from_raw(out, kTlsOutBufCap);
-        c.tls_out_buf.bind(out, kTlsOutBufCap);
+        c.tls_in_buf.bind(c.tls_in_slice.data(), c.tls_in_slice.capacity());
+        c.tls_out_buf.bind(c.tls_out_slice.data(), c.tls_out_slice.capacity());
         c.tls_active = true;
         c.tls_handshake_complete = false;
         c.tls_pending_on_recv = &on_header_received<Self>;
@@ -3225,8 +3214,7 @@ public:
         if (!region) return false;
         const auto n = c.tls_in_buf.len();
         __builtin_memcpy(region.data(), c.tls_in_buf.data(), n);
-        munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
-        c.tls_in_slice = {};
+        c.tls_in_slice.unmap();
         c.tls_in_slice.store_into_empty(region.transfer());
         c.tls_in_buf.bind(c.tls_in_slice.data(), SlicePool::kBulkSliceSize);
         c.tls_in_buf.commit(n);
@@ -3235,19 +3223,13 @@ public:
 
     void free_tls_in_buf(ConnectionBase& c) {
         if (c.tls_in_slice.empty()) return;
-        if (pool.is_bulk(c.tls_in_slice.data())) {
-            c.tls_in_slice.release(pool);
-        } else {
-            munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
-            c.tls_in_slice = {};
-        }
+        c.tls_in_slice.release(pool);
         c.tls_in_buf.bind(nullptr, 0);
     }
 
     void free_tls_out_buf(ConnectionBase& c) {
         if (c.tls_out_slice.empty()) return;  // tls_out_slice is the mmap base (see tls_setup)
-        munmap(c.tls_out_slice.data(), kTlsOutBufCap);
-        c.tls_out_slice = {};
+        c.tls_out_slice.unmap();
         c.tls_out_buf.bind(nullptr, 0);
     }
 
@@ -3428,7 +3410,7 @@ public:
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
-        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.transfer());
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
         return &conns[id];

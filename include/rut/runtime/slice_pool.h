@@ -756,13 +756,17 @@ inline void SliceLease::release_after_overwrite(SlicePool& pool) {
 }
 
 inline void SliceSlot::store(SlicePool& pool, RUT_CONSUME_PARAM SliceLease&& lease) {
-    if (data_ptr != nullptr) pool.free(data_ptr);
+    release(pool);
     const auto raw = lease.detach_raw();
     data_ptr = raw.data_ptr;
     byte_cap = raw.byte_cap;
 }
 
 inline void SliceSlot::release(SlicePool& pool) {
+    if (mapped()) {
+        unmap();
+        return;
+    }
     if (data_ptr != nullptr) {
         pool.free(data_ptr);
         data_ptr = nullptr;
@@ -771,6 +775,10 @@ inline void SliceSlot::release(SlicePool& pool) {
 }
 
 inline void SliceSlot::release_written(SlicePool& pool, i64 written) {
+    if (mapped()) {
+        unmap();
+        return;
+    }
     if (data_ptr != nullptr) {
         pool.free_written(data_ptr, written);
         data_ptr = nullptr;

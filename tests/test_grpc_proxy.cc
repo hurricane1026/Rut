@@ -2504,7 +2504,7 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     u8 downstream_recv[SlicePool::kSliceSize];
     downstream.send_slice = SliceSlot::from_raw(downstream_send, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send, sizeof(downstream_send));
-    downstream.bind_request_receive_buffer(downstream_recv, sizeof(downstream_recv));
+    bind_test_receive_buffer(downstream, downstream_recv, sizeof(downstream_recv));
     Http2Conn downstream_h2;
     downstream_h2.init_client();
     loop.bind_h2(downstream, &downstream_h2);
@@ -2535,7 +2535,7 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     // callback's first downstream kick is suppressed while the H2 parser is
     // busy; the post-parser refresh must drain both exchanges when arming the
     // deadline timer fails, without another caller pump.
-    upstream.bind_request_receive_buffer(upstream_recv, sizeof(upstream_recv));
+    bind_test_receive_buffer(upstream, upstream_recv, sizeof(upstream_recv));
     const i64 rst_len = write_rst_stream(upstream_recv, 1, Http2Error::Cancel).value();
     upstream.recv_buf.commit(rst_len);
     grpc_on_upstream_data<GrpcDriveFixture>(
@@ -2563,7 +2563,7 @@ TEST(grpc_proxy, client_reset_restores_keepalive_after_grpc_release) {
         u8 recv[SlicePool::kSliceSize];
         downstream.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         downstream.send_buf.bind(send, sizeof(send));
-        downstream.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(downstream, recv, sizeof(recv));
         Http2Conn h2;
         h2.init_client();
         h2.preface_seen = true;
@@ -2614,7 +2614,7 @@ TEST(grpc_proxy, backend_reset_releases_slot_while_downstream_send_is_pending) {
     u8 upstream_recv[SlicePool::kSliceSize];
     upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.bind_request_receive_buffer(upstream_recv, sizeof(upstream_recv));
+    bind_test_receive_buffer(upstream, upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
     upstream_h2.grpc.upstream = true;
@@ -2630,7 +2630,7 @@ TEST(grpc_proxy, backend_reset_releases_slot_while_downstream_send_is_pending) {
     u8 downstream_recv[SlicePool::kSliceSize];
     downstream.send_slice = SliceSlot::from_raw(downstream_send, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send, sizeof(downstream_send));
-    downstream.bind_request_receive_buffer(downstream_recv, sizeof(downstream_recv));
+    bind_test_receive_buffer(downstream, downstream_recv, sizeof(downstream_recv));
     downstream.on_send = &pending_send;
     Http2Conn downstream_h2;
     downstream_h2.init_client();
@@ -2711,7 +2711,7 @@ TEST(grpc_proxy, grpc_pump_is_not_blocked_by_ordinary_outbound_window) {
     u8 recv[SlicePool::kSliceSize];
     downstream.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     downstream.send_buf.bind(send, sizeof(send));
-    downstream.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(downstream, recv, sizeof(recv));
     Http2Conn h2;
     h2.init_client();
     h2.preface_seen = true;
@@ -3081,7 +3081,7 @@ TEST(grpc_proxy, upstream_session_close_releases_slots_with_blocked_downstream) 
     u8 downstream_recv[SlicePool::kSliceSize];
     downstream.send_slice = SliceSlot::from_raw(downstream_send, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send, sizeof(downstream_send));
-    downstream.bind_request_receive_buffer(downstream_recv, sizeof(downstream_recv));
+    bind_test_receive_buffer(downstream, downstream_recv, sizeof(downstream_recv));
     downstream.on_send = &pending_send;
     Http2Conn downstream_h2;
     downstream_h2.init_client();
@@ -3330,7 +3330,7 @@ TEST(grpc_proxy, parser_failure_records_active_session_once) {
     Connection conn;
     conn.reset();
     u8 recv[32]{};
-    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.recv_buf.commit(sizeof(recv));
     Http2Conn h2;
     h2.init_client();
@@ -3683,7 +3683,7 @@ TEST(grpc_proxy, encoded_reset_skips_stale_downstream_snapshot_after_sync_close)
     REQUIRE(downstream_recv_storage != nullptr);
     downstream.send_slice = SliceSlot::from_raw(downstream_send_storage, SlicePool::kSliceSize);
     downstream.send_buf.bind(downstream_send_storage, sizeof(downstream_send_storage));
-    downstream.bind_request_receive_buffer(downstream_recv_storage, SlicePool::kSliceSize);
+    bind_test_receive_buffer(downstream, downstream_recv_storage, SlicePool::kSliceSize);
     Http2Conn downstream_h2;
     downstream_h2.init_client();
     loop.bind_h2(downstream, &downstream_h2);
@@ -3734,7 +3734,7 @@ TEST(grpc_proxy, deadline_cascade_handles_upstream_sync_close_safely) {
         downs[i].send_buf.bind(down_send[i], sizeof(down_send[i]));
         auto* recv = loop.pool.alloc();
         REQUIRE(recv != nullptr);
-        downs[i].bind_request_receive_buffer(recv, SlicePool::kSliceSize);
+        bind_test_receive_buffer(downs[i], recv, SlicePool::kSliceSize);
         down_h2[i].init_client();
         loop.bind_h2(downs[i], &down_h2[i]);
         downs[i].on_close = &grpc_connection_closed<SyncCloseGrpcDriveFixture>;
@@ -3794,7 +3794,7 @@ TEST(grpc_proxy, timer_arm_failure_cascade_handles_upstream_sync_close_safely) {
         downs[i].send_buf.bind(down_send[i], sizeof(down_send[i]));
         auto* recv = loop.pool.alloc();
         REQUIRE(recv != nullptr);
-        downs[i].bind_request_receive_buffer(recv, SlicePool::kSliceSize);
+        bind_test_receive_buffer(downs[i], recv, SlicePool::kSliceSize);
         down_h2[i].init_client();
         loop.bind_h2(downs[i], &down_h2[i]);
         downs[i].on_close = &grpc_connection_closed<SyncCloseGrpcDriveFixture>;
@@ -4330,7 +4330,7 @@ TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) 
     upstream.reset();
     u8 recv[512]{};
     u8 send[512]{};
-    upstream.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(upstream, recv, sizeof(recv));
     upstream.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     upstream.send_buf.bind(send, sizeof(send));
     Http2Conn upstream_h2;
@@ -4411,7 +4411,7 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
         u8 send[512]{};
         REQUIRE(len <= sizeof(recv));
         for (u32 i = 0; i < len; i++) recv[i] = bytes[i];
-        conn.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.send_buf.bind(send, sizeof(send));
         conn.recv_buf.commit(len);
@@ -4484,7 +4484,7 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
         conn.reset();
         u8 recv[128]{};
         u8 send[512]{};
-        conn.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.send_buf.bind(send, sizeof(send));
         const i64 settings_len = write_settings_frame(recv, settings).value();
@@ -4773,9 +4773,7 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     if (!initialized.has_value()) SKIP("io_uring unavailable");
     Connection* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
-    void* region = mmap(nullptr, 17408, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    REQUIRE(region != MAP_FAILED);
-    conn->tls_in_slice = SliceSlot::from_raw(reinterpret_cast<u8*>(region), SlicePool::kSliceSize);
+    REQUIRE(conn->tls_in_slice.map_anonymous(17408));
     conn->tls_in_buf.bind(conn->tls_in_slice.data(), 17408);
     for (u32 i = 0; i < 64; i++) conn->tls_in_buf.write_ptr()[i] = static_cast<u8>(i ^ 0x5a);
     conn->tls_in_buf.commit(64);
@@ -4792,11 +4790,8 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
 
     Connection exhausted;
     exhausted.reset();
-    void* original =
-        mmap(nullptr, 17408, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    REQUIRE(original != MAP_FAILED);
-    exhausted.tls_in_slice =
-        SliceSlot::from_raw(reinterpret_cast<u8*>(original), SlicePool::kSliceSize);
+    REQUIRE(exhausted.tls_in_slice.map_anonymous(17408));
+    auto* original = exhausted.tls_in_slice.data();
     exhausted.tls_in_buf.bind(exhausted.tls_in_slice.data(), 17408);
     exhausted.tls_in_buf.write_ptr()[0] = 0xa7;
     exhausted.tls_in_buf.commit(1);
@@ -4805,12 +4800,11 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     while (loop.pool.bulk_available() != 0 && loan_count < 65536)
         loans[loan_count++] = loop.pool.alloc_bulk();
     CHECK_FALSE(loop.grow_h2_tls_input(exhausted));
-    CHECK_EQ(exhausted.tls_in_slice.data(), reinterpret_cast<u8*>(original));
+    CHECK_EQ(exhausted.tls_in_slice.data(), original);
     CHECK_EQ(exhausted.tls_in_buf.capacity(), 17408u);
     CHECK_EQ(exhausted.tls_in_buf.data()[0], 0xa7u);
-    munmap(original, 17408);
-    exhausted.tls_in_slice = {};
-    exhausted.tls_in_buf.bind(nullptr, 0);
+    loop.free_tls_in_buf(exhausted);
+    CHECK(exhausted.tls_in_slice.empty());
     for (u32 i = 0; i < loan_count; i++) loop.pool.free(loans[i]);
     loop.force_close_all();
     loop.shutdown();
@@ -4822,11 +4816,8 @@ TEST(grpc_proxy, io_uring_deferred_tls_reclaim_preserves_input_capacity) {
 
     Connection* normal = loop.alloc_conn();
     REQUIRE(normal != nullptr);
-    void* normal_region =
-        mmap(nullptr, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    REQUIRE(normal_region != MAP_FAILED);
-    normal->tls_in_slice =
-        SliceSlot::from_raw(reinterpret_cast<u8*>(normal_region), SlicePool::kSliceSize);
+    REQUIRE(normal->tls_in_slice.map_anonymous(16384));
+    auto* normal_region = normal->tls_in_slice.data();
     normal->tls_in_buf.bind(normal->tls_in_slice.data(), 16384);
     normal->pending_ops = 1;
     normal->fd = -1;
@@ -5405,7 +5396,7 @@ TEST(http2_websocket, h1_receive_returns_after_pending_send_timer_close) {
     down.on_close = &grpc_connection_closed<SyncCloseGrpcDriveFixture>;
     down.on_send = &pending_send;
     u8 recv[8]{};
-    down.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(down, recv, sizeof(recv));
     const u8 input[] = {0x82};
     down.recv_buf.write(input, sizeof(input));
     REQUIRE(down_h2.open_stream(1) != nullptr);

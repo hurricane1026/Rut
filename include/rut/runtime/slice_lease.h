@@ -4,6 +4,8 @@
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 
+#include <sys/mman.h>
+
 namespace rut {
 
 struct SlicePool;
@@ -145,20 +147,48 @@ struct SliceSlot {
     i64 byte_cap;
 
     [[nodiscard]] static constexpr SliceSlot from_raw(u8* ptr, i64 cap) {
+        if (cap < 0) RUT_TRAP("negative slice capacity");
         return ptr != nullptr ? SliceSlot{ptr, cap} : SliceSlot{};
     }
 
     [[nodiscard]] bool empty() const { return data_ptr == nullptr; }
     [[nodiscard]] explicit operator bool() const { return !empty(); }
-    [[nodiscard]] i64 capacity() const { return byte_cap; }
+    // Pool leases have nonnegative capacities. Encode a mapping's length
+    // complemented so the release path survives copies into retirement records
+    // without adding a tag word to every connection slot.
+    [[nodiscard]] bool mapped() const { return byte_cap < 0; }
+    [[nodiscard]] i64 capacity() const { return mapped() ? ~byte_cap : byte_cap; }
     [[nodiscard]] u8* data() const RUT_LIFETIMEBOUND { return data_ptr; }
     template <typename T>
     [[nodiscard]] T* as() const RUT_LIFETIMEBOUND {
         return reinterpret_cast<T*>(data_ptr);
     }
 
+    // TLS ciphertext mappings are independent of the pool. Keep their exact
+    // extent with the owner even when the I/O view is reset during retirement.
+    [[nodiscard]] bool map_anonymous(i64 bytes) {
+        if (!empty() || bytes <= 0) return false;
+        const auto length = range_int{bytes}.max(range_constant<0>()).to_u64();
+        void* region =
+            mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (region == MAP_FAILED) return false;
+        data_ptr = reinterpret_cast<u8*>(region);
+        byte_cap = ~bytes;
+        return true;
+    }
+
+    void unmap() {
+        if (empty()) return;
+        if (!mapped()) RUT_TRAP("unmap requires an anonymous mapping");
+        const auto length = range_int{capacity()}.max(range_constant<0>()).to_u64();
+        if (munmap(data_ptr, length) != 0) RUT_TRAP("failed to unmap slice");
+        data_ptr = nullptr;
+        byte_cap = 0;
+    }
+
     // Move ownership out of the slot into a stack linear SliceLease.
     [[nodiscard]] SliceLease take() {
+        if (mapped()) RUT_TRAP("cannot transfer a mapping as a pool lease");
         u8* const ptr = data_ptr;
         const i64 cap = byte_cap;
         data_ptr = nullptr;

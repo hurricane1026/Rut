@@ -3251,12 +3251,19 @@ struct FakeH2Loop {
 };
 }  // namespace
 
+static bool allocate_receive_slice(SlicePool& pool, Connection& conn) {
+    SliceLease storage = pool.alloc_lease();
+    if (!storage) return false;
+    conn.bind_request_receive_buffer(storage.transfer());
+    return true;
+}
+
 TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     FakeH2Loop loop;
 
     Connection small;
     small.reset();
-    small.bind_request_receive_buffer(loop.pool.alloc(), SlicePool::kSliceSize);
+    REQUIRE(allocate_receive_slice(loop.pool, small));
     small.send_slice = SliceSlot::from_raw(loop.pool.alloc(), SlicePool::kSliceSize);
     small.send_buf.bind(small.send_slice.data(), SlicePool::kSliceSize);
     REQUIRE(small.recv_slice.data() != nullptr);
@@ -3271,14 +3278,14 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     CHECK_EQ(loop.owned_h2.our_settings.enable_connect_protocol, RUT_ENABLE_WEBSOCKET ? 1u : 0u);
     CHECK_FALSE(loop.closed);
     CHECK_FALSE(loop.pool.is_bulk(small.recv_slice.data()));
-    loop.pool.free(small.recv_slice.data());
+    small.recv_slice.release(loop.pool);
     loop.pool.free(small.send_slice.data());
 
     loop.closed = false;
     loop.recv_submitted = false;
     Connection partial;
     partial.reset();
-    partial.bind_request_receive_buffer(loop.pool.alloc(), SlicePool::kSliceSize);
+    REQUIRE(allocate_receive_slice(loop.pool, partial));
     partial.send_slice = SliceSlot::from_raw(loop.pool.alloc(), SlicePool::kSliceSize);
     partial.send_buf.bind(partial.send_slice.data(), SlicePool::kSliceSize);
     REQUIRE(partial.recv_slice.data() != nullptr);
@@ -3314,7 +3321,7 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     CHECK_FALSE(loop.closed);
     CHECK_EQ(partial.recv_buf.len(), 0u);
     CHECK(loop.recv_submitted);
-    loop.pool.free(partial.recv_slice.data());
+    partial.recv_slice.release(loop.pool);
     loop.pool.free(partial.send_slice.data());
 }
 
@@ -4376,7 +4383,7 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     FakeH2Loop loop;
     Connection conn;
     conn.reset();
-    conn.bind_request_receive_buffer(loop.pool.alloc(), SlicePool::kSliceSize);
+    REQUIRE(allocate_receive_slice(loop.pool, conn));
     conn.send_slice = SliceSlot::from_raw(loop.pool.alloc(), SlicePool::kSliceSize);
     conn.send_buf.bind(conn.send_slice.data(), SlicePool::kSliceSize);
     REQUIRE(conn.recv_slice.data() && conn.send_slice.data());
@@ -4410,7 +4417,7 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     on_h2_data<FakeH2Loop>(&loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});
     CHECK(!loop.closed);
     CHECK_EQ(conn.recv_buf.len(), 0u);
-    loop.pool.free(conn.recv_slice.data());
+    conn.recv_slice.release(loop.pool);
     loop.pool.free(conn.send_slice.data());
 }
 
@@ -4418,7 +4425,7 @@ TEST(h2_serving, partial_frame_promotion_failure_preserves_owned_slice) {
     FakeH2Loop loop;
     Connection conn;
     conn.reset();
-    conn.bind_request_receive_buffer(loop.pool.alloc(), SlicePool::kSliceSize);
+    REQUIRE(allocate_receive_slice(loop.pool, conn));
     REQUIRE(conn.recv_slice.data());
     conn.recv_buf.write(kClientPreface, kClientPrefaceLen);
     u8 partial[kFrameHeaderSize + 1];
@@ -4439,7 +4446,7 @@ TEST(h2_serving, partial_frame_promotion_failure_preserves_owned_slice) {
     CHECK_EQ(conn.recv_slice.data(), original);
     CHECK_EQ(conn.recv_buf.len(), sizeof(partial));
     CHECK_EQ(__builtin_memcmp(conn.recv_buf.data(), partial, sizeof(partial)), 0);
-    loop.pool.free(conn.recv_slice.data());
+    conn.recv_slice.release(loop.pool);
 }
 
 TEST(grpc_contract, pop_rejects_invalid_lengths_without_mutation) {

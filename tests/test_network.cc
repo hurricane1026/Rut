@@ -5284,7 +5284,7 @@ TEST(request_policy, preserve_host_lowercase_rejects_tls_connection) {
     conn.reset();
     conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
     static constexpr char kWire[] = "GET /tls-smoke HTTP/1.1\r\nHost: client.example\r\n\r\n";
     REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(kWire), sizeof(kWire) - 1),
@@ -5304,7 +5304,7 @@ TEST(request_policy, preserve_host_lowercase_rejects_tls_connection) {
     conn.reset();
     conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
     REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(kWire), sizeof(kWire) - 1),
                sizeof(kWire) - 1);
@@ -5346,7 +5346,7 @@ TEST(request_policy, preserve_host_lowercase_tls_rejects_before_waiting_for_body
         conn.reset();
         conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-        conn.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         REQUIRE_EQ(conn.recv_buf.write(partial, sizeof(partial)), sizeof(partial));
         capture_request_metadata(conn);
@@ -5394,7 +5394,7 @@ TEST(request_policy, preserve_host_lowercase_invalid_host_rejects_before_waiting
         conn.reset();
         conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-        conn.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         const u32 header_len = static_cast<u32>(strlen(header));
         const u8 partial_body[] = {'a', 'b'};  // only 2 of the declared 5 bytes
@@ -5493,7 +5493,7 @@ TEST(request_policy, preserve_host_lowercase_header_only_rejections_reject_befor
         conn.reset();
         conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-        conn.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         const u32 header_len = static_cast<u32>(strlen(header));
         const u8 partial_body[] = {'a', 'b'};  // only 2 of the declared 5 bytes
@@ -5545,7 +5545,7 @@ TEST(request_policy, body_response_admitted_accepts_preserve_host_lowercase) {
     conn.reset();
     conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
     static constexpr char kBody[] = "abcd";
     REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(kBody), sizeof(kBody) - 1),
@@ -5599,7 +5599,7 @@ TEST(request_policy, content_length_after_host_exact_wire_and_fail_closed_bounda
         conn.reset();
         conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-        conn.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         REQUIRE_EQ(conn.recv_buf.write(wire, len), len);
         capture_request_metadata(conn);
@@ -5793,7 +5793,7 @@ TEST(request_policy, content_length_after_host_exact_wire_and_fail_closed_bounda
         u8 send[128]{};
         tight.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         tight.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-        tight.bind_request_receive_buffer(recv, recv_capacity);
+        bind_test_receive_buffer(tight, recv, recv_capacity);
         tight.send_buf.bind(send, send_capacity);
         REQUIRE_EQ(tight.recv_buf.write(reinterpret_cast<const u8*>(kExactCapacityRequest), 63u),
                    63u);
@@ -5865,7 +5865,7 @@ TEST(request_policy, preserve_host_lowercase_wire_and_fail_closed_host) {
         conn.reset();
         conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-        conn.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         const u32 len = static_cast<u32>(strlen(wire));
         REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(wire), len), len);
@@ -6909,7 +6909,7 @@ TEST(request_policy, preserve_host_lowercase_xfp_synthesis_fits_near_capacity_wi
     conn.reset();
     conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
 
     // "Proxy-Connection: keep-alive\r\n" (31 bytes) is dropped unconditionally
@@ -6963,7 +6963,7 @@ TEST(request_policy, preserve_host_lowercase_xfp_synthesis_fails_closed_with_no_
     conn.reset();
     conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
 
     static constexpr char kPrefix[] = "GET / HTTP/1.1\r\nHost: h\r\nX-Pad: ";
@@ -7018,7 +7018,7 @@ static void check_preserve_host_lowercase_exact_boundary(rut::test::TestCase* _t
         conn.reset();
         conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
-        conn.bind_request_receive_buffer(recv.data(), static_cast<u32>(recv.size()));
+        bind_test_receive_buffer(conn, recv.data(), recv.size());
         conn.send_buf.bind(send.data(), static_cast<u32>(send.size()));
         REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(wire.data()),
                                        static_cast<u32>(wire.size())),
@@ -7037,7 +7037,7 @@ static void check_preserve_host_lowercase_exact_boundary(rut::test::TestCase* _t
         conn.reset();
         conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
-        conn.bind_request_receive_buffer(recv.data(), short_cap);
+        bind_test_receive_buffer(conn, recv.data(), short_cap);
         conn.send_buf.bind(send.data(), short_cap);
         REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(wire.data()),
                                        static_cast<u32>(wire.size())),
@@ -7085,7 +7085,7 @@ TEST(request_policy, preserve_host_lowercase_many_colon_no_space_fields_with_sla
     conn.reset();
     conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
-    conn.bind_request_receive_buffer(recv.data(), static_cast<u32>(recv.size()));
+    bind_test_receive_buffer(conn, recv.data(), recv.size());
     conn.send_buf.bind(send.data(), static_cast<u32>(send.size()));
     REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(wire.data()),
                                    static_cast<u32>(wire.size())),
@@ -10453,28 +10453,6 @@ bool tls_engine_handshake_with_memory_client(TlsEngine& engine, SSL* client) {
     }
     return client_done && engine.handshake_done;
 }
-
-struct ScopedTlsOutMmap {
-    u8* data = nullptr;
-
-    bool init() {
-        void* region = mmap(nullptr,
-                            IoUringEventLoop::kTlsOutBufCap,
-                            PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_ANONYMOUS,
-                            -1,
-                            0);
-        if (region == MAP_FAILED) return false;
-        data = static_cast<u8*>(region);
-        return true;
-    }
-
-    void relinquish() { data = nullptr; }
-
-    ~ScopedTlsOutMmap() {
-        if (data != nullptr) munmap(data, IoUringEventLoop::kTlsOutBufCap);
-    }
-};
 
 u32 stage_tls_raw_send_target(
     IoUringEventLoop& loop, Connection& conn, const u8* ciphertext, u32 len, bool complete) {
@@ -15622,8 +15600,6 @@ TEST(tls_iouring, f_more_transfers_raw_generation_to_close_ledger_in_either_drai
         for (const bool cancel_first : {false, true}) {
             ScopedTlsRawSendLoop guard;
             REQUIRE(guard.init());
-            ScopedTlsOutMmap tls_out_mapping;
-            REQUIRE(tls_out_mapping.init());
             IoUringEventLoop& loop = *guard.loop;
             Connection& conn = loop.conns[0];
             static constexpr u8 kCiphertext[] = {0x17, 0x03, 0x03, 0x00, 0x01};
@@ -15632,8 +15608,8 @@ TEST(tls_iouring, f_more_transfers_raw_generation_to_close_ledger_in_either_drai
             conn.fd = dup(STDERR_FILENO);
             REQUIRE_GE(conn.fd, 0);
             loop.free_top = 0;
-            conn.tls_out_slice = SliceSlot::from_raw(tls_out_mapping.data, SlicePool::kSliceSize);
-            conn.tls_out_buf.bind(tls_out_mapping.data, IoUringEventLoop::kTlsOutBufCap);
+            REQUIRE(conn.tls_out_slice.map_anonymous(IoUringEventLoop::kTlsOutBufCap));
+            conn.tls_out_buf.bind(conn.tls_out_slice.data(), IoUringEventLoop::kTlsOutBufCap);
             REQUIRE_EQ(conn.tls_out_buf.write(kCiphertext, sizeof(kCiphertext)),
                        sizeof(kCiphertext));
             const u8* const owned_ciphertext = conn.tls_out_slice.data();
@@ -15724,7 +15700,6 @@ TEST(tls_iouring, f_more_transfers_raw_generation_to_close_ledger_in_either_drai
             CHECK_EQ(loop.pending_free_count, 0u);
             CHECK_EQ(loop.free_top, 1u);
             const bool slice_released = closed.tls_out_slice.data() == nullptr;
-            tls_out_mapping.relinquish();  // reclaim_slot already munmapped the owned slice
             CHECK(slice_released);
             const u32 free_after_drain = loop.free_top;
             loop.dispatch(cancel_first ? cancel : target);  // duplicate final owns nothing
@@ -17656,7 +17631,7 @@ TEST(rate_limit_key, malformed_h1_recovered_path_is_untrusted) {
     Connection conn{};
     conn.reset();
     u8 storage[256]{};
-    conn.bind_request_receive_buffer(storage, sizeof(storage));
+    bind_test_receive_buffer(conn, storage, sizeof(storage));
     static constexpr char malformed[] =
         "GET /p?uid=A HTTP/1.1\r\n"
         "Bad Header\r\n"
@@ -29583,7 +29558,7 @@ TEST(http1_header_admission, full_submit_failure_eof_and_negative_fail_closed) {
         REQUIRE(conn != nullptr);
         const u32 id = conn->id;
         u8 exact_storage[sizeof(kPrefix) - 1u]{};
-        conn->bind_request_receive_buffer(exact_storage, sizeof(exact_storage));
+        bind_test_receive_buffer(*conn, exact_storage, sizeof(exact_storage));
         conn->fd = 44;
         REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kPrefix), sizeof(kPrefix) - 1u),
                    sizeof(kPrefix) - 1u);
@@ -30597,7 +30572,7 @@ TEST(streaming, buffered_request_end_is_signed_and_failure_atomic) {
     Connection conn;
     conn.reset();
     u8 storage[32]{};
-    conn.bind_request_receive_buffer(storage, sizeof(storage));
+    bind_test_receive_buffer(conn, storage, sizeof(storage));
     conn.recv_buf.commit(12);
     conn.req_header_end = 8;
     conn.req_content_length = 8;
@@ -31503,7 +31478,7 @@ static bool load_access_log_snapshot_request(Connection& conn,
     const u32 id = conn.id;
     conn.reset();
     conn.id = id;
-    conn.bind_request_receive_buffer(storage, capacity);
+    bind_test_receive_buffer(conn, storage, capacity);
     const std::string request = "GET " + target + " HTTP/1.1\r\n\r\n";
     if (request.size() > capacity ||
         conn.recv_buf.write(reinterpret_cast<const u8*>(request.data()),
@@ -31765,7 +31740,7 @@ TEST(access_log_snapshot, completion_publication_is_explicit_episode_owned_and_o
 
     // Strict parsing without an origin-form witness is explicit Unavailable.
     conn->reset();
-    conn->bind_request_receive_buffer(loop.recv_storage[conn->id], SmallLoop::kBufSize);
+    bind_test_receive_buffer(*conn, loop.recv_storage[conn->id], SmallLoop::kBufSize);
     static constexpr char kUnavailable[] = "OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n";
     REQUIRE_EQ(
         conn->recv_buf.write(reinterpret_cast<const u8*>(kUnavailable), sizeof(kUnavailable) - 1u),
@@ -32865,7 +32840,7 @@ TEST(access_log_snapshot, transport_rejects_16368_target_without_fabricated_entr
     REQUIRE(conn != nullptr);
     const u32 id = conn->id;
     u8 storage[SlicePool::kSliceSize]{};
-    conn->bind_request_receive_buffer(storage, sizeof(storage));
+    bind_test_receive_buffer(*conn, storage, sizeof(storage));
     const std::string target = make_access_log_snapshot_target(16368u);
     const std::string request = "GET " + target + " HTTP/1.1\r\n\r\n";
     REQUIRE_EQ(request.size(), static_cast<size_t>(SlicePool::kSliceSize + 1u));
@@ -32898,7 +32873,7 @@ TEST(raw_request_target_witness, preserves_full_origin_form_target_and_existing_
     Connection c{};
     c.reset();
     u8 recv[1024]{};
-    c.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(c, recv, sizeof(recv));
 
     std::string target = "/api//v1/./teams/%2Fmember?raw=%2f&&x=../";
     target.append(96, 'q');
@@ -32966,7 +32941,7 @@ TEST(raw_request_target_witness, non_origin_partial_and_malformed_inputs_stay_ne
     Connection c{};
     c.reset();
     u8 recv[512]{};
-    c.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(c, recv, sizeof(recv));
     const char* cases[] = {
         "GET /partial HTTP/1.1\r\nHost: x\r\n",
         "GET /bad HTTP/1.1\r\nBroken\r\n\r\n",
@@ -32993,7 +32968,7 @@ TEST(raw_request_target_witness, http_version_wire_and_metadata_are_bound_fail_c
 
     const auto load = [&](const char* request) {
         c.reset();
-        c.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(c, recv, sizeof(recv));
         const u32 length = static_cast<u32>(strlen(request));
         REQUIRE_EQ(c.recv_buf.write(reinterpret_cast<const u8*>(request), length), length);
         capture_request_metadata(c);
@@ -33068,7 +33043,7 @@ TEST(raw_request_target_witness, forged_ownership_offsets_lengths_and_counts_fai
     Connection c{};
     c.reset();
     u8 recv[512]{};
-    c.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(c, recv, sizeof(recv));
     static constexpr char kRequest[] = "GET /a//b/./%2F?x=%2f&&y=.. HTTP/1.1\r\nHost: x\r\n\r\n";
     REQUIRE_EQ(c.recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1u),
                sizeof(kRequest) - 1u);
@@ -33168,7 +33143,7 @@ TEST(raw_request_target_witness, forged_header_value_lookalike_is_not_a_request_
     Connection c{};
     c.reset();
     u8 recv[512]{};
-    c.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(c, recv, sizeof(recv));
     static constexpr char kRequest[] =
         "GET /real HTTP/1.1\r\nHost: client\r\nX-Lookalike: /forged HTTP/1.1\r\n\r\n";
     REQUIRE_EQ(c.recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1u),
@@ -33192,7 +33167,7 @@ TEST(raw_request_target_witness, all_strict_parser_methods_bind_the_first_delimi
         Connection c{};
         c.reset();
         u8 recv[512]{};
-        c.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(c, recv, sizeof(recv));
         const std::string request = std::string(method) + " /method HTTP/1.1\r\nHost: x\r\n\r\n";
         REQUIRE_EQ(c.recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
                    request.size());
@@ -33212,7 +33187,7 @@ TEST(raw_request_target_witness, reset_shift_recover_and_successor_episodes_do_n
     Connection c{};
     c.reset();
     u8 recv[512]{}, send[512]{};
-    c.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(c, recv, sizeof(recv));
     c.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     c.send_buf.bind(send, sizeof(send));
     static constexpr char kFirst[] = "GET /first?x=1 HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -37480,7 +37455,7 @@ TEST(local_response_persistence, signed_body_length_matches_owned_bytes) {
     Connection conn;
     conn.reset();
     u8 storage[16]{};
-    conn.bind_request_receive_buffer(storage, sizeof(storage));
+    bind_test_receive_buffer(conn, storage, sizeof(storage));
     conn.recv_buf.commit(sizeof(storage));
     conn.protocol = ConnProtocol::Http11;
     conn.req_strict_h1_complete = true;
@@ -46038,15 +46013,7 @@ TEST(iouring_upstream_recv, ring_full_closes_initial_incomplete_and_tls_low_wate
                 REQUIRE_EQ(conn.upstream_recv_buf.write(kPartial, sizeof(kPartial) - 1u),
                            sizeof(kPartial) - 1u);
             } else {
-                void* region = mmap(nullptr,
-                                    IoUringEventLoop::kTlsOutBufCap,
-                                    PROT_READ | PROT_WRITE,
-                                    MAP_PRIVATE | MAP_ANONYMOUS,
-                                    -1,
-                                    0);
-                REQUIRE(region != MAP_FAILED);
-                conn.tls_out_slice =
-                    SliceSlot::from_raw(reinterpret_cast<u8*>(region), SlicePool::kSliceSize);
+                REQUIRE(conn.tls_out_slice.map_anonymous(IoUringEventLoop::kTlsOutBufCap));
                 conn.tls_out_buf.bind(conn.tls_out_slice.data(), IoUringEventLoop::kTlsOutBufCap);
                 static constexpr u8 kCiphertext = 0x17;
                 REQUIRE_EQ(conn.tls_out_buf.write(&kCiphertext, 1), 1u);
@@ -84574,7 +84541,7 @@ TEST(request_body_overflow, connect_boundary_refresh_checks_complete_body_and_pr
         Connection conn;
         conn.reset();
         u8 buffer[256]{};
-        conn.bind_request_receive_buffer(buffer, sizeof(buffer));
+        bind_test_receive_buffer(conn, buffer, sizeof(buffer));
         REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(test.request.ptr),
                                        test.request.len.value()),
                    test.request.len.value());
@@ -93020,7 +92987,7 @@ TEST(request_policy, preserve_host_connection_proto_uses_transport) {
         conn.reset();
         conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-        conn.bind_request_receive_buffer(recv, sizeof(recv));
+        bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
         const u32 len = static_cast<u32>(strlen(wire));
         REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(wire), len), len);

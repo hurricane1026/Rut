@@ -250,6 +250,12 @@ public:
         len_ = kRemaining;
     }
 
+    // In-place edits must use the active buffer, including temporary request views.
+    [[nodiscard]] u8* mutable_data() noexcept {
+        if (released_) RUT_TRAP("Buffer::mutable_data: buffer has a live view");
+        return ptr_;
+    }
+
     // Read-only data pointer for kernel send() / zero-copy forwarding.
     // Traps if released — use BasicView<Size>::data() for the released case.
     const u8* data() const noexcept {

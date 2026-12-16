@@ -101,13 +101,13 @@ inline void h2_release_completed_jit_json(Connection& conn) {
     range_int<0, __int128_t{UINT32_MAX} + 1> header_end;
     if (header_end_wide == 0 || !header_end.try_set(header_end_wide)) return false;
 
-    const SliceSlot saved_slice = conn.recv_slice;
-    const u32 saved_slice_capacity = conn.recv_slice_capacity;
     SliceBuffer saved_buf = conn.recv_buf.take();
     const u32 saved_header_end = conn.req_header_end;
     const i64 saved_initial_send_len = conn.req_initial_send_len;
     const RequestTransferEncoding saved_transfer_encoding = conn.req_client_transfer_encoding;
-    conn.bind_request_receive_buffer(out, capacity.to<decltype(conn.recv_slice_capacity)>());
+    // Only the synchronous rewrite borrows out. The connection keeps its receive lease.
+    conn.clear_raw_request_target_witness();
+    conn.recv_buf.bind(out, capacity.value());
     conn.recv_buf.commit(synth_len);
     conn.req_header_end = header_end.to<u32>();
     conn.req_initial_send_len = synth_len;
@@ -128,8 +128,6 @@ inline void h2_release_completed_jit_json(Connection& conn) {
     }
     if (ok) *out_len = conn.recv_buf.len();
     conn.recv_buf.take_from(saved_buf);
-    conn.recv_slice = saved_slice;
-    conn.recv_slice_capacity = saved_slice_capacity;
     conn.req_header_end = saved_header_end;
     conn.req_initial_send_len = saved_initial_send_len;
     conn.req_client_transfer_encoding = saved_transfer_encoding;

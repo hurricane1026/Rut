@@ -36,6 +36,17 @@
 
 using namespace rut;
 
+// Mock loops borrow fixture memory. Only production receive bindings take a pool lease.
+template <typename Size>
+inline void bind_test_receive_buffer(ConnectionBase& conn, u8* data, Size bytes) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> capacity;
+    if (!capacity.try_set(bytes)) RUT_TRAP("invalid mock receive buffer size");
+    conn.clear_raw_request_target_witness();
+    conn.recv_slice = SliceSlot::from_raw(data, capacity.value());
+    conn.recv_slice_capacity = capacity.to<decltype(conn.recv_slice_capacity)>();
+    conn.recv_buf.bind(data, capacity.value());
+}
+
 // ---- Mock event loop (64 conns, for unit tests) ----
 
 struct SmallLoop : EventLoopCRTP<SmallLoop> {
@@ -295,7 +306,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         conns[id].reset();
         conns[id].id = id;
         conns[id].listener_context = this->listener_context;
-        conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
+        bind_test_receive_buffer(conns[id], recv_storage[id], kBufSize);
         conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
         conns[id].response_header_slice =
@@ -751,7 +762,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
         conns[id].id = id;
-        conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
+        bind_test_receive_buffer(conns[id], recv_storage[id], kBufSize);
         conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
         conns[id].response_header_slice =
@@ -1119,7 +1130,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
         conns[id].id = id;
-        conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
+        bind_test_receive_buffer(conns[id], recv_storage[id], kBufSize);
         conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
         conns[id].response_header_slice =

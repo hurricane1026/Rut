@@ -678,7 +678,7 @@ public:
         conns[id].id = id;
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
-        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.transfer());
         conns[id].json_arena.backend.pool = &pool;
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);

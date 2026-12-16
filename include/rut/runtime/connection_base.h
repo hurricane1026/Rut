@@ -2225,11 +2225,13 @@ struct ConnectionBase {
         if (!recv_pause_must_survive_send()) recv_paused_for_send = false;
     }
 
-    void bind_request_receive_buffer(u8* slice, u32 capacity) {
+    void bind_request_receive_buffer(RUT_CONSUME_PARAM SliceLease&& storage) {
+        recv_slice.store_into_empty(storage.transfer());
+        range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
+        if (!capacity.try_set(recv_slice.capacity())) RUT_TRAP("invalid receive slice capacity");
         clear_raw_request_target_witness();
-        recv_slice = SliceSlot::from_raw(slice, range_int{capacity}.value());
-        recv_slice_capacity = capacity;
-        recv_buf.bind(slice, capacity);
+        recv_slice_capacity = capacity.to<decltype(recv_slice_capacity)>();
+        recv_buf.bind(recv_slice.data(), capacity.value());
     }
 
     void clear_response_accounting() {

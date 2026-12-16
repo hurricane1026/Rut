@@ -28,6 +28,7 @@ struct SliceSlot {
     SliceLease take() { return SliceLease{ptr}; }
     void store(SlicePool&, SliceLease&&) {}
     void store_into_empty(SliceLease&&) {}
+    void unmap() { ptr = nullptr; }
 };
 
 struct EpochLease {
@@ -48,6 +49,7 @@ struct BasicBuffer {
     u8* ptr = nullptr;
     const u8* data() const { return ptr; }
     u8* write_ptr() { return ptr; }
+    u8* mutable_data() { return ptr; }
     void bind(u8* p, Size) { ptr = p; }
 };
 
@@ -958,10 +960,18 @@ inline void connection_buffer_getters_track_backing_slots(SlicePool& pool,
                                                           Connection& c9,
                                                           u8* ext_storage) {
     c1.bind_request_receive_buffer(ext_storage, 64);
+    u8* edit = c1.recv_buf.mutable_data();
+    const u8* ciphertext = c1.tls_in_buf.data();
+    c1.tls_in_slice.unmap();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(ciphertext, 1);
+    edit[0] = 0;
     const u8* p_recv = c1.recv_buf.data();
     c1.recv_slice.release(pool);
     // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     consume_bytes(p_recv, 1);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    edit[0] = 1;
 
     const u8* p_send = c2.send_buf.data();
     c2.send_slice.release(pool);

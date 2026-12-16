@@ -4135,7 +4135,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         if (!record) return false;
         const std::string rname = record->getQualifiedNameAsString();
         if (rname == "rut::BasicBuffer" || rname == "rut::SliceBuffer" || rname == "rut::Buffer") {
-            return mname == "data" || mname == "write_ptr" || mname == "read_ptr";
+            return mname == "data" || mname == "mutable_data" || mname == "write_ptr" ||
+                   mname == "read_ptr";
         }
         if (rname == "rut::ResponseBodyChain") {
             return mname == "data" || mname == "write_ptr";
@@ -4190,8 +4191,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                name == "release_after_overwrite" || name == "release_ownership" ||
                name == "release_ownership_as" || name == "release_handle" || name == "detach_raw" ||
                name == "take" || name == "transfer" || name == "store" ||
-               name == "store_into_empty" || name == "reset" || name == "unpin" ||
-               name == "set_borrowed";
+               name == "store_into_empty" || name == "reset" || name == "unmap" ||
+               name == "unpin" || name == "set_borrowed";
     }
 
     static bool is_conn_destroy_method(llvm::StringRef name) {
