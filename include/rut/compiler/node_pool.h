@@ -92,11 +92,12 @@ public:
         Count low;
         Count high = range_int{chunk_count_};
         while (low < high.value()) {
-            Count middle;
+            Index middle;
             if (!middle.try_set(
                     (low + (high - low).max(range_constant<0>()).template divided_by<2>()).value()))
                 return UINT32_MAX;
-            const auto ordered = range_int{address_order_[middle.index()]};
+            Index ordered;
+            if (!ordered.try_set(address_order_[middle.index()])) return UINT32_MAX;
             if (reinterpret_cast<uintptr_t>(chunks_[ordered.index()]) <= address) {
                 if (!low.try_set((middle + range_constant<1>()).value())) return UINT32_MAX;
             } else {
@@ -105,7 +106,8 @@ public:
         }
         if (low == 0) return UINT32_MAX;
         const auto previous = low.max(range_constant<1>()) - range_constant<1>();
-        const auto i = range_int{address_order_[previous.index()]};
+        Index i;
+        if (!i.try_set(address_order_[previous.index()])) return UINT32_MAX;
         const auto begin = reinterpret_cast<uintptr_t>(chunks_[i.index()]);
         decltype(len) chunk_start = 0;
         if (mul_overflow(i.value(), kChunkSize, &chunk_start) || chunk_start > len)
@@ -191,14 +193,18 @@ private:
             Count high = chunks;
             const auto address = reinterpret_cast<uintptr_t>(chunk);
             while (low < high.value()) {
-                Count middle;
+                Index middle;
                 if (!middle.try_set(
                         (low + (high - low).max(range_constant<0>()).template divided_by<2>())
                             .value())) {
                     failed_ = true;
                     return nullptr;
                 }
-                const auto ordered = range_int{address_order_[middle.index()]};
+                Index ordered;
+                if (!ordered.try_set(address_order_[middle.index()])) {
+                    failed_ = true;
+                    return nullptr;
+                }
                 if (reinterpret_cast<uintptr_t>(chunks_[ordered.index()]) < address) {
                     if (!low.try_set((middle + range_constant<1>()).value())) {
                         failed_ = true;
@@ -208,15 +214,17 @@ private:
                     high = middle;
                 }
             }
+            Index insertion;
             Count remaining;
-            if (!remaining.try_set((chunks - low).value())) {
+            if (!insertion.try_set(low.value()) ||
+                !remaining.try_set((chunks - insertion).value())) {
                 failed_ = true;
                 return nullptr;
             }
-            __builtin_memmove(address_order_ + (low + range_constant<1>()).index(),
-                              address_order_ + low.index(),
+            __builtin_memmove(address_order_ + (insertion + range_constant<1>()).index(),
+                              address_order_ + insertion.index(),
                               remaining.template scaled_by<sizeof(*address_order_)>().to_u64());
-            address_order_[low.index()] = chunk_index.template to<decltype(chunk_count_)>();
+            address_order_[insertion.index()] = chunk_index.template to<decltype(chunk_count_)>();
             chunk_count_ =
                 (chunk_index + range_constant<1>()).template to<decltype(chunk_count_)>();
         }
