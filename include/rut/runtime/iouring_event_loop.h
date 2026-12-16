@@ -8759,7 +8759,8 @@ public:
             deadline_ns = UINT64_MAX;
         u32 examined = 0;
         u32 queued = 0;
-        for (u32 expiry = kWindow.begin; expiry != kWindow.end; ++expiry) {
+        for (auto expiry = kWindow.begin; expiry != kWindow.end;
+             expiry = wrapping_add(expiry, decltype(expiry){1})) {
             if (!idle_trim_walk_list(expiry, deadline_ns, &examined, &queued)) break;
         }
         idle_trim_flush();
