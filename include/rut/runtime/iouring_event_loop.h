@@ -172,7 +172,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
         if (slot.req_us != 0 && slot.conn_id != c.id) {
             u64 slot_age = 0;
             if (!sub_overflow(now_us, slot.req_us, &slot_age) && slot_age < 1000000u) {
-                ++study_small_phase_drops;
+                study_small_phase_drops = wrapping_add(study_small_phase_drops, u64{1});
                 return;
             }
         }
@@ -4060,14 +4060,17 @@ public:
             c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Body &&
             len >= 32 * 1024 && backend.nop_inject_result && backend.sq_has_room()) {
             const u32 extra_flags = c.plaintext_send_has_follow_up(len) ? MSG_MORE : 0;
-            ++study_direct_body_attempts;
+            study_direct_body_attempts = wrapping_add(study_direct_body_attempts, u64{1});
             const ssize_t n =
                 vector
                     ? ::sendmsg(c.fd, &vector->message, MSG_DONTWAIT | MSG_NOSIGNAL | extra_flags)
                     : ::send(c.fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL | extra_flags);
             if (n > 0) {
-                ++study_direct_body_progress;
-                if (static_cast<u32>(n) == len) ++study_direct_body_full;
+                study_direct_body_progress = wrapping_add(study_direct_body_progress, u64{1});
+                const auto sent = bounded_remainder<__int128_t{UINT32_MAX} + 1>(
+                    range_int{n}.max(range_constant<0>()).to_u64());
+                if (sent == len)
+                    study_direct_body_full = wrapping_add(study_direct_body_full, u64{1});
                 if (backend.add_send_after_direct_write(c.fd,
                                                         c.id,
                                                         buf,
@@ -4417,7 +4420,7 @@ public:
     }
 
     bool has_ordinary_cq_work() {
-        ++study_cq_probes;
+        study_cq_probes = wrapping_add(study_cq_probes, u64{1});
         if (!backend.cq_head || !backend.cq_tail) return false;
         const IoUringPosition head{__atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE)};
         const u32 tail = __atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE);
@@ -4430,7 +4433,7 @@ public:
         const u32 count = available < 32u ? available : 32u;
         for (u32 i = 0; i < count; ++i) {
             const auto& cqe = backend.cq_entries[head.advanced_by(i).slot(*backend.cq_ring_mask)];
-            ++study_cq_entries;
+            study_cq_entries = wrapping_add(study_cq_entries, u64{1});
             const u32 tag = static_cast<u32>(cqe.user_data & 0xFFu);
             const u32 type_count = static_cast<u32>(IoEventType::Count);
             const u32 type = tag < type_count ? tag : type_count;
@@ -4438,7 +4441,7 @@ public:
             if (!decode_upstream_event_token(cqe.user_data, &token) ||
                 (token.type != IoEventType::RelayRead && token.type != IoEventType::RelayWrite) ||
                 token.aux != 0 || cqe.res < 0 || token.conn_id >= slots_initialized) {
-                ++study_yield_types[type];
+                study_yield_types[type] = wrapping_add(study_yield_types[type], u64{1});
                 return true;
             }
             const Connection& c = conns[token.conn_id];
@@ -4453,7 +4456,7 @@ public:
     }
 
     void flush_deferred_relay_reads() {
-        ++study_relay_turns;
+        study_relay_turns = wrapping_add(study_relay_turns, u64{1});
         const u64 phase_started = monotonic_ns();
         const u32 start_calls = relay_budget_calls;
         const u32 kCount = deferred_relay_read_count;
@@ -4477,7 +4480,7 @@ public:
                     u64 ordinary_wait_ns = 0;
                     if (sub_overflow(now, ordinary_since_ns, &ordinary_wait_ns)) break;
                     if (ordinary_wait_ns >= ordinary_cq_wait_limit_ns) {
-                        ++study_relay_yields;
+                        study_relay_yields = wrapping_add(study_relay_yields, u64{1});
                         break;
                     }
                 } else {
@@ -4607,9 +4610,9 @@ public:
                 return false;
             }
             if (capacity >= 128 * 1024)
-                ++study_large_pipes;
+                study_large_pipes = wrapping_add(study_large_pipes, u64{1});
             else
-                ++study_small_pipes;
+                study_small_pipes = wrapping_add(study_small_pipes, u64{1});
             c.relay_owner.pipe_read = fds[0];
             c.relay_owner.pipe_write = fds[1];
         }
@@ -4681,8 +4684,10 @@ public:
             }
             const auto chunk = remaining.min(range_constant<kResponseSpliceChunkSize>());
             const auto want = chunk.min(range_int{relay_budget_bytes}.divided_by<2>());
-            if (study_inside_cq) ++study_cq_splice_calls;
-            const bool sampled = (++study_splice_calls[0] & 63u) == 0;
+            if (study_inside_cq)
+                study_cq_splice_calls = wrapping_add(study_cq_splice_calls, u64{1});
+            study_splice_calls[0] = wrapping_add(study_splice_calls[0], u64{1});
+            const bool sampled = (study_splice_calls[0] & 63u) == 0;
             const u64 syscall_start = sampled ? monotonic_ns() : 0;
             const ssize_t n = ::splice(c.upstream_fd,
                                        nullptr,
@@ -4697,13 +4702,14 @@ public:
                     study_record_syscall(0, syscall_ns);
             }
             errno = splice_errno;
-            if (n > 0 && n < want.value()) ++study_splice_short[0];
+            if (n > 0 && n < want.value())
+                study_splice_short[0] = wrapping_add(study_splice_short[0], u64{1});
             if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
                 close_conn(c);
                 return;
             }
             if (n < 0) {
-                ++study_splice_eagain[0];
+                study_splice_eagain[0] = wrapping_add(study_splice_eagain[0], u64{1});
                 if (!arm_response_splice_read(c)) {
                     // Before the first byte is pulled, a readiness-SQE
                     // admission failure is a clean decline to the ordinary
@@ -4743,7 +4749,7 @@ public:
         }
         r.write_armed = false;
         if (relay_budget_calls == 0 || relay_budget_bytes == 0) {
-            ++study_write_budget_polls;
+            study_write_budget_polls = wrapping_add(study_write_budget_polls, u64{1});
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
@@ -4761,8 +4767,9 @@ public:
             return;
         }
         const auto write_want = remaining.min(range_int{relay_budget_bytes});
-        if (study_inside_cq) ++study_cq_splice_calls;
-        const bool sampled = (++study_splice_calls[1] & 63u) == 0;
+        if (study_inside_cq) study_cq_splice_calls = wrapping_add(study_cq_splice_calls, u64{1});
+        study_splice_calls[1] = wrapping_add(study_splice_calls[1], u64{1});
+        const bool sampled = (study_splice_calls[1] & 63u) == 0;
         const u64 syscall_start = sampled ? monotonic_ns() : 0;
         const ssize_t n = ::splice(r.pipe_read,
                                    nullptr,
@@ -4777,9 +4784,10 @@ public:
                 study_record_syscall(1, syscall_ns);
         }
         errno = splice_errno;
-        if (n > 0 && n < write_want.value()) ++study_splice_short[1];
+        if (n > 0 && n < write_want.value())
+            study_splice_short[1] = wrapping_add(study_splice_short[1], u64{1});
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            ++study_splice_eagain[1];
+            study_splice_eagain[1] = wrapping_add(study_splice_eagain[1], u64{1});
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
@@ -8622,7 +8630,8 @@ public:
     // bytes advised (the kernel stops at the first bad range and reports what it
     // did so far), or -1.
     long idle_trim_advise_batch(const struct iovec* iov, u32 n) {
-        ++idle_trim_batches;  // attempted calls, whether injected or real
+        idle_trim_batches =
+            wrapping_add(idle_trim_batches, u64{1});  // attempted calls, whether injected or real
         const i64 inject = detail::idle_trim_inject(detail::IdleTrimBatchAdvise, n);
         if (inject == 0 || inject == -2) {
             errno = inject == 0 ? EPERM : EAGAIN;
@@ -8679,13 +8688,13 @@ public:
                           range_int{advised}.template to<i64>();
                 if (!ok) {
                     ok = idle_trim_advise_slice(idle_trim_iov[i]);
-                    if (ok) ++idle_trim_fallback;
+                    if (ok) idle_trim_fallback = wrapping_add(idle_trim_fallback, u64{1});
                 }
                 if (!ok) continue;
-                ++idle_trim_madvise;
+                idle_trim_madvise = wrapping_add(idle_trim_madvise, u64{1});
                 if (conn != counted) {
                     counted = conn;
-                    ++idle_trim_conns;
+                    idle_trim_conns = wrapping_add(idle_trim_conns, u64{1});
                 }
             }
             base = end;
@@ -8723,7 +8732,7 @@ public:
             c->idle_trim_examined = true;
             node->move_to_tail(*head);
             ++*examined;
-            idle_trim_examined++;
+            idle_trim_examined = wrapping_add(idle_trim_examined, u64{1});
             if (idle_trim_connection(*c)) ++*queued;
             // The time budget is checked after the node, so every tick makes progress.
             const u64 flush_cost = static_cast<u64>(idle_trim_nranges) * kIdleTrimFlushNsPerRange;

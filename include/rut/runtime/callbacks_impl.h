@@ -12263,13 +12263,14 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
         conn.clear_response_read_deadline_send_owner();
         conn.response_read_deadline_post_commit_downstream_completed = next_completed;
         if constexpr (requires { loop->study_completed_responses; }) {
-            ++loop->study_body_sends;
+            loop->study_body_sends = wrapping_add(loop->study_body_sends, u64{1});
             if (conn.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
                 conn.response_read_deadline_post_commit_declared_body ==
                     ResponseBodyChain::kMaxBody &&
                 conn.response_read_deadline_post_commit_downstream_completed ==
                     ResponseBodyChain::kMaxBody)
-                ++loop->study_completed_responses;
+                loop->study_completed_responses =
+                    wrapping_add(loop->study_completed_responses, u64{1});
         }
         conn.response_read_deadline_post_commit_inflight_body = 0;
         if (conn.upstream_recv_buf.len() != 0) {
