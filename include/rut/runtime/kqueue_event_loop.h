@@ -8,6 +8,7 @@
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/drain.h"
+#include "rut/runtime/epoch_pin.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/http2_conn.h"
@@ -31,7 +32,6 @@
 
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
 namespace rut {
@@ -41,12 +41,6 @@ namespace kqueue_yield {
 // Shared max-conn constant: both YieldHeap and KqueueEventLoop derive
 // their sizes from this single source so they can't drift.
 static constexpr u32 kMaxConns = 16384;
-
-inline u64 monotonic_ns() {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return static_cast<u64>(ts.tv_sec) * 1'000'000'000ull + static_cast<u64>(ts.tv_nsec);
-}
 
 // Min-heap of pending JIT yield deadlines. The heap's top entry determines
 // when the one-shot yield timer must fire next. Entries are tagged with the
@@ -65,6 +59,8 @@ struct YieldHeap {
     // Derived from the shared kqueue_yield::kMaxConns so the heap and
     // KqueueEventLoop always agree on capacity.
     static constexpr u32 kCap = kMaxConns + 256;
+    using Index = range_int<0, kCap>;
+    using Count = range_int<0, __int128_t{kCap} + 1>;
     Entry entries[kCap];
     i64 size = 0;
 
@@ -73,10 +69,11 @@ struct YieldHeap {
     const Entry& top() const { return entries[0]; }
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
-        if (size >= kCap) return false;
-        i64 i = size++;
-        entries[i] = {deadline_ns, handler_gen, conn_id};
-        sift_up(i);
+        Index position;
+        if (!position.try_set(size)) return false;
+        position.at(entries) = {deadline_ns, handler_gen, conn_id};
+        size = (position + range_constant<1>()).value();
+        sift_up(position);
         return true;
     }
 
@@ -85,19 +82,23 @@ struct YieldHeap {
     }
 
     void pop() {
-        if (size == 0) return;
-        entries[0] = entries[--size];
+        Count count;
+        if (!count.try_set(size)) RUT_TRAP("kqueue yield heap count exceeds capacity");
+        if (count == 0) return;
+        const auto remaining = count.max(range_constant<1>()) - range_constant<1>();
+        entries[0] = remaining.at(entries);
+        size = remaining.value();
         yield_heap::sift_down(entries, size, 0);
     }
 
 private:
-    void sift_up(i64 i) {
+    void sift_up(Index i) {
         while (i > 0) {
-            i64 parent = (i - 1) / 2;
-            if (entries[parent].deadline_ns <= entries[i].deadline_ns) break;
-            Entry tmp = entries[parent];
-            entries[parent] = entries[i];
-            entries[i] = tmp;
+            const auto parent = (i.max(range_constant<1>()) - range_constant<1>()).divided_by<2>();
+            if (parent.at(entries).deadline_ns <= i.at(entries).deadline_ns) break;
+            const Entry saved = parent.at(entries);
+            parent.at(entries) = i.at(entries);
+            i.at(entries) = saved;
             i = parent;
         }
     }
@@ -385,16 +386,8 @@ public:
         }
     }
 
-    void epoch_enter() {
-        if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
-    }
-    void epoch_leave() {
-        if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
-    }
+    void epoch_enter() { advance_shard_epoch(epoch); }
+    void epoch_leave() { advance_shard_epoch(epoch); }
 
     void shutdown() {
         this->dynamic_timers.clear();
@@ -772,8 +765,7 @@ public:
         // full would keep waking us on EVFILT_READ for no work. Suspend
         // recv interest until the next submit_recv rearms it.
         backend.pause_recv(conn.id);
-        u64 now = kqueue_yield::monotonic_ns();
-        u64 deadline = now + static_cast<u64>(ms) * 1'000'000ull;
+        const u64 deadline = deadline_after(rut::monotonic_ns(), ms);
         if (yield_heap.push(deadline, conn.handler_gen, conn.id)) {
             conn.yield_armed = true;
             rearm_yield_timer();
@@ -822,7 +814,11 @@ public:
     [[nodiscard]] bool arm_throttle_timer(Connection& conn, u64 delay_ns) {
         if (!conn.ws_shutdown_deadline_armed)
             timer.remove(&conn);  // precise timer owns the wakeup; off the keepalive wheel
-        u64 deadline = kqueue_yield::monotonic_ns() + delay_ns;
+        const u64 deadline = [&] [[nodiscard]] () -> u64 {
+            u64 sum;
+            if (add_overflow(rut::monotonic_ns(), delay_ns, &sum)) return UINT64_MAX;
+            return sum;
+        }();
         if (yield_heap.push(deadline, conn.handler_gen, conn.id)) {
             rearm_yield_timer();
             return true;
@@ -835,7 +831,7 @@ public:
     // whose handler_gen no longer matches — the slot was closed and reused before
     // the timer fired).
     void drain_yield_heap() {
-        u64 now = kqueue_yield::monotonic_ns();
+        u64 now = rut::monotonic_ns();
         while (!yield_heap.empty() && yield_heap.top().deadline_ns <= now) {
             auto entry = yield_heap.top();
             yield_heap.pop();

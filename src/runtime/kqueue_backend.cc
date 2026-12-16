@@ -1,6 +1,7 @@
 #include "rut/runtime/kqueue_backend.h"
 
 #include "rut/platform/socket.h"
+#include "rut/runtime/access_log.h"
 #include "rut/runtime/send_progress.h"
 #include "rut/runtime/tls.h"
 
@@ -131,16 +132,21 @@ void KqueueBackend::arm_yield_timer(u64 deadline_ns) {
             fail(errno);
         return;
     }
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    const u64 ns = static_cast<u64>(now.tv_sec) * 1'000'000'000ull + now.tv_nsec;
-    const u64 delay = deadline_ns > ns ? deadline_ns - ns : 1;
+    const u64 now = rut::monotonic_ns();
+    const auto delay = [&] [[nodiscard]] {
+        using Delay = range_int<1, __int128_t{INTPTR_MAX} + 1>;
+        u64 remaining;
+        if (sub_overflow(deadline_ns, now, &remaining) || remaining == 0) return Delay{};
+        Delay value;
+        if (!value.try_set(remaining)) return Delay{range_constant<INTPTR_MAX>()};
+        return value;
+    }();
     if (change(kqueue_fd,
                kYieldTimer,
                EVFILT_TIMER,
                EV_ADD | EV_ONESHOT,
                NOTE_NSECONDS,
-               static_cast<intptr_t>(delay),
+               delay.to<intptr_t>(),
                token(kTimer, IoEventType::HandlerTimer)) < 0)
         fail(errno);
 }
