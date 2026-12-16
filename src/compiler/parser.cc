@@ -310,9 +310,10 @@ struct Parser {
     [[nodiscard]] static FrontendResult<BoundedDecimal> parse_wait_duration(const Token& arg) {
         Token integer = arg;
         if (arg.type != TokenType::DurLit) return parse_integer_literal<UINT32_MAX>(integer);
-        auto end = arg.text.len;
-        if (!end.try_decrement())
+        range_int<1, kI64ExclusiveEnd> length;
+        if (!length.try_set(arg.text.len.value()))
             return frontend_error(FrontendError::InvalidInteger, span_from(arg), arg.text);
+        auto end = length - range_constant<1>();
         auto previous = end;
         if (arg.text.ptr[end.index()] == 's' && previous.try_decrement() &&
             arg.text.ptr[previous.index()] == 'm')
