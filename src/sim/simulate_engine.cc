@@ -1,5 +1,6 @@
 #include "rut/sim/simulate_engine.h"
 
+#include "rut/common/byte_span.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
@@ -782,14 +783,12 @@ static void copy_char_array(char (&dst)[N], const char (&src)[N]) {
 }
 
 [[nodiscard]] static Str copy_req_path_canon(const Connection& src, Connection& dst) {
-    const char* src_begin = src.req_path;
-    const char* src_end = src.req_path + Connection::kMaxReqPathLen;
-    if (src.req_path_canon.ptr >= src_begin && src.req_path_canon.ptr < src_end) {
-        range_int<0, Connection::kMaxReqPathLen> offset;
-        if (offset.try_set(src.req_path_canon.ptr - src_begin)) {
-            return {dst.req_path + offset.index(), src.req_path_canon.len.value()};
-        }
-    }
+    size_t distance;
+    range_int<0, Connection::kMaxReqPathLen> offset;
+    if (byte_span_offset_within(
+            src.req_path, sizeof(src.req_path), src.req_path_canon.ptr, sizeof(char), &distance) &&
+        offset.try_set(distance))
+        return {dst.req_path + offset.index(), src.req_path_canon.len.value()};
     return src.req_path_canon;
 }
 
