@@ -28,8 +28,9 @@ struct Writer {
             ok = false;
             return;
         }
-        if (len < cap)
-            buf[len.index()] = c;
+        const auto slot = next - range_constant<1>();
+        if (slot < cap)
+            buf[slot.index()] = c;
         else
             ok = false;
         len = next;
