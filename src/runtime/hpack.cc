@@ -751,10 +751,9 @@ void DynamicTable::init(i64 settings_max) {
         return true;
     };
     auto append = [&] [[nodiscard]] (Str name, Str value) {
-        const auto slot = fields;
-        if (!headers || slot >= max_headers ||
-            !fields.try_set((slot + range_constant<1>()).value()))
-            return false;
+        WireIndex slot;
+        if (!headers || fields >= max_headers || !slot.try_set(fields.value())) return false;
+        fields = slot + range_constant<1>();
         headers[slot.index()] = {name, value};
         return true;
     };
