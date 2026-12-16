@@ -160,22 +160,23 @@ struct CommaItems {
     using Offset = range_int<0, __int128_t{UINT32_MAX} + 1>;
     Offset length;
     if (!length.try_set(offers_len) || length == 0) return false;
-    const u8* offers = storage + kAcceptLength.index();
-    Offset start;
-    while (start < length.value()) {
-        auto end = start;
-        while (end < length.value() && offers[end.index()] != ',') {
-            if (!end.try_set_at_most(end + range_constant<1>(), length)) return false;
-        }
-        if ((end - start) == candidate.len.value() &&
-            __builtin_memcmp(offers + start.index(), candidate.ptr, candidate.len.to_u64()) == 0)
+    auto* token = storage + kAcceptLength.index();
+    const auto* limit = token + length.index();
+    while (token != limit) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> remaining;
+        if (!remaining.try_set(limit - token)) return false;
+        const auto* comma =
+            reinterpret_cast<const u8*>(__builtin_memchr(token, ',', remaining.to_u64()));
+        const auto* stop = comma ? comma : limit;
+        if (stop - token == candidate.len.value() &&
+            __builtin_memcmp(token, candidate.ptr, candidate.len.to_u64()) == 0)
             return true;
-        if (end == length.value()) break;
-        if (!start.try_set_at_most(end + range_constant<1>(), length)) return false;
+        if (!comma) break;
+        token = comma;
+        ++token;
     }
     return false;
 }
-
 [[nodiscard]] bool append_request_protocols(const ParsedRequest& request,
                                             u8* storage,
                                             i64 storage_capacity,
