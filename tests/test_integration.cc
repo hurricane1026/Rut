@@ -9460,6 +9460,7 @@ bool tls_engine_handshake_loopback(TlsEngine& eng,
 struct TlsKeyUpdateDiagnostic;
 
 struct TlsIouringHarness : SmallLoop {
+    SlicePool pool;
     [[maybe_unused]] static constexpr u32 kTlsDrainChunk = SlicePool::kSliceSize;
     [[maybe_unused]] static constexpr u32 kTlsOutHigh = IoUringEventLoop::kTlsOutHigh;
     [[maybe_unused]] static constexpr u32 kTlsOutLow = IoUringEventLoop::kTlsOutLow;

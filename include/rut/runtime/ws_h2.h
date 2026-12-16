@@ -31,8 +31,8 @@ public:
     bool ready = false;
 };
 
-[[nodiscard]] WsH2Session* ws_h2_create(SlicePool&, const RouteEntry&, const Connection&);
-void ws_h2_destroy(SlicePool&, WsH2Session*);
+[[nodiscard]] bool ws_h2_create(SlicePool&, GrpcExchange&, const RouteEntry&, const Connection&);
+void ws_h2_destroy(SlicePool&, GrpcExchange&);
 bool ws_h2_prepare_request(WsH2Session&, const ParsedRequest&, ParsedRequest*);
 bool ws_h2_open(GrpcExchange&);
 [[nodiscard]] bool ws_h2_process(GrpcExchange&, bool from_client, Http2Conn* owner_h2 = nullptr);
