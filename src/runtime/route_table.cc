@@ -74,11 +74,20 @@ struct PolicyBytePlan {
         range_int<0, Fields> i;
         while (true) {
             const auto length = i.at(lengths);
-            char* out = pool + i.at(offsets).index();
-            if constexpr (BulkCopy) {
-                if (length > 0) __builtin_memcpy(out, i.at(fields).ptr, length.to_u64());
+            const auto offset = i.at(offsets);
+            char* out;
+            if (length > 0) {
+                range_int<0, Capacity> slot;
+                if (!slot.try_set(offset.value()))
+                    RUT_TRAP("Policy byte copy start outside prepared pool");
+                out = pool + slot.index();
+                if constexpr (BulkCopy) {
+                    __builtin_memcpy(out, i.at(fields).ptr, length.to_u64());
+                } else {
+                    copy_policy_bytes(out, i.at(fields).ptr, length);
+                }
             } else {
-                copy_policy_bytes(out, i.at(fields).ptr, length);
+                out = pool + offset.index();
             }
             *i.at(destinations) = {out, length.value()};
             if (!i.try_set((i + range_constant<1>()).value())) break;

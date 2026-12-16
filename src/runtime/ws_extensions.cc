@@ -220,6 +220,7 @@ i64 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* outpu
 
 namespace {
 using HeaderLength = range_int<4>;
+using HeaderSlot = range_int<0, INT64_MAX>;
 struct Line {
     StrLength end;
     StrLength next;
@@ -228,9 +229,11 @@ struct Line {
 [[nodiscard]] bool read_line(const u8* buffer, StrLength start, HeaderLength length, Line* line) {
     const auto last = length - range_constant<1>();
     while (start < last.value()) {
-        const auto remaining = (last - start).max(range_constant<0>());
+        HeaderSlot source;
+        if (!source.try_set(start.value())) return false;
+        const auto remaining = (last - source).max(range_constant<0>());
         const auto* cr = reinterpret_cast<const u8*>(
-            __builtin_memchr(buffer + start.index(), '\r', remaining.to_u64()));
+            __builtin_memchr(buffer + source.index(), '\r', remaining.to_u64()));
         range_int<0, INT64_MAX - 1> position;
         if (!cr || !position.try_set(cr - buffer)) return false;
         const auto line_feed = position + range_constant<1>();
@@ -245,10 +248,12 @@ struct Line {
 
 [[nodiscard]] bool field_is(
     const u8* buffer, StrLength start, StrLength end, Str name, StrLength* value_start = nullptr) {
-    range_int<0, INT64_MAX> colon;
-    if (end - start <= name.len.value() || !colon.try_set(name.len.value())) return false;
+    HeaderSlot field_start, colon;
+    if (end - start <= name.len.value() || !field_start.try_set(start.value()) ||
+        !colon.try_set(name.len.value()))
+        return false;
     // The name and colon fit before the line ending.
-    const auto* field = buffer + start.index();
+    const auto* field = buffer + field_start.index();
     if (field[colon.index()] != ':' ||
         !http_header_name_eq_ci(
             reinterpret_cast<const char*>(field), name.len.value(), name.ptr, name.len.value()))
@@ -308,19 +313,30 @@ i64 ws_rewrite_extensions(
         Line line;
         if (!read_line(buffer, pos, header, &line)) return 0;
         if (!field_is(buffer, pos, line.end, kName)) {
-            const auto size = (line.next - pos).max(range_constant<0>());
-            const auto gap = (pos - written).max(range_constant<0>());
-            memmove(buffer + written.index(), buffer + pos.index(), size.to_u64());
+            HeaderSlot destination, source;
+            if (!destination.try_set(written.value()) || !source.try_set(pos.value()))
+                RUT_TRAP("Retained header copy start outside validated buffer");
+            const auto size = (line.next - source).max(range_constant<0>());
+            const auto gap = (source - destination).max(range_constant<0>());
+            memmove(buffer + destination.index(), buffer + source.index(), size.to_u64());
             written = (line.next - gap).max(range_constant<0>());
         }
         pos = line.next;
     }
-    memmove(buffer + new_header.index(), buffer + header.index(), tail.to_u64());
+    if (tail > 0) {
+        HeaderSlot destination, source;
+        if (!destination.try_set(new_header.value()) || !source.try_set(header.value()))
+            RUT_TRAP("Header tail start outside validated buffer");
+        memmove(buffer + destination.index(), buffer + source.index(), tail.to_u64());
+    }
     const auto final_crlf = new_header - range_constant<2>();
     if (!extension_value.empty()) {
         const auto field_crlf = final_crlf - range_constant<2>();
         const auto value_start = (field_crlf - extension_value.len).max(range_constant<0>());
-        memcpy(buffer + written.index(), kPrefix.ptr, kPrefix.len.to_u64());
+        HeaderSlot destination;
+        if (!destination.try_set(written.value()))
+            RUT_TRAP("Extension field start outside validated buffer");
+        memcpy(buffer + destination.index(), kPrefix.ptr, kPrefix.len.to_u64());
         memcpy(buffer + value_start.index(), extension_value.ptr, extension_value.len.to_u64());
         memcpy(buffer + field_crlf.index(), "\r\n", 2);
     }
