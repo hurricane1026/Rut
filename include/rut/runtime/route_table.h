@@ -249,7 +249,7 @@ struct RouteEntry {
     const auto* bytes = static_cast<const u8*>(data);
     for (i64 i = 0; i < len; i++) {
         hash ^= bytes[i];
-        hash *= 1099511628211ull;
+        hash = wrapping_mul(hash, u64{1099511628211ull});
     }
     return hash;
 }

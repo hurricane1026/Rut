@@ -420,8 +420,9 @@ HttpCallReply http_call_for_request(void* connection,
     }
     const u64 now_ms = jwt_monotonic_ms();
     if (!frame.race_active()) {
-        u64 epoch = current_gateway->next_race_epoch++;
-        if (epoch == 0) epoch = current_gateway->next_race_epoch++;
+        auto& next_epoch = current_gateway->next_race_epoch;
+        const auto epoch = next_epoch == 0 ? u64{1} : next_epoch;
+        next_epoch = wrapping_add(epoch, u64{1});
         auto reservation =
             current_gateway->http_calls.reserve_batch(connection_id, generation, epoch);
         if (!reservation.valid()) {

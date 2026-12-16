@@ -117,7 +117,8 @@ PasswordTask PasswordWorker::submit(Str password, Str record) {
         for (i64 j = 0; j < password.len.value(); ++j) slot.password[j] = password.ptr[j];
         for (i64 j = 0; j < record.len.value(); ++j) slot.record[j] = record.ptr[j];
         slot.password_len = password_length.to<u32>();
-        slot.generation = next_generation++;
+        slot.generation = next_generation;
+        next_generation = wrapping_add(next_generation, u64{1});
         __atomic_store_n(&slot.state, static_cast<u32>(Queued), __ATOMIC_RELEASE);
         return {this, slot.generation, i};
     }

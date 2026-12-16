@@ -181,7 +181,7 @@ struct EpollBackend {
             if (r.fd == fd)
                 reset_fd_interest(r);
             else
-                r.gen++;
+                r.gen = wrapping_add(r.gen, decltype(r.gen){1});
         }
     }
     bool add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode);
