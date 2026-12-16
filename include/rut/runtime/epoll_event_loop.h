@@ -304,30 +304,6 @@ public:
         conns.destroy();
     }
 
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        size_t bytes;
-        if (!detail::try_capture_mapping_bytes<kCaptureSliceSize>(range_int{connection_capacity},
-                                                                  &bytes)) {
-            capture_ring = nullptr;
-            return false;
-        }
-        if (!capture_region_.initialized()) {
-            if (!capture_region_.init_lazy(connection_capacity)) {
-                capture_ring = nullptr;
-                return false;
-            }
-        }
-        for (u32 i = 0; i < connection_capacity; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf =
-                    &capture_region_
-                         .data()[checked_connection_slot(i, connection_capacity).index()];
-        }
-        return true;
-    }
-
     ShardMetrics* metrics = nullptr;
     // Registry of every shard's metrics, for the built-in /metrics endpoint to
     // aggregate across shards. Null → endpoint disabled (the default).
@@ -491,11 +467,8 @@ public:
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable) {
-            set_capture(nullptr);
-        } else if (cap) {
-            if (!set_capture(cap)) control->pending_capture.store(cap, std::memory_order_release);
-        }
+        if (cap && !this->set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     void epoch_enter() {
@@ -746,9 +719,6 @@ public:
         conns[id].json_arena.backend.pool = &pool;
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized())
-            conns[id].capture_buf =
-                &capture_region_.data()[checked_connection_slot(id, connection_capacity).index()];
         return &conns[id];
     }
 
