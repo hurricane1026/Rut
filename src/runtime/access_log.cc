@@ -468,16 +468,18 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
         }
         if (pfd.revents & (POLLERR | POLLHUP)) return false;
 
-        const auto remaining = length - written;
+        range_int<0, kMaxOutput> source;
+        if (!source.try_set(written.value())) return false;
+        const auto remaining = length - source;
         range_int<1, 4097> chunk;
         if (!chunk.try_set(remaining.min(range_int<4096, 4097>{}).value())) return false;
         size_t native_chunk = 0;
         if (!chunk.try_to_unsigned(&native_chunk)) return false;
-        const ssize_t n = ::write(fd, buf + written.index(), native_chunk);
+        const ssize_t n = ::write(fd, buf + source.index(), native_chunk);
         if (n > 0) {
             range_int<1, 4097> completed;
             if (!completed.try_set(n) || completed.value() > chunk.value()) return false;
-            if (!written.try_set_at_most(written + completed, length)) return false;
+            if (!written.try_set_at_most(source + completed, length)) return false;
             stall_polls = {};
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
             continue;

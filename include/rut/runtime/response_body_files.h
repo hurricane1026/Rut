@@ -24,12 +24,14 @@ inline void attach_response_body_files([[maybe_unused]] RouteConfig& cfg) {
         const BodyLength total{body.len};
         BodyLength done;
         while (done < total.value()) {
+            range_int<0, UINT32_MAX> source;
             PositiveBodyLength remaining;
-            if (!remaining.try_set((total - done).value())) break;
-            const ssize_t n = ::write(fd, body.data + done.index(), remaining.to_u64());
+            if (!source.try_set(done.value()) || !remaining.try_set((total - source).value()))
+                break;
+            const ssize_t n = ::write(fd, body.data + source.index(), remaining.to_u64());
             PositiveBodyLength written;
             if (!written.try_set(n) || written > remaining.value() ||
-                !done.try_set_at_most(done + written, total))
+                !done.try_set_at_most(source + written, total))
                 break;
         }
         if (done != total.value() ||
