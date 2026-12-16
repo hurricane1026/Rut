@@ -43,8 +43,11 @@ using PhysicalExtent = u32;  // RUT_32BIT: ABI packed response-body slice node.
 // leaves in 256 KiB sends instead of 16 KiB ones.
 struct ResponseBodyChain {
     static constexpr u32 kMaxBody = SlicePool::kMaxBufferedResponseBody;
+    struct Node;
+    using Link = SliceSlot::Link<Node>;
+    static_assert(sizeof(Link) == sizeof(Node*));
     struct Node {
-        Node* next;
+        Link next;
         u32 len;
         u32 offset;
         // Physical high-water mark survives private reuse within one response.
@@ -77,11 +80,11 @@ struct ResponseBodyChain {
             .to<decltype(Node::len)>();
     }
 
-    Node* head = nullptr;
+    Link head;
     Node* tail = nullptr;
     // One consumed bulk node may remain response-owned for another direct recv.
     // It is not returned to the zero-filled pool until release_recycled().
-    Node* recycled = nullptr;
+    Link recycled;
     SlicePool* owner = nullptr;
     i64 size = 0;
     // Bytes a direct recv has physically written into the current tail beyond
@@ -89,8 +92,18 @@ struct ResponseBodyChain {
     // zeroed on release without publishing those bytes to the response.
     u32 tail_dirty_end = 0;
 
+    constexpr ResponseBodyChain() = default;
+    constexpr ResponseBodyChain(ResponseBodyChain&& other) noexcept { other.move_into(*this); }
+    constexpr void operator=(ResponseBodyChain&& other) noexcept { other.move_into(*this); }
+
+    [[nodiscard]] ResponseBodyChain transfer() {
+        ResponseBodyChain result;
+        move_into(result);
+        return result;
+    }
+
     const u8* data() const {
-        return head ? payload(head) + range_int{head->offset}.template to<i64>() : nullptr;
+        return head ? payload(head.get()) + range_int{head->offset}.template to<i64>() : nullptr;
     }
     [[nodiscard]] constexpr i64 front_size() const {
         return head ? (range_int{head->len} - range_int{head->offset}).value() : 0;
@@ -118,7 +131,7 @@ struct ResponseBodyChain {
         const i64 spare = write_avail(pool);
         if (spare < 0) return false;
         i64 missing = len > spare ? len - spare : 0;
-        Node* first = nullptr;
+        Link first;
         Node* last = nullptr;
         while (missing != 0) {
             // Appends arrive one receive at a time, so judge by what the body
@@ -135,37 +148,30 @@ struct ResponseBodyChain {
             SliceLease node_lease = alloc_node();
             if (!node_lease) {
                 while (first) {
-                    Node* next = first->next;
+                    Link next = first->next.transfer();
                     const i64 extent =
                         (range_int{header_size()} + range_int{first->dirty_end}).value();
-                    pool.free_response_body_written(reinterpret_cast<u8*>(first), extent);
-                    first = next;
+                    release_link(pool, first, extent);
+                    first = next.transfer();
                 }
                 return false;
             }
-            Node* node = node_lease.release_ownership_as<Node>();
-            node->next = nullptr;
+            auto& link = last ? last->next : first;
+            ::new (node_lease.data()) Node;
+            link.store_into_empty(node_lease.transfer());
+            auto* node = link.get();
             node->len = node->offset = 0;
             node->dirty_end = (previous_dirty - range_constant<kHeader>())
                                   .max(range_constant<0>())
                                   .to<decltype(node->dirty_end)>();
-            if (last)
-                last->next = node;
-            else
-                first = node;
             last = node;
             const i64 cap = payload_capacity(pool, node);
             missing = missing > cap ? missing - cap : 0;
         }
-        Node* write = tail ? tail : first;
-        if (tail)
-            tail->next = first;
-        else
-            head = first;
-        if (last) {
-            tail = last;
-            tail_dirty_end = 0;
-        }
+        if (first) tail_dirty_end = 0;
+        auto& destination = tail ? tail->next : head;
+        destination = first.transfer();
+        Node* write = tail ? tail : head.get();
         owner = &pool;
         size += len;
         while (len != 0) {
@@ -180,7 +186,10 @@ struct ResponseBodyChain {
             if (write->dirty_end < write->len) write->dirty_end = write->len;
             src += n;
             len -= n;
-            write = write->next;
+            // The final write reaches the last reserved node. Obtain the tail
+            // from the published chain after transferring the temporary list.
+            if (len == 0) tail = write;
+            write = write->next.get();
         }
         return true;
     }
@@ -191,18 +200,15 @@ struct ResponseBodyChain {
     void consume(i64 len, bool tail_pinned = false, bool recycle_bulk = false);
 
     void release_recycled() {
-        if (recycled) {
-            release_node(recycled);
-            recycled = nullptr;
-        }
+        if (recycled) release_node(recycled);
         if (!head) owner = nullptr;
     }
 
     void release() {
         while (head) {
-            Node* next = head->next;
+            Link next = head->next.transfer();
             release_node(head);
-            head = next;
+            head = next.transfer();
         }
         tail = nullptr;
         release_recycled();
@@ -230,10 +236,9 @@ struct ResponseBodyChain {
         }
         const bool reuse = size >= bulk_after && recycled != nullptr;
         SlicePool::BulkDirtyLength previous_dirty;
-        Node* node = nullptr;
+        auto& link = tail ? tail->next : head;
         if (reuse) {
-            node = recycled;
-            recycled = nullptr;
+            link = recycled.transfer();
         } else {
             auto alloc_node = [&]() -> SliceLease {
                 if (size >= bulk_after) {
@@ -244,17 +249,15 @@ struct ResponseBodyChain {
             };
             SliceLease node_lease = alloc_node();
             if (!node_lease) return false;
-            node = node_lease.release_ownership_as<Node>();
+            ::new (node_lease.data()) Node;
+            link.store_into_empty(node_lease.transfer());
+            auto* node = link.get();
             node->dirty_end = (previous_dirty - range_constant<kHeader>())
                                   .max(range_constant<0>())
                                   .to<decltype(node->dirty_end)>();
         }
-        node->next = nullptr;
+        auto* node = link.get();
         node->len = node->offset = 0;
-        if (tail)
-            tail->next = node;
-        else
-            head = node;
         tail = node;
         tail_dirty_end = 0;
         owner = &pool;
@@ -339,14 +342,34 @@ struct ResponseBodyChain {
     }
 
 private:
+    constexpr void move_into(ResponseBodyChain& dest) {
+        dest.head = head.transfer();
+        dest.recycled = recycled.transfer();
+        dest.tail = tail;
+        dest.owner = owner;
+        dest.size = size;
+        dest.tail_dirty_end = tail_dirty_end;
+        tail = nullptr;
+        owner = nullptr;
+        size = 0;
+        tail_dirty_end = 0;
+    }
+
     // Ordinary writes publish [0, len); a direct recv can dirty a longer
     // prefix before its CQE is accepted, tracked by tail_dirty_end.
-    void release_node(Node* node) {
+    void release_node(Link& link) {
+        auto* node = link.get();
         auto dirty = range_int{node->dirty_end}.max(range_int{node->len});
         if (node == tail) dirty = dirty.max(range_int{tail_dirty_end});
         const i64 extent = (range_int{header_size()} + dirty).value();
-        owner->free_response_body_written(reinterpret_cast<u8*>(node), extent);
         if (node == tail) tail_dirty_end = 0;
+        release_link(*owner, link, extent);
+    }
+
+    static void release_link(SlicePool& pool, Link& link, i64 extent) {
+        SliceLease lease = link.take(pool);
+        if (!lease) RUT_TRAP("missing response body slice");
+        pool.free_response_body_written(lease.transfer(), extent);
     }
 };
 

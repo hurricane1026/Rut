@@ -5,6 +5,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
+#include "rut/runtime/slice_pool.h"
 #include <utility>
 
 #include <errno.h>
@@ -18,9 +19,6 @@ inline constexpr auto kArenaByteLimit = range_constant<1LL << 56>();
 inline constexpr i64 kArenaMaxBytes = kArenaByteLimit.value();
 using ArenaBytes = range_int<0, __int128_t{kArenaMaxBytes} + 1>;
 static_assert(kArenaMaxBytes % 4096 == 0);
-
-// Forward declaration — only needed by SlicePoolBackend.
-struct SlicePool;
 
 // ── Block Backends ─────────────────────────────────────────────────
 // Arena is parameterized on a backend that controls where blocks come
@@ -101,16 +99,14 @@ struct SlicePoolBackend {
 
     // Acquire a pool slice. Bulk blocks are opt-in for request-owned retained
     // outputs; ordinary runtime arenas keep their existing 16KB behavior.
-    [[nodiscard]] u8* acquire(i64 needed, i64* out_size);
-    [[nodiscard]] u8* acquire_bulk(i64 needed, i64* out_size);
+    [[nodiscard]] SliceLease acquire(i64 needed, bool bulk = false);
     template <typename Size>
         requires(__is_same(Size, u64))
-    [[nodiscard]] u8* acquire(Size needed, i64* out_size) {
+    [[nodiscard]] SliceLease acquire(Size needed, bool bulk = false) {
         range_int<0> admitted;
-        if (!admitted.try_set(needed)) return nullptr;
-        return acquire(admitted.value(), out_size);
+        if (!admitted.try_set(needed)) return SliceLease::empty();
+        return acquire(admitted.value(), bulk);
     }
-    void release(u8* ptr, i64 size);
 };
 
 // ── Arena<Backend> ─────────────────────────────────────────────────
@@ -141,6 +137,16 @@ struct Arena {
         // Published blocks satisfy kHeaderSize <= size and 0 <= used <= size - kHeaderSize.
         ArenaBytes size;  // total block size (including this header)
         ArenaBytes used;  // payload bytes reserved so far, also the next allocation offset
+
+        // A pool block owns its slice in the existing alignment padding.
+        struct NoSlice {};
+        using Storage = decltype([] {
+            if constexpr (__is_same(Backend, SlicePoolBackend))
+                return SliceSlot::Link<Block>{};
+            else
+                return NoSlice{};
+        }());
+        [[no_unique_address]] Storage storage;
 
         static_assert(sizeof(decltype(size)) == sizeof(i64));
         static_assert(alignof(decltype(size)) == alignof(i64));
@@ -291,7 +297,7 @@ public:
         if (!current) return;
         while (current->prev) {
             Block* prev = current->prev;
-            backend.release(reinterpret_cast<u8*>(current), current->size.value());
+            release_block(current);
             current = prev;
         }
         current->used = {};
@@ -303,7 +309,7 @@ public:
     void destroy() {
         while (current) {
             Block* prev = current->prev;
-            backend.release(reinterpret_cast<u8*>(current), current->size.value());
+            release_block(current);
             current = prev;
         }
         current = nullptr;
@@ -376,25 +382,39 @@ private:
         return b->data();
     }
 
+    void release_block(Block* block) {
+        if constexpr (__is_same(Backend, SlicePoolBackend)) {
+            SliceLease lease = block->storage.take(*backend.pool);
+            if (!lease) RUT_TRAP("arena block missing its slice");
+            lease.release(*backend.pool);
+        } else {
+            backend.release(reinterpret_cast<u8*>(block), block->size.value());
+        }
+    }
+
     [[nodiscard]] Block* alloc_block(range_int<Block::kHeaderSize> needed,
                                      Block* prev,
                                      bool bulk = false) {
-        i64 actual_size = 0;
-        u8* mem = nullptr;
-        if constexpr (__is_same(Backend, SlicePoolBackend)) {
-            mem = bulk ? backend.acquire_bulk(needed.value(), &actual_size)
-                       : backend.acquire(needed.value(), &actual_size);
-        } else {
-            mem = backend.acquire(needed.value(), &actual_size);
-        }
-        if (!mem) return nullptr;
-        // Every block embeds its header before the payload. A backend that
-        // reports a short block or a size outside the Arena limit
-        // cannot be used.
         ArenaBytes block_size;
-        if (!block_size.try_set(actual_size) || block_size.value() < needed.value()) {
-            backend.release(mem, actual_size);
-            return nullptr;
+        Block* b = nullptr;
+        if constexpr (__is_same(Backend, SlicePoolBackend)) {
+            SliceLease lease = backend.acquire(needed.value(), bulk);
+            if (!lease) return nullptr;
+            if (!block_size.try_set(lease.capacity()) || block_size.value() < needed.value()) {
+                lease.release(*backend.pool);
+                return nullptr;
+            }
+            b = ::new (lease.data()) Block;
+            b->storage.store_into_empty(lease.transfer());
+        } else {
+            i64 actual_size = 0;
+            u8* mem = backend.acquire(needed.value(), &actual_size);
+            if (!mem) return nullptr;
+            if (!block_size.try_set(actual_size) || block_size.value() < needed.value()) {
+                backend.release(mem, actual_size);
+                return nullptr;
+            }
+            b = reinterpret_cast<Block*>(mem);
         }
         TotalBytes admitted_total;
         if constexpr (kBoundedBacking) {
@@ -410,11 +430,10 @@ private:
             i64 next_total = 0;
             if (add_overflow(accounting_.value_.value(), block_size.value(), &next_total) ||
                 !admitted_total.try_set(next_total)) {
-                backend.release(mem, actual_size);
+                backend.release(reinterpret_cast<u8*>(b), block_size.value());
                 return nullptr;
             }
         }
-        auto* b = reinterpret_cast<Block*>(mem);
         b->prev = prev;
         b->size = block_size;
         b->used = {};
@@ -429,5 +448,6 @@ private:
 
 using MmapArena = Arena<MmapBackend>;
 using SliceArena = Arena<SlicePoolBackend>;
+static_assert(SliceArena::Block::kHeaderSize == 32);
 
 }  // namespace rut

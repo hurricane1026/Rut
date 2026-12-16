@@ -32,8 +32,9 @@ def inventory(directory):
 def validate(current, previous):
     if current.keys() != REPORTS.keys():
         raise ValueError('expected one section per UAF gate')
-    if current['pointer'] != {}:
-        raise ValueError('persistent runtime pointer storage permits no file exceptions')
+    for gate in ('pointer', 'escape'):
+        if current[gate] != {}:
+            raise ValueError(f'{gate} permits no file exceptions')
     for gate, counts in current.items():
         for path, count in counts.items():
             if type(count) is not int or count <= 0:

@@ -83,7 +83,7 @@ def main():
             ("(node == chain.tail && tail_pinned)", "false"),
             ('chain.size -= kUsed;',
              "chain.size = 0;"),
-            ("chain.head = node->next;", "chain.head = nullptr;"),
+            ("chain.head = retired->next.transfer();", "chain.head = {};"),
         ]:
             probe = mutate(root, overlay, source, before, after)
             check(compiler, root, overlay, "Response body consumption violates prefix or tail ownership",

@@ -622,7 +622,8 @@ private:
         return SliceLease{ptr, ptr != nullptr ? kCap : kZero};
     }
 
-    void free_response_body_written(u8* ptr, i64 written) {
+    void free_response_body_written(RUT_CONSUME_PARAM SliceLease&& lease, i64 written) {
+        auto* ptr = lease.detach_raw().data_ptr;
         if (!study_body_pool_reuse) {
             free_written(ptr, written);
             return;
@@ -739,6 +740,14 @@ private:
         return true;
     }
 };
+
+template <typename T>
+SliceLease SliceSlot::Link<T>::take(const SlicePool& pool) {
+    auto* ptr = reinterpret_cast<u8*>(ptr_);
+    ptr_ = nullptr;
+    if (!ptr) return SliceLease::empty();
+    return SliceLease{ptr, range_int{pool.capacity_of(ptr)}.value()};
+}
 
 inline void SliceLease::release(SlicePool& pool) {
     const Raw raw = detach_raw();

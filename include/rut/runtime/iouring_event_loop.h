@@ -3467,7 +3467,7 @@ public:
         const SliceSlot ws_u2c_out = c.ws_u2c_out;
         const SliceSlot rs = c.recv_slice;
         const SliceSlot ss = c.send_slice;
-        auto response_body_tail = c.response_body_tail;
+        auto response_body_tail = c.response_body_tail.transfer();
         const auto chain_direct_recv_owner = c.chain_direct_recv_owner;
         const auto relay_owner = c.relay_owner;
         const bool upstream_recv_direct_armed = c.upstream_recv_direct_armed;
@@ -3515,7 +3515,7 @@ public:
         conns[cid].recv_slice = rs;
         conns[cid].recv_slice_capacity = !rs.empty() ? SlicePool::kSliceSize : 0;
         conns[cid].send_slice = ss;
-        conns[cid].response_body_tail = response_body_tail;
+        conns[cid].response_body_tail = response_body_tail.transfer();
         conns[cid].chain_direct_recv_owner = chain_direct_recv_owner;
         conns[cid].relay_owner = relay_owner;
         conns[cid].upstream_recv_direct_armed = upstream_recv_direct_armed;
@@ -3909,7 +3909,7 @@ public:
                 if (deadline_send) c.clear_response_read_deadline_send_owner();
                 return false;
             }
-            const auto* next = c.response_body_tail.head->next;
+            const auto* next = c.response_body_tail.head->next.get();
             const i64 first = c.buffered_response_front_size();
             if (!c.response_send_vector.bind(
                     buf,

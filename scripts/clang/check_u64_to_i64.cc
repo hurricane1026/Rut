@@ -4079,7 +4079,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         const auto* record = type->getAsCXXRecordDecl();
         if (!record) return false;
         const std::string name = record->getQualifiedNameAsString();
-        return name == "rut::SliceLease" || name == "rut::SliceSlot" || name == "rut::SlabLease" ||
+        return name == "rut::SliceLease" || name == "rut::SliceSlot" ||
+               name == "rut::SliceSlot::Link" || name == "rut::SlabLease" ||
                name == "rut::SlabSlot" || name == "rut::EpochLease" ||
                name == "rut::PinnedConfigSlot";
     }

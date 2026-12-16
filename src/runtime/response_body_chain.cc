@@ -11,11 +11,11 @@ namespace {
 
 // Advance through one node and transfer it to the caller only when reclaimable.
 // Keep tail intact until reclamation so its physical dirty extent remains available.
-[[nodiscard]] constexpr ResponseBodyChain::Node* consume_head(ResponseBodyChain& chain,
-                                                              i64* pending,
-                                                              bool tail_pinned) {
-    auto* node = chain.head;
-    if (!node) return nullptr;
+[[nodiscard]] constexpr ResponseBodyChain::Link consume_head(ResponseBodyChain& chain,
+                                                             i64* pending,
+                                                             bool tail_pinned) {
+    auto* node = chain.head.get();
+    if (!node) return {};
     const i64 kAvailable = chain.front_size();
     const i64 kUsed = *pending < kAvailable ? *pending : kAvailable;
     const auto end = range_int{node->len};
@@ -23,9 +23,10 @@ namespace {
     node->offset = range_int{kOffset + kUsed}.max(range_constant<0>()).min(end).to<u32>();
     chain.size -= kUsed;
     *pending -= kUsed;
-    if (node->offset != node->len || (node == chain.tail && tail_pinned)) return nullptr;
-    chain.head = node->next;
-    return node;
+    if (node->offset != node->len || (node == chain.tail && tail_pinned)) return {};
+    auto retired = chain.head.transfer();
+    chain.head = retired->next.transfer();
+    return retired;
 }
 
 // Compare the real detach sequence with positions in a flat five-byte suffix.
@@ -38,10 +39,10 @@ namespace {
     nodes[0].len = 3;
     nodes[1].len = 1;
     nodes[2].len = 2;
-    nodes[0].next = &nodes[1];
-    nodes[1].next = &nodes[2];
+    nodes[0].next = ResponseBodyChain::Link::for_contract(&nodes[1]);
+    nodes[1].next = ResponseBodyChain::Link::for_contract(&nodes[2]);
     ResponseBodyChain chain{};
-    chain.head = nodes;
+    chain.head = ResponseBodyChain::Link::for_contract(nodes);
     chain.tail = &nodes[2];
     chain.size = 5;
     i64 pending = requested;
@@ -93,13 +94,13 @@ static_assert(
         return false;
     ResponseBodyChain::Node prefix{};
     ResponseBodyChain::Node tail{};
-    prefix.next = &tail;
+    prefix.next = ResponseBodyChain::Link::for_contract(&tail);
     prefix.len = prefix.dirty_end = 3;
     prefix.offset = 1;
     tail.len = 2;
     tail.dirty_end = dirty.to<detail::PhysicalExtent>();
     ResponseBodyChain chain{};
-    chain.head = &prefix;
+    chain.head = ResponseBodyChain::Link::for_contract(&prefix);
     chain.tail = &tail;
     chain.size = 4;
 
@@ -243,12 +244,11 @@ static_assert(direct_receive_room_contract(), "Direct receive reservation violat
 
 void ResponseBodyChain::consume(i64 len, bool tail_pinned, bool recycle_bulk) {
     if (len < 0) return;
-    while (Node* old = consume_head(*this, &len, tail_pinned)) {
+    while (Link old = consume_head(*this, &len, tail_pinned)) {
         if (recycle_bulk && recycled == nullptr &&
-            owner->is_bulk(reinterpret_cast<const u8*>(old))) {
+            owner->is_bulk(reinterpret_cast<const u8*>(old.get()))) {
             if (old == tail && old->dirty_end < tail_dirty_end) old->dirty_end = tail_dirty_end;
-            old->next = nullptr;
-            recycled = old;
+            recycled = old.transfer();
         } else {
             release_node(old);
         }

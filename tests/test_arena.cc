@@ -963,24 +963,31 @@ struct PoolCtx {
     void destroy() { pool.destroy(); }
 };
 
-TEST(arena, slice_backend_rejects_negative_sizes_without_freeing) {
+TEST(arena, slice_backend_rejects_invalid_sizes_and_returns_linear_leases) {
     PoolCtx pc;
     REQUIRE(pc.init());
     SlicePoolBackend backend;
     REQUIRE(backend.init(&pc.pool).has_value());
-    const u32 before = pc.pool.available();
-    i64 reported = 42;
-    CHECK_EQ(backend.acquire(i64{-1}, &reported), nullptr);
-    CHECK_EQ(backend.acquire(-INT64_MAX - 1, &reported), nullptr);
-    CHECK_EQ(backend.acquire(UINT64_MAX, &reported), nullptr);
-    CHECK_EQ(reported, 42);
+    const auto before = pc.pool.available();
+    auto rejected = [&](auto needed) {
+        SliceLease lease = backend.acquire(needed);
+        if (!lease) return true;
+        lease.release(pc.pool);
+        return false;
+    };
+    CHECK(rejected(i64{-1}));
+    CHECK(rejected(-INT64_MAX - 1));
+    CHECK(rejected(UINT64_MAX));
+    CHECK(rejected(SlicePool::kBulkSliceSize));
     CHECK_EQ(pc.pool.available(), before);
-    auto* memory = backend.acquire(i64{1}, &reported);
-    REQUIRE(memory != nullptr);
-    CHECK_EQ(pc.pool.available(), before - 1);
-    backend.release(memory, -1);
-    CHECK_EQ(pc.pool.available(), before - 1);
-    backend.release(memory, reported);
+    SliceLease memory = backend.acquire(i64{1});
+    if (memory) {
+        CHECK_EQ(memory.capacity(), SlicePool::kSliceSize);
+        CHECK_EQ(pc.pool.in_use(), 1u);
+        memory.release(pc.pool);
+    } else {
+        CHECK(false);
+    }
     CHECK_EQ(pc.pool.available(), before);
     pc.destroy();
 }
@@ -1367,6 +1374,35 @@ TEST(response_body_chain, private_dirty_prefix_preserves_public_zero) {
     pool.destroy();
 }
 
+static_assert(!__is_constructible(ResponseBodyChain::Link, const ResponseBodyChain::Link&));
+static_assert(!__is_assignable(ResponseBodyChain&, const ResponseBodyChain&));
+
+TEST(response_body_chain, transfer_moves_active_and_recycled_slices_together) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 4, SlicePool::kMaxCachedSlices, 1).has_value());
+    ResponseBodyChain chain;
+    REQUIRE(chain.reserve_tail(pool, 0));
+    chain.consume(0, false, true);
+    REQUIRE(chain.recycled != nullptr);
+    const auto available = pool.available();
+    const u8 byte = 42;
+    REQUIRE(chain.append(pool, &byte, 1));
+    auto moved = chain.transfer();
+    CHECK_EQ(chain.owner, nullptr);
+    CHECK_EQ(chain.tail, nullptr);
+    CHECK_EQ(chain.head, nullptr);
+    CHECK_EQ(chain.recycled, nullptr);
+    CHECK_EQ(chain.size, 0);
+    chain.release();
+    CHECK_EQ(pool.bulk_available(), 0u);
+    REQUIRE(moved.data() != nullptr);
+    CHECK_EQ(*moved.data(), byte);
+    moved.release();
+    CHECK_EQ(pool.available(), available);
+    CHECK_EQ(pool.bulk_available(), 1u);
+    pool.destroy();
+}
+
 TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) {
     SlicePool pool;
     REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 1).has_value());
@@ -1380,7 +1416,7 @@ TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) 
     chain.consume(kOld, false, true);
     CHECK_EQ(chain.size, 0u);
     CHECK_EQ(chain.head, nullptr);
-    CHECK_EQ(reinterpret_cast<u8*>(chain.recycled), raw);
+    CHECK_EQ(reinterpret_cast<u8*>(chain.recycled.get()), raw);
     CHECK_EQ(pool.bulk_available(), 0u);
     REQUIRE(chain.reserve_tail(pool, 0));
     CHECK_EQ(reinterpret_cast<u8*>(chain.tail), raw);
@@ -1798,7 +1834,7 @@ TEST(response_body_chain, proven_large_body_moves_into_bulk_nodes) {
     // The first receive fits one slice: it takes an ordinary slice.
     u32 stored = ResponseBodyChain::kPayload;
     REQUIRE(chain.append(pool, body, stored));
-    CHECK_FALSE(pool.is_bulk(reinterpret_cast<const u8*>(chain.head)));
+    CHECK_FALSE(pool.is_bulk(reinterpret_cast<const u8*>(chain.head.get())));
     CHECK_EQ(chain.front_size(), ResponseBodyChain::kPayload);
     // Once the body outgrew a slice, new nodes are bulk buffers.
     while (stored < sizeof(body)) {
@@ -1809,7 +1845,7 @@ TEST(response_body_chain, proven_large_body_moves_into_bulk_nodes) {
     }
     CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
     REQUIRE(chain.head->next != nullptr);
-    CHECK(pool.is_bulk(reinterpret_cast<const u8*>(chain.head->next)));
+    CHECK(pool.is_bulk(reinterpret_cast<const u8*>(chain.head->next.get())));
     CHECK_LT(pool.bulk_available(), kTestBulk);
     CHECK(!chain.append(pool, body, 1));  // the body bound is unchanged
     u32 offset = 0;

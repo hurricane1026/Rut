@@ -18249,7 +18249,7 @@ TEST(buffered_response, large_plaintext_overflow_starts_bulk_and_releases_after_
     __builtin_memset(bytes, 0xa5, sizeof(bytes));
     REQUIRE(conn.response_body_tail.append(
         pool, bytes, sizeof(bytes), conn.buffered_response_bulk_after()));
-    REQUIRE(pool.is_bulk(reinterpret_cast<u8*>(conn.response_body_tail.head)));
+    REQUIRE(pool.is_bulk(reinterpret_cast<u8*>(conn.response_body_tail.head.get())));
     CHECK_EQ(pool.bulk_available(), 3u);
     REQUIRE(conn.response_body_tail.reserve_tail(pool, conn.buffered_response_bulk_after()));
     CHECK_GT(conn.response_body_tail.write_avail(pool), ResponseBodyChain::kPayload);
@@ -73163,8 +73163,9 @@ TEST(response_buffering_runtime, body_slices_remain_owned_until_deferred_send_re
         memset(body, 0x7b, sizeof(body));
         REQUIRE(conn->response_body_tail.append(loop->pool, body, sizeof(body)));
         const u8* bytes = conn->response_body_tail.data();
-        const u32 index = (reinterpret_cast<u8*>(conn->response_body_tail.head) - loop->pool.base) /
-                          SlicePool::kSliceSize;
+        const auto index =
+            (reinterpret_cast<u8*>(conn->response_body_tail.head.get()) - loop->pool.base) /
+            SlicePool::kSliceSize;
         const u32 id = conn->id;
         const u32 free_before = loop->free_top;
         conn->pending_ops = pending ? 1 : 0;

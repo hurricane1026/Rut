@@ -11606,7 +11606,7 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
     }();
     if (study_gather && !conn.tls_active && conn.response_body_tail.head &&
         conn.response_body_tail.head->next && conn.upstream_recv_buf.len() == 0) {
-        const auto* next = conn.response_body_tail.head->next;
+        const auto* next = conn.response_body_tail.head->next.get();
         const i64 next_len =
             range_int{next->len}.template to<i64>() - range_int{next->offset}.template to<i64>();
         constexpr i64 kGatherNodeMin = 32768;
