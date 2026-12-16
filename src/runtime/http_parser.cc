@@ -161,6 +161,7 @@ static constexpr u16 kCRLF = u16{'\r'} | (u16{'\n'} << 8);
 
 namespace {
 using Offset = simd::ScanExtent;
+using ScanSlot = range_int<0, UINT32_MAX>;
 
 [[nodiscard]] inline bool is_ows(u8 ch) {
     return ch == ' ' || ch == '\t';
@@ -181,7 +182,7 @@ struct FieldCursor {
 
     [[nodiscard]] bool more() const { return pos < length.value(); }
     [[nodiscard]] u8 current(const u8* data) const {
-        range_int<0, UINT32_MAX> index;
+        ScanSlot index;
         if (!index.try_set(pos.value())) RUT_TRAP("HTTP field cursor at maximum endpoint");
         return data[index.index()];
     }
@@ -189,8 +190,9 @@ struct FieldCursor {
     template <typename Predicate>
     void skip_while(const u8* data, Predicate predicate) {
         if (!more()) return;
-        // The nonempty suffix belongs to the admitted scan span.
-        const auto* cursor = data + pos.index();
+        ScanSlot start;
+        if (!start.try_set(pos.value())) RUT_TRAP("HTTP field cursor at maximum endpoint");
+        const auto* cursor = data + start.index();
         const auto* end = data + length.index();
         while (cursor != end && predicate(*cursor)) ++cursor;
         if (!pos.try_set(cursor - data)) RUT_TRAP("HTTP field cursor outside scan extent");
@@ -210,7 +212,10 @@ struct FieldCursor {
     template <size_t N>
     [[nodiscard]] bool matches(const u8* data, Offset start, const char (&literal)[N]) const {
         constexpr i64 kSize = N - 1;
-        return pos - start == kSize && str_ci_eq(data + start.index(), literal);
+        if (pos - start != kSize) return false;
+        if constexpr (kSize == 0) return true;
+        ScanSlot index;
+        return index.try_set(start.value()) && str_ci_eq(data + index.index(), literal);
     }
 };
 

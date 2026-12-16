@@ -58,6 +58,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             return false;
 
     using ArtifactBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using ArtifactSlot = range_int<0, UINT32_MAX>;
     ArtifactBytes views;
     ArtifactBytes string_bytes;
     constexpr auto kConfigBytes = range_constant<sizeof(c)>().to<u32>();
@@ -246,9 +247,11 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             if (in_config)
                 fix.config_offset = field(ptr);
             else {
+                ArtifactSlot destination;
+                if (!destination.try_set(start.value())) return false;
                 fix.blob_offset = start.to_u64();
                 // The reserved final byte stays zero from the blob initialization.
-                memcpy(bytes + start.index(), ptr, len);
+                if (len != 0) memcpy(bytes + destination.index(), ptr, len);
             }
             return clear_field(fix.field);
         }))
@@ -342,8 +345,11 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slots[slot.index()]->symbol);
         regex.database_offset = start.to_u64();
         regex.database_size = database_size.to<u32>();
-        if (database_size != 0)
-            memcpy(bytes + start.index(), database.data, database_size.to_u64());
+        if (database_size != 0) {
+            ArtifactSlot destination;
+            if (!destination.try_set(start.value())) return false;
+            memcpy(bytes + destination.index(), database.data, database_size.to_u64());
+        }
         auto db = LLVMGetNamedGlobal(p.native_module, regex.symbol);
         if (!db) return false;
         LLVMSetInitializer(db, LLVMConstNull(LLVMGlobalGetValueType(db)));
