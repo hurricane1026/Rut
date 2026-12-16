@@ -1,4 +1,8 @@
 // Check native integer conversions after Clang resolves aliases and promotions.
+#include "clang/AST/Attr.h"
+#include "clang/AST/DeclTemplate.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/RecursiveASTVisitor.h"
@@ -16,6 +20,7 @@
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
+#include <deque>
 #include <map>
 #include <set>
 #include <tuple>
@@ -3878,6 +3883,2119 @@ class UafHeapGateAction : public PluginASTAction {
         return true;
     }
 };
+
+class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
+    ASTContext& context;
+    std::string checkout;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> reported;
+    llvm::DenseSet<const FunctionDecl*> analyzed_functions;
+
+    struct OwnerKey {
+        const VarDecl* base = nullptr;
+        const Stmt* base_origin = nullptr;
+        const FieldDecl* field1 = nullptr;
+        const FieldDecl* field2 = nullptr;
+        bool valid = false;
+
+        bool operator==(const OwnerKey& other) const {
+            return std::tie(valid, base, base_origin, field1, field2) ==
+                   std::tie(other.valid, other.base, other.base_origin, other.field1, other.field2);
+        }
+        bool operator<(const OwnerKey& other) const {
+            return std::tie(valid, base, base_origin, field1, field2) <
+                   std::tie(other.valid, other.base, other.base_origin, other.field1, other.field2);
+        }
+    };
+
+    struct ConnKey {
+        const VarDecl* root = nullptr;
+        OwnerKey owner;
+        const Stmt* origin = nullptr;
+
+        bool is_valid() const { return root != nullptr || owner.valid; }
+
+        bool operator==(const ConnKey& other) const {
+            return is_valid() && other.is_valid() && root == other.root && owner == other.owner &&
+                   origin == other.origin;
+        }
+        bool operator<(const ConnKey& other) const {
+            return std::tie(root, owner, origin) < std::tie(other.root, other.owner, other.origin);
+        }
+    };
+
+    struct CfgState {
+        bool initialized = false;
+        std::map<const VarDecl*, std::set<OwnerKey>> aliases;
+        std::map<const VarDecl*, std::set<OwnerKey>> owner_aliases;
+        std::map<const VarDecl*, std::set<OwnerKey>> buffer_slot_aliases;
+        std::map<const VarDecl*, std::set<ConnKey>> conn_aliases;
+        std::map<const VarDecl*, std::set<ConnKey>> conn_subobject_aliases;
+        std::map<const VarDecl*, std::set<ConnKey>> record_aliases;
+        std::map<const VarDecl*, std::set<const VarDecl*>> ptr_ref_targets;
+        std::map<const VarDecl*, std::set<const VarDecl*>> ptr_storage_targets;
+        std::map<OwnerKey, std::set<const Stmt*>> owner_epochs;
+        std::set<ConnKey> dead_owner_conns;
+        std::set<const VarDecl*> dead_aliases;
+        std::set<const VarDecl*> dead_conns;
+
+        static bool join_var_set_map(
+            std::map<const VarDecl*, std::set<const VarDecl*>>& dst_map,
+            const std::map<const VarDecl*, std::set<const VarDecl*>>& src_map) {
+            bool changed = false;
+            for (const auto& [var, targets] : src_map) {
+                if (targets.empty()) continue;
+                auto& dst = dst_map[var];
+                for (const VarDecl* target : targets) {
+                    if (target && dst.insert(target).second) changed = true;
+                }
+            }
+            return changed;
+        }
+
+        static bool join_owner_map(std::map<const VarDecl*, std::set<OwnerKey>>& dst_map,
+                                   const std::map<const VarDecl*, std::set<OwnerKey>>& src_map) {
+            bool changed = false;
+            for (const auto& [var, owners] : src_map) {
+                if (owners.empty()) continue;
+                auto& dst = dst_map[var];
+                for (const OwnerKey& owner : owners) {
+                    if (owner.valid && dst.insert(owner).second) changed = true;
+                }
+            }
+            return changed;
+        }
+
+        static bool join_conn_map(std::map<const VarDecl*, std::set<ConnKey>>& dst_map,
+                                  const std::map<const VarDecl*, std::set<ConnKey>>& src_map) {
+            bool changed = false;
+            for (const auto& [var, targets] : src_map) {
+                if (targets.empty()) continue;
+                auto& dst = dst_map[var];
+                for (const ConnKey& target : targets) {
+                    if (target.is_valid() && dst.insert(target).second) changed = true;
+                }
+            }
+            return changed;
+        }
+
+        bool join_from(const CfgState& pred) {
+            if (!pred.initialized) return false;
+            if (!initialized) {
+                *this = pred;
+                return true;
+            }
+            bool changed = join_owner_map(aliases, pred.aliases);
+            if (join_owner_map(owner_aliases, pred.owner_aliases)) changed = true;
+            if (join_owner_map(buffer_slot_aliases, pred.buffer_slot_aliases)) changed = true;
+            if (join_conn_map(conn_aliases, pred.conn_aliases)) changed = true;
+            if (join_conn_map(conn_subobject_aliases, pred.conn_subobject_aliases)) changed = true;
+            if (join_conn_map(record_aliases, pred.record_aliases)) changed = true;
+            if (join_var_set_map(ptr_ref_targets, pred.ptr_ref_targets)) changed = true;
+            if (join_var_set_map(ptr_storage_targets, pred.ptr_storage_targets)) changed = true;
+            for (auto& [key, epochs] : owner_epochs) {
+                if (!pred.owner_epochs.count(key) && epochs.insert(nullptr).second) changed = true;
+            }
+            for (const auto& [key, pred_epochs] : pred.owner_epochs) {
+                if (!key.valid || pred_epochs.empty()) continue;
+                auto [it, inserted] = owner_epochs.try_emplace(key);
+                if (inserted) {
+                    it->second.insert(nullptr);
+                    changed = true;
+                }
+                for (const Stmt* ep : pred_epochs) {
+                    if (it->second.insert(ep).second) changed = true;
+                }
+            }
+            for (const ConnKey& ck : pred.dead_owner_conns) {
+                if (ck.is_valid() && dead_owner_conns.insert(ck).second) changed = true;
+            }
+            for (const VarDecl* v : pred.dead_aliases) {
+                if (dead_aliases.insert(v).second) changed = true;
+            }
+            for (const VarDecl* v : pred.dead_conns) {
+                if (dead_conns.insert(v).second) changed = true;
+            }
+            return changed;
+        }
+    };
+
+    static bool is_cfg_tcb_record(llvm::StringRef name) {
+        return name == "rut::SlicePool" || name == "rut::SliceLease" || name == "rut::SliceSlot" ||
+               name == "rut::SlabPool" || name == "rut::SlabLease" || name == "rut::SlabSlot" ||
+               name == "rut::PoolHandle" || name == "rut::EpochLease" ||
+               name == "rut::PinnedConfigSlot";
+    }
+
+    static bool is_tracked_lease_type(QualType type) {
+        if (type.isNull()) return false;
+        type = type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+        const auto* record = type->getAsCXXRecordDecl();
+        if (!record) return false;
+        const std::string name = record->getQualifiedNameAsString();
+        return name == "rut::SliceLease" || name == "rut::SlabLease" || name == "rut::EpochLease";
+    }
+
+    static bool is_tracked_owner_type(QualType type) {
+        if (type.isNull()) return false;
+        type = type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+        if (const auto* ptr = dyn_cast<PointerType>(type.getTypePtr()))
+            type = ptr->getPointeeType().getCanonicalType().getUnqualifiedType();
+        const auto* record = type->getAsCXXRecordDecl();
+        if (!record) return false;
+        const std::string name = record->getQualifiedNameAsString();
+        return name == "rut::SliceLease" || name == "rut::SliceSlot" || name == "rut::SlabLease" ||
+               name == "rut::SlabSlot" || name == "rut::EpochLease" ||
+               name == "rut::PinnedConfigSlot";
+    }
+
+    static bool is_tracked_conn_type(QualType type) {
+        if (type.isNull()) return false;
+        type = type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+        if (const auto* ptr = dyn_cast<PointerType>(type.getTypePtr()))
+            type = ptr->getPointeeType().getCanonicalType().getUnqualifiedType();
+        const auto* record = type->getAsCXXRecordDecl();
+        if (!record) return false;
+        const std::string name = record->getQualifiedNameAsString();
+        return name == "rut::Connection" || name == "rut::ConnectionBase" ||
+               name == "rut::Http2Conn";
+    }
+
+    static bool is_untracked_record_type(QualType type) {
+        if (type.isNull() || is_tracked_owner_type(type) || is_tracked_conn_type(type))
+            return false;
+        type = type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+        if (const auto* ptr = dyn_cast<PointerType>(type.getTypePtr()))
+            type = ptr->getPointeeType().getCanonicalType().getUnqualifiedType();
+        return type->getAsCXXRecordDecl() != nullptr;
+    }
+
+    static bool is_record_ptr_or_ref_type(QualType type) {
+        if (type.isNull() || (!type->isPointerType() && !type->isReferenceType())) return false;
+        return is_untracked_record_type(type);
+    }
+
+    static bool is_conn_buffer_record_type(QualType type) {
+        if (type.isNull()) return false;
+        type = type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+        if (const auto* ptr = dyn_cast<PointerType>(type.getTypePtr()))
+            type = ptr->getPointeeType().getCanonicalType().getUnqualifiedType();
+        const auto* record = type->getAsCXXRecordDecl();
+        if (!record) return false;
+        const std::string rname = record->getQualifiedNameAsString();
+        return rname == "rut::BasicBuffer" || rname == "rut::SliceBuffer" || rname == "rut::Buffer";
+    }
+
+    static bool is_conn_buffer_getter_call(const CXXMemberCallExpr* mcall) {
+        if (!mcall || !mcall->getType()->isPointerType()) return false;
+        const auto* method = mcall->getMethodDecl();
+        const Expr* obj = mcall->getImplicitObjectArgument();
+        if (!method || !method->getIdentifier() || !obj) return false;
+        const llvm::StringRef mname = method->getName();
+        QualType type =
+            obj->getType().getNonReferenceType().getCanonicalType().getUnqualifiedType();
+        if (const auto* ptr = dyn_cast<PointerType>(type.getTypePtr()))
+            type = ptr->getPointeeType().getCanonicalType().getUnqualifiedType();
+        const auto* record = type->getAsCXXRecordDecl();
+        if (!record) return false;
+        const std::string rname = record->getQualifiedNameAsString();
+        if (rname == "rut::BasicBuffer" || rname == "rut::SliceBuffer" || rname == "rut::Buffer") {
+            return mname == "data" || mname == "write_ptr" || mname == "read_ptr";
+        }
+        if (rname == "rut::ResponseBodyChain") {
+            return mname == "data" || mname == "write_ptr";
+        }
+        if (is_tracked_conn_type(type)) {
+            return mname == "buffered_response_data";
+        }
+        return false;
+    }
+
+    static llvm::StringRef backing_slot_name_for_buffer(llvm::StringRef name) {
+        if (name == "recv_buf") return "recv_slice";
+        if (name == "send_buf") return "send_slice";
+        if (name == "upstream_recv_buf") return "upstream_recv_slice";
+        if (name == "response_header_buf") return "response_header_slice";
+        if (name == "tls_in_buf") return "tls_in_slice";
+        if (name == "tls_out_buf") return "tls_out_slice";
+        return {};
+    }
+
+    static const FieldDecl* find_field_named(const RecordDecl* record, llvm::StringRef name) {
+        if (!record) return nullptr;
+        for (const FieldDecl* field : record->fields()) {
+            if (field && field->getIdentifier() && field->getName() == name) return field;
+        }
+        if (const auto* cxx = dyn_cast<CXXRecordDecl>(record)) {
+            for (const auto& base : cxx->bases()) {
+                if (const auto* base_rec = base.getType()->getAsCXXRecordDecl()) {
+                    if (const FieldDecl* found = find_field_named(base_rec, name)) return found;
+                }
+            }
+        }
+        return nullptr;
+    }
+
+    static const Expr* pinned_config_ptr_arg(const CallExpr* call) {
+        if (!call || call->getNumArgs() != 1) return nullptr;
+        const FunctionDecl* callee = call->getDirectCallee();
+        if (!callee || !callee->getIdentifier() || callee->getName() != "pinned_config_ptr")
+            return nullptr;
+        const Expr* arg0 = call->getArg(0);
+        return (arg0 && is_tracked_owner_type(arg0->getType())) ? arg0 : nullptr;
+    }
+
+    static bool is_alias_getter_method(llvm::StringRef name) {
+        return name == "data" || name == "as" || name == "get" || name == "resolve" ||
+               name == "config_ptr" || name == "config";
+    }
+
+    static bool is_invalidation_method(llvm::StringRef name) {
+        return name == "release" || name == "release_written" ||
+               name == "release_after_overwrite" || name == "release_ownership" ||
+               name == "release_ownership_as" || name == "release_handle" || name == "detach_raw" ||
+               name == "take" || name == "transfer" || name == "store" ||
+               name == "store_into_empty" || name == "reset" || name == "unpin" ||
+               name == "set_borrowed";
+    }
+
+    static bool is_conn_destroy_method(llvm::StringRef name) {
+        return name == "free_conn" || name == "free_conn_impl" || name == "close_conn" ||
+               name == "close_conn_if_live" || name == "close_conn_after_complete_response";
+    }
+
+    bool path_has_prefix(llvm::StringRef path, llvm::StringRef sub) const {
+        if (checkout.empty()) return false;
+        if (!path.consume_front(checkout)) return false;
+        if (!path.consume_front("/")) return false;
+        return path.starts_with(sub);
+    }
+
+    bool is_runtime_location(SourceLocation loc) const {
+        if (loc.isInvalid()) return false;
+        const auto& source = context.getSourceManager();
+        const auto file = source.getFileEntryRefForID(source.getFileID(loc));
+        if (!file) return false;
+        if (checkout.empty()) return !source.isInSystemHeader(loc);
+        const llvm::StringRef name = file->getName();
+        const llvm::StringRef real_path = file->getFileEntry().tryGetRealPathName();
+        return path_has_prefix(name, "include/rut/runtime/") ||
+               path_has_prefix(name, "src/runtime/") ||
+               path_has_prefix(real_path, "include/rut/runtime/") ||
+               path_has_prefix(real_path, "src/runtime/");
+    }
+
+    static bool decl_in_cfg_tcb(const Decl* decl) {
+        for (const DeclContext* dc = decl ? decl->getDeclContext() : nullptr; dc != nullptr;
+             dc = dc->getParent()) {
+            const auto* record = dyn_cast<CXXRecordDecl>(dc);
+            if (!record) continue;
+            if (is_cfg_tcb_record(record->getQualifiedNameAsString())) return true;
+        }
+        return false;
+    }
+
+    static const Expr* strip_wrappers(const Expr* expr) {
+        while (expr) {
+            expr = expr->IgnoreParenImpCasts();
+            if (const auto* clean = dyn_cast<ExprWithCleanups>(expr)) {
+                expr = clean->getSubExpr();
+                continue;
+            }
+            if (const auto* mat = dyn_cast<MaterializeTemporaryExpr>(expr)) {
+                expr = mat->getSubExpr();
+                continue;
+            }
+            if (const auto* bind = dyn_cast<CXXBindTemporaryExpr>(expr)) {
+                expr = bind->getSubExpr();
+                continue;
+            }
+            break;
+        }
+        return expr;
+    }
+
+    static OwnerKey make_owner_key(const VarDecl* base,
+                                   const Stmt* base_origin,
+                                   const llvm::SmallVectorImpl<const FieldDecl*>& fields) {
+        OwnerKey key;
+        key.base = base;
+        key.base_origin = base_origin;
+        key.valid = true;
+        if (fields.size() == 1) {
+            key.field1 = fields[0];
+        } else if (fields.size() == 2) {
+            key.field1 = fields[1];
+            key.field2 = fields[0];
+        }
+        return key;
+    }
+
+    static void append_member_owner_keys(const ConnKey& target,
+                                         const llvm::SmallVectorImpl<const FieldDecl*>& fields,
+                                         std::set<OwnerKey>& keys) {
+        if (target.root) {
+            keys.insert(make_owner_key(target.root, target.origin, fields));
+            return;
+        }
+        if (!target.owner.valid) return;
+        llvm::SmallVector<const FieldDecl*, 3> combined(fields.begin(), fields.end());
+        if (target.owner.field1) combined.push_back(target.owner.field1);
+        if (target.owner.field2) combined.push_back(target.owner.field2);
+        if (combined.size() <= 2) {
+            const Stmt* eff_origin = target.origin ? target.origin : target.owner.base_origin;
+            keys.insert(make_owner_key(target.owner.base, eff_origin, combined));
+        }
+    }
+
+    static std::set<OwnerKey> extract_member_owner_keys(
+        const Expr* base_expr,
+        const llvm::SmallVectorImpl<const FieldDecl*>& fields,
+        const CfgState& state) {
+        if (!base_expr || fields.empty()) return {};
+        if (isa<CXXThisExpr>(base_expr)) return {make_owner_key(nullptr, nullptr, fields)};
+        if (const auto* ref = dyn_cast<DeclRefExpr>(base_expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var) return {};
+            std::set<ConnKey> roots = derive_conns_from_expr(base_expr, state);
+            if (roots.empty()) roots = derive_record_bases_from_expr(base_expr, state);
+            if (!roots.empty()) {
+                std::set<OwnerKey> keys;
+                for (const ConnKey& target : roots) append_member_owner_keys(target, fields, keys);
+                return keys;
+            }
+            return {make_owner_key(var, nullptr, fields)};
+        }
+        std::set<ConnKey> roots = derive_conns_from_expr(base_expr, state);
+        if (roots.empty()) roots = derive_record_bases_from_expr(base_expr, state);
+        if (!roots.empty()) {
+            std::set<OwnerKey> keys;
+            for (const ConnKey& target : roots) append_member_owner_keys(target, fields, keys);
+            return keys;
+        }
+        return {};
+    }
+
+    static std::set<OwnerKey> derive_buffer_backing_slot_keys(const Expr* expr,
+                                                              const CfgState& state,
+                                                              unsigned depth = 0) {
+        if (!expr || depth > 6) return {};
+        expr = strip_wrappers(expr);
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr))
+            return derive_buffer_backing_slot_keys(cast->getSubExpr(), state, depth + 1);
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (uop->getOpcode() == UO_Deref || uop->getOpcode() == UO_AddrOf) {
+                return derive_buffer_backing_slot_keys(uop->getSubExpr(), state, depth + 1);
+            }
+            return {};
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Assign) {
+                return derive_buffer_backing_slot_keys(
+                    bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS(),
+                    state,
+                    depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma) {
+                return derive_buffer_backing_slot_keys(bop->getRHS(), state, depth + 1);
+            }
+            return {};
+        }
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<OwnerKey> keys =
+                derive_buffer_backing_slot_keys(cond->getTrueExpr(), state, depth + 1);
+            std::set<OwnerKey> false_keys =
+                derive_buffer_backing_slot_keys(cond->getFalseExpr(), state, depth + 1);
+            keys.insert(false_keys.begin(), false_keys.end());
+            return keys;
+        }
+        if (const auto* mem = dyn_cast<MemberExpr>(expr)) {
+            const auto* field = dyn_cast<FieldDecl>(mem->getMemberDecl());
+            const llvm::StringRef slot_name = (field && field->getIdentifier())
+                                                  ? backing_slot_name_for_buffer(field->getName())
+                                                  : llvm::StringRef{};
+            if (slot_name.empty()) return {};
+            const FieldDecl* slot_field = find_field_named(field->getParent(), slot_name);
+            if (!slot_field || !is_tracked_owner_type(slot_field->getType())) return {};
+            llvm::SmallVector<const FieldDecl*, 3> fields{slot_field};
+            return extract_member_owner_keys(strip_wrappers(mem->getBase()), fields, state);
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var) return {};
+            if (auto pt = state.ptr_ref_targets.find(var);
+                pt != state.ptr_ref_targets.end() && !pt->second.empty()) {
+                std::set<OwnerKey> keys;
+                for (const VarDecl* target : pt->second) {
+                    if (auto it = state.buffer_slot_aliases.find(target);
+                        it != state.buffer_slot_aliases.end()) {
+                        keys.insert(it->second.begin(), it->second.end());
+                    }
+                }
+                return keys;
+            }
+            if (auto it = state.buffer_slot_aliases.find(var);
+                it != state.buffer_slot_aliases.end()) {
+                return it->second;
+            }
+        }
+        return {};
+    }
+
+    static std::set<OwnerKey> extract_owner_keys(const Expr* expr,
+                                                 const CfgState& state,
+                                                 unsigned depth = 0) {
+        if (!expr || depth > 8) return {};
+        expr = strip_wrappers(expr);
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr))
+            return extract_owner_keys(cast->getSubExpr(), state, depth + 1);
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<OwnerKey> keys = extract_owner_keys(cond->getTrueExpr(), state, depth + 1);
+            std::set<OwnerKey> false_keys =
+                extract_owner_keys(cond->getFalseExpr(), state, depth + 1);
+            keys.insert(false_keys.begin(), false_keys.end());
+            return keys;
+        }
+        llvm::SmallVector<const FieldDecl*, 3> fields;
+        while (expr) {
+            if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+                if (uop->getOpcode() == UO_Deref || uop->getOpcode() == UO_AddrOf) {
+                    expr = strip_wrappers(uop->getSubExpr());
+                    continue;
+                }
+            }
+            if (fields.empty()) {
+                if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+                    if (bop->getOpcode() == BO_Assign) {
+                        expr = strip_wrappers(bop->getLHS()->getType()->isPointerType()
+                                                  ? bop->getRHS()
+                                                  : bop->getLHS());
+                        continue;
+                    }
+                    if (bop->getOpcode() == BO_Comma) {
+                        expr = strip_wrappers(bop->getRHS());
+                        continue;
+                    }
+                }
+            }
+            if (const auto* mem = dyn_cast<MemberExpr>(expr)) {
+                const auto* field = dyn_cast<FieldDecl>(mem->getMemberDecl());
+                if (!field || fields.size() >= 2) return {};
+                fields.push_back(field);
+                expr = strip_wrappers(mem->getBase());
+                continue;
+            }
+            break;
+        }
+        if (!expr) return {};
+        if (fields.empty()) {
+            if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+                const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+                if (!var) return {};
+                if (auto it = state.owner_aliases.find(var);
+                    it != state.owner_aliases.end() && !it->second.empty()) {
+                    return it->second;
+                }
+                if (auto pt = state.ptr_ref_targets.find(var);
+                    pt != state.ptr_ref_targets.end() && !pt->second.empty()) {
+                    std::set<OwnerKey> keys;
+                    for (const VarDecl* target : pt->second) {
+                        if (!target) continue;
+                        if (auto oit = state.owner_aliases.find(target);
+                            oit != state.owner_aliases.end() && !oit->second.empty()) {
+                            keys.insert(oit->second.begin(), oit->second.end());
+                        } else if (is_tracked_owner_type(target->getType())) {
+                            keys.insert(make_owner_key(target, nullptr, fields));
+                        }
+                    }
+                    return keys;
+                }
+                if (is_tracked_owner_type(var->getType())) {
+                    return {make_owner_key(var, nullptr, fields)};
+                }
+            }
+            return {};
+        }
+        return extract_member_owner_keys(expr, fields, state);
+    }
+
+    static const VarDecl* extract_direct_var(const Expr* expr) {
+        expr = strip_wrappers(expr);
+        while (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (uop->getOpcode() == UO_Deref || uop->getOpcode() == UO_AddrOf) {
+                expr = strip_wrappers(uop->getSubExpr());
+                continue;
+            }
+            break;
+        }
+        if (!expr) return nullptr;
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) return dyn_cast<VarDecl>(ref->getDecl());
+        return nullptr;
+    }
+
+    static const Expr* strip_syntax_wrappers(const Expr* expr) {
+        while (expr) {
+            if (const auto* paren = dyn_cast<ParenExpr>(expr)) {
+                expr = paren->getSubExpr();
+                continue;
+            }
+            if (const auto* clean = dyn_cast<ExprWithCleanups>(expr)) {
+                expr = clean->getSubExpr();
+                continue;
+            }
+            if (const auto* mat = dyn_cast<MaterializeTemporaryExpr>(expr)) {
+                expr = mat->getSubExpr();
+                continue;
+            }
+            if (const auto* bind = dyn_cast<CXXBindTemporaryExpr>(expr)) {
+                expr = bind->getSubExpr();
+                continue;
+            }
+            break;
+        }
+        return expr;
+    }
+
+    static const Expr* unwrap_deref_storage_base(const Expr* expr) {
+        expr = strip_wrappers(expr);
+        if (const auto* uop = dyn_cast_or_null<UnaryOperator>(expr)) {
+            if (uop->getOpcode() == UO_Deref) return uop->getSubExpr();
+        } else if (const auto* sub = dyn_cast_or_null<ArraySubscriptExpr>(expr)) {
+            if (const auto* idx = dyn_cast_or_null<IntegerLiteral>(strip_wrappers(sub->getIdx()));
+                idx && idx->getValue() == 0) {
+                return sub->getBase();
+            }
+        }
+        return nullptr;
+    }
+
+    static std::set<const VarDecl*> resolve_deref_ptr_storage_targets(const Expr* expr,
+                                                                      const CfgState& state) {
+        const Expr* base = strip_wrappers(unwrap_deref_storage_base(expr));
+        const auto* ref = dyn_cast_or_null<DeclRefExpr>(base);
+        if (!ref) return {};
+        const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+        if (!var || state.dead_aliases.count(var) || state.dead_conns.count(var)) return {};
+        if (auto it = state.ptr_storage_targets.find(var);
+            it != state.ptr_storage_targets.end() && !it->second.empty()) {
+            return it->second;
+        }
+        if (auto pt = state.ptr_ref_targets.find(var); pt != state.ptr_ref_targets.end()) {
+            std::set<const VarDecl*> out;
+            for (const VarDecl* ref_target : pt->second) {
+                if (!ref_target || state.dead_aliases.count(ref_target) ||
+                    state.dead_conns.count(ref_target)) {
+                    continue;
+                }
+                if (auto it = state.ptr_storage_targets.find(ref_target);
+                    it != state.ptr_storage_targets.end()) {
+                    out.insert(it->second.begin(), it->second.end());
+                }
+            }
+            return out;
+        }
+        return {};
+    }
+
+    static bool is_direct_pointer_var_expr(const Expr* expr, const CfgState& state) {
+        if (!resolve_deref_ptr_storage_targets(expr, state).empty()) return true;
+        expr = strip_wrappers(expr);
+        if (const auto* ref = dyn_cast_or_null<DeclRefExpr>(expr)) {
+            if (const auto* var = dyn_cast<VarDecl>(ref->getDecl())) {
+                if (var->getType()->isPointerType()) return true;
+                return !state.dead_aliases.count(var) && !state.dead_conns.count(var) &&
+                       state.ptr_ref_targets.count(var) != 0;
+            }
+        }
+        return false;
+    }
+
+    static bool is_addr_of_pointer_var(const UnaryOperator* uop, const CfgState& state) {
+        return uop && uop->getOpcode() == UO_AddrOf &&
+               is_direct_pointer_var_expr(uop->getSubExpr(), state);
+    }
+
+    static bool is_pointer_step_unary(const UnaryOperator* uop) {
+        if (!uop || !uop->getType()->isPointerType()) return false;
+        const auto op = uop->getOpcode();
+        return op == UO_PreInc || op == UO_PostInc || op == UO_PreDec || op == UO_PostDec;
+    }
+
+    static bool is_pointer_step_assign(const BinaryOperator* bop) {
+        if (!bop || !bop->getType()->isPointerType()) return false;
+        const auto op = bop->getOpcode();
+        return op == BO_AddAssign || op == BO_SubAssign;
+    }
+
+    static std::set<OwnerKey> owner_keys_with_enclosing(const Expr* obj,
+                                                        const CfgState& state,
+                                                        bool require_address,
+                                                        unsigned depth) {
+        std::set<OwnerKey> keys = extract_owner_keys(obj, state);
+        std::set<OwnerKey> enclosing =
+            derive_owners_from_expr(obj, state, require_address, depth + 1);
+        keys.insert(enclosing.begin(), enclosing.end());
+        return keys;
+    }
+
+    static std::set<OwnerKey> derive_owners_from_expr(const Expr* expr,
+                                                      const CfgState& state,
+                                                      bool require_address = false,
+                                                      unsigned depth = 0) {
+        if (!expr || depth > 8) return {};
+        expr = strip_syntax_wrappers(expr);
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<CastExpr>(expr)) {
+            const bool next_require =
+                (cast->getCastKind() == CK_ArrayToPointerDecay)
+                    ? false
+                    : ((cast->getCastKind() == CK_LValueToRValue) ? true : require_address);
+            return derive_owners_from_expr(cast->getSubExpr(), state, next_require, depth + 1);
+        }
+        if (std::set<const VarDecl*> deref_targets = resolve_deref_ptr_storage_targets(expr, state);
+            !deref_targets.empty()) {
+            std::set<OwnerKey> keys;
+            for (const VarDecl* target : deref_targets) {
+                if (auto it = state.aliases.find(target); it != state.aliases.end()) {
+                    keys.insert(it->second.begin(), it->second.end());
+                }
+            }
+            return keys;
+        }
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (is_addr_of_pointer_var(uop, state)) return {};
+            if (uop->getOpcode() == UO_AddrOf) {
+                return derive_owners_from_expr(uop->getSubExpr(), state, false, depth + 1);
+            }
+            if (uop->getOpcode() == UO_Deref) {
+                return derive_owners_from_expr(uop->getSubExpr(), state, true, depth + 1);
+            }
+            if (is_pointer_step_unary(uop)) {
+                return derive_owners_from_expr(
+                    uop->getSubExpr(), state, require_address, depth + 1);
+            }
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Add || bop->getOpcode() == BO_Sub) {
+                std::set<OwnerKey> owners =
+                    derive_owners_from_expr(bop->getLHS(), state, require_address, depth + 1);
+                std::set<OwnerKey> rhs =
+                    derive_owners_from_expr(bop->getRHS(), state, require_address, depth + 1);
+                owners.insert(rhs.begin(), rhs.end());
+                return owners;
+            }
+            if (is_pointer_step_assign(bop))
+                return derive_owners_from_expr(bop->getLHS(), state, require_address, depth + 1);
+            if (bop->getOpcode() == BO_Assign) {
+                return derive_owners_from_expr(
+                    bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS(),
+                    state,
+                    require_address,
+                    depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma)
+                return derive_owners_from_expr(bop->getRHS(), state, require_address, depth + 1);
+        }
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<OwnerKey> owners =
+                derive_owners_from_expr(cond->getTrueExpr(), state, require_address, depth + 1);
+            std::set<OwnerKey> false_owners =
+                derive_owners_from_expr(cond->getFalseExpr(), state, require_address, depth + 1);
+            owners.insert(false_owners.begin(), false_owners.end());
+            return owners;
+        }
+        if (const auto* sub = dyn_cast<ArraySubscriptExpr>(expr)) {
+            if (require_address) return {};
+            return derive_owners_from_expr(sub->getBase(), state, true, depth + 1);
+        }
+        if (const auto* mem = dyn_cast<MemberExpr>(expr)) {
+            if (require_address) return {};
+            return derive_owners_from_expr(mem->getBase(), state, mem->isArrow(), depth + 1);
+        }
+        if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
+            const auto* method = mcall->getMethodDecl();
+            if (method && method->getIdentifier() && is_alias_getter_method(method->getName())) {
+                const Expr* obj = mcall->getImplicitObjectArgument();
+                if (obj && is_tracked_owner_type(obj->getType())) {
+                    return owner_keys_with_enclosing(
+                        obj, state, obj->getType()->isPointerType(), depth);
+                }
+            }
+            if (is_conn_buffer_getter_call(mcall)) {
+                const Expr* obj = mcall->getImplicitObjectArgument();
+                std::set<OwnerKey> keys = derive_buffer_backing_slot_keys(obj, state);
+                std::set<OwnerKey> enclosing =
+                    derive_owners_from_expr(obj, state, obj->getType()->isPointerType(), depth + 1);
+                keys.insert(enclosing.begin(), enclosing.end());
+                return keys;
+            }
+            return {};
+        }
+        if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(expr)) {
+            if ((ocall->getOperator() == OO_Star || ocall->getOperator() == OO_Arrow) &&
+                ocall->getNumArgs() >= 1 && is_tracked_owner_type(ocall->getArg(0)->getType())) {
+                const Expr* arg0 = ocall->getArg(0);
+                return owner_keys_with_enclosing(
+                    arg0, state, arg0->getType()->isPointerType(), depth);
+            }
+            return {};
+        }
+        if (const auto* call = dyn_cast<CallExpr>(expr)) {
+            if (const Expr* arg0 = pinned_config_ptr_arg(call)) {
+                return owner_keys_with_enclosing(
+                    arg0, state, arg0->getType()->isPointerType(), depth);
+            }
+            return {};
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            if (const auto* var = dyn_cast<VarDecl>(ref->getDecl())) {
+                if (auto it = state.aliases.find(var); it != state.aliases.end()) return it->second;
+                if (auto pt = state.ptr_ref_targets.find(var);
+                    pt != state.ptr_ref_targets.end() && !pt->second.empty()) {
+                    std::set<OwnerKey> keys;
+                    for (const VarDecl* target : pt->second) {
+                        if (auto it = state.aliases.find(target); it != state.aliases.end()) {
+                            keys.insert(it->second.begin(), it->second.end());
+                        }
+                    }
+                    return keys;
+                }
+            }
+        }
+        return {};
+    }
+
+    static std::set<const Stmt*> resolve_owner_epochs(const OwnerKey& key, const CfgState& state) {
+        if (auto it = state.owner_epochs.find(key);
+            it != state.owner_epochs.end() && !it->second.empty()) {
+            return it->second;
+        }
+        return {nullptr};
+    }
+
+    static std::set<ConnKey> derive_owner_conn_keys(const Expr* owner_expr, const CfgState& state) {
+        std::set<ConnKey> out;
+        for (const OwnerKey& key : extract_owner_keys(owner_expr, state)) {
+            if (!key.valid) continue;
+            for (const Stmt* ep : resolve_owner_epochs(key, state)) {
+                ConnKey ck;
+                ck.owner = key;
+                ck.origin = ep;
+                out.insert(ck);
+            }
+        }
+        return out;
+    }
+
+    enum class IdentityMapKind { Conn, Record };
+
+    static std::set<ConnKey> derive_identities_from_expr(const Expr* expr,
+                                                         const CfgState& state,
+                                                         IdentityMapKind kind,
+                                                         unsigned depth = 0) {
+        if (!expr || depth > 6) return {};
+        expr = strip_wrappers(expr);
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr))
+            return derive_identities_from_expr(cast->getSubExpr(), state, kind, depth + 1);
+        const auto& alias_map =
+            (kind == IdentityMapKind::Conn) ? state.conn_aliases : state.record_aliases;
+        auto lookup_var = [&](const VarDecl* candidate) -> std::set<ConnKey> {
+            if (!candidate) return {};
+            if (auto it = alias_map.find(candidate); it != alias_map.end()) return it->second;
+            const bool type_matches = (kind == IdentityMapKind::Conn)
+                                          ? is_tracked_conn_type(candidate->getType())
+                                          : is_untracked_record_type(candidate->getType());
+            if (type_matches &&
+                (!candidate->getType()->isPointerType() || !candidate->hasLocalStorage())) {
+                return {ConnKey{candidate, OwnerKey{}, nullptr}};
+            }
+            return {};
+        };
+        if (std::set<const VarDecl*> deref_targets = resolve_deref_ptr_storage_targets(expr, state);
+            !deref_targets.empty()) {
+            std::set<ConnKey> keys;
+            for (const VarDecl* target : deref_targets) {
+                std::set<ConnKey> sub = lookup_var(target);
+                keys.insert(sub.begin(), sub.end());
+            }
+            return keys;
+        }
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (is_addr_of_pointer_var(uop, state)) return {};
+            if (uop->getOpcode() == UO_Deref || uop->getOpcode() == UO_AddrOf ||
+                is_pointer_step_unary(uop)) {
+                return derive_identities_from_expr(uop->getSubExpr(), state, kind, depth + 1);
+            }
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (is_pointer_step_assign(bop))
+                return derive_identities_from_expr(bop->getLHS(), state, kind, depth + 1);
+            if (bop->getOpcode() == BO_Assign) {
+                std::set<ConnKey> targets =
+                    derive_identities_from_expr(bop->getRHS(), state, kind, depth + 1);
+                if (!targets.empty()) return targets;
+                return derive_identities_from_expr(bop->getLHS(), state, kind, depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma)
+                return derive_identities_from_expr(bop->getRHS(), state, kind, depth + 1);
+        }
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<ConnKey> targets =
+                derive_identities_from_expr(cond->getTrueExpr(), state, kind, depth + 1);
+            std::set<ConnKey> false_targets =
+                derive_identities_from_expr(cond->getFalseExpr(), state, kind, depth + 1);
+            targets.insert(false_targets.begin(), false_targets.end());
+            return targets;
+        }
+        if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
+            const auto* method = mcall->getMethodDecl();
+            if (method && method->getIdentifier() && is_alias_getter_method(method->getName())) {
+                const Expr* obj = mcall->getImplicitObjectArgument();
+                if (obj && is_tracked_owner_type(obj->getType())) {
+                    return derive_owner_conn_keys(obj, state);
+                }
+            }
+            return {};
+        }
+        if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(expr)) {
+            if ((ocall->getOperator() == OO_Star || ocall->getOperator() == OO_Arrow) &&
+                ocall->getNumArgs() >= 1 && is_tracked_owner_type(ocall->getArg(0)->getType())) {
+                return derive_owner_conn_keys(ocall->getArg(0), state);
+            }
+            return {};
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var) return {};
+            if (auto pt = state.ptr_ref_targets.find(var);
+                pt != state.ptr_ref_targets.end() && !pt->second.empty()) {
+                std::set<ConnKey> keys;
+                for (const VarDecl* target : pt->second) {
+                    std::set<ConnKey> sub = lookup_var(target);
+                    keys.insert(sub.begin(), sub.end());
+                }
+                return keys;
+            }
+            return lookup_var(var);
+        }
+        return {};
+    }
+
+    static std::set<ConnKey> derive_conns_from_expr(const Expr* expr,
+                                                    const CfgState& state,
+                                                    unsigned depth = 0) {
+        return derive_identities_from_expr(expr, state, IdentityMapKind::Conn, depth);
+    }
+
+    static std::set<ConnKey> derive_record_bases_from_expr(const Expr* expr,
+                                                           const CfgState& state,
+                                                           unsigned depth = 0) {
+        return derive_identities_from_expr(expr, state, IdentityMapKind::Record, depth);
+    }
+
+    static std::set<ConnKey> derive_conn_subobjects_from_expr(const Expr* expr,
+                                                              const CfgState& state,
+                                                              bool require_address,
+                                                              bool seen_subobject = false,
+                                                              unsigned depth = 0) {
+        if (!expr || depth > 8) return {};
+        expr = strip_syntax_wrappers(expr);
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<CastExpr>(expr)) {
+            const bool next_require =
+                cast->getCastKind() == CK_ArrayToPointerDecay ? false : require_address;
+            return derive_conn_subobjects_from_expr(
+                cast->getSubExpr(), state, next_require, seen_subobject, depth + 1);
+        }
+        auto lookup_subobj = [&](const VarDecl* candidate) -> std::set<ConnKey> {
+            if (!candidate) return {};
+            if (auto it = state.conn_subobject_aliases.find(candidate);
+                it != state.conn_subobject_aliases.end()) {
+                return it->second;
+            }
+            if (seen_subobject) {
+                if (auto it = state.conn_aliases.find(candidate); it != state.conn_aliases.end()) {
+                    return it->second;
+                }
+                if (is_tracked_conn_type(candidate->getType()) &&
+                    (!candidate->getType()->isPointerType() || !candidate->hasLocalStorage())) {
+                    return {ConnKey{candidate, OwnerKey{}, nullptr}};
+                }
+            }
+            return {};
+        };
+        if (std::set<const VarDecl*> deref_targets = resolve_deref_ptr_storage_targets(expr, state);
+            !deref_targets.empty()) {
+            std::set<ConnKey> keys;
+            for (const VarDecl* target : deref_targets) {
+                std::set<ConnKey> sub = lookup_subobj(target);
+                keys.insert(sub.begin(), sub.end());
+            }
+            return keys;
+        }
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (is_addr_of_pointer_var(uop, state)) return {};
+            if (uop->getOpcode() == UO_AddrOf) {
+                return derive_conn_subobjects_from_expr(
+                    uop->getSubExpr(), state, false, seen_subobject, depth + 1);
+            }
+            if (uop->getOpcode() == UO_Deref) {
+                return derive_conn_subobjects_from_expr(
+                    uop->getSubExpr(), state, true, seen_subobject, depth + 1);
+            }
+            if (is_pointer_step_unary(uop)) {
+                return derive_conn_subobjects_from_expr(
+                    uop->getSubExpr(), state, require_address, seen_subobject, depth + 1);
+            }
+            return {};
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Add || bop->getOpcode() == BO_Sub) {
+                std::set<ConnKey> targets = derive_conn_subobjects_from_expr(
+                    bop->getLHS(), state, require_address, seen_subobject, depth + 1);
+                std::set<ConnKey> rhs = derive_conn_subobjects_from_expr(
+                    bop->getRHS(), state, require_address, seen_subobject, depth + 1);
+                targets.insert(rhs.begin(), rhs.end());
+                return targets;
+            }
+            if (is_pointer_step_assign(bop)) {
+                return derive_conn_subobjects_from_expr(
+                    bop->getLHS(), state, require_address, seen_subobject, depth + 1);
+            }
+            if (bop->getOpcode() == BO_Assign) {
+                return derive_conn_subobjects_from_expr(
+                    bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS(),
+                    state,
+                    require_address,
+                    seen_subobject,
+                    depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma) {
+                return derive_conn_subobjects_from_expr(
+                    bop->getRHS(), state, require_address, seen_subobject, depth + 1);
+            }
+            return {};
+        }
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<ConnKey> targets = derive_conn_subobjects_from_expr(
+                cond->getTrueExpr(), state, require_address, seen_subobject, depth + 1);
+            std::set<ConnKey> false_targets = derive_conn_subobjects_from_expr(
+                cond->getFalseExpr(), state, require_address, seen_subobject, depth + 1);
+            targets.insert(false_targets.begin(), false_targets.end());
+            return targets;
+        }
+        if (const auto* sub = dyn_cast<ArraySubscriptExpr>(expr)) {
+            if (require_address) return {};
+            return derive_conn_subobjects_from_expr(sub->getBase(), state, true, true, depth + 1);
+        }
+        if (const auto* mem = dyn_cast<MemberExpr>(expr)) {
+            if (require_address) return {};
+            return derive_conn_subobjects_from_expr(
+                mem->getBase(), state, mem->isArrow(), true, depth + 1);
+        }
+        if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
+            if (is_conn_buffer_getter_call(mcall)) {
+                const Expr* obj = mcall->getImplicitObjectArgument();
+                return derive_conn_subobjects_from_expr(
+                    obj, state, obj->getType()->isPointerType(), true, depth + 1);
+            }
+            if (seen_subobject && is_tracked_conn_type(mcall->getType())) {
+                return derive_conns_from_expr(mcall, state, depth + 1);
+            }
+            return {};
+        }
+        if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(expr)) {
+            if (seen_subobject && is_tracked_conn_type(ocall->getType())) {
+                return derive_conns_from_expr(ocall, state, depth + 1);
+            }
+            return {};
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var) return {};
+            if (auto pt = state.ptr_ref_targets.find(var);
+                pt != state.ptr_ref_targets.end() && !pt->second.empty()) {
+                std::set<ConnKey> keys;
+                for (const VarDecl* target : pt->second) {
+                    std::set<ConnKey> sub = lookup_subobj(target);
+                    keys.insert(sub.begin(), sub.end());
+                }
+                return keys;
+            }
+            return lookup_subobj(var);
+        }
+        return {};
+    }
+
+    struct DeadFlags {
+        bool alias = false;
+        bool conn = false;
+    };
+
+    static DeadFlags expr_dead_deps(const Expr* expr,
+                                    const CfgState& state,
+                                    bool require_address = false,
+                                    unsigned depth = 0) {
+        DeadFlags flags;
+        if (!expr || depth > 8) return flags;
+        expr = strip_syntax_wrappers(expr);
+        if (!expr) return flags;
+        if (const auto* cast = dyn_cast<CastExpr>(expr)) {
+            const bool next_require =
+                (cast->getCastKind() == CK_ArrayToPointerDecay)
+                    ? false
+                    : ((cast->getCastKind() == CK_LValueToRValue) ? true : require_address);
+            return expr_dead_deps(cast->getSubExpr(), state, next_require, depth + 1);
+        }
+        if (std::set<const VarDecl*> deref_targets = resolve_deref_ptr_storage_targets(expr, state);
+            !deref_targets.empty()) {
+            for (const VarDecl* target : deref_targets) {
+                if (state.dead_aliases.count(target)) flags.alias = true;
+                if (state.dead_conns.count(target)) flags.conn = true;
+            }
+            return flags;
+        }
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (is_addr_of_pointer_var(uop, state)) return flags;
+            if (uop->getOpcode() == UO_AddrOf) {
+                return expr_dead_deps(uop->getSubExpr(), state, false, depth + 1);
+            }
+            if (uop->getOpcode() == UO_Deref) {
+                return expr_dead_deps(uop->getSubExpr(), state, true, depth + 1);
+            }
+            if (is_pointer_step_unary(uop)) {
+                return expr_dead_deps(uop->getSubExpr(), state, require_address, depth + 1);
+            }
+            return flags;
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Add || bop->getOpcode() == BO_Sub) {
+                const DeadFlags lhs =
+                    expr_dead_deps(bop->getLHS(), state, require_address, depth + 1);
+                const DeadFlags rhs =
+                    expr_dead_deps(bop->getRHS(), state, require_address, depth + 1);
+                return {lhs.alias || rhs.alias, lhs.conn || rhs.conn};
+            }
+            if (is_pointer_step_assign(bop))
+                return expr_dead_deps(bop->getLHS(), state, require_address, depth + 1);
+            if (bop->getOpcode() == BO_Assign) {
+                return expr_dead_deps(
+                    bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS(),
+                    state,
+                    require_address,
+                    depth + 1);
+            }
+            if (bop->getOpcode() == BO_Comma) {
+                return expr_dead_deps(bop->getRHS(), state, require_address, depth + 1);
+            }
+            return flags;
+        }
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            const DeadFlags t =
+                expr_dead_deps(cond->getTrueExpr(), state, require_address, depth + 1);
+            const DeadFlags f =
+                expr_dead_deps(cond->getFalseExpr(), state, require_address, depth + 1);
+            return {t.alias || f.alias, t.conn || f.conn};
+        }
+        if (const auto* sub = dyn_cast<ArraySubscriptExpr>(expr)) {
+            if (require_address) return flags;
+            return expr_dead_deps(sub->getBase(), state, true, depth + 1);
+        }
+        if (const auto* mem = dyn_cast<MemberExpr>(expr)) {
+            if (require_address) return flags;
+            return expr_dead_deps(mem->getBase(), state, mem->isArrow(), depth + 1);
+        }
+        if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
+            const auto* method = mcall->getMethodDecl();
+            if (method && method->getIdentifier() && is_alias_getter_method(method->getName())) {
+                const Expr* obj = mcall->getImplicitObjectArgument();
+                if (obj && is_tracked_owner_type(obj->getType())) {
+                    DeadFlags out =
+                        expr_dead_deps(obj, state, obj->getType()->isPointerType(), depth + 1);
+                    if (is_tracked_conn_type(mcall->getType()) ||
+                        is_record_ptr_or_ref_type(mcall->getType())) {
+                        for (const ConnKey& ck : derive_owner_conn_keys(obj, state)) {
+                            if (state.dead_owner_conns.count(ck)) out.conn = true;
+                        }
+                    }
+                    return out;
+                }
+            }
+            if (is_conn_buffer_getter_call(mcall)) {
+                const Expr* obj = mcall->getImplicitObjectArgument();
+                return expr_dead_deps(obj, state, obj->getType()->isPointerType(), depth + 1);
+            }
+            return flags;
+        }
+        if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(expr)) {
+            if ((ocall->getOperator() == OO_Star || ocall->getOperator() == OO_Arrow) &&
+                ocall->getNumArgs() >= 1 && is_tracked_owner_type(ocall->getArg(0)->getType())) {
+                const Expr* arg0 = ocall->getArg(0);
+                DeadFlags out =
+                    expr_dead_deps(arg0, state, arg0->getType()->isPointerType(), depth + 1);
+                if (is_tracked_conn_type(ocall->getType()) ||
+                    is_record_ptr_or_ref_type(ocall->getType())) {
+                    for (const ConnKey& ck : derive_owner_conn_keys(arg0, state)) {
+                        if (state.dead_owner_conns.count(ck)) out.conn = true;
+                    }
+                }
+                return out;
+            }
+            return flags;
+        }
+        if (const auto* call = dyn_cast<CallExpr>(expr)) {
+            if (const Expr* arg0 = pinned_config_ptr_arg(call)) {
+                return expr_dead_deps(arg0, state, arg0->getType()->isPointerType(), depth + 1);
+            }
+            return flags;
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            if (const auto* var = dyn_cast<VarDecl>(ref->getDecl())) {
+                flags.alias = state.dead_aliases.count(var) != 0;
+                flags.conn = state.dead_conns.count(var) != 0;
+                if (auto pt = state.ptr_ref_targets.find(var); pt != state.ptr_ref_targets.end()) {
+                    for (const VarDecl* target : pt->second) {
+                        if (state.dead_aliases.count(target)) flags.alias = true;
+                        if (state.dead_conns.count(target)) flags.conn = true;
+                    }
+                }
+            }
+        }
+        return flags;
+    }
+
+    void report_uaf(SourceLocation loc, SourceRange range, unsigned kind_id, const char* message) {
+        const auto& source = context.getSourceManager();
+        const SourceLocation exp_loc = source.getExpansionLoc(loc);
+        if (!is_runtime_location(exp_loc)) return;
+        if (!reported.insert({exp_loc.getRawEncoding(), kind_id}).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
+        diagnostics.Report(exp_loc, id) << message << source.getExpansionRange(range);
+    }
+
+    static bool is_null_ptr_expr(const Expr* expr) {
+        expr = strip_wrappers(expr);
+        while (const auto* bop = dyn_cast_or_null<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Assign || bop->getOpcode() == BO_Comma) {
+                expr = strip_wrappers(bop->getRHS());
+                continue;
+            }
+            break;
+        }
+        if (!expr) return false;
+        if (isa<CXXNullPtrLiteralExpr>(expr) || isa<GNUNullExpr>(expr)) return true;
+        if (const auto* il = dyn_cast<IntegerLiteral>(expr)) return il->getValue() == 0;
+        return false;
+    }
+
+    void check_var_use(const DeclRefExpr* ref, const CfgState& state, bool report_diagnostics) {
+        if (!report_diagnostics || !ref) return;
+        const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+        if (!var) return;
+        auto check_one = [&](const VarDecl* candidate) -> bool {
+            if (!candidate) return false;
+            if (state.dead_aliases.count(candidate)) {
+                report_uaf(
+                    ref->getLocation(),
+                    ref->getSourceRange(),
+                    1,
+                    "use of pointer or reference alias after owning lease/slot was released or "
+                    "overwritten");
+                return true;
+            }
+            if (state.dead_conns.count(candidate)) {
+                report_uaf(ref->getLocation(),
+                           ref->getSourceRange(),
+                           2,
+                           "use of connection or pooled object after close/free on this path");
+                return true;
+            }
+            return false;
+        };
+        if (check_one(var)) return;
+        if (auto pt = state.ptr_ref_targets.find(var); pt != state.ptr_ref_targets.end()) {
+            for (const VarDecl* target : pt->second) {
+                if (check_one(target)) return;
+            }
+        }
+    }
+
+    void invalidate_owner(const OwnerKey& key, CfgState& state, const Stmt* origin) {
+        if (!key.valid) return;
+        for (const auto& [var, owners] : state.aliases) {
+            if (owners.count(key)) state.dead_aliases.insert(var);
+        }
+        if (origin) {
+            state.owner_epochs[key].clear();
+            state.owner_epochs[key].insert(origin);
+        }
+    }
+
+    void invalidate_owners(const std::set<OwnerKey>& keys, CfgState& state, const Stmt* origin) {
+        for (const OwnerKey& key : keys) invalidate_owner(key, state, origin);
+    }
+
+    static bool owner_belongs_to_conn(const OwnerKey& owner, const ConnKey& key) {
+        if (!owner.valid || !key.is_valid()) return false;
+        if (key.root) return owner.base == key.root && owner.base_origin == key.origin;
+        if (!key.owner.valid) return false;
+        if (owner.base != key.owner.base) return false;
+        const Stmt* expected_origin = key.origin ? key.origin : key.owner.base_origin;
+        if (owner.base_origin != expected_origin) return false;
+        if (key.owner.field1 == nullptr) return owner.field1 != nullptr;
+        return owner.field1 == key.owner.field1 && owner.field2 != nullptr;
+    }
+
+    void invalidate_conn(const ConnKey& key, CfgState& state) {
+        if (!key.is_valid()) return;
+        if (key.root && !key.root->getType()->isPointerType()) state.dead_conns.insert(key.root);
+        if (!key.root && key.owner.valid) state.dead_owner_conns.insert(key);
+        for (const auto& [var, targets] : state.conn_aliases) {
+            if (targets.count(key)) state.dead_conns.insert(var);
+        }
+        for (const auto& [var, targets] : state.conn_subobject_aliases) {
+            if (targets.count(key)) state.dead_conns.insert(var);
+        }
+        for (const auto& [var, owners] : state.owner_aliases) {
+            for (const OwnerKey& owner : owners) {
+                if (owner_belongs_to_conn(owner, key)) {
+                    state.dead_conns.insert(var);
+                    break;
+                }
+            }
+        }
+        // Any slice/slab/config aliases anchored on fields of this connection also dangle.
+        for (const auto& [var, owners] : state.aliases) {
+            for (const OwnerKey& owner : owners) {
+                if (owner_belongs_to_conn(owner, key)) {
+                    state.dead_aliases.insert(var);
+                    break;
+                }
+            }
+        }
+    }
+
+    void invalidate_conns_from_expr(const Expr* expr, CfgState& state) {
+        const std::set<ConnKey> roots = derive_conns_from_expr(expr, state);
+        if (!roots.empty()) {
+            for (const ConnKey& root : roots) invalidate_conn(root, state);
+            return;
+        }
+        if (const VarDecl* direct = extract_direct_var(expr)) {
+            invalidate_conn(ConnKey{direct, OwnerKey{}, nullptr}, state);
+        }
+    }
+
+    static bool is_consuming_method(const CXXMethodDecl* method) {
+        if (!method) return false;
+        if (const auto* set = method->getAttr<SetTypestateAttr>()) {
+            if (set->getNewState() == SetTypestateAttr::Consumed) return true;
+        }
+        return method->getIdentifier() && is_invalidation_method(method->getName());
+    }
+
+    static bool is_consuming_lease_param(const ParmVarDecl* param) {
+        if (!param) return false;
+        if (const auto* ret = param->getAttr<ReturnTypestateAttr>()) {
+            if (ret->getState() == ReturnTypestateAttr::Consumed) return true;
+        }
+        if (const auto* set = param->getAttr<SetTypestateAttr>()) {
+            if (set->getNewState() == SetTypestateAttr::Consumed) return true;
+        }
+        return is_tracked_lease_type(param->getType()) &&
+               (param->getType()->isRValueReferenceType() || !param->getType()->isReferenceType());
+    }
+
+    static const Expr* unwrap_consuming_arg(const Expr* expr) {
+        while (expr) {
+            expr = strip_wrappers(expr);
+            if (!expr) break;
+            if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr)) {
+                expr = cast->getSubExpr();
+                continue;
+            }
+            if (const auto* ctor = dyn_cast<CXXConstructExpr>(expr)) {
+                if (ctor->getNumArgs() == 1 && is_tracked_lease_type(ctor->getType())) {
+                    expr = ctor->getArg(0);
+                    continue;
+                }
+            }
+            if (const auto* call = dyn_cast<CallExpr>(expr)) {
+                if (const auto* fn = call->getDirectCallee(); fn && fn->getIdentifier() &&
+                                                              fn->getName() == "move" &&
+                                                              call->getNumArgs() == 1) {
+                    expr = call->getArg(0);
+                    continue;
+                }
+            }
+            break;
+        }
+        return expr;
+    }
+
+    void invalidate_consumed_lease_args(const FunctionDecl* callee,
+                                        llvm::ArrayRef<const Expr*> args,
+                                        unsigned arg_offset,
+                                        CfgState& state,
+                                        const Stmt* origin) {
+        if (!callee) return;
+        const unsigned num_params = callee->getNumParams();
+        for (unsigned i = 0; i < num_params && (i + arg_offset) < args.size(); ++i) {
+            if (!is_consuming_lease_param(callee->getParamDecl(i))) continue;
+            const Expr* raw_arg = unwrap_consuming_arg(args[i + arg_offset]);
+            if (raw_arg && is_tracked_owner_type(raw_arg->getType())) {
+                invalidate_owners(extract_owner_keys(raw_arg, state), state, origin);
+            }
+        }
+    }
+
+    static bool is_unevaluated_expr(const Stmt* stmt) {
+        if (!stmt) return false;
+        if (isa<CXXNoexceptExpr>(stmt) || isa<UnaryExprOrTypeTraitExpr>(stmt) ||
+            isa<RequiresExpr>(stmt))
+            return true;
+        if (const auto* tid = dyn_cast<CXXTypeidExpr>(stmt)) return !tid->isPotentiallyEvaluated();
+        return false;
+    }
+
+    class UnevaluatedStmtCollector : public RecursiveASTVisitor<UnevaluatedStmtCollector> {
+        llvm::DenseSet<const Stmt*>& out;
+        bool inside_unevaluated = false;
+
+    public:
+        explicit UnevaluatedStmtCollector(llvm::DenseSet<const Stmt*>& out) : out(out) {}
+
+        bool shouldVisitTemplateInstantiations() const { return true; }
+
+        bool TraverseStmt(Stmt* stmt) {
+            if (!stmt) return true;
+            if (inside_unevaluated || is_unevaluated_expr(stmt)) {
+                out.insert(stmt);
+                llvm::SaveAndRestore<bool> guard(inside_unevaluated, true);
+                return RecursiveASTVisitor<UnevaluatedStmtCollector>::TraverseStmt(stmt);
+            }
+            return RecursiveASTVisitor<UnevaluatedStmtCollector>::TraverseStmt(stmt);
+        }
+    };
+
+    static std::set<const VarDecl*> derive_ptr_ref_targets(const Expr* expr,
+                                                           const CfgState& state,
+                                                           unsigned depth = 0) {
+        if (!expr || depth > 6) return {};
+        expr = strip_wrappers(expr);
+        if (!expr) return {};
+        if (std::set<const VarDecl*> deref_targets = resolve_deref_ptr_storage_targets(expr, state);
+            !deref_targets.empty()) {
+            return deref_targets;
+        }
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<const VarDecl*> t =
+                derive_ptr_ref_targets(cond->getTrueExpr(), state, depth + 1);
+            std::set<const VarDecl*> f =
+                derive_ptr_ref_targets(cond->getFalseExpr(), state, depth + 1);
+            if (t.empty() || f.empty()) return {};
+            t.insert(f.begin(), f.end());
+            return t;
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Comma)
+                return derive_ptr_ref_targets(bop->getRHS(), state, depth + 1);
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            if (const auto* var = dyn_cast<VarDecl>(ref->getDecl())) {
+                if (auto it = state.ptr_ref_targets.find(var); it != state.ptr_ref_targets.end())
+                    return it->second;
+                if (var->getType()->isPointerType()) return {var};
+            }
+        }
+        return {};
+    }
+
+    static std::set<const VarDecl*> derive_ptr_storage_targets(const Expr* expr,
+                                                               const CfgState& state,
+                                                               unsigned depth = 0) {
+        if (!expr || depth > 6) return {};
+        expr = strip_wrappers(expr);
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr))
+            return derive_ptr_storage_targets(cast->getSubExpr(), state, depth + 1);
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<const VarDecl*> t =
+                derive_ptr_storage_targets(cond->getTrueExpr(), state, depth + 1);
+            std::set<const VarDecl*> f =
+                derive_ptr_storage_targets(cond->getFalseExpr(), state, depth + 1);
+            if ((t.empty() && !is_null_ptr_expr(cond->getTrueExpr())) ||
+                (f.empty() && !is_null_ptr_expr(cond->getFalseExpr()))) {
+                return {};
+            }
+            t.insert(f.begin(), f.end());
+            return t;
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Assign || bop->getOpcode() == BO_Comma)
+                return derive_ptr_storage_targets(bop->getRHS(), state, depth + 1);
+            return {};
+        }
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (uop->getOpcode() != UO_AddrOf) return {};
+            const Expr* sub = strip_wrappers(uop->getSubExpr());
+            if (!sub) return {};
+            if (const auto* inner = dyn_cast<UnaryOperator>(sub);
+                inner && inner->getOpcode() == UO_Deref) {
+                return derive_ptr_storage_targets(inner->getSubExpr(), state, depth + 1);
+            }
+            if (const auto* ref = dyn_cast<DeclRefExpr>(sub)) {
+                if (const auto* var = dyn_cast<VarDecl>(ref->getDecl())) {
+                    if (auto it = state.ptr_ref_targets.find(var);
+                        it != state.ptr_ref_targets.end() && !it->second.empty()) {
+                        return it->second;
+                    }
+                    if (var->getType()->isPointerType()) return {var};
+                }
+            }
+            return {};
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            if (const auto* var = dyn_cast<VarDecl>(ref->getDecl())) {
+                if (auto it = state.ptr_storage_targets.find(var);
+                    it != state.ptr_storage_targets.end()) {
+                    return it->second;
+                }
+                if (auto pt = state.ptr_ref_targets.find(var);
+                    pt != state.ptr_ref_targets.end() && !pt->second.empty()) {
+                    std::set<const VarDecl*> out;
+                    for (const VarDecl* target : pt->second) {
+                        if (auto it = state.ptr_storage_targets.find(target);
+                            it != state.ptr_storage_targets.end()) {
+                            out.insert(it->second.begin(), it->second.end());
+                        }
+                    }
+                    return out;
+                }
+            }
+        }
+        return {};
+    }
+
+    struct ComputedBindings {
+        std::set<OwnerKey> owner_targets;
+        std::set<OwnerKey> buffer_slot_targets;
+        std::set<OwnerKey> owners;
+        std::set<ConnKey> conn_roots;
+        std::set<ConnKey> conn_subobjects;
+        std::set<ConnKey> record_roots;
+        std::set<const VarDecl*> ptr_storage_targets;
+        DeadFlags dead_deps;
+        bool is_ptr_or_ref = false;
+    };
+
+    static ComputedBindings compute_var_bindings(const VarDecl* var,
+                                                 const Expr* init,
+                                                 const Stmt* origin,
+                                                 const CfgState& state) {
+        ComputedBindings b;
+        b.is_ptr_or_ref = var->getType()->isPointerType() || var->getType()->isReferenceType();
+        if (!init || !b.is_ptr_or_ref) return b;
+        b.dead_deps = expr_dead_deps(init, state, var->getType()->isPointerType());
+        b.owners = derive_owners_from_expr(init, state, var->getType()->isPointerType());
+        if (var->getType()->isPointerType() && var->getType()->getPointeeType()->isPointerType()) {
+            b.ptr_storage_targets = derive_ptr_storage_targets(init, state);
+        }
+        if (is_tracked_owner_type(var->getType())) {
+            b.owner_targets = extract_owner_keys(init, state);
+            for (const OwnerKey& target : b.owner_targets) b.owners.erase(target);
+        } else if (is_tracked_conn_type(var->getType())) {
+            b.conn_roots = derive_conns_from_expr(init, state);
+            if (b.conn_roots.empty() && !is_null_ptr_expr(init)) {
+                b.conn_roots.insert(
+                    ConnKey{var, OwnerKey{}, var->getType()->isPointerType() ? origin : nullptr});
+            }
+        } else {
+            b.conn_subobjects =
+                derive_conn_subobjects_from_expr(init, state, var->getType()->isPointerType());
+            if (is_conn_buffer_record_type(var->getType())) {
+                b.buffer_slot_targets = derive_buffer_backing_slot_keys(init, state);
+            }
+            if (is_record_ptr_or_ref_type(var->getType())) {
+                b.record_roots = derive_record_bases_from_expr(init, state);
+                if (b.record_roots.empty() && !is_null_ptr_expr(init)) {
+                    b.record_roots.insert(ConnKey{
+                        var, OwnerKey{}, var->getType()->isPointerType() ? origin : nullptr});
+                }
+            }
+        }
+        return b;
+    }
+
+    static void apply_var_dead_deps(const VarDecl* var,
+                                    const ComputedBindings& b,
+                                    bool has_conn_subobjects,
+                                    CfgState& state) {
+        if (!b.is_ptr_or_ref) return;
+        if (is_tracked_conn_type(var->getType()) || is_tracked_owner_type(var->getType()) ||
+            has_conn_subobjects) {
+            if (b.dead_deps.conn) state.dead_conns.insert(var);
+            if (b.dead_deps.alias) state.dead_aliases.insert(var);
+        } else if (b.dead_deps.alias || b.dead_deps.conn) {
+            state.dead_aliases.insert(var);
+        }
+    }
+
+    static void rebind_var_aliases(const VarDecl* var,
+                                   const Expr* init,
+                                   const Stmt* origin,
+                                   CfgState& state) {
+        if (origin && isa<DeclStmt>(origin) && var->getType()->isReferenceType() &&
+            var->getType().getNonReferenceType()->isPointerType()) {
+            std::set<const VarDecl*> ptr_targets = derive_ptr_ref_targets(init, state);
+            if (!ptr_targets.empty()) {
+                state.dead_aliases.erase(var);
+                state.dead_conns.erase(var);
+                state.aliases.erase(var);
+                state.conn_aliases.erase(var);
+                state.conn_subobject_aliases.erase(var);
+                state.record_aliases.erase(var);
+                state.owner_aliases.erase(var);
+                state.buffer_slot_aliases.erase(var);
+                state.ptr_ref_targets.erase(var);
+                state.ptr_ref_targets.emplace(var, std::move(ptr_targets));
+                return;
+            }
+        }
+        ComputedBindings b = compute_var_bindings(var, init, origin, state);
+        if (!b.is_ptr_or_ref && origin && isa<DeclStmt>(origin)) {
+            for (auto it = state.owner_epochs.begin(); it != state.owner_epochs.end();) {
+                if (it->first.base == var) {
+                    it = state.owner_epochs.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = state.dead_owner_conns.begin(); it != state.dead_owner_conns.end();) {
+                if (it->root == var || (it->owner.valid && it->owner.base == var)) {
+                    it = state.dead_owner_conns.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        state.dead_aliases.erase(var);
+        state.dead_conns.erase(var);
+        state.aliases.erase(var);
+        state.conn_aliases.erase(var);
+        state.conn_subobject_aliases.erase(var);
+        state.record_aliases.erase(var);
+        state.owner_aliases.erase(var);
+        state.buffer_slot_aliases.erase(var);
+        state.ptr_storage_targets.erase(var);
+        const bool has_conn_subobjects = !b.conn_subobjects.empty();
+        if (!b.owner_targets.empty()) state.owner_aliases.emplace(var, std::move(b.owner_targets));
+        if (!b.buffer_slot_targets.empty()) {
+            state.buffer_slot_aliases.emplace(var, std::move(b.buffer_slot_targets));
+        }
+        if (!b.owners.empty()) state.aliases.emplace(var, std::move(b.owners));
+        if (!b.conn_roots.empty()) state.conn_aliases.emplace(var, std::move(b.conn_roots));
+        if (has_conn_subobjects) {
+            state.conn_subobject_aliases.emplace(var, std::move(b.conn_subobjects));
+        }
+        if (!b.record_roots.empty()) state.record_aliases.emplace(var, std::move(b.record_roots));
+        if (!b.ptr_storage_targets.empty()) {
+            state.ptr_storage_targets.emplace(var, std::move(b.ptr_storage_targets));
+        }
+        apply_var_dead_deps(var, b, has_conn_subobjects, state);
+    }
+
+    static void merge_var_aliases(const VarDecl* var, ComputedBindings b, CfgState& state) {
+        const bool has_conn_subobjects = !b.conn_subobjects.empty();
+        if (!b.owner_targets.empty()) {
+            state.owner_aliases[var].insert(b.owner_targets.begin(), b.owner_targets.end());
+        }
+        if (!b.buffer_slot_targets.empty()) {
+            state.buffer_slot_aliases[var].insert(b.buffer_slot_targets.begin(),
+                                                  b.buffer_slot_targets.end());
+        }
+        if (!b.owners.empty()) state.aliases[var].insert(b.owners.begin(), b.owners.end());
+        if (!b.conn_roots.empty()) {
+            state.conn_aliases[var].insert(b.conn_roots.begin(), b.conn_roots.end());
+        }
+        if (has_conn_subobjects) {
+            state.conn_subobject_aliases[var].insert(b.conn_subobjects.begin(),
+                                                     b.conn_subobjects.end());
+        }
+        if (!b.record_roots.empty()) {
+            state.record_aliases[var].insert(b.record_roots.begin(), b.record_roots.end());
+        }
+        if (!b.ptr_storage_targets.empty()) {
+            state.ptr_storage_targets[var].insert(b.ptr_storage_targets.begin(),
+                                                  b.ptr_storage_targets.end());
+        }
+        apply_var_dead_deps(var, b, has_conn_subobjects, state);
+    }
+
+    static void rebind_or_merge_targets(const std::set<const VarDecl*>& targets,
+                                        const Expr* rhs,
+                                        const Stmt* origin,
+                                        CfgState& state) {
+        if (targets.size() == 1) {
+            rebind_var_aliases(*targets.begin(), rhs, origin, state);
+            return;
+        }
+        llvm::SmallVector<std::pair<const VarDecl*, ComputedBindings>, 4> pending;
+        for (const VarDecl* target : targets) {
+            if (target) {
+                pending.emplace_back(target, compute_var_bindings(target, rhs, origin, state));
+            }
+        }
+        for (auto& [target, bindings] : pending) {
+            merge_var_aliases(target, std::move(bindings), state);
+        }
+    }
+
+    void invalidate_conn_destroy_call(const FunctionDecl* callee,
+                                      llvm::ArrayRef<const Expr*> args,
+                                      CfgState& state) {
+        if (!callee || !callee->getIdentifier() || !is_conn_destroy_method(callee->getName())) {
+            return;
+        }
+        for (const Expr* arg : args) {
+            if (arg && is_tracked_conn_type(arg->getType())) {
+                invalidate_conns_from_expr(arg, state);
+                break;
+            }
+        }
+    }
+
+    static bool is_harmless_void_discard(const CastExpr* cast, const CfgState& state) {
+        if (!cast) return false;
+        const Expr* raw_sub = cast->getSubExpr();
+        if (!raw_sub || raw_sub->getType().isVolatileQualified()) return false;
+        const Expr* sub = strip_wrappers(raw_sub);
+        const auto* ref = dyn_cast_or_null<DeclRefExpr>(sub);
+        if (!ref || sub->getType().isVolatileQualified()) return false;
+        const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+        if (!var || var->getType().isVolatileQualified()) return false;
+        return !var->getType()->isReferenceType() || is_direct_pointer_var_expr(sub, state);
+    }
+
+    void check_direct_owner_conn_deref(const Expr* base_expr,
+                                       SourceRange range,
+                                       const CfgState& state,
+                                       bool report_diagnostics) {
+        if (!report_diagnostics || !base_expr || state.dead_owner_conns.empty()) return;
+        const Expr* stripped = strip_wrappers(base_expr);
+        if (!stripped || (!isa<CXXMemberCallExpr>(stripped) && !isa<CXXOperatorCallExpr>(stripped)))
+            return;
+        for (const ConnKey& ck : derive_conns_from_expr(stripped, state)) {
+            if (state.dead_owner_conns.count(ck)) {
+                report_uaf(range.getBegin(),
+                           range,
+                           2,
+                           "use of connection or pooled object after close/free on this path");
+                return;
+            }
+        }
+    }
+
+    void check_deref_ptr_storage_use(const Expr* expr,
+                                     const CfgState& state,
+                                     bool report_diagnostics) {
+        if (!report_diagnostics || !expr) return;
+        for (const VarDecl* target : resolve_deref_ptr_storage_targets(expr, state)) {
+            if (state.dead_aliases.count(target)) {
+                report_uaf(
+                    expr->getExprLoc(),
+                    expr->getSourceRange(),
+                    1,
+                    "use of pointer or reference alias after owning lease/slot was released or "
+                    "overwritten");
+                return;
+            }
+            if (state.dead_conns.count(target)) {
+                report_uaf(expr->getExprLoc(),
+                           expr->getSourceRange(),
+                           2,
+                           "use of connection or pooled object after close/free on this path");
+                return;
+            }
+        }
+    }
+
+    void eval_expr(const Stmt* stmt,
+                   CfgState& state,
+                   bool report_diagnostics,
+                   const llvm::DenseSet<const Stmt*>& cfg_stmts,
+                   const llvm::DenseSet<const Stmt*>& unevaluated_stmts,
+                   bool is_top_cfg_stmt = false) {
+        if (!stmt) return;
+        if (!is_top_cfg_stmt && cfg_stmts.count(stmt)) return;
+        if (is_unevaluated_expr(stmt) || unevaluated_stmts.count(stmt)) return;
+
+        // Short-circuit and ternary operators have their sub-expressions placed in
+        // predecessor CFG blocks; do not re-evaluate them at the join node.
+        if (is_top_cfg_stmt) {
+            if (const auto* bop = dyn_cast<BinaryOperator>(stmt)) {
+                if (bop->getOpcode() == BO_LAnd || bop->getOpcode() == BO_LOr ||
+                    bop->getOpcode() == BO_Comma)
+                    return;
+            }
+            if (isa<ConditionalOperator>(stmt) || isa<BinaryConditionalOperator>(stmt)) return;
+        }
+
+        if (const auto* decl_stmt = dyn_cast<DeclStmt>(stmt)) {
+            for (const Decl* d : decl_stmt->decls()) {
+                const auto* var = dyn_cast<VarDecl>(d);
+                if (!var) continue;
+                const Expr* init = var->getInit();
+                const bool is_local_ptr_ref =
+                    var->getType()->isReferenceType() &&
+                    var->getType().getNonReferenceType()->isPointerType() && init &&
+                    !derive_ptr_ref_targets(init, state).empty();
+                if (init && !is_local_ptr_ref) {
+                    eval_expr(init, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+                }
+                rebind_var_aliases(var, init, decl_stmt, state);
+            }
+            return;
+        }
+
+        if (const auto* cast = dyn_cast<CastExpr>(stmt)) {
+            if (isa<ExplicitCastExpr>(cast) && cast->getType()->isVoidType() &&
+                is_harmless_void_discard(cast, state)) {
+                // Explicit `(void)var;` discards of non-volatile direct vars do not dereference.
+                return;
+            }
+            if (cast->getCastKind() == CK_PointerToBoolean &&
+                is_direct_pointer_var_expr(cast->getSubExpr(), state)) {
+                // Pointer-to-boolean conversion `if (p)` / `bool(p)` only inspects nullness.
+                return;
+            }
+            eval_expr(cast->getSubExpr(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            return;
+        }
+
+        if (const auto* mem = dyn_cast<MemberExpr>(stmt)) {
+            eval_expr(mem->getBase(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            if (mem->isArrow()) {
+                check_direct_owner_conn_deref(
+                    mem->getBase(), mem->getSourceRange(), state, report_diagnostics);
+            }
+            return;
+        }
+
+        if (const auto* uop = dyn_cast<UnaryOperator>(stmt)) {
+            if (is_addr_of_pointer_var(uop, state)) return;
+            if (uop->getOpcode() == UO_LNot &&
+                is_direct_pointer_var_expr(uop->getSubExpr(), state)) {
+                // `!ptr` only inspects nullness, not pointee memory.
+                return;
+            }
+            eval_expr(uop->getSubExpr(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            if (uop->getOpcode() == UO_Deref) {
+                check_deref_ptr_storage_use(uop, state, report_diagnostics);
+                check_direct_owner_conn_deref(
+                    uop->getSubExpr(), uop->getSourceRange(), state, report_diagnostics);
+            }
+            return;
+        }
+
+        if (const auto* sub = dyn_cast<ArraySubscriptExpr>(stmt)) {
+            eval_expr(sub->getBase(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            eval_expr(sub->getIdx(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            check_deref_ptr_storage_use(sub, state, report_diagnostics);
+            return;
+        }
+
+        if (const auto* bop = dyn_cast<BinaryOperator>(stmt)) {
+            if (bop->getOpcode() == BO_EQ || bop->getOpcode() == BO_NE) {
+                // Pointer null comparisons `p == nullptr` / `p != nullptr` do not dereference.
+                if ((is_direct_pointer_var_expr(bop->getLHS(), state) &&
+                     is_null_ptr_expr(bop->getRHS())) ||
+                    (is_direct_pointer_var_expr(bop->getRHS(), state) &&
+                     is_null_ptr_expr(bop->getLHS()))) {
+                    return;
+                }
+            }
+            if (bop->getOpcode() == BO_Assign) {
+                eval_expr(bop->getRHS(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+                const Expr* lhs = strip_wrappers(bop->getLHS());
+                if (const auto* ref = dyn_cast_or_null<DeclRefExpr>(lhs)) {
+                    if (const auto* var = dyn_cast<VarDecl>(ref->getDecl())) {
+                        if (var->getType()->isPointerType()) {
+                            rebind_var_aliases(var, bop->getRHS(), bop, state);
+                            return;
+                        }
+                        if (auto it = state.ptr_ref_targets.find(var);
+                            it != state.ptr_ref_targets.end() && !it->second.empty() &&
+                            !state.dead_aliases.count(var) && !state.dead_conns.count(var)) {
+                            rebind_or_merge_targets(it->second, bop->getRHS(), bop, state);
+                            return;
+                        }
+                        if (isa<ParmVarDecl>(var) && var->getType()->isReferenceType() &&
+                            var->getType().getNonReferenceType()->isPointerType() &&
+                            !state.dead_aliases.count(var) && !state.dead_conns.count(var)) {
+                            rebind_var_aliases(var, bop->getRHS(), bop, state);
+                            return;
+                        }
+                    }
+                }
+                if (const Expr* sub = unwrap_deref_storage_base(lhs)) {
+                    std::set<const VarDecl*> deref_targets = derive_ptr_storage_targets(sub, state);
+                    if (!deref_targets.empty()) {
+                        eval_expr(sub, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+                        rebind_or_merge_targets(deref_targets, bop->getRHS(), bop, state);
+                        return;
+                    }
+                }
+                eval_expr(bop->getLHS(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+                return;
+            }
+            eval_expr(bop->getLHS(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            eval_expr(bop->getRHS(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            return;
+        }
+
+        if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(stmt)) {
+            const Expr* obj = mcall->getImplicitObjectArgument();
+            eval_expr(obj, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            for (const Expr* arg : mcall->arguments())
+                eval_expr(arg, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            const auto* method = mcall->getMethodDecl();
+            if (method) {
+                const llvm::ArrayRef<const Expr*> args(mcall->getArgs(), mcall->getNumArgs());
+                if (obj && is_tracked_owner_type(obj->getType()) && is_consuming_method(method)) {
+                    invalidate_owners(extract_owner_keys(obj, state), state, mcall);
+                } else {
+                    invalidate_conn_destroy_call(method, args, state);
+                }
+                invalidate_consumed_lease_args(method, args, 0, state, mcall);
+            }
+            return;
+        }
+
+        if (const auto* call = dyn_cast<CallExpr>(stmt)) {
+            eval_expr(call->getCallee(), state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            for (const Expr* arg : call->arguments())
+                eval_expr(arg, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            const FunctionDecl* callee = call->getDirectCallee();
+            unsigned arg_offset = 0;
+            if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(call)) {
+                if (const auto* method = dyn_cast_or_null<CXXMethodDecl>(callee);
+                    method && !method->isStatic()) {
+                    arg_offset = 1;
+                }
+                if (ocall->getOperator() == OO_Equal && ocall->getNumArgs() >= 1 &&
+                    is_tracked_owner_type(ocall->getArg(0)->getType())) {
+                    invalidate_owners(extract_owner_keys(ocall->getArg(0), state), state, ocall);
+                }
+            }
+            if (callee) {
+                const llvm::ArrayRef<const Expr*> args(call->getArgs(), call->getNumArgs());
+                invalidate_consumed_lease_args(callee, args, arg_offset, state, call);
+                invalidate_conn_destroy_call(callee, args, state);
+            }
+            return;
+        }
+
+        if (const auto* ctor_expr = dyn_cast<CXXConstructExpr>(stmt)) {
+            for (const Expr* arg : ctor_expr->arguments())
+                eval_expr(arg, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+            if (const CXXConstructorDecl* ctor = ctor_expr->getConstructor()) {
+                invalidate_consumed_lease_args(
+                    ctor,
+                    llvm::ArrayRef<const Expr*>(ctor_expr->getArgs(), ctor_expr->getNumArgs()),
+                    0,
+                    state,
+                    ctor_expr);
+            }
+            return;
+        }
+
+        if (const auto* ref = dyn_cast<DeclRefExpr>(stmt)) {
+            check_var_use(ref, state, report_diagnostics);
+            return;
+        }
+
+        // Do not descend into nested lambdas; they are analyzed as separate functions.
+        if (isa<LambdaExpr>(stmt)) return;
+
+        for (const Stmt* child : stmt->children()) {
+            if (child) eval_expr(child, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
+        }
+    }
+
+    void analyze_function(const FunctionDecl* fn) {
+        if (!fn || !fn->doesThisDeclarationHaveABody() || fn->isDependentContext() ||
+            decl_in_cfg_tcb(fn))
+            return;
+        if (!analyzed_functions.insert(fn).second) return;
+        const auto& source = context.getSourceManager();
+        const SourceLocation loc = source.getExpansionLoc(fn->getLocation());
+        if (!is_runtime_location(loc)) return;
+        Stmt* body = fn->getBody();
+        if (!body) return;
+
+        llvm::DenseSet<const Stmt*> unevaluated_stmts;
+        UnevaluatedStmtCollector(unevaluated_stmts).TraverseStmt(body);
+
+        CFG::BuildOptions opts;
+        opts.AddImplicitDtors = false;
+        opts.AddTemporaryDtors = false;
+        const std::unique_ptr<CFG> cfg = CFG::buildCFG(fn, body, &context, opts);
+        if (!cfg) return;
+
+        const unsigned num_blocks = cfg->getNumBlockIDs();
+        if (num_blocks == 0 || num_blocks > 4096) return;
+
+        // Compute reachable blocks from entry.
+        llvm::BitVector reachable(num_blocks, false);
+        llvm::SmallVector<const CFGBlock*, 64> stack;
+        stack.push_back(&cfg->getEntry());
+        reachable.set(cfg->getEntry().getBlockID());
+        while (!stack.empty()) {
+            const CFGBlock* b = stack.pop_back_val();
+            for (const CFGBlock::AdjacentBlock& succ : b->succs()) {
+                const CFGBlock* s = succ.getReachableBlock();
+                if (s && !reachable.test(s->getBlockID())) {
+                    reachable.set(s->getBlockID());
+                    stack.push_back(s);
+                }
+            }
+        }
+
+        llvm::DenseSet<const Stmt*> cfg_stmts;
+        for (const CFGBlock* b : *cfg) {
+            if (!b || !reachable.test(b->getBlockID())) continue;
+            for (const CFGElement& elem : *b) {
+                if (const auto cfg_stmt = elem.getAs<CFGStmt>()) {
+                    cfg_stmts.insert(cfg_stmt->getStmt());
+                }
+            }
+        }
+
+        std::vector<CfgState> in_states(num_blocks);
+        std::vector<CfgState> out_states(num_blocks);
+        const unsigned entry_bid = cfg->getEntry().getBlockID();
+        in_states[entry_bid].initialized = true;
+        for (const ParmVarDecl* param : fn->parameters()) {
+            if (!param) continue;
+            if (is_tracked_conn_type(param->getType())) {
+                in_states[entry_bid].conn_aliases[param].insert(
+                    ConnKey{param, OwnerKey{}, nullptr});
+            } else if (is_record_ptr_or_ref_type(param->getType())) {
+                in_states[entry_bid].record_aliases[param].insert(
+                    ConnKey{param, OwnerKey{}, nullptr});
+            }
+        }
+        llvm::BitVector in_worklist(num_blocks, false);
+        std::deque<const CFGBlock*> worklist;
+        worklist.push_back(&cfg->getEntry());
+        in_worklist.set(entry_bid);
+
+        const unsigned max_steps = num_blocks * 16 + 64;
+        unsigned steps = 0;
+        while (!worklist.empty() && steps < max_steps) {
+            ++steps;
+            const CFGBlock* b = worklist.front();
+            worklist.pop_front();
+            const unsigned bid = b->getBlockID();
+            in_worklist.reset(bid);
+            if (!in_states[bid].initialized) continue;
+
+            CfgState cur = in_states[bid];
+            for (const CFGElement& elem : *b) {
+                if (const auto cfg_stmt = elem.getAs<CFGStmt>()) {
+                    const Stmt* cfg_s = cfg_stmt->getStmt();
+                    if (!unevaluated_stmts.count(cfg_s)) {
+                        eval_expr(cfg_s, cur, false, cfg_stmts, unevaluated_stmts, true);
+                    }
+                }
+            }
+            out_states[bid] = std::move(cur);
+
+            for (const CFGBlock::AdjacentBlock& succ : b->succs()) {
+                const CFGBlock* s = succ.getReachableBlock();
+                if (!s || !reachable.test(s->getBlockID())) continue;
+                const unsigned sid = s->getBlockID();
+                if (in_states[sid].join_from(out_states[bid])) {
+                    if (!in_worklist.test(sid)) {
+                        in_worklist.set(sid);
+                        worklist.push_back(s);
+                    }
+                }
+            }
+        }
+
+        // Final diagnostic pass over converged block entry states.
+        for (const CFGBlock* b : *cfg) {
+            if (!b || !reachable.test(b->getBlockID()) || !in_states[b->getBlockID()].initialized)
+                continue;
+            CfgState cur = in_states[b->getBlockID()];
+            for (const CFGElement& elem : *b) {
+                if (const auto cfg_stmt = elem.getAs<CFGStmt>()) {
+                    const Stmt* cfg_s = cfg_stmt->getStmt();
+                    if (!unevaluated_stmts.count(cfg_s)) {
+                        eval_expr(cfg_s, cur, true, cfg_stmts, unevaluated_stmts, true);
+                    }
+                }
+            }
+            if (const Stmt* term = b->getTerminatorCondition()) {
+                if (!cfg_stmts.count(term) && !unevaluated_stmts.count(term)) {
+                    eval_expr(term, cur, true, cfg_stmts, unevaluated_stmts, true);
+                }
+            }
+        }
+    }
+
+public:
+    UafCfgGateVisitor(ASTContext& context, std::string checkout)
+        : context(context), checkout(std::move(checkout)) {}
+
+    bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool VisitFunctionDecl(const FunctionDecl* fn) {
+        analyze_function(fn);
+        return true;
+    }
+
+    bool VisitLambdaExpr(const LambdaExpr* lambda) {
+        if (!lambda) return true;
+        if (const CXXMethodDecl* call_op = lambda->getCallOperator()) {
+            analyze_function(call_op);
+            if (const FunctionTemplateDecl* ftd = call_op->getDescribedFunctionTemplate()) {
+                for (const FunctionDecl* spec : ftd->specializations()) analyze_function(spec);
+            }
+        }
+        return true;
+    }
+};
+
+class UafCfgGateConsumer : public ASTConsumer {
+    std::string checkout;
+
+public:
+    explicit UafCfgGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
+
+    void HandleTranslationUnit(ASTContext& context) override {
+        UafCfgGateVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
+    }
+};
+
+class UafCfgGateAction : public PluginASTAction {
+    std::string checkout;
+
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
+        return std::make_unique<UafCfgGateConsumer>(checkout);
+    }
+
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        if (args.size() > 1) return false;
+        if (!args.empty()) checkout = args.front();
+        return true;
+    }
+};
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(
@@ -3926,3 +6044,8 @@ static FrontendPluginRegistry::Add<UafAllocatorGateAction> uaf_allocator_gate_re
 
 static FrontendPluginRegistry::Add<UafHeapGateAction> uaf_heap_gate_registration(
     "rut-uaf-heap-gate", "Disallow raw heap malloc/free/new/delete calls in runtime code");
+
+static FrontendPluginRegistry::Add<UafCfgGateAction> uaf_cfg_gate_registration(
+    "rut-uaf-cfg-gate",
+    "Detect intraprocedural use-after-release of lease/slot aliases and use-after-close/free of "
+    "connections via Clang CFG");

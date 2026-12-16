@@ -402,7 +402,7 @@ struct Shard {
                 return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
             }
         }
-        active_config.set_borrowed(seed);
+        if (!active_config.pinned()) active_config.set_borrowed(seed);
 
         pthread_attr_t attr;
         i32 attr_rc = pthread_attr_init(&attr);
@@ -437,9 +437,10 @@ struct Shard {
         (void)pin_cpu;  // macOS development shards run without CPU affinity.
 #endif
 
+        const RouteConfig* const active = active_config.config_ptr();
         const bool kStartedPasswordNow =
-            !password_gateway_started && seed && seed->requires_password_gateway();
-        if (seed && seed->requires_password_gateway()) {
+            !password_gateway_started && active && active->requires_password_gateway();
+        if (active && active->requires_password_gateway()) {
             auto ready = prepare_password_gateway();
             if (!ready) {
                 pthread_attr_destroy(&attr);
