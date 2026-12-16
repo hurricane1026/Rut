@@ -1304,15 +1304,17 @@ static void record_req_header(
     // unreachable from compiled .rut, but a direct-RIR route can emit more than the
     // table holds — flag it so apply_request_header_overrides fails the request
     // closed rather than silently dropping (and forwarding without) the override.
-    if (c->req_header_override_count >= ConnectionBase::kMaxReqHeaderOverrides) {
+    range_int<0, ConnectionBase::kMaxReqHeaderOverrides> index;
+    if (!index.try_set(c->req_header_override_count)) {
         c->req_header_override_overflow = true;
         return;
     }
-    const u8 index = c->req_header_override_count++;
-    auto& o = c->req_header_overrides[index];
+    const auto next_count = index + range_constant<1>();
+    c->req_header_override_count = next_count.to<decltype(c->req_header_override_count)>();
+    auto& o = index.at(c->req_header_overrides);
     o.name = Str{name, nlen};
     o.value = Str{val, vlen};
-    const u16 bit = static_cast<u16>(1u << index);
+    const auto bit = bounded_remainder<65536>(1u << index.index()).to<u16>();
     c->req_header_remove_mask &= static_cast<u16>(~bit);
     if (append)
         c->req_header_append_mask |= bit;
@@ -1434,11 +1436,15 @@ static void record_resp_header(void* conn,
                                Connection::RespHeaderMutationMode mode) {
     if (conn == nullptr) return;
     auto* c = static_cast<Connection*>(conn);
-    if (c->resp_header_mutation_pending_count >= Connection::kMaxRespHeaderMutations) {
+    range_int<0, Connection::kMaxRespHeaderMutations> index;
+    if (!index.try_set(c->resp_header_mutation_pending_count)) {
         c->resp_header_mutation_pending_overflow = true;
         return;
     }
-    auto& mutation = c->resp_header_mutations[c->resp_header_mutation_pending_count++];
+    const auto next_count = index + range_constant<1>();
+    c->resp_header_mutation_pending_count =
+        next_count.to<decltype(c->resp_header_mutation_pending_count)>();
+    auto& mutation = index.at(c->resp_header_mutations);
     mutation.name = {name, nlen};
     mutation.value = {val, vlen};
     mutation.mode = mode;
