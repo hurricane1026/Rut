@@ -921,7 +921,7 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
     };
     constexpr i32 kMaxWindows = 64;
     Window windows[kMaxWindows];
-    i32 count = 0;
+    range_int<0, kMaxWindows + 1> count;
     auto& doc = snapshot.registry;
     const i64 kId = field(doc, consumer, lit_str("id"));
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
@@ -929,24 +929,31 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
         if (!policy_enabled(doc, record) ||
             !equal(doc, field(doc, record, lit_str("consumerId")), doc, kId))
             continue;
-        if (count == kMaxWindows) return false;
+        range_int<0, kMaxWindows> slot;
+        if (!slot.try_set(count.value())) return false;
+        const auto next_count = slot + range_constant<1>();
         const Window kWindow{policy_time(doc, record, lit_str("notBefore")),
                              policy_time(doc, record, lit_str("expiresAt"))};
         // Keep windows in activation order so one scan can find the first gap.
-        i32 slot = count;
-        while (slot > 0 && windows[slot - 1].start > kWindow.start) {
-            windows[slot] = windows[slot - 1];
-            --slot;
+        while (slot > 0) {
+            const auto previous = slot.max(range_constant<1>()) - range_constant<1>();
+            if (previous.at(windows).start <= kWindow.start) break;
+            slot.at(windows) = previous.at(windows);
+            slot = previous;
         }
-        windows[slot] = kWindow;
-        ++count;
+        slot.at(windows) = kWindow;
+        count = next_count;
     }
     i64 covered_until = snapshot.now;
-    for (i32 i = 0; i < count; ++i) {
-        const auto& window = windows[i];
+    range_int<0, kMaxWindows + 1> position;
+    while (position < count.value()) {
+        range_int<0, kMaxWindows> index;
+        if (!index.try_set(position.value())) return false;
+        const auto& window = index.at(windows);
         if (window.start > covered_until) return false;
         if (!window.end || window.end >= horizon) return true;
         if (window.end > covered_until) covered_until = window.end;
+        position = index + range_constant<1>();
     }
     return false;
 }
