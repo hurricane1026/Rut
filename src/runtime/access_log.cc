@@ -531,7 +531,8 @@ u32 AccessLogRing::available() const {
 
 // Local receivers expect the traditional libc syslog envelope. Network
 // listeners default to RFC 5424 and can opt in to the BSD envelope.
-static bool resolve_syslog_address(const char* endpoint, AccessLogSyslogDestination& out) {
+[[nodiscard]] static bool resolve_syslog_address(const char* endpoint,
+                                                 AccessLogSyslogDestination& out) {
     if (strncmp(endpoint, "unix:", 5) == 0) {
         const char* path = endpoint + 5;
         sockaddr_un local{};
@@ -568,12 +569,12 @@ static bool resolve_syslog_address(const char* endpoint, AccessLogSyslogDestinat
         else
             end = strchr(host, '\0');
     }
-    const auto host_length = end - host;
     char name[256];
-    if (host_length <= 0 ||
-        host_length >=
-            range_int<(sizeof(name)), __int128_t{(sizeof(name))} + 1>{}.template to<i64>())
-        return false;
+    const auto start = reinterpret_cast<uintptr_t>(host);
+    const auto finish = reinterpret_cast<uintptr_t>(end);
+    uintptr_t distance = 0;
+    range_int<1, sizeof(name)> host_length;
+    if (sub_overflow(finish, start, &distance) || !host_length.try_set(distance)) return false;
     range_int<0, 65536> number;
     for (const char* digit = port; *digit != '\0'; ++digit) {
         range_int<'0', '9' + 1> decimal;
@@ -583,8 +584,8 @@ static bool resolve_syslog_address(const char* endpoint, AccessLogSyslogDestinat
             return false;
     }
     if (number == 0) return false;
-    memcpy(name, host, static_cast<size_t>(host_length));
-    name[host_length] = '\0';
+    memcpy(name, host, host_length.to_u64());
+    host_length.at(name) = '\0';
     addrinfo hints{};
     hints.ai_socktype = SOCK_DGRAM;
     hints.ai_protocol = IPPROTO_UDP;
