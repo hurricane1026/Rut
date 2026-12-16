@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/ebpf_handoff_bytecode.h"
 #include "rut/common/range_int.h"
 
@@ -58,22 +59,31 @@ struct EbpfHandoffKernel {
     // they do not prove that the target's TCP output backlog has drained.
     [[nodiscard]] bool next_notification(ebpf::HandoffNotification& out) {
         if (consumer == nullptr || producer == nullptr) return false;
+        range_int<8, __int128_t{UINT32_MAX} + 1> ring_bytes;
+        if (!ring_bytes.try_set(ring_size)) return false;
+        const auto mask = (ring_bytes - range_constant<1>()).to_u64();
+        const auto payload_limit = ring_bytes - range_constant<8>();
         u64* position = consumer;
         const u64* published = producer;
         u64 offset = __atomic_load_n(position, __ATOMIC_RELAXED);
         const u64 kEnd = __atomic_load_n(published, __ATOMIC_ACQUIRE);
-        u8* data = reinterpret_cast<u8*>(producer) + page_size;
+        auto* data = reinterpret_cast<u8*>(producer) + page_size;
+        using RecordWord = u32;  // RUT_32BIT: ABI Linux ring-buffer record length and flags.
         while (offset < kEnd) {
-            auto* record = reinterpret_cast<u32*>(data + (offset & (ring_size - 1u)));
+            auto* record = reinterpret_cast<RecordWord*>(data + (offset & mask));
             const u32 kLength = __atomic_load_n(record, __ATOMIC_ACQUIRE);
             if (kLength & (1u << 31u)) return false;
             const u32 kPayload = kLength & ((1u << 30u) - 1u);
             // The map/program are private to this shard; malformed records are
             // an invariant failure and must not let the consumer overrun them.
-            if (kPayload > ring_size - 8u) return false;
+            const auto payload = range_int{kPayload};
+            if (payload > payload_limit.value()) return false;
+            const auto record_size = align_up<8>(payload + range_constant<8>());
+            auto next = offset;
+            if (!try_add_to(&next, record_size.to_u64()) || next > kEnd) return false;
             const bool kValid = !(kLength & (1u << 30u)) && kPayload == sizeof(out);
             if (kValid) __builtin_memcpy(&out, record + 2, sizeof(out));
-            offset += (kPayload + 8ull + 7ull) & ~7ull;
+            offset = next;
             __atomic_store_n(position, offset, __ATOMIC_RELEASE);
             if (kValid) return true;
         }
@@ -183,15 +193,21 @@ struct EbpfHandoffKernel {
         if (fds[Command] < 0) return "command_map";
         if (packet_verdict && !tunnel) {
             const long kPage = sysconf(_SC_PAGESIZE);
+            range_int<1, __int128_t{UINT32_MAX} + 1> page_bytes;
             range_int<0, (1LL << 25) + 1> ring_entries;
-            if (kPage <= 0 || !ring_entries.try_set(entries)) {
+            if (!page_bytes.try_set(kPage) || !ring_entries.try_set(entries)) {
                 errno = EINVAL;
                 return "ring_size";
             }
-            page_size = static_cast<u32>(kPage);
+            page_size = page_bytes.to<decltype(page_size)>();
             ring_size = page_size;
-            const auto kRingBytes = ring_entries.scaled_by<32>();
-            while (ring_size < kRingBytes.value()) ring_size *= 2u;
+            const auto requested_bytes = ring_entries.scaled_by<32>();
+            while (range_int{ring_size} < requested_bytes.value()) {
+                if (!range_int{ring_size}.scaled_by<2>().to(&ring_size)) {
+                    errno = EINVAL;
+                    return "ring_size";
+                }
+            }
             fds[Ring] = map(BPF_MAP_TYPE_RINGBUF, 0, 0, ring_size);
             if (fds[Ring] < 0) return "ring_map";
             void* mapped_consumer =
