@@ -159,11 +159,12 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                 i64 end = 0;
                 while (end < header.value.len.value() && header.value.ptr[end] != ';') ++end;
                 while (end) {
-                    StrLength last_offset;
-                    if (!last_offset.try_set(end - 1)) return Result::Error;
+                    range_int<1, kI64ExclusiveEnd> prefix;
+                    if (!prefix.try_set(end)) return Result::Error;
+                    const auto last_offset = prefix - range_constant<1>();
                     const char last = header.value.ptr[last_offset.index()];
                     if (last != ' ' && last != '\t') break;
-                    --end;
+                    end = last_offset.value();
                 }
                 const Str kType{header.value.ptr, end};
                 if (dns_ && !equal_ci(header.value, lit_str("application/dns-message")))

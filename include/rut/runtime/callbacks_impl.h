@@ -4664,8 +4664,10 @@ inline bool collect_effective_response_headers(const Connection& conn,
                                 range_constant<Connection::kMaxRespHeaderMutations>();
     range_int<0, max_fields.value() + 1> count;
     auto append = [&](ResponseHeaderKV field) {
-        const auto slot = count;
-        if (slot >= capacity || !count.try_set((slot + range_constant<1>()).value())) return false;
+        range_int<1, max_fields.value() + 1> next;
+        if (count >= capacity || !next.try_set((count + range_constant<1>()).value())) return false;
+        const auto slot = next - range_constant<1>();
+        count = next;
         out[slot.index()] = field;
         return true;
     };
@@ -4869,8 +4871,10 @@ struct ForwardHeaderCursor {
         if (!field.is_connection()) continue;
         const auto& value = field.value;
         auto start = value.start;
-        while (start < value.end.value() && bytes[start.index()] == ' ')
-            start = (start + range_constant<1>()).min(value.end);
+        range_int<0, UINT32_MAX> slot;
+        const auto last = value.end - range_constant<1>();
+        while (slot.try_set_at_most(start, last) && bytes[slot.index()] == ' ')
+            start = (slot + range_constant<1>()).min(value.end);
         constexpr auto close_size = range_constant<5>();
         const auto after = start + close_size;
         if (after > value.end.value()) break;
@@ -7936,11 +7940,12 @@ inline bool rewrite_request_line_path(Connection& conn) {
     Http1BufferExtent pos;
     constexpr auto one = range_constant<1>();
     auto find_space = [&]() {
-        while (pos < total.value()) {
-            const auto c = buf[pos.index()];
+        range_int<1, UINT32_MAX + 1LL> next;
+        while (next.try_set_at_most(pos + one, total)) {
+            const auto c = buf[(next - one).index()];
             if (c == ' ') return true;
             if (c == '\r' || c == '\n') return false;
-            pos = (pos + one).min(total);
+            pos = next;
         }
         return false;
     };
@@ -8222,35 +8227,39 @@ inline void strip_ws_extensions(Connection& conn) {
     if (!byte_span_offset_within(
             data, total.value(), req.path.ptr, target_len.value(), &target_start_value))
         return false;
-    range_int<0, __int128_t{UINT32_MAX} + 1> target_start;
-    if (!target_start.try_set(target_start_value)) return false;
-    if (target_len.value() == 0 || data[target_start.index()] != '/') return false;
+    range_int<0, UINT32_MAX> target_start;
+    if (target_len == 0 || !target_start.try_set(target_start_value) ||
+        data[target_start.index()] != '/')
+        return false;
     const u8* path = data + target_start.index();
 
-    range_int<0, __int128_t{UINT32_MAX} + 1> position;
+    Http1BufferExtent position;
+    range_int<1, UINT32_MAX + 1LL> next;
+    constexpr auto one = range_constant<1>();
     i64 path_length = target_len.value();
     bool found_query = false;
-    while (position.value() < target_len.value()) {
-        const u8 c = path[position.index()];
+    while (next.try_set_at_most(position + one, target_len)) {
+        const auto slot = next - one;
+        const u8 c = path[slot.index()];
         if (c == '#') return false;
         if (!found_query && c == '?') {
-            path_length = position.value();
+            path_length = slot.value();
             found_query = true;
         }
-        if (!position.try_set((position + range_constant<1>()).value())) return false;
+        position = next;
     }
     if (path_length == 0) return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> path_len;
     if (!path_len.try_set(path_length)) return false;
 
     position = {};
-    while (position.value() < path_len.value()) {
-        const u8 c = path[position.index()];
+    while (next.try_set_at_most(position + one, path_len)) {
+        const auto slot = next - one;
+        const u8 c = path[slot.index()];
         if (c < 0x21 || c == 0x7f || c == '%' || c == '#') return false;
-        if (position.value() > 0 && c == '/' &&
-            path[(position - range_constant<1>()).max(range_int<0, 1>{}).index()] == '/')
+        if (slot > 0 && c == '/' && path[(slot - one).max(range_constant<0>()).index()] == '/')
             return false;
-        if (!position.try_set((position + range_constant<1>()).value())) return false;
+        position = next;
     }
     range_int<1, __int128_t{UINT32_MAX} + 2> segment_start = range_constant<1>();
     range_int<1, __int128_t{UINT32_MAX} + 2> segment_position = range_constant<1>();
@@ -9803,8 +9812,10 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                 Http1BufferExtent begin;
                 auto end = raw;
                 const char* p = field.raw_value.ptr;
-                while (begin < end.value() && p[begin.index()] == ' ')
-                    begin = (begin + one).min(end);
+                range_int<0, UINT32_MAX> slot;
+                const auto last = end - one;
+                while (slot.try_set_at_most(begin, last) && p[slot.index()] == ' ')
+                    begin = (slot + one).min(end);
                 while (end > begin.value()) {
                     const auto previous = end.max(one) - one;
                     if (p[previous.index()] != ' ') break;
@@ -13725,7 +13736,10 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
         const auto end = cursor;
         const auto n = end - start;
         const char* candidate = v + start.index();
-        if (n >= token.value() && (n == token.value() || candidate[token.index()] == '/') &&
+        range_int<0, INT64_MAX> separator;
+        if (n >= token.value() &&
+            (n == token.value() ||
+             (separator.try_set(token.value()) && candidate[separator.index()] == '/')) &&
             http_header_name_eq_ci(candidate, token.value(), tok, token.value()))
             return true;
     }

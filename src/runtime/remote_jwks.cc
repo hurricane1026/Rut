@@ -529,6 +529,7 @@ u16 read16(const u8* data) {
 [[nodiscard]] bool jwks_dns_name(
     const u8* packet, i64 length, i64* offset, bool (&known)[512], char (&out)[254]) {
     using PacketOffset = range_int<0, 513>;
+    using PacketSlot = range_int<0, 512>;
     PacketOffset wire_size, initial;
     if (!wire_size.try_set(length) || !initial.try_set(*offset) || initial.value() >= length)
         return false;
@@ -540,16 +541,18 @@ u16 read16(const u8* data) {
     range_int<0, 17> jumps;
     for (i64 labels = 0; labels < 128; ++labels) {
         if (cursor >= limit) return false;
-        PacketOffset start;
+        PacketSlot start;
         if (!start.try_set(cursor - packet)) return false;
         const u8 count = *cursor;
         cursor += range_constant<1>().index();
         if ((count & 0xc0) == 0xc0) {
             if (cursor >= limit || !jumps.try_set((jumps + range_constant<1>()).value()))
                 return false;
-            const auto target = bounded_remainder<64>(count).scaled_by<256>() + range_int{*cursor};
+            const auto pointer = bounded_remainder<64>(count).scaled_by<256>() + range_int{*cursor};
             cursor += range_constant<1>().index();
-            if (target < 12 || target.value() >= start.value() || !known[target.index()])
+            range_int<12, 512> target;
+            if (!target.try_set(pointer.value()) || target >= start.value() ||
+                !known[target.index()])
                 return false;
             known[start.index()] = true;
             if (!compressed_end) compressed_end = cursor;
@@ -1277,8 +1280,10 @@ bool JwksFetch::accept_discovery(u64 now) {
     }
     if (configuration_.discovery_cache_seconds) {
         const Str kAddress = discovery_selected_address();
-        __builtin_memcpy(discovery_address_, kAddress.ptr, kAddress.len.value());
-        discovery_address_[kAddress.len.index()] = 0;
+        range_int<0, sizeof(discovery_address_)> end;
+        if (!end.try_set(kAddress.len.value())) return false;
+        if (end != 0) __builtin_memcpy(discovery_address_, kAddress.ptr, end.to_u64());
+        discovery_address_[end.index()] = 0;
     }
     if (configuration_.conditional_discovery || configuration_.discovery_cache_seconds)
         discovery_accepted_at_ = now;
