@@ -15645,14 +15645,12 @@ inline u32 strict_response_date(char* out, u64 now_us) {
 namespace detail {
 [[nodiscard]] inline Str trim_response_ows(Str raw, bool trim_trailing) {
     if (!raw.ptr || raw.len == 0) return raw;
-    StrLength start;
+    range_int<0, INT64_MAX> start;
     auto end = raw.len;
     constexpr auto one = range_constant<1>();
     const auto last_byte = end.max(one) - one;
-    while (start <= last_byte.value()) {
-        const auto index = start.min(last_byte);
-        if (!header_ows(byte_value(raw.ptr[index.index()]))) break;
-        start = index + one;
+    while (header_ows(byte_value(raw.ptr[start.index()]))) {
+        if (!start.try_set_at_most(start + one, last_byte)) return {raw.ptr + raw.len.index(), 0};
     }
     while (trim_trailing && end > start.value()) {
         const auto last = end.max(one) - one;
