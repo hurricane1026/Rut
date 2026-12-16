@@ -221,7 +221,8 @@ bool Es256Policies::load(const Str* configuration_values, u32 configuration_coun
         return false;
     if (!configuration_count) return true;
     if (!arena.init(4096)) return false;
-    policies = static_cast<Es256Policy*>(arena.alloc(sizeof(Es256Policy) * configuration_count));
+    const auto policy_bytes = range_int{configuration_count}.scaled_by<sizeof(Es256Policy)>();
+    policies = reinterpret_cast<Es256Policy*>(arena.alloc(policy_bytes));
     if (!policies) {
         destroy();
         return false;
@@ -242,7 +243,8 @@ bool Es256Policies::load(const Str* configuration_values, u32 configuration_coun
         __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len.value());
         configurations[i] = {bytes, configuration_values[i].len.value()};
     }
-    rows = static_cast<Row*>(arena.alloc(sizeof(Row) * kMaxShards));
+    rows =
+        reinterpret_cast<Row*>(arena.alloc(range_constant<kMaxShards>().scaled_by<sizeof(Row)>()));
     if (!rows) {
         destroy();
         return false;
@@ -312,7 +314,7 @@ bool Es256Policies::activate(u32 shard) {
             if (!monotonic_ms || !remote->last_success || remote->empty ||
                 monotonic_ms < remote->last_success ||
                 sub_overflow(monotonic_ms, remote->last_success, &age) ||
-                age >= static_cast<u64>(policies[i].remote().max_age_seconds) * 1000)
+                age >= range_int{policies[i].remote().max_age_seconds}.scaled_by<1000>().to_u64())
                 return false;
             if (remote->use_alternate) verifiers = &remote->alternate;
         }
@@ -359,9 +361,11 @@ void Es256Policies::maintain(u32 shard, u64 monotonic_ms) {
             remote->validator.clear();
         if (remote->fetch.state() != HttpsFetch::State::Busy) {
             if (monotonic_ms < remote->next_attempt) continue;
-            if (!remote->fetch.start(
+            decltype(policy.timeout_seconds) timeout_ms;
+            if (!range_int{policy.timeout_seconds}.scaled_by<1000>().to(&timeout_ms) ||
+                !remote->fetch.start(
                     monotonic_ms,
-                    policy.timeout_seconds * 1000,
+                    timeout_ms,
                     policy.conditional_requests ? &remote->validator : nullptr,
                     jwks_refresh_deadline(remote->last_success, policy.max_age_seconds))) {
                 remote->next_attempt =
