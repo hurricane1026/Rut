@@ -173,7 +173,7 @@ inline bool route_host_from_authority(Str authority, char output[254], u16* leng
         output[output_index.index()] = route_host_lower(authority.ptr[output_index.index()]);
         if (!output_index.try_set((output_index + range_constant<1>()).value())) return false;
     }
-    output[end.index()] = '\0';
+    output[output_index.index()] = '\0';
     if (!route_host_pattern_valid({output, end.value()})) {
         // A valid URI reg-name can be outside the DNS scope grammar. Retain
         // global-route eligibility; it must never be mistaken for a DNS scope.
