@@ -24,9 +24,12 @@ void h1ws_h2_drive(Loop*, Connection&);
     if (!limit.try_set(capacity) || count < 0) return 0;
     auto remaining = limit;
     auto put = [&] [[nodiscard]] (Str value) {
-        const auto used = (limit - remaining).max(range_constant<0>());
-        if (!remaining.try_set((remaining - value.len).value())) return false;
-        if (!value.empty()) __builtin_memcpy(output + used.index(), value.ptr, value.len.to_u64());
+        if (value.empty()) return true;
+        range_int<0, INT64_MAX> origin;
+        if (!origin.try_set((limit - remaining).value()) ||
+            !remaining.try_set((remaining - value.len).value()))
+            return false;
+        __builtin_memcpy(output + origin.index(), value.ptr, value.len.to_u64());
         return true;
     };
     Str status{};
