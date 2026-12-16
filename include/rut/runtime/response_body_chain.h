@@ -332,10 +332,15 @@ struct ResponseBodyChain {
     [[nodiscard]] static constexpr bool matches_buffered_length(
         i64 buffered, i64 header, i64 received, i64 completed, i64 newly_copied) {
         if (buffered < 0 || header < 0 || received < 0 || completed < 0 || newly_copied < 0 ||
-            completed > received || buffered > INT64_MAX - completed ||
-            header > INT64_MAX - received || header + received > INT64_MAX - newly_copied)
+            completed > received || buffered < header)
             return false;
-        return buffered + completed == header + received + newly_copied;
+        constexpr auto zero = range_constant<0>();
+        const auto prior = range_int{completed}.max(zero);
+        if (buffered > (range_constant<INT64_MAX>() - prior).value()) return false;
+        const auto present =
+            (range_int{buffered}.max(zero) - range_int{header}.max(zero)).max(zero);
+        const auto retained = (range_int{received}.max(zero) - prior).max(zero);
+        return (present - retained).value() == newly_copied;
     }
 
     // Record bytes a direct recv wrote straight into write_ptr()'s
