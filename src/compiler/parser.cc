@@ -251,6 +251,21 @@ struct Parser {
         return false;
     }
 
+    [[nodiscard]] static bool decode_hex_escape(Str raw, i64* cursor, u8* value) {
+        range_int<0, INT64_MAX - 2> escape;
+        if (!escape.try_set(*cursor)) return false;
+        const auto first = escape + range_constant<1>();
+        const auto second = escape + range_constant<2>();
+        if (second >= raw.len.value()) return false;
+        HexDigit hi, lo;
+        if (!decode_hex_digit(raw.ptr[first.index()], &hi) ||
+            !decode_hex_digit(raw.ptr[second.index()], &lo))
+            return false;
+        *value = (hi.scaled_by<16>() + lo).to<u8>();
+        *cursor = second.value();
+        return true;
+    }
+
     // Decode source integers once for expressions and bounded configuration
     // fields. Keep the original token text/span for diagnostics. Check before
     // multiplying so arbitrarily long inputs cannot wrap into a valid value.
@@ -401,19 +416,11 @@ struct Parser {
                     case '"':
                         value = '"';
                         break;
-                    case 'x': {
-                        if (i + 2 >= raw.len.value())
+                    case 'x':
+                        if (!decode_hex_escape(raw, &i, &value))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                        HexDigit hi, lo;
-                        if (!decode_hex_digit(raw.ptr[i + 1], &hi) ||
-                            !decode_hex_digit(raw.ptr[i + 2], &lo))
-                            return frontend_error(
-                                FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                        value = (hi.scaled_by<16>() + lo).to<u8>();
-                        i += 2;
                         break;
-                    }
                     default:
                         return frontend_error(
                             FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
@@ -472,19 +479,11 @@ struct Parser {
                     case '"':
                         value = '"';
                         break;
-                    case 'x': {
-                        if (i + 2 >= raw.len.value())
+                    case 'x':
+                        if (!decode_hex_escape(raw, &i, &value))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                        HexDigit hi, lo;
-                        if (!decode_hex_digit(raw.ptr[i + 1], &hi) ||
-                            !decode_hex_digit(raw.ptr[i + 2], &lo))
-                            return frontend_error(
-                                FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                        value = (hi.scaled_by<16>() + lo).to<u8>();
-                        i += 2;
                         break;
-                    }
                     default:
                         return frontend_error(
                             FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
@@ -548,19 +547,11 @@ struct Parser {
                     case '"':
                         value = '"';
                         break;
-                    case 'x': {
-                        if (i + 2 >= raw.len.value())
+                    case 'x':
+                        if (!decode_hex_escape(raw, &i, &value))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                        HexDigit hi, lo;
-                        if (!decode_hex_digit(raw.ptr[i + 1], &hi) ||
-                            !decode_hex_digit(raw.ptr[i + 2], &lo))
-                            return frontend_error(
-                                FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                        value = (hi.scaled_by<16>() + lo).to<u8>();
-                        i += 2;
                         break;
-                    }
                     default:
                         return frontend_error(
                             FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
@@ -618,19 +609,11 @@ struct Parser {
                     case '"':
                         value = '"';
                         break;
-                    case 'x': {
-                        if (i + 2 >= raw.len.value())
+                    case 'x':
+                        if (!decode_hex_escape(raw, &i, &value))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                        HexDigit hi, lo;
-                        if (!decode_hex_digit(raw.ptr[i + 1], &hi) ||
-                            !decode_hex_digit(raw.ptr[i + 2], &lo))
-                            return frontend_error(
-                                FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                        value = (hi.scaled_by<16>() + lo).to<u8>();
-                        i += 2;
                         break;
-                    }
                     default:
                         return frontend_error(
                             FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
