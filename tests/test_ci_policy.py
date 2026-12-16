@@ -53,9 +53,12 @@ class CIPolicyTests(unittest.TestCase):
             'include/rut/common/linear_type.h',
             'CMakeLists.txt',
             'tests/test_linear_lease.cc',
+            'scripts/check_uaf_inventory.py',
+            'scripts/clang/uaf-baseline.json',
             'tests/test_ws_shutdown_deadline.cc',
         ):
             self.assertTrue(plan.classify([path])['sanitizer'], path)
+            self.assertTrue(plan.classify([path])['models'], path)
         for path in (
             'docs/testing.md',
             '.github/workflows/ci.yml',

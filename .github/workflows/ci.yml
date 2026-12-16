@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   plan:
-    name: CI scope and policy checks
+    name: Select CI scope and validate policies
     runs-on: ubuntu-24.04
     outputs:
       native: ${{ steps.scope.outputs.native }}
@@ -80,11 +80,40 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          python3 scripts/check_uaf_inventory.py --base "$BASE_SHA"
           if [[ -n "$BASE_SHA" ]]; then
             python3 scripts/plan_ci.py --base "$BASE_SHA" --output "$GITHUB_OUTPUT"
           else
             python3 scripts/plan_ci.py --output "$GITHUB_OUTPUT"
           fi
+
+  acceptance:
+    # Preserve the stable check name even when the native matrix is omitted.
+    name: CI scope and policy checks
+    needs: [plan, test, runtime-state-model, sanitizer]
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require success for every selected job
+        env:
+          PLAN: ${{ needs.plan.result }}
+          NATIVE: ${{ needs.plan.outputs.native }}
+          MODELS: ${{ needs.plan.outputs.models }}
+          SANITIZER: ${{ needs.plan.outputs.sanitizer }}
+          TEST_RESULT: ${{ needs.test.result }}
+          MODEL_RESULT: ${{ needs.runtime-state-model.result }}
+          SANITIZER_RESULT: ${{ needs.sanitizer.result }}
+        run: |
+          [[ "$PLAN" == success ]]
+          check_result() {
+            case "$1/$2" in
+              true/success|false/skipped) return 0 ;;
+              *) echo "::error::$3 selected=$1 result=$2"; return 1 ;;
+            esac
+          }
+          check_result "$NATIVE" "$TEST_RESULT" "Native matrix"
+          check_result "$MODELS" "$MODEL_RESULT" "Runtime model"
+          check_result "$SANITIZER" "$SANITIZER_RESULT" "Sanitizer"
 
   format:
     name: clang-format
@@ -319,7 +348,8 @@ jobs:
           python3 scripts/test_uaf_allocator_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_heap_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_cfg_gate.py build/check_u64_to_i64.so --clang clang-22
-          audit_args=()
+          python3 scripts/check_uaf_inventory.py --print-args > build/uaf-args.txt
+          mapfile -t audit_args < build/uaf-args.txt
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
               git fetch --unshallow --no-tags origin
@@ -383,31 +413,12 @@ jobs:
             --mixed-sign-compare-inventory mixed-sign-comparisons.txt \
             --uaf-pointer-inventory uaf-pointer-fields.jsonl \
             --strict-uaf-pointers \
-            --allow-uaf-pointer-in include/rut/runtime/connection_base.h \
-            --allow-uaf-pointer-in include/rut/runtime/crypto_c.h \
-            --allow-uaf-pointer-in include/rut/runtime/grpc_proxy_state.h \
-            --allow-uaf-pointer-in include/rut/runtime/ws_terminate.h \
-            --allow-uaf-pointer-in src/runtime/password_gateway.cc \
             --uaf-allocator-inventory uaf-allocator-calls.jsonl \
             --strict-uaf-allocators \
-            --allow-uaf-escape-in include/rut/runtime/callbacks_grpc.h \
-            --allow-uaf-escape-in include/rut/runtime/connection_base.h \
-            --allow-uaf-escape-in include/rut/runtime/epoll_event_loop.h \
-            --allow-uaf-escape-in include/rut/runtime/event_loop.h \
-            --allow-uaf-escape-in include/rut/runtime/iouring_event_loop.h \
-            --allow-uaf-escape-in include/rut/runtime/receive_headroom.h \
-            --allow-uaf-escape-in include/rut/runtime/response_body_chain.h \
-            --allow-uaf-escape-in src/runtime/arena.cc \
-            --allow-uaf-escape-in src/runtime/ws_deflate.cc \
-            --allow-uaf-escape-in src/runtime/ws_h2.cc \
             --uaf-heap-inventory uaf-heap-calls.jsonl \
             --strict-uaf-heap \
-            --allow-uaf-heap-in include/rut/runtime/compile_to_config.h \
-            --allow-uaf-heap-in include/rut/runtime/route_table.h \
-            --allow-uaf-heap-in src/runtime/tls.cc \
             --uaf-cfg-inventory uaf-cfg-findings.jsonl \
             --strict-uaf-cfg \
-            --allow-uaf-cfg-in include/rut/runtime/iouring_event_loop.h \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
             --strict-signed-buffer-function rut::build_redirect_response \
@@ -501,6 +512,10 @@ jobs:
             --strict-u32-parameters-in include/rut/runtime/ws_terminate.h \
             --strict-u32-parameters-in src/runtime/timer_list_contract.cc \
             "${audit_args[@]}"
+      - name: Verify Linux Debug UAF inventory
+        if: matrix.compiler == 'clang' && matrix.shard == 1 && matrix.build_type == 'Debug'
+        run: python3 scripts/check_uaf_inventory.py --reports . | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
       - name: Compare range_int code generation with native integers
         if: matrix.compiler == 'clang' && matrix.shard == 1
         run: |
@@ -925,10 +940,15 @@ jobs:
           submodules: recursive
       - name: Install tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libboost-dev
+          bash scripts/setup_llvm_apt.sh
+          sudo apt-get install -y clang-22 libclang-rt-22-dev cmake ninja-build libboost-dev
       - name: Configure
-        run: cmake -B build -G Ninja -DRUT_ENABLE_JIT=OFF -DRUT_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
+        # Keep debug checks and symbols. The HTTP/2 wide-length test scans
+        # multi-GiB inputs and exceeds the sanitizer timeout at -O0.
+        run: |
+          CC=clang-22 CXX=clang++-22 cmake -B build -G Ninja \
+            -DRUT_ENABLE_JIT=OFF -DRUT_SANITIZE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -g -DDEBUG'
       - name: Build
         run: ninja -C build
       - name: Test

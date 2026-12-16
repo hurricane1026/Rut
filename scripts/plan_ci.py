@@ -30,7 +30,10 @@ def classify(paths):
             token in path for token in ('model', 'mutation', 'verifier', 'scheduler', 'timer', 'retirement'))
         sanitizer |= (
             path.startswith(('include/rut/runtime/', 'src/runtime/', 'include/rut/common/', 'cmake/'))
-            or path == 'CMakeLists.txt'
+            or path in ('CMakeLists.txt', 'scripts/check_uaf_inventory.py',
+                        'scripts/clang/uaf-baseline.json', 'scripts/clang/check_u64_to_i64.cc',
+                        'scripts/check_u64_to_i64.py')
+            or path.startswith('scripts/test_uaf_')
             or (path.startswith('tests/') and any(
                 token in path for token in (
                     'uaf', 'lease', 'slice', 'slab', 'pool_handle', 'flight_ledger', 'buf_span',
@@ -38,7 +41,8 @@ def classify(paths):
                     'sanitizer', 'asan', 'lifecycle', 'reclaim', 'network', 'integration',
                 )))
         )
-    return {'native': native, 'format': formatting, 'models': models, 'sanitizer': sanitizer}
+    return {'native': native, 'format': formatting, 'models': models or sanitizer,
+            'sanitizer': sanitizer}
 
 
 def matrix(full):
