@@ -17,6 +17,8 @@ inline const char* concat_bytes(SliceArena* arena, Str left, Str right, i32 limi
     const auto total = left_length + right_length;
     range_int<0, 8193> total_length;
     if (!total_length.try_set(total.value())) return nullptr;
+    range_int<0, 8192> right_start;
+    if (right_length.value() && !right_start.try_set(left_length.value())) return nullptr;
     range_int<1, 8193> allocation;
     if (total_length.value() == 0)
         allocation = range_constant<1>();
@@ -30,7 +32,7 @@ inline const char* concat_bytes(SliceArena* arena, Str left, Str right, i32 limi
     if (!result) return nullptr;
     if (left_length.value()) __builtin_memcpy(result, left.ptr, left_length.to_u64());
     if (right_length.value())
-        __builtin_memcpy(result + left_length.to_u64(), right.ptr, right_length.to_u64());
+        __builtin_memcpy(result + right_start.index(), right.ptr, right_length.to_u64());
     return result;
 }
 }  // namespace rut
