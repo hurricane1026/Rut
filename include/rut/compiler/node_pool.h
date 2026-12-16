@@ -125,12 +125,11 @@ public:
 private:
     void copy_from(const NodePool& other) {
         const auto limit = range_int{other.len};
+        const auto last = limit.max(range_constant<1>()) - range_constant<1>();
         for (Count i; i < limit.value();) {
-            if (!push(other[i.index()])) break;
-            if (!i.try_set((i + range_constant<1>()).value())) {
-                failed_ = true;
-                break;
-            }
+            const Index index = i.min(last);
+            if (!push(other[index.index()])) break;
+            i = index + range_constant<1>();
         }
         failed_ |= !other.ok();
     }
@@ -171,13 +170,12 @@ private:
                     failed_ = true;
                     return nullptr;
                 }
+                const auto last = chunks.max(range_constant<1>()) - range_constant<1>();
                 for (Count i; i < chunks.value();) {
-                    directory[i.index()] = chunks_[i.index()];
-                    order[i.index()] = address_order_[i.index()];
-                    if (!i.try_set((i + range_constant<1>()).value())) {
-                        failed_ = true;
-                        return nullptr;
-                    }
+                    const Index index = i.min(last);
+                    directory[index.index()] = chunks_[index.index()];
+                    order[index.index()] = address_order_[index.index()];
+                    i = index + range_constant<1>();
                 }
                 chunks_ = directory;
                 address_order_ = order;
