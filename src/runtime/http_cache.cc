@@ -337,19 +337,21 @@ struct ResponseInfo {
         response.content_length != (response_len - range_int(parser.header_end)).value())
         return false;
     using ResponseSize = range_int<0, kI64ExclusiveEnd>;
+    using ResponseSlot = range_int<0, INT64_MAX>;
     ResponseSize capacity_size;
     if (!capacity_size.try_set(capacity)) return false;
     ResponseSize remaining = capacity_size;
     auto add = [&] [[nodiscard]] (const void* p, i64 n) {
         ResponseSize count;
         if (!count.try_set(n) || count.value() > remaining.value() || (n != 0 && !p)) return false;
+        if (count == 0) return true;
         const auto next_remaining_wide = remaining - count;
         ResponseSize next_remaining;
         if (!next_remaining.try_set(next_remaining_wide.value())) return false;
         const auto offset_wide = capacity_size - remaining;
-        ResponseSize offset;
+        ResponseSlot offset;
         if (!offset.try_set(offset_wide.value())) return false;
-        if (n != 0) __builtin_memcpy(out + offset.index(), p, count.to_u64());
+        __builtin_memcpy(out + offset.index(), p, count.to_u64());
         remaining = next_remaining;
         return true;
     };

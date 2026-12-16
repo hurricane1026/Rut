@@ -1347,6 +1347,7 @@ struct FrameResult {
         return {0, true};
     OutWriter w{out, capacity.value()};
     StrLength pos;
+    using FrameStart = range_int<0, __int128_t{INT64_MAX} - kFrameHeader.value() + 1>;
 
     if (recv_credit_failed) {
         goaway_sent =
@@ -1425,9 +1426,11 @@ struct FrameResult {
         }
         const auto available = (input - pos).max(range_constant<0>());
         if (available < kFrameHeader.value()) break;
+        FrameStart header_start;
+        if (!header_start.try_set(pos.value())) break;
+        const auto* frame = in + header_start.index();
         Http2FrameHeader h;
-        if (parse_frame_header(in + pos.index(), kFrameHeaderSize, &h) != ParseStatus::Complete)
-            break;
+        if (parse_frame_header(frame, kFrameHeaderSize, &h) != ParseStatus::Complete) break;
         if (h.length > our_settings.max_frame_size) {
             goaway_sent = w.emit<kLongControlFrame>(
                               write_goaway, last_stream_id, Http2Error::FrameSizeError) ||
@@ -1500,8 +1503,7 @@ struct FrameResult {
         }
 
         const auto left = (available - frame_size).max(range_constant<0>());
-        const FrameResult result =
-            handle_frame(*this, h, in + pos.index() + kFrameHeader.index(), w, cb_ctx);
+        const FrameResult result = handle_frame(*this, h, frame + kFrameHeader.index(), w, cb_ctx);
         if (result.wait_for_output) break;
         pos = (input - left).max(range_constant<0>());
         if (result.error != Http2Error::NoError || recv_credit_failed) {
