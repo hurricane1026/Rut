@@ -44,6 +44,26 @@ class CIPolicyTests(unittest.TestCase):
         flags = plan.classify(['scripts/setup_llvm_apt.sh'])
         self.assertTrue(flags['native'])
         self.assertTrue(flags['format'])
+        self.assertFalse(flags['sanitizer'])
+
+    def test_runtime_and_memory_changes_require_sanitizer_gate(self):
+        for path in (
+            'include/rut/runtime/callbacks_impl.h',
+            'src/runtime/ws_h2.cc',
+            'include/rut/common/linear_type.h',
+            'CMakeLists.txt',
+            'tests/test_linear_lease.cc',
+            'tests/test_ws_shutdown_deadline.cc',
+        ):
+            self.assertTrue(plan.classify([path])['sanitizer'], path)
+        for path in (
+            'docs/testing.md',
+            '.github/workflows/ci.yml',
+            'scripts/plan_ci.py',
+            'src/compiler/analyze.cc',
+            'tests/test_frontend.cc',
+        ):
+            self.assertFalse(plan.classify([path])['sanitizer'], path)
 
     def test_pr_selection_retains_units_smoke_and_changed_integration(self):
         def test(name, command, labels=()):
