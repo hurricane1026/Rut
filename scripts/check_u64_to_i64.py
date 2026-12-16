@@ -61,6 +61,7 @@ UAF_VOID_PTR_MESSAGE = (
 )
 UAF_ORIGIN_MESSAGE = 'type source introduces a raw UAF-prone pointer field'
 UAF_FIELD_MESSAGES = (
+    'persistent runtime storage retains rut_crypto_span_v1; keep borrowed spans local to the call',
     UAF_POOLED_PTR_MESSAGE,
     UAF_RCU_PTR_MESSAGE,
     UAF_SLICE_PTR_MESSAGE,

@@ -674,6 +674,59 @@ def main():
             raise RuntimeError('legacy UAF pointer baseline did not pass as expected:\n' +
                                baseline.stdout + baseline.stderr)
 
+        # Keep the C descriptor available to synchronous callers. The driver
+        # must reject each persistent use even when the data field is unchanged.
+        crypto_include = '#include "rut/runtime/hardened.h"\n#include "rut/runtime/crypto_c.h"\n'
+        runtime_src.write_text(crypto_include + (
+            'void consume(const rut_crypto_span_v1*);\n'
+            'void sync_call(const unsigned char* bytes) {\n'
+            '    const rut_crypto_span_v1 parts[] = {{bytes, 1}};\n'
+            '    consume(parts);\n'
+            '}\n'
+        ))
+        strict = [*driver, '--strict-uaf-pointers']
+        local = run(strict, cwd=root)
+        if local.returncode or inventory.read_text().strip():
+            raise RuntimeError('synchronous crypto spans rejected:\n' + local.stdout + local.stderr)
+
+        runtime_src.write_text(crypto_include + (
+            'using Alias = rut_crypto_span_v1;\n'
+            'struct Saved {\n'
+            '    rut_crypto_span_v1 value;\n'
+            '    const Alias* address;\n'
+            '    Alias batch[2];\n'
+            '    const Alias& reference;\n'
+            '};\n'
+            'struct Derived : Alias {};\n'
+            'rut_crypto_span_v1 global;\n'
+            'void retain() { static Alias cached; }\n'
+            'template <class T> struct Wrapper { T item; };\n'
+            'struct Wrapped { Wrapper<Alias> saved; };\n'
+        ))
+        saved = run(strict, cwd=root)
+        rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        rejected = {row['line'] for row in rows
+                    if row['path'] == 'src/runtime/probe.cc' and row['rejected']
+                    and row['message'].startswith('persistent runtime storage retains rut_crypto_span_v1')}
+        if saved.returncode != 1 or not {5, 6, 7, 8, 10, 11, 12, 14}.issubset(rejected):
+            raise RuntimeError('persistent crypto spans missed:\n' + saved.stdout + saved.stderr)
+
+        # A second byte pointer in the same record must still fail strict mode.
+        crypto_header = root / 'include' / 'rut' / 'runtime' / 'crypto_c.h'
+        original = crypto_header.read_text()
+        crypto_header.unlink()
+        crypto_header.write_text(original.replace('} rut_crypto_span_v1;',
+                                                  '    const uint8_t* extra;\n} rut_crypto_span_v1;'))
+        runtime_src.write_text(crypto_include)
+        extra = run(strict, cwd=root)
+        rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if extra.returncode != 1 or not any(
+                row['path'] == 'include/rut/runtime/crypto_c.h' and row['rejected']
+                and row['message'] == SLICE_MESSAGE for row in rows):
+            raise RuntimeError('extra crypto pointer allowed:\n' + extra.stdout + extra.stderr)
+        crypto_header.unlink()
+        crypto_header.symlink_to(ROOT / 'include' / 'rut' / 'runtime' / 'crypto_c.h')
+
         # Changing ONLY the direct type alias used by an unchanged runtime field must fail.
         runtime_src.write_text(
             baseline_prefix.replace('using SessionContext = i64;', 'using SessionContext = void*;')

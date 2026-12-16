@@ -3232,6 +3232,32 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
         return false;
     }
 
+    // The v1 C ABI carries a caller-owned byte range for one synchronous call.
+    // Audit storage of the whole descriptor, including by value. Only its exact
+    // ABI member is allowed to hold the address, never the surrounding header.
+    static constexpr const char* kStoredCryptoSpan =
+        "persistent runtime storage retains rut_crypto_span_v1; keep borrowed spans local to the "
+        "call";
+
+    static bool is_crypto_span(const CXXRecordDecl* record) {
+        return record && record->getIdentifier() && record->getName() == "rut_crypto_span_v1" &&
+               record->getDeclContext()->getRedeclContext()->isTranslationUnit();
+    }
+
+    bool is_crypto_span_data(const DeclaratorDecl& member, const CXXRecordDecl& owner) const {
+        if (!isa<FieldDecl>(member) || !member.getIdentifier() || member.getName() != "data" ||
+            !is_crypto_span(&owner) ||
+            !context.hasSameType(member.getType(),
+                                 context.getPointerType(context.UnsignedCharTy.withConst())))
+            return false;
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(member.getLocation());
+        const auto file = source.getFileEntryRefForID(source.getFileID(loc));
+        if (!file || checkout.empty()) return false;
+        const auto header = checkout + "/include/rut/runtime/crypto_c.h";
+        return file->getName() == header || file->getFileEntry().tryGetRealPathName() == header;
+    }
+
     const char* classify_forbidden_pointer(QualType type,
                                            TypeLoc type_loc,
                                            OriginInfo& origins,
@@ -3283,6 +3309,7 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
                 continue;
             }
 
+            if (is_crypto_span(type->getAsCXXRecordDecl())) return kStoredCryptoSpan;
             if (!seen_pointer) return nullptr;
 
             collect_type_loc_macros(type_loc, origins.macro_locs);
@@ -3480,7 +3507,7 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
         if (!owner || member.isImplicit() || record_in_tcb_or_local(owner)) return;
         const auto& source = context.getSourceManager();
         const auto loc = source.getExpansionLoc(member.getLocation());
-        if (!is_runtime_location(loc)) return;
+        if (!is_runtime_location(loc) || is_crypto_span_data(member, *owner)) return;
         OriginInfo origins;
         TemplateFrames frames;
         bool substituted = false;
@@ -3510,6 +3537,15 @@ public:
         const auto& source = context.getSourceManager();
         if (!is_runtime_location(source.getExpansionLoc(record->getLocation()))) return true;
         for (const auto& base : record->bases()) {
+            if (!base.getType()->isDependentType() &&
+                is_crypto_span(base.getType()->getAsCXXRecordDecl())) {
+                report_field(source.getExpansionLoc(base.getBeginLoc()),
+                             base.getSourceRange(),
+                             source.getSpellingLoc(base.getBeginLoc()),
+                             kStoredCryptoSpan,
+                             OriginInfo{});
+                continue;
+            }
             const TypeLoc base_tl =
                 base.getTypeSourceInfo() ? base.getTypeSourceInfo()->getTypeLoc() : TypeLoc{};
             TemplateFrames frames;
