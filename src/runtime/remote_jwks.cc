@@ -1003,12 +1003,14 @@ bool JwksFetch::start(u64 now,
         using LabelLength = range_int<1, 64>;
         LabelLength label;
         QueryLength next;
-        const auto label_start = query_length + range_constant<1>();
+        range_int<0, sizeof(query_)> label_slot;
+        if (!label_slot.try_set(query_length.value())) return false;
+        const auto label_start = label_slot + range_constant<1>();
         if (!label.try_set((label_end - label_begin).value()) ||
             !next.try_set((label_start + label).value()) ||
             !final_length.try_set((next + range_constant<5>()).value()))
             return false;
-        query_[query_length.index()] = label.to<u8>();
+        label_slot.at(query_) = label.to<u8>();
         __builtin_memcpy(
             query_ + label_start.index(), host.ptr + label_begin.index(), label.to_u64());
         query_length = next;
@@ -1020,12 +1022,13 @@ bool JwksFetch::start(u64 now,
         label_begin = offset + range_constant<1>();
     }
     if (!append_label(host_bytes.size())) return fail();
-    const auto kTailStart = query_length;
-    query_[kTailStart.index()] = 0;
-    query_[(kTailStart + range_int<1, 2>{}).index()] = 0;
-    query_[(kTailStart + range_int<2, 3>{}).index()] = 0;
-    query_[(kTailStart + range_int<3, 4>{}).index()] = 0;
-    query_[(kTailStart + range_int<4, 5>{}).index()] = 1;
+    range_int<0, sizeof(query_) - 4> tail_start;
+    if (!tail_start.try_set(query_length.value())) return fail();
+    tail_start.at(query_) = 0;
+    (tail_start + range_constant<1>()).at(query_) = 0;
+    (tail_start + range_constant<2>()).at(query_) = 0;
+    (tail_start + range_constant<3>()).at(query_) = 0;
+    (tail_start + range_constant<4>()).at(query_) = 1;
     query_length_ = final_length.to<decltype(query_length_)>();
     if (configuration_.dns_transport == RemoteJwks::DnsTransport::Udp) {
         sockaddr_storage resolver{};
