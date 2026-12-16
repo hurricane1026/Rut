@@ -214,6 +214,7 @@ struct HuffFsm {
 constexpr HuffFsm kFsm = build_fsm();
 
 using WireLength = range_int<0, UINT32_MAX + 1LL>;
+using WireIndex = range_int<0, UINT32_MAX>;
 using PrefixWidth = range_int<1, 9>;
 using IntegerBytes = range_int<1, 7>;
 constexpr u8 kLowBits[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
@@ -394,11 +395,9 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         *out_len = kN;
     } else {
         if (decoded_length > output_capacity.value()) return 0;
-        for (WireLength cursor; cursor < decoded_length.value();) {
-            out[cursor.index()] = data[cursor.index()];
-            if (!cursor.try_set_at_most(cursor + range_constant<1>(), decoded_length))
-                RUT_TRAP("HPACK literal copy cursor exceeded its length");
-        }
+        const auto* end = data + decoded_length.to_u64();
+        auto* destination = out;
+        for (auto* source = data; source != end; ++source, ++destination) *destination = *source;
         *out_len = slen;
     }
     return (header_length + decoded_length).value();
@@ -756,7 +755,9 @@ void DynamicTable::init(i64 settings_max) {
         return true;
     };
     while (pos < input.value()) {
-        const u8 byte = in[pos.index()];
+        WireIndex slot;
+        if (!slot.try_set(pos.value())) return false;
+        const u8 byte = in[slot.index()];
         if (byte & 0x80) {
             i64 index = 0;
             Str name, value;
