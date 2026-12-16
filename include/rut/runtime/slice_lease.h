@@ -62,6 +62,8 @@ public:
     SliceLease(SliceLease&&) = delete;
     [[nodiscard]] SliceLease& operator=(SliceLease&&) = delete;
 
+    [[nodiscard]] static SliceLease empty() { return SliceLease{nullptr, 0}; }
+
     // Move ownership into a new local SliceLease, consuming `*this`.
     RUT_CALLABLE_WHEN(unconsumed)
     RUT_SET_TYPESTATE(consumed)
@@ -120,13 +122,6 @@ public:
         return raw.data_ptr;
     }
 
-    template <typename T>
-    RUT_CALLABLE_WHEN(unconsumed)
-    RUT_SET_TYPESTATE(consumed) [[nodiscard]] T* release_ownership_as() {
-        const Raw raw = detach_raw();
-        return reinterpret_cast<T*>(raw.data_ptr);
-    }
-
     // Wrap a raw pointer owned by a TCB/legacy boundary back into a linear
     // lease so the caller can drive it under -Werror=consumed.
     [[nodiscard]] static SliceLease adopt_raw(u8* ptr, i64 cap) {
@@ -143,6 +138,50 @@ public:
 // struct members, long-lived structs store a SliceSlot and move ownership onto
 // the stack via `take()` whenever manipulating or transferring the buffer.
 struct SliceSlot {
+    // Intrusive pool lists cannot afford a capacity word in each link.
+    // The pool can recover the size from the address when a link is taken.
+    template <typename T>
+    class Link {
+        T* ptr_ = nullptr;
+
+    public:
+        constexpr Link() = default;
+        Link(const Link&) = delete;
+        [[nodiscard]] Link& operator=(const Link&) = delete;
+        constexpr Link(Link&& other) noexcept : ptr_(other.ptr_) { other.ptr_ = nullptr; }
+        constexpr void operator=(Link&& other) noexcept {
+            if (ptr_) RUT_TRAP("overwriting a live slice link");
+            ptr_ = other.ptr_;
+            other.ptr_ = nullptr;
+        }
+
+        [[nodiscard]] constexpr T* get() const { return ptr_; }
+        [[nodiscard]] constexpr T* operator->() const { return ptr_; }
+        [[nodiscard]] constexpr explicit operator bool() const { return ptr_ != nullptr; }
+        [[nodiscard]] constexpr bool operator==(const T* ptr) const { return ptr_ == ptr; }
+        [[nodiscard]] constexpr Link transfer() {
+            Link result;
+            result.ptr_ = ptr_;
+            ptr_ = nullptr;
+            return result;
+        }
+
+        // Contract checks construct lists of stack nodes during constant evaluation only.
+        [[nodiscard]] static consteval Link for_contract(T* ptr) {
+            Link link;
+            link.ptr_ = ptr;
+            return link;
+        }
+
+        void store_into_empty(RUT_CONSUME_PARAM SliceLease&& lease) {
+            const auto raw = lease.detach_raw();
+            if (ptr_ || !raw.data_ptr || raw.byte_cap < range_constant<sizeof(T)>().value())
+                RUT_TRAP("invalid slice link");
+            ptr_ = reinterpret_cast<T*>(raw.data_ptr);
+        }
+        [[nodiscard]] SliceLease take(const SlicePool& pool);
+    };
+
     u8* data_ptr;
     i64 byte_cap;
 

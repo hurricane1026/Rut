@@ -21,6 +21,12 @@ struct [[clang::consumable(unknown)]] SliceLease {
 };
 
 struct SliceSlot {
+    template <typename T>
+    struct Link {
+        T* get() const;
+        SliceLease take(const SlicePool&);
+        Link transfer();
+    };
     u8* ptr = nullptr;
     bool empty() const { return ptr == nullptr; }
     u8* data() const { return ptr; }
@@ -208,6 +214,23 @@ inline void bad_conditional_release(SlicePool& pool, bool drop) {
     }
     // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     p[0] = 9;
+}
+
+inline void bad_link_after_transfer(SlicePool& pool, SliceSlot::Link<u8>& link) {
+    auto* p = link.get();
+    auto moved = link.transfer();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+    auto lease = moved.take(pool);
+    lease.release(pool);
+}
+
+inline void bad_link_after_take(SlicePool& pool, SliceSlot::Link<u8>& link) {
+    auto* p = link.get();
+    auto lease = link.take(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p[0] = 1;
+    lease.release(pool);
 }
 
 // Bad: SliceSlot alias used after slot.take() or slot.store().

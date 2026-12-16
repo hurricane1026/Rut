@@ -2186,7 +2186,7 @@ struct ConnectionBase {
             response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr)
             return first.value();
-        const auto* next = response_body_tail.head->next;
+        const auto* next = response_body_tail.head->next.get();
         const auto second = range_int{next->len} - range_int{next->offset};
         return (first + second).value();
     }
@@ -2197,7 +2197,7 @@ struct ConnectionBase {
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr ||
             upstream_recv_buf.len() != 0)
             return false;
-        const auto* next = response_body_tail.head->next;
+        const auto* next = response_body_tail.head->next.get();
         return response_send_vector.first_source == buffered_response_data() &&
                response_send_vector.second_source ==
                    ResponseBodyChain::payload_at(next, next->offset) &&

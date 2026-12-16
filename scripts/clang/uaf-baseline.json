@@ -2,10 +2,7 @@
   "cfg": {
     "include/rut/runtime/iouring_event_loop.h": 39
   },
-  "escape": {
-    "include/rut/runtime/response_body_chain.h": 2,
-    "src/runtime/arena.cc": 3
-  },
+  "escape": {},
   "heap": {},
   "pointer": {}
 }
