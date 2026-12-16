@@ -57,11 +57,12 @@ void PrintBuf::put(char c) {
             return;
         }
     }
-    const auto index = range_int{len};
-    if (!(index + range_constant<1>()).to(&len)) {
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(len)) {
         overflow = true;
         return;
     }
+    len = (index + range_constant<1>()).to<decltype(len)>();
     data[index.index()] = c;
 }
 

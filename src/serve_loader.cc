@@ -720,9 +720,13 @@ namespace {
 using FormatPos = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
 void append_char(char* buf, FormatPos limit, FormatPos* pos, char c) {
-    const auto current = *pos;
-    const auto next = current + range_constant<1>();
-    if (next.value() < limit.value() && pos->try_set(next.value())) buf[current.index()] = c;
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(pos->value())) return;
+    const auto next = index + range_constant<1>();
+    if (next < limit.value()) {
+        *pos = next;
+        buf[index.index()] = c;
+    }
 }
 
 void append(char* buf, FormatPos limit, FormatPos* pos, const char* s) {
@@ -831,7 +835,8 @@ u32 format_load_error(const LoadError& err, char* buf, u32 buf_size) {
         }
     }
 
-    buf[pos.index()] = '\0';
+    range_int<0, UINT32_MAX> terminator;
+    if (terminator.try_set(pos.value())) buf[terminator.index()] = '\0';
     return pos.to<decltype(buf_size)>();
 }
 
