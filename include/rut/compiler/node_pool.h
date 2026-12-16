@@ -221,9 +221,16 @@ private:
                 failed_ = true;
                 return nullptr;
             }
-            __builtin_memmove(address_order_ + (insertion + range_constant<1>()).index(),
-                              address_order_ + insertion.index(),
-                              remaining.template scaled_by<sizeof(*address_order_)>().to_u64());
+            if (remaining != 0) {
+                Index destination;
+                if (!destination.try_set_at_most(insertion + range_constant<1>(), chunk_index)) {
+                    failed_ = true;
+                    return nullptr;
+                }
+                __builtin_memmove(address_order_ + destination.index(),
+                                  address_order_ + insertion.index(),
+                                  remaining.template scaled_by<sizeof(*address_order_)>().to_u64());
+            }
             address_order_[insertion.index()] = chunk_index.template to<decltype(chunk_count_)>();
             chunk_count_ =
                 (chunk_index + range_constant<1>()).template to<decltype(chunk_count_)>();

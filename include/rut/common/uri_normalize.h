@@ -47,19 +47,24 @@ namespace rut {
     Count decoded;
     Count input_position;
     while (input_position < path_end.value()) {
-        const auto remaining = (path_end - input_position).max(range_constant<0>());
+        Index input_slot;
+        if (!input_slot.try_set(input_position.value())) return false;
+        const auto remaining = (path_end - input_slot).max(range_constant<0>());
         const auto* percent = reinterpret_cast<const char*>(
-            __builtin_memchr(input.ptr + input_position.index(), '%', remaining.to_u64()));
+            __builtin_memchr(input.ptr + input_slot.index(), '%', remaining.to_u64()));
         Count run_end = path_end;
         if (percent && !run_end.try_set(percent - input.ptr)) return false;
         const auto plain_size = (run_end - input_position).max(range_constant<0>());
         const auto output_begin = decoded;
         // Decoding never overtakes consumed input, including exact in-place use.
         if (!decoded.try_set_at_most(decoded + plain_size, run_end)) return false;
-        if (plain_size > 0)
-            __builtin_memmove(output + output_begin.index(),
-                              input.ptr + input_position.index(),
-                              plain_size.to_u64());
+        if (plain_size > 0) {
+            Index destination;
+            if (!destination.try_set_at_most(output_begin, decoded - range_constant<1>()))
+                return false;
+            __builtin_memmove(
+                output + destination.index(), input.ptr + input_slot.index(), plain_size.to_u64());
+        }
         input_position = run_end;
         if (input_position == path_end.value()) break;
 
@@ -131,8 +136,11 @@ namespace rut {
             const auto separator = write.max(range_constant<1>()) - range_constant<1>();
             output[separator.index()] = '/';
         }
-        const auto destination = write;
-        if (!write.try_set_at_most(write + segment_size, read)) return false;
+        const auto segment_begin = write;
+        Index destination;
+        if (!write.try_set_at_most(write + segment_size, read) ||
+            !destination.try_set_at_most(segment_begin, write - range_constant<1>()))
+            return false;
         __builtin_memmove(
             output + destination.index(), output + begin.index(), segment_size.to_u64());
     }
@@ -143,9 +151,14 @@ namespace rut {
     }
     const auto query_begin = write;
     if (!write.try_set_at_most(write + query_length, input_length)) return false;
-    if (query_length > 0)
+    if (query_length > 0) {
+        Index source, destination;
+        if (!source.try_set_at_most(path_end, input_length - range_constant<1>()) ||
+            !destination.try_set_at_most(query_begin, write - range_constant<1>()))
+            return false;
         __builtin_memmove(
-            output + query_begin.index(), input.ptr + path_end.index(), query_length.to_u64());
+            output + destination.index(), input.ptr + source.index(), query_length.to_u64());
+    }
     *length = write.value();
     return true;
 }
