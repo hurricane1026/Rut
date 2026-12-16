@@ -335,10 +335,11 @@ template <typename Size>
     h.stream_id = stream_id;
     if (write_frame_header(out, h) != kFrameHeaderSize) return 0;
     u8* const body = out + kFrameHeader.index();
-    FramePayload body_index;
-    while (body_index < payload.value()) {
-        body[body_index.index()] = data[body_index.index()];
-        if (!body_index.try_set((body_index + range_constant<1>()).value())) return 0;
+    for (FramePayload i; i < payload.value();) {
+        range_int<0, kMaxAllowedFrameSize> slot;
+        if (!slot.try_set(i.value())) return 0;
+        body[slot.index()] = data[slot.index()];
+        i = slot + range_constant<1>();
     }
     return (kFrameHeader + payload).value();
 }
