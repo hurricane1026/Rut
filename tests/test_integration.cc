@@ -898,7 +898,7 @@ TEST(socket, double_listen_ok) {
 // cross-shard metrics registry (what main wires under --metrics).
 TEST(metrics_endpoint, serves_prometheus_exposition) {
     using namespace rut;
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -918,7 +918,7 @@ TEST(metrics_endpoint, serves_prometheus_exposition) {
     loop->all_shard_metrics = reg;  // enable the endpoint
     loop->shard_metrics_count = 2;
 
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -948,13 +948,12 @@ TEST(metrics_endpoint, serves_prometheus_exposition) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Without the registry wired, /metrics is just a normal path (no exposition).
 TEST(metrics_endpoint, disabled_without_registry) {
     using namespace rut;
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -962,7 +961,7 @@ TEST(metrics_endpoint, disabled_without_registry) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     // all_shard_metrics stays null → endpoint disabled.
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -979,7 +978,6 @@ TEST(metrics_endpoint, disabled_without_registry) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // The built-in endpoint is GET-only: even with the registry wired, POST /metrics
@@ -987,7 +985,7 @@ TEST(metrics_endpoint, disabled_without_registry) {
 // normal routing. Guards the method check added per the #126 review.
 TEST(metrics_endpoint, non_get_does_not_serve_exposition) {
     using namespace rut;
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -1002,7 +1000,7 @@ TEST(metrics_endpoint, non_get_does_not_serve_exposition) {
     loop->all_shard_metrics = reg;  // endpoint enabled
     loop->shard_metrics_count = 1;
 
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -1021,7 +1019,6 @@ TEST(metrics_endpoint, non_get_does_not_serve_exposition) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // === Per-route rate limiting ===
@@ -1035,7 +1032,7 @@ TEST(rate_limit_e2e, route_returns_429_over_limit) {
     REQUIRE(cfg.set_route_rate_limit(0, 3, 60));  // 3 per 60s
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -1043,7 +1040,7 @@ TEST(rate_limit_e2e, route_returns_429_over_limit) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     i32 c = connect_to(port);
@@ -1067,7 +1064,6 @@ TEST(rate_limit_e2e, route_returns_429_over_limit) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Composite metering key: limit keyed by a request header (not IP). Two distinct
@@ -1080,7 +1076,7 @@ TEST(rate_limit_e2e, meters_by_header_key) {
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, "X-API-Key", 9));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -1088,7 +1084,7 @@ TEST(rate_limit_e2e, meters_by_header_key) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     const char kAlice[] = "GET /api HTTP/1.1\r\nHost: x\r\nX-API-Key: alice\r\n\r\n";
@@ -1122,7 +1118,6 @@ TEST(rate_limit_e2e, meters_by_header_key) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Metering keyed by a query-string parameter — exercises the query extractor on
@@ -1136,7 +1131,7 @@ TEST(rate_limit_e2e, meters_by_query_key) {
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Query, "uid", 3));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -1144,7 +1139,7 @@ TEST(rate_limit_e2e, meters_by_query_key) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     // 429 closes the connection (Connection: close), so each request is one-shot.
@@ -1174,7 +1169,6 @@ TEST(rate_limit_e2e, meters_by_query_key) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Metering keyed by a cookie value (Cookie header parsing on the live path).
@@ -1186,7 +1180,7 @@ TEST(rate_limit_e2e, meters_by_cookie_key) {
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Cookie, "sid", 3));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -1194,7 +1188,7 @@ TEST(rate_limit_e2e, meters_by_cookie_key) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     auto one_shot = [&](const char* sid) -> int {
@@ -1224,7 +1218,6 @@ TEST(rate_limit_e2e, meters_by_cookie_key) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Metering keyed by a route parameter (/u/:id) — needs the segment trie so the
@@ -1238,7 +1231,7 @@ TEST(rate_limit_e2e, meters_by_param_key) {
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Param, "id", 2));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -1246,7 +1239,7 @@ TEST(rate_limit_e2e, meters_by_param_key) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     auto one_shot = [&](const char* id) -> int {
@@ -1275,7 +1268,6 @@ TEST(rate_limit_e2e, meters_by_param_key) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Stacked rate-limit rules: a route caps both per-IP and per-API-key, with
@@ -1292,7 +1284,7 @@ TEST(rate_limit_e2e, stacked_rules_both_enforced) {
     REQUIRE_EQ(cfg.routes[0].rate_limit.count, 2u);
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -1300,7 +1292,7 @@ TEST(rate_limit_e2e, stacked_rules_both_enforced) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     const char kReq[] = "GET /api HTTP/1.1\r\nHost: x\r\nX-API-Key: k\r\n\r\n";
@@ -1329,7 +1321,6 @@ TEST(rate_limit_e2e, stacked_rules_both_enforced) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // scope: global enforces an exact cluster-wide cap via the shared
@@ -1344,7 +1335,7 @@ TEST(rate_limit_e2e, global_scope_shared_limiter) {
     GlobalRateLimiter grl{};  // fresh shared limiter for this test
     grl.reset();
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -1353,7 +1344,7 @@ TEST(rate_limit_e2e, global_scope_shared_limiter) {
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
     loop->global_rl = &grl;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     const char kReq[] = "GET /api HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -1381,7 +1372,6 @@ TEST(rate_limit_e2e, global_scope_shared_limiter) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // The @rateLimit official decorator compiles through the IR to a per-route
@@ -3347,7 +3337,7 @@ TEST(rate_limit_dsl, e2e_429_over_limit) {
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
     {
-        RealLoop* loop = create_real_loop();
+        auto loop = make_mapped<RealLoop>();
         REQUIRE(loop != nullptr);
         auto lfd = create_listen_socket(0);
         REQUIRE(lfd.has_value());
@@ -3355,7 +3345,7 @@ TEST(rate_limit_dsl, e2e_429_over_limit) {
         const u16 port = get_port(listen_fd);
         REQUIRE(loop->init(0, listen_fd).has_value());
         loop->config_ptr = &active;
-        LoopThread lt = {loop, {}, 200};
+        LoopThread lt = {loop.get(), {}, 200};
         lt.start();
 
         i32 c = connect_to(port);
@@ -3379,7 +3369,6 @@ TEST(rate_limit_dsl, e2e_429_over_limit) {
         lt.stop();
         loop->shutdown();
         close(listen_fd);
-        destroy_real_loop(loop);
     }
     engine.shutdown();
     rir.destroy();
@@ -3505,7 +3494,7 @@ TEST(throttle_e2e, downstream_paces_proxied_body) {
     REQUIRE(cfg.set_route_throttle(0, 8192));  // 8 KB/s
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -3513,7 +3502,7 @@ TEST(throttle_e2e, downstream_paces_proxied_body) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 5000};
+    LoopThread lt = {loop.get(), {}, 5000};
     lt.start();
 
     struct timespec t0;
@@ -3540,7 +3529,6 @@ TEST(throttle_e2e, downstream_paces_proxied_body) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // A backend that holds each accepted connection open for `delay_ms` before
@@ -3628,7 +3616,7 @@ TEST(upstream_concurrency_e2e, max_inflight_sheds_503) {
     UpstreamConcurrency cc{};  // fresh shared gauge for this test
     cc.reset();
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -3637,7 +3625,7 @@ TEST(upstream_concurrency_e2e, max_inflight_sheds_503) {
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
     loop->upstream_cc = &cc;
-    LoopThread lt = {loop, {}, 5000};
+    LoopThread lt = {loop.get(), {}, 5000};
     lt.start();
 
     const char kReq[] = "GET /p HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -3674,7 +3662,6 @@ TEST(upstream_concurrency_e2e, max_inflight_sheds_503) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // The upstream slot must be released when a proxied request FAILS (not just on
@@ -3700,7 +3687,7 @@ TEST(upstream_concurrency_e2e, slot_released_on_upstream_failure) {
     UpstreamConcurrency cc{};
     cc.reset();
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -3709,7 +3696,7 @@ TEST(upstream_concurrency_e2e, slot_released_on_upstream_failure) {
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
     loop->upstream_cc = &cc;
-    LoopThread lt = {loop, {}, 5000};
+    LoopThread lt = {loop.get(), {}, 5000};
     lt.start();
 
     const char kReq[] = "GET /p HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -3736,7 +3723,6 @@ TEST(upstream_concurrency_e2e, slot_released_on_upstream_failure) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // A tiny backend whose HTTP status for the health path is switchable at runtime
@@ -3831,7 +3817,7 @@ TEST(active_health_e2e, probe_ejects_failing_backend_then_recovers) {
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/1, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -3873,7 +3859,7 @@ TEST(active_health_e2e, probe_ejects_failing_backend_then_recovers) {
 
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
+    loop.reset();
     backend.teardown();
 }
 
@@ -3933,7 +3919,7 @@ TEST(active_health, stalled_probe_reaped_then_reprobed) {
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/3'600'000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -3983,7 +3969,6 @@ TEST(active_health, stalled_probe_reaped_then_reprobed) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 // F2 (#161): a probe's stalled-recv reap must fire at upstream_timeout, not the
@@ -4013,7 +3998,7 @@ TEST(active_health, probe_deadline_stays_upstream_timeout) {
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/3'600'000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4065,7 +4050,6 @@ TEST(active_health, probe_deadline_stays_upstream_timeout) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, partial_probe_response_does_not_extend_probe_deadline) {
@@ -4078,7 +4062,7 @@ TEST(active_health, partial_probe_response_does_not_extend_probe_deadline) {
         uid, "/health", 7, /*interval_ms=*/3'600'000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4134,7 +4118,6 @@ TEST(active_health, partial_probe_response_does_not_extend_probe_deadline) {
     close(fds[1]);
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // F1 (#161): a single sweep can have far more due backend probes than the epoll
@@ -4167,7 +4150,7 @@ TEST(active_health, sweep_caps_probes_per_tick) {
     }
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4217,7 +4200,6 @@ TEST(active_health, sweep_caps_probes_per_tick) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, fragmented_probe_headers_rearm_until_timeout) {
@@ -4234,7 +4216,7 @@ TEST(active_health, fragmented_probe_headers_rearm_until_timeout) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4267,13 +4249,13 @@ TEST(active_health, fragmented_probe_headers_rearm_until_timeout) {
 
     for (u32 i = 0; i < 8; i++) {
         on_probe_response<EpollEventLoop>(
-            loop, *c, IoEvent{c->id, 1, 0, 0, IoEventType::UpstreamRecv, 0});
+            loop.get(), *c, IoEvent{c->id, 1, 0, 0, IoEventType::UpstreamRecv, 0});
         REQUIRE_EQ(loop->active_count(), 1u);
         CHECK(probe_in_flight(uid, 0));
         CHECK(!backend_ejected(uid, 0, monotonic_us()));
     }
 
-    free_probe_conn(loop, *c);
+    free_probe_conn(loop.get(), *c);
     CHECK_EQ(loop->active_count(), 0u);
     CHECK(!probe_in_flight(uid, 0));
 
@@ -4281,7 +4263,6 @@ TEST(active_health, fragmented_probe_headers_rearm_until_timeout) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 // F3 (#161): graceful-drain force-close must tear down an in-flight probe. A probe
@@ -4305,7 +4286,7 @@ TEST(active_health, force_close_tears_down_inflight_probe) {
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/3'600'000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4340,7 +4321,6 @@ TEST(active_health, force_close_tears_down_inflight_probe) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 // F4 (#161): stale events from one backend.wait() batch carry only conn_id. If an
@@ -4364,7 +4344,7 @@ TEST(active_health, timeout_sweep_defers_until_batch_drains) {
         uid, kPath, sizeof(kPath) - 1, /*interval_ms=*/1, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4419,7 +4399,6 @@ TEST(active_health, timeout_sweep_defers_until_batch_drains) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, coalesced_timeout_does_not_reap_new_probe) {
@@ -4436,7 +4415,7 @@ TEST(active_health, coalesced_timeout_does_not_reap_new_probe) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4463,7 +4442,6 @@ TEST(active_health, coalesced_timeout_does_not_reap_new_probe) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, one_second_upstream_timeout_still_sweeps_on_normal_tick) {
@@ -4480,7 +4458,7 @@ TEST(active_health, one_second_upstream_timeout_still_sweeps_on_normal_tick) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4510,7 +4488,6 @@ TEST(active_health, one_second_upstream_timeout_still_sweeps_on_normal_tick) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, route_config_rejects_invalid_probe_config) {
@@ -4552,7 +4529,7 @@ TEST(active_health, sweep_keeps_due_deadline_on_probe_deferral) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4574,7 +4551,6 @@ TEST(active_health, sweep_keeps_due_deadline_on_probe_deferral) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, sweep_rearms_deadline_for_inflight_probe) {
@@ -4591,7 +4567,7 @@ TEST(active_health, sweep_rearms_deadline_for_inflight_probe) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4613,7 +4589,6 @@ TEST(active_health, sweep_rearms_deadline_for_inflight_probe) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, draining_timeout_skips_probe_sweep) {
@@ -4630,7 +4605,7 @@ TEST(active_health, draining_timeout_skips_probe_sweep) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4655,12 +4630,11 @@ TEST(active_health, draining_timeout_skips_probe_sweep) {
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, generic_probe_close_clears_inflight) {
     using namespace rut;
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1).has_value());
 
@@ -4686,7 +4660,6 @@ TEST(active_health, generic_probe_close_clears_inflight) {
 
     close(fds[1]);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, connect_registration_failure_defers_without_downing_backend) {
@@ -4703,7 +4676,7 @@ TEST(active_health, connect_registration_failure_defers_without_downing_backend)
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4729,7 +4702,6 @@ TEST(active_health, connect_registration_failure_defers_without_downing_backend)
     loop->shutdown();
     close(listen_fd);
     close(backend_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, send_registration_failure_defers_without_downing_backend) {
@@ -4741,7 +4713,7 @@ TEST(active_health, send_registration_failure_defers_without_downing_backend) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4772,7 +4744,7 @@ TEST(active_health, send_registration_failure_defers_without_downing_backend) {
     close(loop->backend.epoll_fd);
     loop->backend.epoll_fd = -1;  // force add_send_upstream's epoll registration to fail
     on_probe_connected<EpollEventLoop>(
-        loop, *c, IoEvent{c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0});
+        loop.get(), *c, IoEvent{c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0});
 
     REQUIRE_EQ(loop->backend.pending_count, 1u);
     CHECK_EQ(loop->backend.pending_completions[0].type, IoEventType::UpstreamSend);
@@ -4802,7 +4774,6 @@ TEST(active_health, send_registration_failure_defers_without_downing_backend) {
     close(fds[1]);
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, real_negative_upstream_send_marks_backend_down) {
@@ -4814,7 +4785,7 @@ TEST(active_health, real_negative_upstream_send_marks_backend_down) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4839,7 +4810,7 @@ TEST(active_health, real_negative_upstream_send_marks_backend_down) {
     record_active_probe_result(uid, 0, /*healthy=*/true, monotonic_us());
 
     on_probe_sent<EpollEventLoop>(
-        loop, *c, IoEvent{c->id, -ECONNRESET, 0, 0, IoEventType::UpstreamSend, 0});
+        loop.get(), *c, IoEvent{c->id, -ECONNRESET, 0, 0, IoEventType::UpstreamSend, 0});
 
     CHECK(backend_ejected(uid, 0, monotonic_us()));
     CHECK(backend_health(uid, 0)->active_down);
@@ -4852,7 +4823,6 @@ TEST(active_health, real_negative_upstream_send_marks_backend_down) {
     close(fds[1]);
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, recv_registration_failure_defers_without_downing_backend) {
@@ -4864,7 +4834,7 @@ TEST(active_health, recv_registration_failure_defers_without_downing_backend) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4891,7 +4861,8 @@ TEST(active_health, recv_registration_failure_defers_without_downing_backend) {
 
     close(loop->backend.epoll_fd);
     loop->backend.epoll_fd = -1;  // force add_recv_upstream's epoll registration to fail
-    on_probe_sent<EpollEventLoop>(loop, *c, IoEvent{c->id, 18, 0, 0, IoEventType::UpstreamSend, 0});
+    on_probe_sent<EpollEventLoop>(
+        loop.get(), *c, IoEvent{c->id, 18, 0, 0, IoEventType::UpstreamSend, 0});
     REQUIRE_EQ(loop->backend.pending_count, 1u);
     IoEvent local_failure{};
     REQUIRE_EQ(loop->backend.wait(&local_failure, 1, loop->conns, RealLoop::kMaxConns), 1u);
@@ -4909,7 +4880,6 @@ TEST(active_health, recv_registration_failure_defers_without_downing_backend) {
     close(fds[1]);
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(active_health, probe_sent_preserves_preread_response) {
@@ -4921,7 +4891,7 @@ TEST(active_health, probe_sent_preserves_preread_response) {
     REQUIRE(cfg.set_upstream_health_check(uid, "/health", 7, /*interval_ms=*/1000, /*status=*/200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -4950,7 +4920,8 @@ TEST(active_health, probe_sent_preserves_preread_response) {
     record_active_probe_result(uid, 0, /*healthy=*/false, monotonic_us());
     REQUIRE(backend_ejected(uid, 0, monotonic_us()));
 
-    on_probe_sent<EpollEventLoop>(loop, *c, IoEvent{c->id, 18, 0, 0, IoEventType::UpstreamSend, 0});
+    on_probe_sent<EpollEventLoop>(
+        loop.get(), *c, IoEvent{c->id, 18, 0, 0, IoEventType::UpstreamSend, 0});
 
     CHECK_EQ(loop->active_count(), 0u);
     CHECK(!probe_in_flight(uid, 0));
@@ -4960,7 +4931,6 @@ TEST(active_health, probe_sent_preserves_preread_response) {
     close(fds[1]);
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // === Basic I/O (libuv: test-tcp-connect, libevent: test_simpleread/write) ===
@@ -5235,7 +5205,7 @@ TEST(loop, stop_from_outside) {
 // Verify EpollBackend::send_state is initialized to zero.
 // After init, no connection should have outstanding send state.
 TEST(partial_send, state_initialized) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 fd = create_listen_socket(0).value_or(-1);
     REQUIRE(fd >= 0);
@@ -5246,7 +5216,6 @@ TEST(partial_send, state_initialized) {
     }
     loop->shutdown();
     close(fd);
-    destroy_real_loop(loop);
 }
 
 // Real partial send test: fill socket buffer to force EAGAIN, then drain.
@@ -8792,7 +8761,7 @@ TEST(shard, serves_https_requests) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
 
     usleep(50000);
@@ -8824,7 +8793,6 @@ TEST(shard, serves_https_requests) {
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 TEST(tls, client_ca_configuration_requires_loadable_bundle_and_disables_resumption) {
@@ -8834,12 +8802,11 @@ TEST(tls, client_ca_configuration_requires_loadable_bundle_and_disables_resumpti
     auto context = create_tls_server_context(kTestCertPath, kTestKeyPath, false, kTestCertPath);
     REQUIRE(context.has_value());
     CHECK(context.value()->require_client_certificate);
-    CHECK((SSL_CTX_get_verify_mode(context.value()->ssl_ctx) &
+    CHECK((SSL_CTX_get_verify_mode(context.value()->ssl_ctx.get()) &
            (SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT)) ==
           (SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT));
-    CHECK_EQ(SSL_CTX_get_session_cache_mode(context.value()->ssl_ctx), SSL_SESS_CACHE_OFF);
-    CHECK_EQ(SSL_CTX_get_num_tickets(context.value()->ssl_ctx), 0u);
-    destroy_tls_server_context(context.value());
+    CHECK_EQ(SSL_CTX_get_session_cache_mode(context.value()->ssl_ctx.get()), SSL_SESS_CACHE_OFF);
+    CHECK_EQ(SSL_CTX_get_num_tickets(context.value()->ssl_ctx.get()), 0u);
 }
 
 TEST(auth, sha256_hex_pin_validator_checks_exact_ascii_form) {
@@ -8917,7 +8884,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(shard.init(0, lfd).has_value());
     shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -9026,7 +8993,6 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 
     // Ordinary server-authenticated TLS leaves the client fingerprint nil.
     tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
@@ -9038,7 +9004,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(ordinary_tls_shard.init(0, lfd).has_value());
     ordinary_tls_shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     ordinary_tls_shard.active_config = ordinary_tls_shard.route_config;
-    ordinary_tls_shard.loop->tls_server = tls_ctx.value();
+    ordinary_tls_shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(ordinary_tls_shard.spawn(-1).has_value());
     usleep(50000);
     client_ctx = create_test_client_ctx();
@@ -9069,7 +9035,6 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     ordinary_tls_shard.join();
     ordinary_tls_shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 
     Shard<EpollEventLoop> cleartext_shard;
     lfd = create_listen_socket(0).value_or(-1);
@@ -9114,7 +9079,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(lfd >= 0);
     const u16 no_cert_port = get_port(lfd);
     REQUIRE(no_cert_shard.init(0, lfd).has_value());
-    no_cert_shard.loop->tls_server = tls_ctx.value();
+    no_cert_shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(no_cert_shard.spawn(-1).has_value());
     usleep(50000);
     CHECK(test_mtls_client_rejected(no_cert_port, nullptr, nullptr, TLS1_2_VERSION));
@@ -9123,7 +9088,6 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     no_cert_shard.join();
     no_cert_shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 #endif
 }
 
@@ -9167,7 +9131,6 @@ TEST(shard, mtls_pinned_identity_and_client_rejection_iouring) {
     auto initialized = shard.init(0, listener);
     if (!initialized) {
         close(listener);
-        destroy_tls_server_context(tls_ctx.value());
         program.destroy();
         unsetenv("MTLS_CLIENT_PIN");
         unsetenv("MTLS_CONSUMER_ID");
@@ -9181,7 +9144,7 @@ TEST(shard, mtls_pinned_identity_and_client_rejection_iouring) {
     }
     shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
     SSL_CTX* client_ctx = create_test_client_ctx();
@@ -9226,7 +9189,6 @@ TEST(shard, mtls_pinned_identity_and_client_rejection_iouring) {
     shard.join();
     shard.shutdown();
     close(listener);
-    destroy_tls_server_context(tls_ctx.value());
     program.destroy();
     unsetenv("MTLS_CLIENT_PIN");
     unsetenv("MTLS_CONSUMER_ID");
@@ -9239,23 +9201,38 @@ TEST(tls, rejects_invalid_private_key_file) {
     CHECK(!tls_ctx.has_value());
 }
 
+TEST(tls, ownership_transfer_preserves_callback_address) {
+    static_assert(sizeof(TlsServerOwner) == sizeof(void*));
+    static_assert(!__is_constructible(TlsServerContext, TlsServerContext&&));
+    auto result = create_tls_server_context(kTestCertPath, kTestKeyPath, true);
+    REQUIRE(result);
+    auto* address = result.value().get();
+    auto owner = result.value().take();
+    CHECK(!result.value());
+    CHECK(owner.get() == address);
+    CHECK(owner->offer_h2);
+    CHECK(owner->ssl_ctx);
+    owner.reset();
+    CHECK(!owner);
+}
+
 TEST(tls_engine, contexts_own_bio_methods) {
     auto first = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(first.has_value());
     auto second = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(second.has_value());
 
-    CHECK(first.value()->socket_bio_method != second.value()->socket_bio_method);
-    CHECK(first.value()->bridge_bio_method != second.value()->bridge_bio_method);
+    CHECK(first.value()->socket_bio_method.get() != second.value()->socket_bio_method.get());
+    CHECK(first.value()->bridge_bio_method.get() != second.value()->bridge_bio_method.get());
 
     TlsEngine first_engine;
     TlsEngine second_engine;
-    REQUIRE(tls_engine_init(first_engine, first.value()).has_value());
-    REQUIRE(tls_engine_init(second_engine, second.value()).has_value());
+    REQUIRE(tls_engine_init(first_engine, first.value().get()).has_value());
+    REQUIRE(tls_engine_init(second_engine, second.value().get()).has_value());
 
     // Destroying one context must not invalidate an SSL/BIO owned by another.
     tls_engine_free(first_engine);
-    destroy_tls_server_context(first.value());
+    first.value().reset();
 
     u8 output[4096];
     tls_engine_set_output(second_engine, output, sizeof(output));
@@ -9263,14 +9240,13 @@ TEST(tls_engine, contexts_own_bio_methods) {
 
     // BIO_METHOD lifetime is owned by its context: free every SSL/BIO first.
     tls_engine_free(second_engine);
-    destroy_tls_server_context(second.value());
 }
 
 TEST(tls_engine, unrelated_error_queue_does_not_poison_io_retries) {
     auto context = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(context.has_value());
     TlsEngine engine;
-    REQUIRE(tls_engine_init(engine, context.value()).has_value());
+    REQUIRE(tls_engine_init(engine, context.value().get()).has_value());
     u8 output[4096];
     tls_engine_set_output(engine, output, sizeof(output));
 
@@ -9299,7 +9275,6 @@ TEST(tls_engine, unrelated_error_queue_does_not_poison_io_retries) {
     CHECK_EQ(ERR_peek_error(), 0ul);
 
     tls_engine_free(engine);
-    destroy_tls_server_context(context.value());
 }
 
 // Drives the production zero-copy TlsEngine (the io_uring TLS bridge) entirely
@@ -9312,7 +9287,7 @@ static void check_tls_engine_memory_echo(rut::test::TestCase* _tc, int version) 
     REQUIRE(tls_ctx.has_value());
 
     TlsEngine eng;
-    REQUIRE(tls_engine_init(eng, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(eng, tls_ctx.value().get()).has_value());
 
     // Client endpoint: plain OpenSSL over a mem-BIO pair (test-only; malloc is
     // fine here). c_wbio carries client→server ciphertext, c_rbio server→client.
@@ -9379,7 +9354,6 @@ static void check_tls_engine_memory_echo(rut::test::TestCase* _tc, int version) 
     SSL_free(client);
     SSL_CTX_free(cctx);
     tls_engine_free(eng);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 TEST(tls_engine, memory_loopback_handshake_and_echo) {
@@ -9397,7 +9371,7 @@ TEST(tls, socket_bio_unexpected_eof_is_fatal) {
     REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
     REQUIRE_EQ(fcntl(sockets[0], F_SETFL, O_NONBLOCK), 0);
     REQUIRE_EQ(fcntl(sockets[1], F_SETFL, O_NONBLOCK), 0);
-    auto server_result = create_tls_server_ssl(context.value(), sockets[0]);
+    auto server_result = create_tls_server_ssl(context.value().get(), sockets[0]);
     REQUIRE(server_result.has_value());
     SSL* server = server_result.value();
     SSL_CTX* client_context = create_test_client_ctx();
@@ -9428,10 +9402,9 @@ TEST(tls, socket_bio_unexpected_eof_is_fatal) {
     CHECK_EQ(SSL_get_error(server, rc), SSL_ERROR_SSL);
     CHECK_EQ(ERR_GET_REASON(ERR_peek_error()), SSL_R_UNEXPECTED_EOF_WHILE_READING);
     ERR_clear_error();
-    destroy_tls_server_ssl(server);
+    destroy_tls_session(server);
     close(sockets[0]);
     close(sockets[1]);
-    destroy_tls_server_context(context.value());
 }
 
 namespace {
@@ -9830,7 +9803,7 @@ TEST(tls_iouring, early_response_abandons_parked_overflow_prefix) {
     REQUIRE_EQ(conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(kEarlyResponse),
                                             sizeof(kEarlyResponse) - 1),
                sizeof(kEarlyResponse) - 1);
-    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value().get()).has_value());
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(conn.tls_engine, cl));
     u8 stale[4096];
@@ -9852,7 +9825,6 @@ TEST(tls_iouring, early_response_abandons_parked_overflow_prefix) {
     CHECK_EQ(conn.tls_in_buf.len(), 0u);
     tls_engine_free(conn.tls_engine);
     cl.destroy();
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 TEST(tls_iouring, final_body_send_overflow_keeps_content_length_and_chunked_owner) {
@@ -9909,7 +9881,7 @@ TEST(tls_iouring, encrypted_body_prefix_is_classified_after_tls_body_progress) {
         conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
         conn.send_buf.bind(loop.send_storage[0], sizeof(loop.send_storage[0]));
         conn.on_recv = &tls_recv<TlsIouringHarness>;
-        REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value()).has_value());
+        REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value().get()).has_value());
         TlsClientPeer cl;
         REQUIRE(tls_engine_handshake_loopback(conn.tls_engine, cl, /*tls13_only=*/true));
         u8 stale[4096];
@@ -10063,7 +10035,6 @@ TEST(tls_iouring, encrypted_body_prefix_is_classified_after_tls_body_progress) {
         tls_engine_free(conn.tls_engine);
         cl.destroy();
     }
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 TEST(tls_iouring, overflow_prefix_rebases_across_control_flights_without_recv_rearm) {
@@ -10266,12 +10237,10 @@ void tls_key_update_plaintext_probe(void* lp, Connection& conn, IoEvent ev) {
 struct ScopedTlsKeyUpdateResources {
     Connection& conn;
     TlsClientPeer& client;
-    TlsServerContext* context;
 
     ~ScopedTlsKeyUpdateResources() {
         client.destroy();
         tls_engine_free(conn.tls_engine);
-        if (context != nullptr) destroy_tls_server_context(context);
     }
 };
 
@@ -10350,8 +10319,8 @@ TEST(tls_iouring, tls13_key_update_with_request_is_observed_and_reciprocated) {
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
     TlsClientPeer client;
-    ScopedTlsKeyUpdateResources cleanup{conn, client, tls_ctx.value()};
-    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value()).has_value());
+    ScopedTlsKeyUpdateResources cleanup{conn, client};
+    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value().get()).has_value());
     REQUIRE(tls_engine_handshake_loopback(conn.tls_engine, client, /*tls13_only=*/true));
     REQUIRE_EQ(SSL_version(client.ssl), TLS1_3_VERSION);
     REQUIRE_EQ(SSL_version(conn.tls_engine.ssl), TLS1_3_VERSION);
@@ -10525,7 +10494,7 @@ TEST(tls_iouring, want_read_resume_state_preserves_pipelined_plaintext_until_raw
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
-    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value().get()).has_value());
 
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(conn.tls_engine, cl));
@@ -10622,7 +10591,6 @@ TEST(tls_iouring, want_read_resume_state_preserves_pipelined_plaintext_until_raw
 
     cl.destroy();
     tls_engine_free(conn.tls_engine);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 // An early response may leave a real encrypted record in flight while the
@@ -10648,7 +10616,7 @@ TEST(tls_iouring, abandoned_positive_want_read_discards_real_tls_plaintext) {
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
     conn.on_recv = &tls_recv<TlsIouringHarness>;
-    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value().get()).has_value());
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(conn.tls_engine, cl));
     u8 handshake_trailing[4096]{};
@@ -10747,7 +10715,6 @@ TEST(tls_iouring, abandoned_positive_want_read_discards_real_tls_plaintext) {
     CHECK_NE(conn.tls_pending_on_recv, &tls_resume_pending_send_recv<TlsIouringHarness>);
     cl.destroy();
     tls_engine_free(conn.tls_engine);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 enum class BufferedRecvBeforeRawDrainCase : u8 { CompleteRecord, PartialRecord, CorruptRecord };
@@ -10778,7 +10745,7 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
     conn.on_recv = &tls_recv<TlsIouringHarness>;
-    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value().get()).has_value());
 
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(conn.tls_engine, cl));
@@ -10890,7 +10857,6 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
         CHECK_FALSE(conn.tls_out_inflight);
         tls_engine_free(conn.tls_engine);
         cl.destroy();
-        destroy_tls_server_context(tls_ctx.value());
         return;
     }
 
@@ -11003,7 +10969,6 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
 
     cl.destroy();
     tls_engine_free(conn.tls_engine);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 TEST(tls_iouring, buffered_recv_before_raw_send_completion_resumes_pending_write) {
@@ -11039,7 +11004,7 @@ TEST(tls_iouring, need_room_retry_drains_multiple_ciphertext_targets_before_one_
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
-    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value().get()).has_value());
 
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(conn.tls_engine, cl));
@@ -11117,7 +11082,6 @@ TEST(tls_iouring, need_room_retry_drains_multiple_ciphertext_targets_before_one_
 
     cl.destroy();
     tls_engine_free(conn.tls_engine);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 static void count_tls_session_tickets(
@@ -11130,9 +11094,9 @@ static void count_tls_session_tickets(
 TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
     auto context = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(context.has_value());
-    REQUIRE_EQ(SSL_CTX_set_num_tickets(context.value()->ssl_ctx, 2), 1);
+    REQUIRE_EQ(SSL_CTX_set_num_tickets(context.value()->ssl_ctx.get(), 2), 1);
     TlsEngine first;
-    REQUIRE(tls_engine_init(first, context.value()).has_value());
+    REQUIRE(tls_engine_init(first, context.value().get()).has_value());
     u32 first_tickets = 0;
     SSL_set_msg_callback(first.ssl, count_tls_session_tickets);
     SSL_set_msg_callback_arg(first.ssl, &first_tickets);
@@ -11175,7 +11139,7 @@ TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
     REQUIRE_EQ(SSL_SESSION_is_resumable(session), 1);
 
     TlsEngine resumed;
-    REQUIRE(tls_engine_init(resumed, context.value()).has_value());
+    REQUIRE(tls_engine_init(resumed, context.value().get()).has_value());
     u32 resumed_tickets = 0;
     SSL_set_msg_callback(resumed.ssl, count_tls_session_tickets);
     SSL_set_msg_callback_arg(resumed.ssl, &resumed_tickets);
@@ -11194,7 +11158,6 @@ TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
     tls_engine_free(resumed);
     client.destroy();
     tls_engine_free(first);
-    destroy_tls_server_context(context.value());
 }
 
 // Encrypt a payload far larger than the output buffer, forcing the WantWrite /
@@ -11204,7 +11167,7 @@ TEST(tls_engine, encrypt_continuation_large_payload) {
     auto tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls_ctx.has_value());
     TlsEngine eng;
-    REQUIRE(tls_engine_init(eng, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(eng, tls_ctx.value().get()).has_value());
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(eng, cl));
 
@@ -11248,7 +11211,6 @@ TEST(tls_engine, encrypt_continuation_large_payload) {
 
     cl.destroy();
     tls_engine_free(eng);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 // Decrypt a multi-record payload delivered in one input buffer — mirrors a recv
@@ -11257,7 +11219,7 @@ TEST(tls_engine, decrypt_multi_record_one_feed) {
     auto tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls_ctx.has_value());
     TlsEngine eng;
-    REQUIRE(tls_engine_init(eng, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(eng, tls_ctx.value().get()).has_value());
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(eng, cl));
 
@@ -11294,7 +11256,6 @@ TEST(tls_engine, decrypt_multi_record_one_feed) {
 
     cl.destroy();
     tls_engine_free(eng);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 // Feed one record's ciphertext one byte at a time: tls_engine_read returns
@@ -11305,7 +11266,7 @@ TEST(tls_engine, decrypt_partial_record_byte_feed) {
     auto tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls_ctx.has_value());
     TlsEngine eng;
-    REQUIRE(tls_engine_init(eng, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(eng, tls_ctx.value().get()).has_value());
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(eng, cl));
 
@@ -11337,7 +11298,6 @@ TEST(tls_engine, decrypt_partial_record_byte_feed) {
 
     cl.destroy();
     tls_engine_free(eng);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 // A peer close_notify surfaces as TlsOp::Closed (the clean-shutdown signal the
@@ -11346,7 +11306,7 @@ TEST(tls_engine, peer_close_notify_reports_closed) {
     auto tls_ctx = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls_ctx.has_value());
     TlsEngine eng;
-    REQUIRE(tls_engine_init(eng, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(eng, tls_ctx.value().get()).has_value());
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(eng, cl));
 
@@ -11364,7 +11324,6 @@ TEST(tls_engine, peer_close_notify_reports_closed) {
 
     cl.destroy();
     tls_engine_free(eng);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 TEST(tls_iouring, close_notify_with_plaintext_disables_keepalive) {
@@ -11388,7 +11347,7 @@ TEST(tls_iouring, close_notify_with_plaintext_disables_keepalive) {
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
     conn.tls_pending_on_recv = &tls_iouring_plain_recv_probe;
-    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value()).has_value());
+    REQUIRE(tls_engine_init(conn.tls_engine, tls_ctx.value().get()).has_value());
 
     TlsClientPeer cl;
     REQUIRE(tls_engine_handshake_loopback(conn.tls_engine, cl));
@@ -11414,7 +11373,6 @@ TEST(tls_iouring, close_notify_with_plaintext_disables_keepalive) {
 
     cl.destroy();
     tls_engine_free(conn.tls_engine);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 // === HTTP/2 end-to-end (cleartext h2c over the real epoll serving path) ===
@@ -12036,7 +11994,7 @@ TEST(shard, serves_https_requests_iouring) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -12071,7 +12029,6 @@ TEST(shard, serves_https_requests_iouring) {
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 // Multiple simultaneous TLS connections on one io_uring shard — exercises
@@ -12088,7 +12045,7 @@ TEST(shard, concurrent_https_clients_iouring) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -12124,7 +12081,6 @@ TEST(shard, concurrent_https_clients_iouring) {
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 TEST(shard, serves_http2_routed) {
@@ -12418,7 +12374,7 @@ TEST(shard, serves_http2_over_tls_alpn) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -12461,7 +12417,6 @@ TEST(shard, serves_http2_over_tls_alpn) {
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 // HTTP/2 over TLS on io_uring: ALPN selects h2 (tls_iouring.h sets the protocol
@@ -12479,7 +12434,7 @@ TEST(shard, serves_http2_over_tls_alpn_iouring) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
 
@@ -12520,7 +12475,6 @@ TEST(shard, serves_http2_over_tls_alpn_iouring) {
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 namespace {
@@ -12602,7 +12556,7 @@ struct PatternBodyUpstream {
 struct ScopedWatermarkTestResources {
     PatternBodyUpstream* backend = nullptr;
     Shard<IoUringEventLoop>* shard = nullptr;
-    TlsServerContext* tls_server_ctx = nullptr;
+    TlsServerOwner tls_server_ctx;
     SSL_CTX* client_ctx = nullptr;
     SSL* client_ssl = nullptr;
     i32 client_fd = -1;
@@ -12653,10 +12607,7 @@ struct ScopedWatermarkTestResources {
             close(listen_fd);
             listen_fd = -1;
         }
-        if (tls_server_ctx != nullptr) {
-            destroy_tls_server_context(tls_server_ctx);
-            tls_server_ctx = nullptr;
-        }
+        tls_server_ctx.reset();
     }
 };
 }  // namespace
@@ -13028,14 +12979,14 @@ static void run_tls_iouring_exact_local_response_body(u32 body_size, rut::test::
     resources.shard = &shard;
     auto tls = create_tls_server_context(kTestCertPath, kTestKeyPath);
     REQUIRE(tls.has_value());
-    resources.tls_server_ctx = tls.value();
+    resources.tls_server_ctx = tls.value().take();
     resources.listen_fd = create_listen_socket(0).value_or(-1);
     REQUIRE(resources.listen_fd >= 0);
     const u16 port = get_port(resources.listen_fd);
     auto initialized = shard.init(0, resources.listen_fd);
     resources.shard_initialized = initialized.has_value();
     REQUIRE(initialized.has_value());
-    shard.loop->tls_server = tls.value();
+    shard.loop->tls_server = resources.tls_server_ctx.get();
     shard.loop->config_ptr = &active;
     REQUIRE(shard.spawn(-1).has_value());
     resources.client_ctx = create_test_client_ctx();
@@ -13188,7 +13139,7 @@ TEST(proxy_tls_iouring, large_body_streams_through_watermark) {
     ScopedWatermarkTestResources resources;
     resources.backend = &backend;
     resources.shard = &shard;
-    resources.tls_server_ctx = tls_ctx.value();
+    resources.tls_server_ctx = tls_ctx.value().take();
     i32 lfd = create_listen_socket(0).value_or(-1);
     resources.listen_fd = lfd;
     REQUIRE(lfd >= 0);
@@ -13198,7 +13149,7 @@ TEST(proxy_tls_iouring, large_body_streams_through_watermark) {
     auto shard_init = shard.init(0, lfd);
     resources.shard_initialized = shard_init.has_value();
     REQUIRE(shard_init.has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = resources.tls_server_ctx.get();
     shard.loop->config_ptr = &active;
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
@@ -13575,7 +13526,7 @@ static u32 run_keepalive_reuse(
     if (lfd < 0) return 0;
     u16 port = get_port(lfd);
     if (!shard.init(0, lfd).has_value()) return 0;
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     shard.loop->config_ptr = &active;
     if (!shard.spawn(-1).has_value()) return 0;
     usleep(50000);
@@ -13643,7 +13594,6 @@ static u32 run_keepalive_reuse(
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
     *upstream_accepts = backend.accept_count.load(std::memory_order_acquire);
     return completed;
 }
@@ -13710,7 +13660,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     shard.loop->config_ptr = &active;
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
@@ -14032,7 +13982,6 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 
     if (completed > 0) {
         std::sort(lat_ns, lat_ns + completed);
@@ -14107,12 +14056,11 @@ AlpnProtocol negotiate_alpn(bool server_offer_h2, const u8* client_protos, u32 c
     Shard<EpollEventLoop> shard;
     i32 lfd = create_listen_socket(0).value_or(-1);
     if (lfd < 0) {
-        destroy_tls_server_context(tls_ctx.value());
         return AlpnProtocol::None;
     }
     u16 port = get_port(lfd);
     shard.init(0, lfd);
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     shard.spawn(-1);
     usleep(50000);
 
@@ -14138,7 +14086,6 @@ AlpnProtocol negotiate_alpn(bool server_offer_h2, const u8* client_protos, u32 c
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
     return result;
 }
 }  // namespace
@@ -14188,7 +14135,6 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
     auto initialized = shard.init(0, listener);
     if (!initialized) {
         close(listener);
-        destroy_tls_server_context(tls_ctx.value());
         if constexpr (std::is_same_v<Loop, IoUringEventLoop>) {
             const Error error = initialized.error();
             fprintf(stderr,
@@ -14205,7 +14151,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
     }
     shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
     SSL_CTX* client_ctx = create_test_client_ctx();
@@ -14348,7 +14294,6 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
     shard.join();
     shard.shutdown();
     close(listener);
-    destroy_tls_server_context(tls_ctx.value());
     program.destroy();
     unsetenv("MTLS_CLIENT_PIN");
     unsetenv("MTLS_CONSUMER_ID");
@@ -14402,7 +14347,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
     REQUIRE(shard.init(0, listener).has_value());
     shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
     usleep(50000);
     SSL_CTX* client_ctx = create_test_client_ctx();
@@ -14504,7 +14449,6 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
     shard.join();
     shard.shutdown();
     close(listener);
-    destroy_tls_server_context(tls_ctx.value());
     program.destroy();
 #endif
 }
@@ -14524,7 +14468,7 @@ TEST(shard, serves_https_keepalive_requests) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
 
     usleep(50000);
@@ -14558,7 +14502,6 @@ TEST(shard, serves_https_keepalive_requests) {
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 TEST(shard, recovers_after_failed_tls_handshake) {
@@ -14570,7 +14513,7 @@ TEST(shard, recovers_after_failed_tls_handshake) {
     REQUIRE(lfd >= 0);
     u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.loop->tls_server = tls_ctx.value();
+    shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
 
     usleep(50000);
@@ -14610,7 +14553,6 @@ TEST(shard, recovers_after_failed_tls_handshake) {
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 // Two shards on same port (SO_REUSEPORT)
@@ -14785,12 +14727,12 @@ TEST(copilot6, listen_fd_not_leaked) {
     u16 port = get_port(fd1);
 
     // Use the fd in a server, tear it down
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, fd1).has_value());
     // Don't run the loop, just init + shutdown
     loop->shutdown();
-    destroy_real_loop(loop);
+    loop.reset();
 
     // fd1 should still be open (shutdown doesn't close listen_fd)
     // Close it explicitly — should succeed (not EBADF)
@@ -14805,7 +14747,7 @@ TEST(copilot6, listen_fd_not_leaked) {
 // Regression: keepalive_timeout must be 60 in real EventLoop after mmap+init.
 // Without explicit init, mmap zeroes → keepalive_timeout=0 → instant timeout.
 TEST(copilot6, real_loop_keepalive_timeout) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 fd = create_listen_socket(0).value_or(-1);
     REQUIRE(fd >= 0);
@@ -14813,13 +14755,12 @@ TEST(copilot6, real_loop_keepalive_timeout) {
     CHECK_EQ(loop->keepalive_timeout, 60u);
     loop->shutdown();
     close(fd);
-    destroy_real_loop(loop);
 }
 
 // === Epoll event loop: drain, metrics, epoch ===
 
 TEST(epoll_drain, drain_closes_idle_connections) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
@@ -14830,7 +14771,6 @@ TEST(epoll_drain, drain_closes_idle_connections) {
     loop->stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_drain, drain_with_active_connections) {
@@ -14851,7 +14791,7 @@ TEST(epoll_drain, drain_with_active_connections) {
 }
 
 TEST(epoll_metrics, accept_and_request_counted) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
@@ -14859,7 +14799,7 @@ TEST(epoll_metrics, accept_and_request_counted) {
     ShardMetrics metrics{};
     loop->metrics = &metrics;
     u16 port = get_port(lfd);
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
     usleep(100000);
     i32 c = connect_to(port);
@@ -14877,11 +14817,10 @@ TEST(epoll_metrics, accept_and_request_counted) {
     CHECK_GT(metrics.requests_total, 0u);
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_epoch, epoch_increments_on_request) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
@@ -14890,7 +14829,7 @@ TEST(epoll_epoch, epoch_increments_on_request) {
     epoch.epoch.store(0, std::memory_order_relaxed);
     loop->epoch = &epoch;
     u16 port = get_port(lfd);
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
     usleep(10000);
     i32 c = connect_to(port);
@@ -14904,11 +14843,10 @@ TEST(epoll_epoch, epoch_increments_on_request) {
     CHECK_GT(epoch.epoch.load(std::memory_order_relaxed), 0u);
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_command, config_swap_via_control) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
@@ -14931,7 +14869,6 @@ TEST(epoll_command, config_swap_via_control) {
     CHECK_EQ(jit_ptr, fake_jit);
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 // === Shard lifecycle ===
@@ -14961,7 +14898,7 @@ TEST(shard, metrics_wired) {
 
 TEST(epoll_drain, drain_completes_naturally) {
     // Start loop, connect a client, drain, let it complete
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = create_listen_socket(0).value_or(-1);
     REQUIRE(lfd >= 0);
@@ -14969,7 +14906,7 @@ TEST(epoll_drain, drain_completes_naturally) {
     u16 port = get_port(lfd);
 
     // Start loop in thread with enough iterations to complete drain
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
     usleep(10000);
 
@@ -14991,7 +14928,6 @@ TEST(epoll_drain, drain_completes_naturally) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(shard, access_log_init) {
@@ -15104,7 +15040,7 @@ TEST(route, static_200_real_socket) {
     cfg.add_static("/", 0, 404);
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = -1;
     for (i32 attempt = 0; attempt < 50 && lfd < 0; attempt++) {
@@ -15115,7 +15051,7 @@ TEST(route, static_200_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15129,7 +15065,6 @@ TEST(route, static_200_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, static_404_real_socket) {
@@ -15137,7 +15072,7 @@ TEST(route, static_404_real_socket) {
     cfg.add_static("/", 0, 404);
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = -1;
     for (i32 attempt = 0; attempt < 5 && lfd < 0; attempt++) {
@@ -15148,7 +15083,7 @@ TEST(route, static_404_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15170,7 +15105,6 @@ TEST(route, static_404_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, multiple_status_codes_real_socket) {
@@ -15182,7 +15116,7 @@ TEST(route, multiple_status_codes_real_socket) {
     cfg.add_static("/e500", 0, 500);
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15190,7 +15124,7 @@ TEST(route, multiple_status_codes_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 50};
+    LoopThread lt = {loop.get(), {}, 50};
     lt.start();
 
     struct {
@@ -15225,7 +15159,6 @@ TEST(route, multiple_status_codes_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, post_put_patch_method_filter_real_socket) {
@@ -15235,7 +15168,7 @@ TEST(route, post_put_patch_method_filter_real_socket) {
     REQUIRE(cfg.add_static("/write", kRouteMethodPatch, 203));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15243,7 +15176,7 @@ TEST(route, post_put_patch_method_filter_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 50};
+    LoopThread lt = {loop.get(), {}, 50};
     lt.start();
 
     struct {
@@ -15274,7 +15207,6 @@ TEST(route, post_put_patch_method_filter_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_deny_localhost_real_socket) {
@@ -15283,7 +15215,7 @@ TEST(route, firewall_deny_localhost_real_socket) {
     REQUIRE(cfg.add_firewall_deny_ip(0x7f000001));  // 127.0.0.1
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15291,7 +15223,7 @@ TEST(route, firewall_deny_localhost_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15308,7 +15240,6 @@ TEST(route, firewall_deny_localhost_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_deny_localhost_cidr_real_socket) {
@@ -15317,7 +15248,7 @@ TEST(route, firewall_deny_localhost_cidr_real_socket) {
     REQUIRE(cfg.add_firewall_deny_cidr("127.0.0.0/8"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15325,7 +15256,7 @@ TEST(route, firewall_deny_localhost_cidr_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15342,7 +15273,6 @@ TEST(route, firewall_deny_localhost_cidr_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_deny_localhost_network_order_real_socket) {
@@ -15351,7 +15281,7 @@ TEST(route, firewall_deny_localhost_network_order_real_socket) {
     REQUIRE(cfg.add_firewall_deny_ip_network_order(htonl(0x7f000001)));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = -1;
     for (i32 attempt = 0; attempt < 5 && lfd < 0; attempt++) {
@@ -15362,7 +15292,7 @@ TEST(route, firewall_deny_localhost_network_order_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15379,7 +15309,6 @@ TEST(route, firewall_deny_localhost_network_order_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_allowlist_exact_localhost_real_socket) {
@@ -15388,7 +15317,7 @@ TEST(route, firewall_allowlist_exact_localhost_real_socket) {
     REQUIRE(cfg.add_firewall_allow_ip("127.0.0.1"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15396,7 +15325,7 @@ TEST(route, firewall_allowlist_exact_localhost_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15412,7 +15341,6 @@ TEST(route, firewall_allowlist_exact_localhost_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_deny_exact_over_allow_exact_real_socket) {
@@ -15422,7 +15350,7 @@ TEST(route, firewall_deny_exact_over_allow_exact_real_socket) {
     REQUIRE(cfg.add_firewall_deny_ip("127.0.0.1"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15430,7 +15358,7 @@ TEST(route, firewall_deny_exact_over_allow_exact_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15446,7 +15374,6 @@ TEST(route, firewall_deny_exact_over_allow_exact_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_deny_exact_over_allow_cidr_real_socket) {
@@ -15456,7 +15383,7 @@ TEST(route, firewall_deny_exact_over_allow_cidr_real_socket) {
     REQUIRE(cfg.add_firewall_deny_ip("127.0.0.1"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = -1;
     for (i32 attempt = 0; attempt < 5 && lfd < 0; attempt++) {
@@ -15467,7 +15394,7 @@ TEST(route, firewall_deny_exact_over_allow_cidr_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15483,7 +15410,6 @@ TEST(route, firewall_deny_exact_over_allow_cidr_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_deny_cidr_over_allow_exact_real_socket) {
@@ -15493,7 +15419,7 @@ TEST(route, firewall_deny_cidr_over_allow_exact_real_socket) {
     REQUIRE(cfg.add_firewall_deny_cidr("127.0.0.0/8"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = -1;
     for (i32 attempt = 0; attempt < 5 && lfd < 0; attempt++) {
@@ -15504,7 +15430,7 @@ TEST(route, firewall_deny_cidr_over_allow_exact_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15520,7 +15446,6 @@ TEST(route, firewall_deny_cidr_over_allow_exact_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_allowlist_cidr_localhost_real_socket) {
@@ -15529,7 +15454,7 @@ TEST(route, firewall_allowlist_cidr_localhost_real_socket) {
     REQUIRE(cfg.add_firewall_allow_cidr("127.0.0.0/8"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15537,7 +15462,7 @@ TEST(route, firewall_allowlist_cidr_localhost_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15553,7 +15478,6 @@ TEST(route, firewall_allowlist_cidr_localhost_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_allowlist_network_order_cidr_localhost_real_socket) {
@@ -15562,7 +15486,7 @@ TEST(route, firewall_allowlist_network_order_cidr_localhost_real_socket) {
     REQUIRE(cfg.add_firewall_allow_cidr_network_order(htonl(0x7f000000), 8));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     i32 lfd = -1;
     for (i32 attempt = 0; attempt < 5 && lfd < 0; attempt++) {
@@ -15573,7 +15497,7 @@ TEST(route, firewall_allowlist_network_order_cidr_localhost_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15589,7 +15513,6 @@ TEST(route, firewall_allowlist_network_order_cidr_localhost_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_deny_localhost_range_real_socket) {
@@ -15598,7 +15521,7 @@ TEST(route, firewall_deny_localhost_range_real_socket) {
     REQUIRE(cfg.add_firewall_deny_range(0x7f000001, 0x7f000001));  // 127.0.0.1-127.0.0.1
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15606,7 +15529,7 @@ TEST(route, firewall_deny_localhost_range_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15623,7 +15546,6 @@ TEST(route, firewall_deny_localhost_range_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_allowlist_range_localhost_real_socket) {
@@ -15632,7 +15554,7 @@ TEST(route, firewall_allowlist_range_localhost_real_socket) {
     REQUIRE(cfg.add_firewall_allow_range(0x7f000001, 0x7f000001));  // 127.0.0.1-127.0.0.1
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15640,7 +15562,7 @@ TEST(route, firewall_allowlist_range_localhost_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15656,7 +15578,6 @@ TEST(route, firewall_allowlist_range_localhost_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_deny_localhost_source_port_real_socket) {
@@ -15664,7 +15585,7 @@ TEST(route, firewall_deny_localhost_source_port_real_socket) {
     REQUIRE(cfg.add_static("/health", 0, 200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15677,7 +15598,7 @@ TEST(route, firewall_deny_localhost_source_port_real_socket) {
     REQUIRE(c >= 0);
     REQUIRE(deny_port > 0);
     REQUIRE(cfg.add_firewall_deny_port(deny_port));
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
     REQUIRE(connect_bound_client_socket(c, port));
     send_all(c, "GET /health HTTP/1.1\r\nHost: x\r\n\r\n", 33);
@@ -15690,7 +15611,6 @@ TEST(route, firewall_deny_localhost_source_port_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_allowlist_source_port_real_socket) {
@@ -15698,7 +15618,7 @@ TEST(route, firewall_allowlist_source_port_real_socket) {
     REQUIRE(cfg.add_static("/health", 0, 200));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15716,7 +15636,7 @@ TEST(route, firewall_allowlist_source_port_real_socket) {
     REQUIRE(allow_port > 0);
     REQUIRE(allow_port != blocked_port);
     REQUIRE(cfg.add_firewall_allow_port(allow_port));
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     REQUIRE(connect_bound_client_socket(blocked, port));
@@ -15738,7 +15658,6 @@ TEST(route, firewall_allowlist_source_port_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_clear_rules_reenables_localhost_real_socket) {
@@ -15748,7 +15667,7 @@ TEST(route, firewall_clear_rules_reenables_localhost_real_socket) {
     cfg.clear_firewall_rules();
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15756,7 +15675,7 @@ TEST(route, firewall_clear_rules_reenables_localhost_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15772,7 +15691,6 @@ TEST(route, firewall_clear_rules_reenables_localhost_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_remove_deny_rule_reenables_localhost_real_socket) {
@@ -15782,7 +15700,7 @@ TEST(route, firewall_remove_deny_rule_reenables_localhost_real_socket) {
     REQUIRE(cfg.remove_firewall_deny_ip(0x7f000001));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15790,7 +15708,7 @@ TEST(route, firewall_remove_deny_rule_reenables_localhost_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15806,7 +15724,6 @@ TEST(route, firewall_remove_deny_rule_reenables_localhost_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_remove_deny_cidr_reenables_localhost_real_socket) {
@@ -15816,7 +15733,7 @@ TEST(route, firewall_remove_deny_cidr_reenables_localhost_real_socket) {
     REQUIRE(cfg.remove_firewall_deny_cidr("127.0.0.0/8"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15824,7 +15741,7 @@ TEST(route, firewall_remove_deny_cidr_reenables_localhost_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15840,7 +15757,6 @@ TEST(route, firewall_remove_deny_cidr_reenables_localhost_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_remove_allow_rule_restores_default_allow_real_socket) {
@@ -15851,7 +15767,7 @@ TEST(route, firewall_remove_allow_rule_restores_default_allow_real_socket) {
     REQUIRE(cfg.remove_firewall_allow_ip(0x0a000001));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15859,7 +15775,7 @@ TEST(route, firewall_remove_allow_rule_restores_default_allow_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15875,7 +15791,6 @@ TEST(route, firewall_remove_allow_rule_restores_default_allow_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_remove_allow_cidr_restores_default_allow_real_socket) {
@@ -15886,7 +15801,7 @@ TEST(route, firewall_remove_allow_cidr_restores_default_allow_real_socket) {
     REQUIRE(cfg.remove_firewall_allow_cidr("10.0.0.0/8"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15894,7 +15809,7 @@ TEST(route, firewall_remove_allow_cidr_restores_default_allow_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15910,7 +15825,6 @@ TEST(route, firewall_remove_allow_cidr_restores_default_allow_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_remove_deny_cidr_restores_allow_cidr_real_socket) {
@@ -15921,7 +15835,7 @@ TEST(route, firewall_remove_deny_cidr_restores_allow_cidr_real_socket) {
     REQUIRE(cfg.remove_firewall_deny_cidr("127.0.0.0/8"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15929,7 +15843,7 @@ TEST(route, firewall_remove_deny_cidr_restores_allow_cidr_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15945,7 +15859,6 @@ TEST(route, firewall_remove_deny_cidr_restores_allow_cidr_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_remove_deny_ip_restores_allow_ip_real_socket) {
@@ -15956,7 +15869,7 @@ TEST(route, firewall_remove_deny_ip_restores_allow_ip_real_socket) {
     REQUIRE(cfg.remove_firewall_deny_ip("127.0.0.1"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -15964,7 +15877,7 @@ TEST(route, firewall_remove_deny_ip_restores_allow_ip_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -15980,7 +15893,6 @@ TEST(route, firewall_remove_deny_ip_restores_allow_ip_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_remove_last_allow_ip_keeps_deny_cidr_real_socket) {
@@ -15992,7 +15904,7 @@ TEST(route, firewall_remove_last_allow_ip_keeps_deny_cidr_real_socket) {
     REQUIRE(cfg.remove_firewall_allow_ip("10.0.0.1"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16000,7 +15912,7 @@ TEST(route, firewall_remove_last_allow_ip_keeps_deny_cidr_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -16016,7 +15928,6 @@ TEST(route, firewall_remove_last_allow_ip_keeps_deny_cidr_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_remove_last_allow_cidr_keeps_deny_ip_real_socket) {
@@ -16028,7 +15939,7 @@ TEST(route, firewall_remove_last_allow_cidr_keeps_deny_ip_real_socket) {
     REQUIRE(cfg.remove_firewall_allow_cidr("10.0.0.0/8"));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16036,7 +15947,7 @@ TEST(route, firewall_remove_last_allow_cidr_keeps_deny_ip_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 20};
+    LoopThread lt = {loop.get(), {}, 20};
     lt.start();
 
     i32 c = connect_to(port);
@@ -16052,7 +15963,6 @@ TEST(route, firewall_remove_last_allow_cidr_keeps_deny_ip_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, firewall_default_deny_real_socket) {
@@ -16063,7 +15973,7 @@ TEST(route, firewall_default_deny_real_socket) {
         cfg.set_firewall_default_deny();
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-        RealLoop* loop = create_real_loop();
+        auto loop = make_mapped<RealLoop>();
         REQUIRE(loop != nullptr);
         auto lfd_result = create_listen_socket(0);
         REQUIRE(lfd_result.has_value());
@@ -16071,7 +15981,7 @@ TEST(route, firewall_default_deny_real_socket) {
         u16 port = get_port(lfd);
         REQUIRE(loop->init(0, lfd).has_value());
         loop->config_ptr = &active;
-        LoopThread lt = {loop, {}, 20};
+        LoopThread lt = {loop.get(), {}, 20};
         lt.start();
 
         i32 c1 = connect_to(port);
@@ -16086,7 +15996,6 @@ TEST(route, firewall_default_deny_real_socket) {
         lt.stop();
         loop->shutdown();
         close(lfd);
-        destroy_real_loop(loop);
     }
 
     // Phase 2: default-deny + explicit allow permits localhost.
@@ -16097,7 +16006,7 @@ TEST(route, firewall_default_deny_real_socket) {
         REQUIRE(cfg.add_firewall_allow_ip("127.0.0.1"));
         PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-        RealLoop* loop = create_real_loop();
+        auto loop = make_mapped<RealLoop>();
         REQUIRE(loop != nullptr);
         auto lfd_result = create_listen_socket(0);
         REQUIRE(lfd_result.has_value());
@@ -16105,7 +16014,7 @@ TEST(route, firewall_default_deny_real_socket) {
         u16 port = get_port(lfd);
         REQUIRE(loop->init(0, lfd).has_value());
         loop->config_ptr = &active;
-        LoopThread lt = {loop, {}, 20};
+        LoopThread lt = {loop.get(), {}, 20};
         lt.start();
 
         i32 c2 = connect_to(port);
@@ -16120,7 +16029,6 @@ TEST(route, firewall_default_deny_real_socket) {
         lt.stop();
         loop->shutdown();
         close(lfd);
-        destroy_real_loop(loop);
     }
 }
 
@@ -16131,7 +16039,7 @@ TEST(route, capture_real_socket) {
     CaptureRing ring;
     ring.init();
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16140,7 +16048,7 @@ TEST(route, capture_real_socket) {
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
     loop->set_capture(&ring);
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     i32 c = connect_to(port);
@@ -16157,7 +16065,6 @@ TEST(route, capture_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 #if RUT_ENABLE_JIT_TESTS
@@ -16201,7 +16108,7 @@ TEST(route, wait_jit_handler_real_socket) {
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16209,7 +16116,7 @@ TEST(route, wait_jit_handler_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     // Let the loop thread register the listener before the client connects.
     // Without this, this smoke test can be flaky when it runs immediately
@@ -16235,7 +16142,7 @@ TEST(route, wait_jit_handler_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -16283,9 +16190,8 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', get_handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
     struct AsyncSocketGuard {
-        RealLoop* loop = nullptr;
+        MappedUnique<RealLoop> loop;
         LoopThread thread{};
         i32 listen_fd = -1;
         i32 client_fd = -1;
@@ -16300,12 +16206,12 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
             initialized = false;
             if (listen_fd >= 0) close(listen_fd);
             listen_fd = -1;
-            if (loop != nullptr) destroy_real_loop(loop);
-            loop = nullptr;
+            loop.reset();
         }
         ~AsyncSocketGuard() { cleanup(); }
     } guard{};
-    guard.loop = loop;
+    guard.loop = make_mapped<RealLoop>();
+    auto& loop = guard.loop;
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16315,7 +16221,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     REQUIRE(loop->init(0, lfd).has_value());
     guard.initialized = true;
     loop->config_ptr = &active;
-    guard.thread = {loop, {}, 200};
+    guard.thread = {loop.get(), {}, 200};
     guard.thread.max_run_ms = 5000;
     guard.thread.start();
     guard.started = true;
@@ -16406,7 +16312,7 @@ TEST(shard, serves_http2_async_wait_sequential) {
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16414,7 +16320,7 @@ TEST(shard, serves_http2_async_wait_sequential) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -16447,7 +16353,7 @@ TEST(shard, serves_http2_async_wait_sequential) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -16487,7 +16393,7 @@ TEST(shard, serves_http2_async_wait_coalesced) {
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16495,7 +16401,7 @@ TEST(shard, serves_http2_async_wait_coalesced) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 300};
+    LoopThread lt = {loop.get(), {}, 300};
     lt.start();
     usleep(10000);
 
@@ -16526,7 +16432,7 @@ TEST(shard, serves_http2_async_wait_coalesced) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -16565,7 +16471,7 @@ TEST(route, wait_ms_precision_sub_second) {
     REQUIRE(cfg.add_jit_handler("/snooze", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16573,7 +16479,7 @@ TEST(route, wait_ms_precision_sub_second) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     i32 c = connect_to(port);
@@ -16613,7 +16519,7 @@ TEST(route, wait_ms_precision_sub_second) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -16656,7 +16562,7 @@ TEST(route, let_across_wait_drives_return_real_socket) {
     REQUIRE(cfg.add_jit_handler("/let", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16664,7 +16570,7 @@ TEST(route, let_across_wait_drives_return_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     i32 c = connect_to(port);
@@ -16701,7 +16607,7 @@ TEST(route, let_across_wait_drives_return_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -16743,7 +16649,7 @@ TEST(route, wait_longer_than_keepalive_not_resumed_by_wheel) {
     REQUIRE(cfg.add_jit_handler("/deep", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -16754,7 +16660,7 @@ TEST(route, wait_longer_than_keepalive_not_resumed_by_wheel) {
     // Shrink keepalive so a 2s wait clearly exceeds it. Wheel tick
     // before the fix would resume the handler around 1s.
     loop->keepalive_timeout = 1;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
 
     i32 c = connect_to(port);
@@ -16793,7 +16699,7 @@ TEST(route, wait_longer_than_keepalive_not_resumed_by_wheel) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -17169,7 +17075,7 @@ TEST(route, forward_jit_handler_enters_proxy_state) {
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_upstream_0_handler));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -17177,7 +17083,7 @@ TEST(route, forward_jit_handler_enters_proxy_state) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -17206,7 +17112,6 @@ TEST(route, forward_jit_handler_enters_proxy_state) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 // Regression for the #127 review: a JIT `return forward(<upstream>)` route must
@@ -17231,7 +17136,7 @@ TEST(upstream_concurrency_e2e, jit_forward_honors_max_inflight) {
     UpstreamConcurrency cc{};  // fresh shared gauge for this test
     cc.reset();
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -17240,7 +17145,7 @@ TEST(upstream_concurrency_e2e, jit_forward_honors_max_inflight) {
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
     loop->upstream_cc = &cc;
-    LoopThread lt = {loop, {}, 5000};
+    LoopThread lt = {loop.get(), {}, 5000};
     lt.start();
 
     const char kReq[] = "GET /p HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -17268,7 +17173,6 @@ TEST(upstream_concurrency_e2e, jit_forward_honors_max_inflight) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Bad upstream_id (out of bounds) → handle_jit_outcome must return 502
@@ -17292,7 +17196,7 @@ TEST(route, forward_jit_handler_rejects_unknown_upstream_id) {
     REQUIRE(cfg.add_jit_handler("/api", 'G', &forward_upstream_99_handler));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -17300,7 +17204,7 @@ TEST(route, forward_jit_handler_rejects_unknown_upstream_id) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -17322,7 +17226,6 @@ TEST(route, forward_jit_handler_rejects_unknown_upstream_id) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 // Minimal hand-written JIT handler that returns ReturnStatus(200)
@@ -17449,7 +17352,7 @@ TEST(route, jit_handler_custom_body_real_socket) {
     REQUIRE(cfg.add_jit_handler("/hello", 'G', &return_200_with_body_1_handler));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -17457,7 +17360,7 @@ TEST(route, jit_handler_custom_body_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -17532,7 +17435,6 @@ TEST(route, jit_handler_custom_body_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 struct ScriptedUpstreamServer {
@@ -17618,12 +17520,12 @@ struct ScriptedUpstreamServer {
 };
 
 struct ScopedProxyLoop {
-    RealLoop* loop = nullptr;
+    MappedUnique<RealLoop> loop;
     i32 listen_fd = -1;
     u16 port = 0;
     LoopThread lt{};
     bool loop_started = false;
-    UpstreamPool* pool = nullptr;  // wired only when enable_reuse=true (idle reuse)
+    MappedUnique<UpstreamPool> pool;  // wired only when enable_reuse=true (idle reuse)
 
     ~ScopedProxyLoop() { teardown(); }
 
@@ -17633,7 +17535,7 @@ struct ScopedProxyLoop {
                const ListenerSpec* declared_listener = nullptr,
                TlsServerContext* tls = nullptr,
                u32 upstream_capacity = UpstreamPool::kMaxConns) {
-        loop = create_real_loop();
+        loop = make_mapped<RealLoop>();
         if (loop == nullptr) return false;
         auto lfd_result = create_listen_socket(0);
         if (!lfd_result.has_value()) {
@@ -17649,9 +17551,13 @@ struct ScopedProxyLoop {
         loop->config_ptr = active;
         loop->tls_server = tls;
         if (enable_reuse) {
-            pool = new UpstreamPool();
+            pool = make_mapped<UpstreamPool>();
+            if (!pool) {
+                teardown();
+                return false;
+            }
             pool->init(upstream_capacity);
-            loop->upstream = pool;  // enable HTTP/1 idle upstream connection reuse
+            loop->upstream = pool.get();  // enable HTTP/1 idle upstream connection reuse
         }
         if (declared_listener != nullptr) {
             auto context = derive_listener_context(listen_fd, *declared_listener);
@@ -17663,7 +17569,7 @@ struct ScopedProxyLoop {
             // post-init/pre-spawn listener-context contract.
             loop->listener_context = context.value();
         }
-        lt.loop = loop;
+        lt.loop = loop.get();
         lt.thread = {};
         lt.max_iters = iters;
         lt.start();
@@ -17684,14 +17590,10 @@ struct ScopedProxyLoop {
             listen_fd = -1;
         }
         port = 0;
-        if (loop != nullptr) {
-            destroy_real_loop(loop);
-            loop = nullptr;
-        }
+        loop.reset();
         if (pool != nullptr) {
             pool->shutdown();
-            delete pool;
-            pool = nullptr;
+            pool.reset();
         }
     }
 };
@@ -18817,7 +18719,7 @@ static u32 run_delayed_close_upstream_reuse(
     if (lfd < 0) return 0;
     const u16 port = get_port(lfd);
     if (!shard.init(0, lfd).has_value()) return 0;
-    if (tls) shard.loop->tls_server = tls_ctx.value();
+    if (tls) shard.loop->tls_server = tls_ctx.value().get();
     shard.loop->config_ptr = &active;
     if (!shard.spawn(-1).has_value()) return 0;
     usleep(50000);
@@ -18877,7 +18779,6 @@ static u32 run_delayed_close_upstream_reuse(
     shard.join();
     shard.shutdown();
     close(lfd);
-    destroy_tls_server_context(tls_ctx.value());
     *accepts = backend.accept_count.load(std::memory_order_acquire);
     *full_requests = backend.full_request_count.load(std::memory_order_acquire);
     return completed;
@@ -20313,7 +20214,7 @@ static void expect_tls_pipelined_answers(rut::test::TestCase* _tc,
     REQUIRE(tls_ctx.has_value());
     {
         DeferredReturnRig rig;
-        rig.tls_server = tls_ctx.value();
+        rig.tls_server = tls_ctx.value().get();
         start_deferred_return_rig(_tc, rig);
         if (rig.ready) {
             TlsBoundaryClient client;
@@ -20335,7 +20236,6 @@ static void expect_tls_pipelined_answers(rut::test::TestCase* _tc,
             CHECK_EQ(rig.backend.request_count.load(std::memory_order_acquire), count);
         }
     }
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 #define TLS_BOUNDARY_TEST(name, wire_literal, split_at, count)                         \
@@ -20365,7 +20265,7 @@ TEST(proxy_reuse, tls_split_body_back_to_back_requests_never_close_iouring) {
     REQUIRE(tls_ctx.has_value());
     {
         DeferredReturnRig rig;
-        rig.tls_server = tls_ctx.value();
+        rig.tls_server = tls_ctx.value().get();
         start_deferred_return_rig(_tc, rig);
         if (rig.ready) {
             TlsBoundaryClient client;
@@ -20387,7 +20287,6 @@ TEST(proxy_reuse, tls_split_body_back_to_back_requests_never_close_iouring) {
             }
         }
     }
-    destroy_tls_server_context(tls_ctx.value());
 }
 
 #endif  // RUT_ENABLE_JIT_TESTS
@@ -21579,7 +21478,7 @@ TEST(websocket_e2e, passthrough_tunnel_echoes_both_ways) {
     REQUIRE(cfg.add_proxy("/ws", 0, id.value()));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -21587,7 +21486,7 @@ TEST(websocket_e2e, passthrough_tunnel_echoes_both_ways) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 5000, /*max_run_ms=*/90000};
+    LoopThread lt = {loop.get(), {}, 5000, /*max_run_ms=*/90000};
     lt.start();
 
     i32 c = connect_to(port);
@@ -21615,7 +21514,6 @@ TEST(websocket_e2e, passthrough_tunnel_echoes_both_ways) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Same WebSocket passthrough, but on io_uring — exercises the 101 handshake's
@@ -22118,7 +22016,7 @@ TEST(websocket_e2e, terminate_drop_pong_survives_every_segmentation) {
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -22126,7 +22024,7 @@ TEST(websocket_e2e, terminate_drop_pong_survives_every_segmentation) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 5000, /*max_run_ms=*/90000};
+    LoopThread lt = {loop.get(), {}, 5000, /*max_run_ms=*/90000};
     lt.start();
 
     const u8 kKey[4] = {0x12, 0x34, 0x56, 0x78};
@@ -22205,16 +22103,15 @@ TEST(websocket_e2e, terminate_drop_pong_survives_every_segmentation) {
     }
 
     lt.stop();  // join the loop thread before asserting/dumping (no data race)
-    if (setup_failed) dump_ws_setup_evidence(loop, sev, failed_split);
+    if (setup_failed) dump_ws_setup_evidence(loop.get(), sev, failed_split);
     if (lost_pong) {
         fprintf(stderr, "[ws-flake] segmentation split=%u/%u LOST the PONG\n", failed_split, total);
-        dump_ws_flake_evidence(loop, racc, rhave);
+        dump_ws_flake_evidence(loop.get(), racc, rhave);
     }
     CHECK(!setup_failed);
     CHECK(!lost_pong);
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Interleaving sweep: PING is sent first and its echo is DELAYED by the
@@ -22234,7 +22131,7 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -22242,7 +22139,7 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 5000, /*max_run_ms=*/90000};
+    LoopThread lt = {loop.get(), {}, 5000, /*max_run_ms=*/90000};
     lt.start();
 
     const u8 kKey[4] = {0x12, 0x34, 0x56, 0x78};
@@ -22320,20 +22217,19 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
     }
 
     lt.stop();  // join before asserting/dumping (race-free evidence)
-    if (setup_failed) dump_ws_setup_evidence(loop, sev, failed_split);
+    if (setup_failed) dump_ws_setup_evidence(loop.get(), sev, failed_split);
     if (echo_failed) {
         fprintf(stderr,
                 "[ws-flake] interleave split=%u/%u got %u/2 frames\n",
                 failed_split,
                 total,
                 failed_frames);
-        dump_ws_flake_evidence(loop, racc, rhave);
+        dump_ws_flake_evidence(loop.get(), racc, rhave);
     }
     CHECK(!setup_failed);
     CHECK(!echo_failed);
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
@@ -22353,7 +22249,7 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -22361,7 +22257,7 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 5000, /*max_run_ms=*/90000};
+    LoopThread lt = {loop.get(), {}, 5000, /*max_run_ms=*/90000};
     lt.start();
 
     i32 c = connect_to(port);
@@ -22413,7 +22309,7 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
     u8 pl[256];
     u32 pn = 0;
     const bool got_pong = recv_text(pl, &pn);
-    if (!got_pong) dump_ws_flake_evidence(loop, racc, rhave);
+    if (!got_pong) dump_ws_flake_evidence(loop.get(), racc, rhave);
     CHECK(got_pong);
     CHECK(pn == 4 && memcmp(pl, "PONG", 4) == 0);
 
@@ -22421,7 +22317,6 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
@@ -22436,7 +22331,7 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -22444,7 +22339,7 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 5000, /*max_run_ms=*/90000};
+    LoopThread lt = {loop.get(), {}, 5000, /*max_run_ms=*/90000};
     lt.start();
 
     i32 c = connect_to(port);
@@ -22508,7 +22403,7 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
     usleep(50000);
     send_text("PONG", 4);
     const bool got_pong = recv_text(pl, &pn);
-    if (!got_pong) dump_ws_flake_evidence(loop, racc, rhave);
+    if (!got_pong) dump_ws_flake_evidence(loop.get(), racc, rhave);
     CHECK(got_pong);
     CHECK(pn == 4 && memcmp(pl, "PONG", 4) == 0);
 
@@ -22541,7 +22436,6 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 template <typename Loop>
@@ -22884,7 +22778,7 @@ TEST(websocket_e2e, terminate_forwards_fragmented) {
         "/ws", 0, id.value(), terminate_test_handler, kWsTerminateMessageCapacity));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd = create_listen_socket(0);
     REQUIRE(lfd.has_value());
@@ -22892,7 +22786,7 @@ TEST(websocket_e2e, terminate_forwards_fragmented) {
     const u16 port = get_port(listen_fd);
     REQUIRE(loop->init(0, listen_fd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 5000, /*max_run_ms=*/90000};
+    LoopThread lt = {loop.get(), {}, 5000, /*max_run_ms=*/90000};
     lt.start();
 
     i32 c = connect_to(port);
@@ -22937,7 +22831,6 @@ TEST(websocket_e2e, terminate_forwards_fragmented) {
     lt.stop();
     loop->shutdown();
     close(listen_fd);
-    destroy_real_loop(loop);
 }
 
 // Same terminate round-trip on io_uring: exercises the multishot-recv re-arm on the
@@ -23053,7 +22946,7 @@ TEST(route, jit_handler_unknown_body_idx_falls_back) {
     REQUIRE(cfg.add_jit_handler("/hello", 'G', &return_200_with_body_99_handler));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -23064,7 +22957,7 @@ TEST(route, jit_handler_unknown_body_idx_falls_back) {
     // Time-based hang-guard, not an iteration cap: under a loaded CI runner
     // spurious wakeups can burn a 100-iteration cap before the request even
     // lands (the #175 flake class), killing the loop mid-scenario.
-    LoopThread lt = {loop, {}, 0, 15000};
+    LoopThread lt = {loop.get(), {}, 0, 15000};
     lt.start();
 
     i32 c = connect_to(port);
@@ -23095,7 +22988,6 @@ TEST(route, jit_handler_unknown_body_idx_falls_back) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 // Handler returns ReturnStatus with a valid headers_idx but an
@@ -23867,7 +23759,7 @@ TEST(route, jit_handler_unknown_body_idx_with_headers_falls_back) {
     REQUIRE(cfg.add_jit_handler("/hello", 'G', &return_200_body_99_headers_1_handler));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -23875,7 +23767,7 @@ TEST(route, jit_handler_unknown_body_idx_with_headers_falls_back) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -23907,7 +23799,6 @@ TEST(route, jit_handler_unknown_body_idx_with_headers_falls_back) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
 }
 
 TEST(route, add_response_header_set_rejects_count_over_per_set_cap) {
@@ -24230,7 +24121,7 @@ TEST(route, dsl_response_body_real_socket) {
     REQUIRE(cfg.add_jit_handler("/x", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -24238,7 +24129,7 @@ TEST(route, dsl_response_body_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -24262,7 +24153,7 @@ TEST(route, dsl_response_body_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -24311,7 +24202,7 @@ TEST(route, dsl_response_205_large_body_real_socket) {
     REQUIRE(cfg.add_jit_handler("/reset", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -24319,7 +24210,7 @@ TEST(route, dsl_response_205_large_body_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -24368,7 +24259,7 @@ TEST(route, dsl_response_205_large_body_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -24414,7 +24305,7 @@ TEST(route, dsl_response_byte_body_real_socket) {
     REQUIRE(cfg.add_jit_handler("/x", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -24422,7 +24313,7 @@ TEST(route, dsl_response_byte_body_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -24463,7 +24354,7 @@ TEST(route, dsl_response_byte_body_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -24532,7 +24423,7 @@ TEST(route, dsl_response_headers_real_socket) {
     REQUIRE(cfg.add_jit_handler("/x", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -24540,7 +24431,7 @@ TEST(route, dsl_response_headers_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -24571,7 +24462,7 @@ TEST(route, dsl_response_headers_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -24632,7 +24523,7 @@ route GET "/old" {
     REQUIRE(cfg.add_jit_handler("/old", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -24640,7 +24531,7 @@ route GET "/old" {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -24675,7 +24566,7 @@ route GET "/old" {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -24857,7 +24748,7 @@ TEST(route, dsl_return_forward_enters_proxy_state) {
     REQUIRE(cfg.add_jit_handler("/api", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -24865,7 +24756,7 @@ TEST(route, dsl_return_forward_enters_proxy_state) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -24900,7 +24791,7 @@ TEST(route, dsl_return_forward_enters_proxy_state) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -24944,7 +24835,7 @@ TEST(route, dsl_return_websocket_enters_proxy_state) {
     REQUIRE(cfg.add_jit_handler("/ws", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -24952,7 +24843,7 @@ TEST(route, dsl_return_websocket_enters_proxy_state) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -24974,7 +24865,7 @@ TEST(route, dsl_return_websocket_enters_proxy_state) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -25510,7 +25401,7 @@ static bool run_jit_real_socket_status_cases(const char* src,
     cache_registry_publish_config(cfg);
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     if (loop == nullptr) {
         engine.shutdown();
         rir.destroy();
@@ -25518,7 +25409,7 @@ static bool run_jit_real_socket_status_cases(const char* src,
     }
     auto lfd_result = create_listen_socket(0);
     if (!lfd_result.has_value()) {
-        destroy_real_loop(loop);
+        loop.reset();
         engine.shutdown();
         rir.destroy();
         return false;
@@ -25528,13 +25419,13 @@ static bool run_jit_real_socket_status_cases(const char* src,
     u16 port = get_port(lfd);
     if (!loop->init(0, lfd).has_value()) {
         close(lfd);
-        destroy_real_loop(loop);
+        loop.reset();
         engine.shutdown();
         rir.destroy();
         return false;
     }
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -25547,7 +25438,7 @@ static bool run_jit_real_socket_status_cases(const char* src,
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
     return ok;
@@ -25668,7 +25559,7 @@ TEST(route, req_param_jit_handler_real_socket) {
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -25676,7 +25567,7 @@ TEST(route, req_param_jit_handler_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -25706,7 +25597,7 @@ TEST(route, req_param_jit_handler_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -25742,7 +25633,7 @@ TEST(route, req_header_jit_handler_real_socket) {
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -25750,7 +25641,7 @@ TEST(route, req_header_jit_handler_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -25782,7 +25673,7 @@ TEST(route, req_header_jit_handler_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -25818,7 +25709,7 @@ TEST(route, req_cookie_jit_handler_real_socket) {
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -25826,7 +25717,7 @@ TEST(route, req_cookie_jit_handler_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -25860,7 +25751,7 @@ TEST(route, req_cookie_jit_handler_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26033,7 +25924,7 @@ TEST(route, req_query_or_allows_expected_alternative) {
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26041,7 +25932,7 @@ TEST(route, req_query_or_allows_expected_alternative) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26073,7 +25964,7 @@ TEST(route, req_query_or_allows_expected_alternative) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26109,7 +26000,7 @@ TEST(route, req_query_all_allows_expected_alternative) {
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26117,7 +26008,7 @@ TEST(route, req_query_all_allows_expected_alternative) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26149,7 +26040,7 @@ TEST(route, req_query_all_allows_expected_alternative) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26309,7 +26200,7 @@ TEST(route, req_query_accepts_parenthesized_pipe_with_bool_operator_real_socket)
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26317,7 +26208,7 @@ TEST(route, req_query_accepts_parenthesized_pipe_with_bool_operator_real_socket)
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26347,7 +26238,7 @@ TEST(route, req_query_accepts_parenthesized_pipe_with_bool_operator_real_socket)
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26384,7 +26275,7 @@ TEST(route, req_query_jit_handler_real_socket) {
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26392,7 +26283,7 @@ TEST(route, req_query_jit_handler_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26424,7 +26315,7 @@ TEST(route, req_query_jit_handler_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26462,7 +26353,7 @@ TEST(route, req_query_all_non_short_circuit_eager_rhs_is_observed_real_socket) {
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26470,7 +26361,7 @@ TEST(route, req_query_all_non_short_circuit_eager_rhs_is_observed_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26502,7 +26393,7 @@ TEST(route, req_query_all_non_short_circuit_eager_rhs_is_observed_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26540,7 +26431,7 @@ TEST(route, req_query_any_non_short_circuit_eager_rhs_is_observed_real_socket) {
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26548,7 +26439,7 @@ TEST(route, req_query_any_non_short_circuit_eager_rhs_is_observed_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26580,7 +26471,7 @@ TEST(route, req_query_any_non_short_circuit_eager_rhs_is_observed_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26617,7 +26508,7 @@ TEST(route, req_header_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26625,7 +26516,7 @@ TEST(route, req_header_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26657,7 +26548,7 @@ TEST(route, req_header_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26694,7 +26585,7 @@ TEST(route, req_header_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26702,7 +26593,7 @@ TEST(route, req_header_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26734,7 +26625,7 @@ TEST(route, req_header_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26771,7 +26662,7 @@ TEST(route, req_cookie_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26779,7 +26670,7 @@ TEST(route, req_cookie_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26813,7 +26704,7 @@ TEST(route, req_cookie_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26850,7 +26741,7 @@ TEST(route, req_cookie_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26858,7 +26749,7 @@ TEST(route, req_cookie_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26892,7 +26783,7 @@ TEST(route, req_cookie_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -26930,7 +26821,7 @@ TEST(route, req_query_string_all_non_short_circuit_eager_rhs_is_observed_real_so
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -26938,7 +26829,7 @@ TEST(route, req_query_string_all_non_short_circuit_eager_rhs_is_observed_real_so
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -26968,7 +26859,7 @@ TEST(route, req_query_string_all_non_short_circuit_eager_rhs_is_observed_real_so
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -27884,7 +27775,7 @@ struct IoUringBodyProxy {
     u16 port = 0;
     bool inited = false;
     bool running = false;
-    TlsServerContext* tls = nullptr;  // terminate TLS on the listener when set
+    TlsServerOwner tls;  // terminate TLS on the listener when set
 
     ~IoUringBodyProxy() { teardown(); }
 
@@ -27898,7 +27789,7 @@ struct IoUringBodyProxy {
                     "IoUringBodyProxy TLS server context creation failed");
                 return false;
             }
-            tls = ctx.value();
+            tls = ctx.value().take();
         }
         auto listener = create_listen_socket(0);
         if (!listener) {
@@ -27932,7 +27823,7 @@ struct IoUringBodyProxy {
         }
         port = get_port(lfd);
         shard.loop->config_ptr = &active;
-        if (tls != nullptr) shard.loop->tls_server = tls;
+        if (tls) shard.loop->tls_server = tls.get();
         auto spawned = shard.spawn(-1);
         if (!spawned) {
             report_unexpected_io_uring_init_failure(spawned.error(),
@@ -27957,10 +27848,7 @@ struct IoUringBodyProxy {
             close(lfd);
             lfd = -1;
         }
-        if (tls != nullptr) {
-            destroy_tls_server_context(tls);
-            tls = nullptr;
-        }
+        tls.reset();
     }
 };
 
@@ -38513,7 +38401,7 @@ TEST(route, req_query_string_any_non_short_circuit_eager_rhs_is_observed_real_so
     REQUIRE(register_jit_routes(cfg, rir.module, engine));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -38521,7 +38409,7 @@ TEST(route, req_query_string_any_non_short_circuit_eager_rhs_is_observed_real_so
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 200};
+    LoopThread lt = {loop.get(), {}, 200};
     lt.start();
     usleep(10000);
 
@@ -38551,7 +38439,7 @@ TEST(route, req_query_string_any_non_short_circuit_eager_rhs_is_observed_real_so
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -38660,7 +38548,7 @@ TEST(route, populate_route_config_binds_upstream_from_dsl) {
     REQUIRE(cfg.add_jit_handler("/api", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -38668,7 +38556,7 @@ TEST(route, populate_route_config_binds_upstream_from_dsl) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
 
     i32 c = connect_to(port);
@@ -38701,7 +38589,7 @@ TEST(route, populate_route_config_binds_upstream_from_dsl) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -38749,7 +38637,7 @@ TEST(route, dsl_req_method_guard_real_socket) {
     REQUIRE(cfg.add_jit_handler("/x", 0, handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -38757,7 +38645,7 @@ TEST(route, dsl_req_method_guard_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
     usleep(10000);  // let accept registration settle before the first client connect
 
@@ -38796,7 +38684,7 @@ TEST(route, dsl_req_method_guard_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -38835,7 +38723,7 @@ TEST(route, dsl_regex_guard_real_socket) {
     REQUIRE(cfg.add_jit_handler("/api/users", 'G', handler_fn));
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
 
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto lfd_result = create_listen_socket(0);
     REQUIRE(lfd_result.has_value());
@@ -38843,7 +38731,7 @@ TEST(route, dsl_regex_guard_real_socket) {
     u16 port = get_port(lfd);
     REQUIRE(loop->init(0, lfd).has_value());
     loop->config_ptr = &active;
-    LoopThread lt = {loop, {}, 100};
+    LoopThread lt = {loop.get(), {}, 100};
     lt.start();
     usleep(10000);
 
@@ -38869,7 +38757,7 @@ TEST(route, dsl_regex_guard_real_socket) {
     lt.stop();
     loop->shutdown();
     close(lfd);
-    destroy_real_loop(loop);
+    loop.reset();
     engine.shutdown();
     rir.destroy();
 }
@@ -55643,7 +55531,7 @@ static void check_preserve_host_connection_proto_tls_to_plain_origin(rut::test::
                 SKIP("io_uring unavailable in this environment");
             port = uring->port;
         } else {
-            REQUIRE(proxy->setup(&active, 1000, false, nullptr, tls.value()));
+            REQUIRE(proxy->setup(&active, 1000, false, nullptr, tls.value().get()));
             port = proxy->port;
         }
         SSL_CTX* client_ctx = create_test_client_ctx();
@@ -55673,7 +55561,6 @@ static void check_preserve_host_connection_proto_tls_to_plain_origin(rut::test::
         REQUIRE_EQ(upstream.request_history_len[0], sizeof(expected) - 1);
         CHECK_EQ(memcmp(upstream.request_history[0], expected, sizeof(expected) - 1), 0);
     }
-    destroy_tls_server_context(tls.value());
 }
 
 TEST(route, preserve_host_connection_proto_tls_to_plain_origin_epoll) {

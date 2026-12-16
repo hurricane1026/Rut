@@ -184,7 +184,7 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
 #if defined(__linux__)
     constexpr u32 kOwners = 129;
     for (u32 prefill_count : {32u, EpollBackend::kPendingCap}) {
-        auto* loop = create_real_loop();
+        auto loop = make_mapped<RealLoop>();
         REQUIRE(loop != nullptr);
         REQUIRE(loop->init(0, -1, 0).has_value());
         i32 peers[kOwners];
@@ -319,7 +319,6 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
         close(second_kernel_sockets[1]);
         for (i32 fd : peers)
             if (fd >= 0) close(fd);
-        destroy_real_loop(loop);
     }
 #endif
 }

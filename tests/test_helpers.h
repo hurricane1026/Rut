@@ -3,6 +3,7 @@
 // Shared test infrastructure — mock event loop, real socket helpers.
 
 #include "mock_backend.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/connection.h"
@@ -1303,20 +1304,6 @@ using RealLoop = KqueueEventLoop;
 using RealLoop = EpollEventLoop;
 #endif
 
-inline RealLoop* create_real_loop() {
-    void* p =
-        mmap(nullptr, sizeof(RealLoop), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) return nullptr;
-    return new (p) RealLoop();
-}
-
-inline void destroy_real_loop(RealLoop* l) {
-    if (l) {
-        l->~RealLoop();
-        munmap(l, sizeof(RealLoop));
-    }
-}
-
 inline u16 get_port(i32 fd) {
     struct sockaddr_in a;
     socklen_t l = sizeof(a);
@@ -1494,27 +1481,27 @@ struct LoopThread {
 };
 
 struct TestServer {
-    RealLoop* loop = nullptr;
+    MappedUnique<RealLoop> loop;
     i32 listen_fd = -1;
     u16 port = 0;
     LoopThread lt{};
 
     bool setup(i32 iters) {
-        loop = create_real_loop();
+        loop = make_mapped<RealLoop>();
         if (!loop) return false;
         auto lfd_result = create_listen_socket(0);
         if (!lfd_result) {
-            destroy_real_loop(loop);
+            loop.reset();
             return false;
         }
         listen_fd = lfd_result.value();
         port = get_port(listen_fd);
         if (!loop->init(0, listen_fd)) {
             close(listen_fd);
-            destroy_real_loop(loop);
+            loop.reset();
             return false;
         }
-        lt.loop = loop;
+        lt.loop = loop.get();
         lt.thread = {};
         lt.max_iters = iters;
         lt.start();
@@ -1524,7 +1511,7 @@ struct TestServer {
         lt.stop();
         loop->shutdown();
         close(listen_fd);
-        destroy_real_loop(loop);
+        loop.reset();
     }
 };
 

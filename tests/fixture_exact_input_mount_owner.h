@@ -1,12 +1,21 @@
 #pragma once
 
 #include "fixture_bounded_http_exchange.h"
+#include "rut/common/mapped_unique.h"
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
+
+namespace rut::test::ipv4_topology {
+struct ExactInputMountOwner;
+}
+
+// Keep the disposal code in the translation unit with the complete owner.
+extern template void rut::detail::destroy_mapped(
+    rut::test::ipv4_topology::ExactInputMountOwner*) noexcept;
 
 namespace rut::test::ipv4_topology {
 
@@ -636,7 +645,7 @@ private:
     bool recover_impl(ExactInputMountRecoveryReceipt& receipt,
                       ExactInputMountDiagnostic& diagnostic);
 
-    std::uintptr_t owner_cookie_ = 0;
+    MappedUnique<ExactInputMountOwner> owner_;
     std::uint64_t cookie_ = 0;
     std::uint64_t generation_ = 0;
     std::int64_t construction_thread_ = -1;

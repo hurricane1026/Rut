@@ -704,7 +704,7 @@ public:
             c.fd = -1;
         }
         if (c.tls_active && c.tls) {
-            destroy_tls_server_ssl(c.tls);
+            destroy_tls_session(c.tls);
             c.tls = nullptr;
             c.tls_active = false;
             c.tls_handshake_complete = false;

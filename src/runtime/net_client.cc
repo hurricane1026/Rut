@@ -127,6 +127,7 @@ core::Expected<void, Error> NetClientWorker::start() {
     __atomic_store_n(&stopping, 0u, __ATOMIC_RELEASE);
     const int code = pthread_create(&thread, nullptr, entry, this);
     if (code) {
+        for (i64 i = 0; i < range_constant<kCapacity>().value(); ++i) slots[i].~Slot();
         storage.destroy();
         slots = nullptr;
         return core::make_unexpected(Error::make(code, Error::Source::Thread));
@@ -140,6 +141,7 @@ void NetClientWorker::stop() {
     if (const int error = pthread_join(thread, nullptr); error != 0)
         RUT_TRAP("NetClientWorker::stop: pthread_join failed (error=%d)", error);
     constexpr auto kSlotBytes = range_int<sizeof(Slot), sizeof(Slot) + 1>{}.scaled_by<kCapacity>();
+    for (i64 i = 0; i < range_constant<kCapacity>().value(); ++i) slots[i].~Slot();
     OPENSSL_cleanse(slots, kSlotBytes.to_u64());
     storage.destroy();
     slots = nullptr;
@@ -280,8 +282,7 @@ void NetClientWorker::close(Slot& s) {
     s.resolved = s.address_index = 0;
     s.dns_expires = 0;
     s.dns_ready = false;
-    if (s.ssl) SSL_free(s.ssl);
-    s.ssl = nullptr;
+    s.ssl.reset();
     destroy_tls_client_context(s.tls);
     if (s.fd >= 0) ::close(s.fd);
     s.fd = -1;
@@ -293,7 +294,7 @@ void NetClientWorker::close(Slot& s) {
     OPENSSL_cleanse(&s.reply, sizeof(s.reply));
 }
 void NetClientWorker::close(Parked& p) {
-    if (p.ssl) SSL_free(p.ssl);
+    p.ssl.reset();
     destroy_tls_client_context(p.tls);
     if (p.fd >= 0) ::close(p.fd);
     p = {};
@@ -337,13 +338,13 @@ bool NetClientWorker::borrow(Slot& s) {
         const u64 now = jwt_monotonic_ms();
         u64 idle = 0;
         if (!now || now < p.since || sub_overflow(now, p.since, &idle) ||
-            idle >= p.endpoint.pool_idle_ms || !clean(p.fd, p.ssl)) {
+            idle >= p.endpoint.pool_idle_ms || !clean(p.fd, p.ssl.get())) {
             close(p);
             continue;
         }
         s.fd = p.fd;
         s.tls = p.tls;
-        s.ssl = p.ssl;
+        s.ssl = p.ssl.take();
         p = {};
         return true;
     }
@@ -354,7 +355,8 @@ bool NetClientWorker::release(Slot& s) {
     // have consumed exactly one complete reply and restored its protocol state.
     if (!s.datagram && s.endpoint.pool_idle_ms && s.pool_epoch &&
         s.pool_epoch == __atomic_load_n(&pool_epoch, __ATOMIC_ACQUIRE) && s.buffered.value() == 0 &&
-        !s.eof && (!s.dns_expires || jwt_monotonic_ms() < s.dns_expires) && clean(s.fd, s.ssl)) {
+        !s.eof && (!s.dns_expires || jwt_monotonic_ms() < s.dns_expires) &&
+        clean(s.fd, s.ssl.get())) {
         for (auto& p : parked) {
             if (p.fd >= 0) continue;
             p.endpoint = s.endpoint;
@@ -364,10 +366,9 @@ bool NetClientWorker::release(Slot& s) {
             p.since = jwt_monotonic_ms();
             p.fd = s.fd;
             p.tls = s.tls;
-            p.ssl = s.ssl;
+            p.ssl = s.ssl.take();
             s.fd = -1;
             s.tls = {};
-            s.ssl = nullptr;
             return success(s, 1);
         }
     }
@@ -499,20 +500,18 @@ bool NetClientWorker::connected(Slot& s) {
     if (!ssl) return failed(s);
     // This is a protocol-neutral TCP transport. HTTP clients configure their
     // own ALPN offer, but arbitrary TCP peers must not see an HTTP protocol.
-    if (SSL_set_alpn_protos(ssl.value(), nullptr, 0) != 0) {
-        SSL_free(ssl.value());
-        return failed(s);
-    }
-    s.ssl = ssl.value();
+    auto session = TlsSessionOwner::adopt(ssl.value());
+    if (SSL_set_alpn_protos(session.get(), nullptr, 0) != 0) return failed(s);
+    s.ssl = session.take();
     s.step = handshake;
     return false;
 }
 bool NetClientWorker::handshake(Slot& s) {
     ERR_clear_error();
-    const int result = SSL_connect(s.ssl);
+    const int result = SSL_connect(s.ssl.get());
     if (result == 1)
-        return SSL_get_verify_result(s.ssl) == X509_V_OK ? success(s, s.token) : failed(s);
-    const int error = SSL_get_error(s.ssl, result);
+        return SSL_get_verify_result(s.ssl.get()) == X509_V_OK ? success(s, s.token) : failed(s);
+    const int error = SSL_get_error(s.ssl.get(), result);
     return error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE ? false : failed(s);
 }
 bool NetClientWorker::write(Slot& s) {
@@ -528,9 +527,9 @@ bool NetClientWorker::write(Slot& s) {
     i64 result;
     if (s.ssl) {
         ERR_clear_error();
-        const int tls_result = SSL_write(s.ssl, pending, remaining.to<int>());
+        const int tls_result = SSL_write(s.ssl.get(), pending, remaining.to<int>());
         if (tls_result <= 0) {
-            const int error = SSL_get_error(s.ssl, tls_result);
+            const int error = SSL_get_error(s.ssl.get(), tls_result);
             return error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE ? false
                                                                                  : failed(s);
         }
@@ -602,9 +601,9 @@ bool NetClientWorker::read(Slot& s) {
     i64 result;
     if (s.ssl) {
         ERR_clear_error();
-        const int tls_result = SSL_read(s.ssl, tail, available.to<int>());
+        const int tls_result = SSL_read(s.ssl.get(), tail, available.to<int>());
         if (tls_result <= 0) {
-            const int error = SSL_get_error(s.ssl, tls_result);
+            const int error = SSL_get_error(s.ssl.get(), tls_result);
             if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) return false;
             if (error != SSL_ERROR_ZERO_RETURN) return failed(s);
         }

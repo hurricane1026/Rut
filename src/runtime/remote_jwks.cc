@@ -780,8 +780,7 @@ bool JwksFetch::init(const RemoteJwks& configuration) {
 }
 void JwksFetch::close_dns() {
     if (dns_https_) dns_https_->cancel();
-    if (dns_ssl_) SSL_free(dns_ssl_);
-    dns_ssl_ = nullptr;
+    dns_ssl_.reset();
     if (dns_fd_ >= 0) ::close(dns_fd_);
     dns_fd_ = -1;
     dns_step_ = DnsStep::None;
@@ -953,7 +952,7 @@ bool JwksFetch::start(u64 now,
 bool JwksFetch::begin_dns_tls() {
     auto ssl = create_tls_client_ssl(dns_tls_context_, dns_fd_, configuration_.dns_tls.server_name);
     if (!ssl) return false;
-    dns_ssl_ = ssl.value();
+    dns_ssl_ = TlsSessionOwner::adopt(ssl.value());
     dns_step_ = DnsStep::TlsHandshake;
     return true;
 }
@@ -1040,19 +1039,19 @@ bool JwksFetch::advance_dns_stream(u64 now) {
         }
         if (dns_step_ == DnsStep::TlsHandshake) {
             ERR_clear_error();
-            const int kResult = SSL_connect(dns_ssl_);
+            const int kResult = SSL_connect(dns_ssl_.get());
             if (kResult != 1) {
-                const int kError = SSL_get_error(dns_ssl_, kResult);
+                const int kError = SSL_get_error(dns_ssl_.get(), kResult);
                 if (kError == SSL_ERROR_WANT_READ || kError == SSL_ERROR_WANT_WRITE) return true;
                 return false;
             }
-            if (SSL_get_verify_result(dns_ssl_) != X509_V_OK) return false;
+            if (SSL_get_verify_result(dns_ssl_.get()) != X509_V_OK) return false;
             dns_step_ = DnsStep::Write;
             continue;
         }
         if (dns_step_ == DnsStep::Write) {
             const auto status =
-                dns_transfer<true>(dns_fd_, dns_ssl_, dns_out_, dns_out_len_, &dns_out_sent_);
+                dns_transfer<true>(dns_fd_, dns_ssl_.get(), dns_out_, dns_out_len_, &dns_out_sent_);
             if (status == DnsTransfer::Error) return false;
             if (status == DnsTransfer::Blocked) return true;
             if (status == DnsTransfer::Complete) dns_step_ = DnsStep::ReadLength;
@@ -1060,7 +1059,7 @@ bool JwksFetch::advance_dns_stream(u64 now) {
         }
         if (dns_step_ == DnsStep::ReadLength) {
             const auto status = dns_transfer<false>(
-                dns_fd_, dns_ssl_, dns_length_, sizeof(dns_length_), &dns_length_have_);
+                dns_fd_, dns_ssl_.get(), dns_length_, sizeof(dns_length_), &dns_length_have_);
             if (status == DnsTransfer::Error) return false;
             if (status == DnsTransfer::Blocked) return true;
             if (status == DnsTransfer::Partial) continue;
@@ -1072,7 +1071,7 @@ bool JwksFetch::advance_dns_stream(u64 now) {
             continue;
         }
         const auto status =
-            dns_transfer<false>(dns_fd_, dns_ssl_, dns_in_, dns_in_expected_, &dns_in_len_);
+            dns_transfer<false>(dns_fd_, dns_ssl_.get(), dns_in_, dns_in_expected_, &dns_in_len_);
         if (status == DnsTransfer::Error) return false;
         if (status == DnsTransfer::Blocked) return true;
         if (status == DnsTransfer::Partial) continue;

@@ -303,7 +303,7 @@ struct EchoServer {
     std::atomic<u32> bad_websocket_headers{0};
     std::atomic<u32> request_trailers{0};
     bool started = false;
-    TlsServerContext* tls_context = nullptr;
+    TlsServerOwner tls_context;
     std::atomic<u32> handshake_failures{0};
     std::atomic<bool> saw_sni{false};
     std::atomic<bool> saw_client_cert{false};
@@ -316,7 +316,7 @@ struct EchoServer {
         auto* server = peer.server;
         SSL* ssl = nullptr;
         if (server->tls_context) {
-            auto created = create_tls_server_ssl(server->tls_context, peer.fd);
+            auto created = create_tls_server_ssl(server->tls_context.get(), peer.fd);
             if (created) ssl = created.value();
             if (!ssl || SSL_accept(ssl) != 1) {
                 if (ssl) SSL_free(ssl);
@@ -731,7 +731,7 @@ struct EchoServer {
                     }
                     self->handshake_waiting.store(false, std::memory_order_release);
                 }
-                auto created = create_tls_server_ssl(self->tls_context, self->fd);
+                auto created = create_tls_server_ssl(self->tls_context.get(), self->fd);
                 if (created) ssl = created.value();
                 if (!ssl || SSL_accept(ssl) != 1) {
                     self->handshake_failures++;
@@ -777,13 +777,13 @@ struct EchoServer {
                                                      RUT_GRPC_FIXTURES "/localhost_key.pem",
                                                      h2);
             if (!context) return false;
-            tls_context = context.value();
+            tls_context = context.value().take();
             if (mutual) {
-                if (SSL_CTX_load_verify_locations(tls_context->ssl_ctx,
+                if (SSL_CTX_load_verify_locations(tls_context->ssl_ctx.get(),
                                                   RUT_GRPC_FIXTURES "/localhost_cert.pem",
                                                   nullptr) != 1)
                     return false;
-                SSL_CTX_set_verify(tls_context->ssl_ctx,
+                SSL_CTX_set_verify(tls_context->ssl_ctx.get(),
                                    SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
                                    nullptr);
             }
@@ -807,7 +807,6 @@ struct EchoServer {
         if (handshake_gate[0] >= 0) close(handshake_gate[0]);
         if (handshake_gate[1] >= 0) close(handshake_gate[1]);
         if (listen_fd >= 0) close(listen_fd);
-        destroy_tls_server_context(tls_context);
     }
 };
 struct Client {
@@ -1161,13 +1160,13 @@ void websocket_h2_case(rut::test::TestCase* _tc,
         shard->route_config = PinnedConfigSlot::borrowed(&compiled.program->config);
     }
 #endif
-    TlsServerContext* tls_server = nullptr;
+    TlsServerOwner tls_server;
     if (tls) {
         auto context = create_tls_server_context(
             RUT_GRPC_FIXTURES "/localhost_cert.pem", RUT_GRPC_FIXTURES "/localhost_key.pem", true);
         REQUIRE(context);
-        tls_server = context.value();
-        shard->loop->tls_server = tls_server;
+        tls_server = context.value().take();
+        shard->loop->tls_server = tls_server.get();
     }
     REQUIRE(shard->spawn(-1).has_value());
     {
@@ -1340,7 +1339,6 @@ void websocket_h2_case(rut::test::TestCase* _tc,
         shard->loop->listen_fd = -1;
     }
     shard->shutdown();
-    if (tls_server) destroy_tls_server_context(tls_server);
 #else
     (void)tls;
     (void)upstream_support;
@@ -1544,13 +1542,13 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
         shard->route_config = PinnedConfigSlot::borrowed(&compiled.program->config);
     }
 #endif
-    TlsServerContext* tls_server = nullptr;
+    TlsServerOwner tls_server;
     if (tls) {
         auto result = create_tls_server_context(
             RUT_GRPC_FIXTURES "/localhost_cert.pem", RUT_GRPC_FIXTURES "/localhost_key.pem", false);
         REQUIRE(result);
-        tls_server = result.value();
-        shard->loop->tls_server = tls_server;
+        tls_server = result.value().take();
+        shard->loop->tls_server = tls_server.get();
     }
     REQUIRE(shard->spawn(-1).has_value());
     auto shutdown_shard = [&] {
@@ -1565,7 +1563,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
             shard->loop->listen_fd = -1;
         }
         shard->shutdown();
-        destroy_tls_server_context(tls_server);
+        tls_server.reset();
     };
     {
         H1WebSocketClient client;
@@ -1856,13 +1854,13 @@ void streaming_case(rut::test::TestCase* _tc,
         shard->route_config = PinnedConfigSlot::borrowed(&compiled->program.config);
     }
 #endif
-    TlsServerContext* tls_server = nullptr;
+    TlsServerOwner tls_server;
     if (tls) {
         auto context = create_tls_server_context(
             RUT_GRPC_FIXTURES "/localhost_cert.pem", RUT_GRPC_FIXTURES "/localhost_key.pem", true);
         REQUIRE(context);
-        tls_server = context.value();
-        shard->loop->tls_server = tls_server;
+        tls_server = context.value().take();
+        shard->loop->tls_server = tls_server.get();
     }
     REQUIRE(shard->spawn(-1).has_value());
     // No REQUIRE after spawning: always stop/join before destroying config.
@@ -2048,7 +2046,6 @@ void streaming_case(rut::test::TestCase* _tc,
         shard->loop->listen_fd = -1;
     }
     shard->shutdown();
-    if (tls_server) destroy_tls_server_context(tls_server);
 }
 
 TEST(grpc_proxy, echo_reference_backpressures_upload_until_response_window_opens) {
@@ -5043,7 +5040,7 @@ void tls_rejection_case(rut::test::TestCase* _tc, u32 mode) {
     if (mode == 3) {
         EVP_PKEY* key = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
         REQUIRE(key);
-        X509* cert = X509_dup(SSL_CTX_get0_certificate(server->tls_context->ssl_ctx));
+        X509* cert = X509_dup(SSL_CTX_get0_certificate(server->tls_context->ssl_ctx.get()));
         REQUIRE(cert);
         const bool signed_cert =
             X509_set_pubkey(cert, key) == 1 && X509_sign(cert, key, EVP_sha256()) > 0;

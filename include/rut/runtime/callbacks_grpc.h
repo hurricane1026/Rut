@@ -323,7 +323,7 @@ void grpc_connection_closed(void* lp, Connection& conn) {
         if (g.client_tls.ssl_ctx) {
             if (conn.tls_engine.ssl) tls_engine_free(conn.tls_engine);
             if (conn.tls) {
-                destroy_tls_server_ssl(conn.tls);
+                destroy_tls_session(conn.tls);
                 conn.tls = nullptr;
             }
             destroy_tls_client_context(g.client_tls);

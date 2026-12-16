@@ -1746,7 +1746,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    TlsServerContext* tls_server = nullptr;
+    TlsServerOwner tls_server;
     if (tls_cert_path && tls_key_path) {
         auto tls_result = create_tls_server_context(tls_cert_path,
                                                     tls_key_path,
@@ -1758,7 +1758,7 @@ int main(int argc, char** argv) {
             write_error("Failed to initialize TLS", tls_result.error());
             return 1;
         }
-        tls_server = tls_result.value();
+        tls_server = tls_result.value().take();
         write_str("TLS: enabled\n");
         if (tls_client_ca_path) write_str("TLS client certificate verification: required\n");
         if (tls_client_crl_path) write_str("TLS client leaf CRL verification: required\n");
@@ -1773,7 +1773,6 @@ int main(int argc, char** argv) {
     auto program_allocation = program_storage.init(1);
     if (!program_allocation) {
         write_error("Failed to allocate native program", program_allocation.error());
-        destroy_tls_server_context(tls_server);
         return 1;
     }
     NativeProgram& program = program_storage[0];
@@ -1793,7 +1792,6 @@ int main(int argc, char** argv) {
             write_str(msg);
             write_str("\n");
             program.destroy();
-            destroy_tls_server_context(tls_server);
             return 1;
         }
         if (ebpf_plan_requested) {
@@ -1807,7 +1805,6 @@ int main(int argc, char** argv) {
             } else
                 ok = write_ebpf_plan_json(program, STDOUT_FILENO);
             program.destroy();
-            destroy_tls_server_context(tls_server);
             return ok ? 0 : 1;
         }
         if (live_dns_enabled) {
@@ -1826,7 +1823,6 @@ int main(int argc, char** argv) {
                         "live upstream DNS requires 1–8 IPv4 addresses and no TLS, H2, failover or "
                         "health checks\n");
                     program.destroy();
-                    destroy_tls_server_context(tls_server);
                     return 1;
                 }
                 auto& slot = live_dns_control.slots[i];
@@ -1838,7 +1834,6 @@ int main(int argc, char** argv) {
                         addresses, target.addr_count, live_dns_deadline(program.dns_expires[i]))) {
                     write_str("invalid live upstream DNS addresses\n");
                     program.destroy();
-                    destroy_tls_server_context(tls_server);
                     return 1;
                 }
                 live_dns_next[i] = program.dns_expires[i];
@@ -1862,7 +1857,6 @@ int main(int argc, char** argv) {
         write_str("This build has no JIT (RUT_ENABLE_JIT=OFF); cannot load ");
         write_str(config_path);
         write_str("\n");
-        destroy_tls_server_context(tls_server);
         return 1;
     }
 #endif
@@ -1881,7 +1875,6 @@ int main(int argc, char** argv) {
 #ifdef RUT_ENABLE_JIT
         program.destroy();
 #endif
-        destroy_tls_server_context(tls_server);
         return 1;
     }
 
@@ -1926,7 +1919,6 @@ int main(int argc, char** argv) {
 #ifdef RUT_ENABLE_JIT
         program.destroy();
 #endif
-        destroy_tls_server_context(tls_server);
         return 1;
     }
 
@@ -1958,7 +1950,6 @@ int main(int argc, char** argv) {
 #ifdef RUT_ENABLE_JIT
             program.destroy();
 #endif
-            destroy_tls_server_context(tls_server);
             return 1;
         }
         source_live_fd = static_cast<SourceAccessLogFd&&>(source_fd.value());
@@ -1986,7 +1977,6 @@ int main(int argc, char** argv) {
 #ifdef RUT_ENABLE_JIT
         program.destroy();
 #endif
-        destroy_tls_server_context(tls_server);
         return 1;
     }
     const ListenerSpec listener = resolved_listener.value();
@@ -1995,7 +1985,6 @@ int main(int argc, char** argv) {
 #ifdef RUT_ENABLE_JIT
         program.destroy();
 #endif
-        destroy_tls_server_context(tls_server);
         return 1;
     }
 #ifdef RUT_ENABLE_JIT
@@ -2021,7 +2010,6 @@ int main(int argc, char** argv) {
             write_str(" but only ");
             write_u32(shard_count);
             write_str(" shard(s) are configured\n");
-            destroy_tls_server_context(tls_server);
 #ifdef RUT_ENABLE_JIT
             program.destroy();
 #endif
@@ -2054,7 +2042,7 @@ int main(int argc, char** argv) {
                                           upstream_idle_timeout,
                                           upstream_pool_capacity,
                                           upstream_max_requests,
-                                          tls_server,
+                                          tls_server.get(),
                                           false,
                                           access_log_path,
                                           access_log_compress,
@@ -2073,7 +2061,6 @@ int main(int argc, char** argv) {
     const bool use_io_uring = backend_selection != BackendSelection::Epoll && detect_io_uring();
     if (backend_selection == BackendSelection::IoUring && !use_io_uring) {
         write_str("--backend io_uring requested, but io_uring is unavailable\n");
-        destroy_tls_server_context(tls_server);
 #ifdef RUT_ENABLE_JIT
         program.destroy();
 #endif
@@ -2092,7 +2079,7 @@ int main(int argc, char** argv) {
             upstream_idle_timeout,
             upstream_pool_capacity,
             upstream_max_requests,
-            tls_server,
+            tls_server.get(),
             tls_server != nullptr && backend_selection == BackendSelection::Auto,
             access_log_path,
             access_log_compress,
@@ -2118,7 +2105,7 @@ int main(int argc, char** argv) {
                                                  upstream_idle_timeout,
                                                  upstream_pool_capacity,
                                                  upstream_max_requests,
-                                                 tls_server,
+                                                 tls_server.get(),
                                                  false,
                                                  access_log_path,
                                                  access_log_compress,
@@ -2144,7 +2131,7 @@ int main(int argc, char** argv) {
                                              upstream_idle_timeout,
                                              upstream_pool_capacity,
                                              upstream_max_requests,
-                                             tls_server,
+                                             tls_server.get(),
                                              false,
                                              access_log_path,
                                              access_log_compress,
@@ -2160,7 +2147,6 @@ int main(int argc, char** argv) {
     }
 #endif
     signing_startup_config = nullptr;
-    destroy_tls_server_context(tls_server);
 #ifdef RUT_ENABLE_JIT
     // Shards have joined inside run_shards; safe to release native code
     // and the owned configuration.

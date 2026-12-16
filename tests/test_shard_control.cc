@@ -25,9 +25,9 @@ using namespace rut;
 // Fixtures
 // ============================================================
 
-// RealLoop: create_real_loop + create_listen_socket + init / shutdown + close + destroy.
+// RealLoop: mapped storage with explicit socket and loop shutdown.
 struct RealLoopF {
-    RealLoop* loop = nullptr;
+    MappedUnique<RealLoop> loop;
     i32 lfd = -1;
     bool ok = false;
 
@@ -35,14 +35,14 @@ struct RealLoopF {
         auto lfd_result = create_listen_socket(0);
         if (!lfd_result.has_value()) return;
         lfd = lfd_result.value();
-        loop = create_real_loop();
+        loop = make_mapped<RealLoop>();
         if (!loop) return;
         ok = loop->init(0, lfd).has_value();
     }
     void TearDown() {
         if (loop) {
             loop->shutdown();
-            destroy_real_loop(loop);
+            loop.reset();
         }
         if (lfd >= 0) close(lfd);
     }
@@ -250,13 +250,16 @@ TEST_F(RealLoopF, poll_command_rate_limit_adopts_semantic_ids) {
     self.loop->global_rl = &global;
 
     RateLimitKeyInput input{};
-    CHECK(!rate_limit_exceeded(
-        self.loop, initial.routes[0].rate_limit, initial.routes[0].rate_limit_ids, input, 1000));
+    CHECK(!rate_limit_exceeded(self.loop.get(),
+                               initial.routes[0].rate_limit,
+                               initial.routes[0].rate_limit_ids,
+                               input,
+                               1000));
 
     cb.pending_config.store(&reordered, std::memory_order_release);
     self.loop->poll_command();
     CHECK(active_config.config_ptr() == &reordered);
-    CHECK(rate_limit_exceeded(self.loop,
+    CHECK(rate_limit_exceeded(self.loop.get(),
                               reordered.routes[1].rate_limit,
                               reordered.routes[1].rate_limit_ids,
                               input,
@@ -335,12 +338,15 @@ TEST_F(RealLoopF, poll_command_shard_rate_limit_preserves_history) {
     self.loop->config_ptr = &active_config;
     self.loop->control = &cb;
     RateLimitKeyInput input{};
-    CHECK(!rate_limit_exceeded(
-        self.loop, initial.routes[0].rate_limit, initial.routes[0].rate_limit_ids, input, 1000));
+    CHECK(!rate_limit_exceeded(self.loop.get(),
+                               initial.routes[0].rate_limit,
+                               initial.routes[0].rate_limit_ids,
+                               input,
+                               1000));
     cb.pending_config.store(&reordered, std::memory_order_release);
     self.loop->poll_command();
     CHECK(active_config.config_ptr() == &reordered);
-    CHECK(rate_limit_exceeded(self.loop,
+    CHECK(rate_limit_exceeded(self.loop.get(),
                               reordered.routes[1].rate_limit,
                               reordered.routes[1].rate_limit_ids,
                               input,
@@ -368,14 +374,20 @@ TEST_F(RealLoopF, poll_command_header_case_rate_limit_preserves_history) {
     static constexpr char raw[] = "GET /limited HTTP/1.1\r\nX-Key: same\r\n\r\n";
     input.req_buf = raw;
     input.req_header_end = sizeof(raw) - 1;
-    CHECK(!rate_limit_exceeded(
-        self.loop, initial.routes[0].rate_limit, initial.routes[0].rate_limit_ids, input, 1000));
+    CHECK(!rate_limit_exceeded(self.loop.get(),
+                               initial.routes[0].rate_limit,
+                               initial.routes[0].rate_limit_ids,
+                               input,
+                               1000));
 
     cb.pending_config.store(&reloaded, std::memory_order_release);
     self.loop->poll_command();
     CHECK(active_config.config_ptr() == &reloaded);
-    CHECK(rate_limit_exceeded(
-        self.loop, reloaded.routes[0].rate_limit, reloaded.routes[0].rate_limit_ids, input, 1000));
+    CHECK(rate_limit_exceeded(self.loop.get(),
+                              reloaded.routes[0].rate_limit,
+                              reloaded.routes[0].rate_limit_ids,
+                              input,
+                              1000));
 }
 
 TEST_F(RealLoopF, poll_command_global_rate_limit_preserves_history) {
@@ -397,12 +409,15 @@ TEST_F(RealLoopF, poll_command_global_rate_limit_preserves_history) {
     self.loop->control = &cb;
     self.loop->global_rl = &global;
     RateLimitKeyInput input{};
-    CHECK(!rate_limit_exceeded(
-        self.loop, initial.routes[0].rate_limit, initial.routes[0].rate_limit_ids, input, 1000));
+    CHECK(!rate_limit_exceeded(self.loop.get(),
+                               initial.routes[0].rate_limit,
+                               initial.routes[0].rate_limit_ids,
+                               input,
+                               1000));
     cb.pending_config.store(&reordered, std::memory_order_release);
     self.loop->poll_command();
     CHECK(active_config.config_ptr() == &reordered);
-    CHECK(rate_limit_exceeded(self.loop,
+    CHECK(rate_limit_exceeded(self.loop.get(),
                               reordered.routes[1].rate_limit,
                               reordered.routes[1].rate_limit_ids,
                               input,

@@ -117,7 +117,7 @@ void h1_tls_closed(void* lp, Connection& transport) {
     SliceLease state_lease = transport.h1_tls_transport.take();
     if (transport.tls_engine.ssl) tls_engine_free(transport.tls_engine);
     if (transport.tls) {
-        destroy_tls_server_ssl(transport.tls);
+        destroy_tls_session(transport.tls);
         transport.tls = nullptr;
     }
     destroy_tls_client_context(state->context);
