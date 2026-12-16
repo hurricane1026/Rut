@@ -3994,6 +3994,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, result);
                 break;
             }
+            checked_index_range<3> arguments;
+            if (!decltype(arguments)::try_make(inst.operand_count, &arguments)) {
+                c.failed = true;
+                break;
+            }
             LLVMTypeRef params[] = {c.ptr_ty,
                                     c.ptr_ty,
                                     c.i32_ty,
@@ -4029,12 +4034,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                    out_ptr,
                                    out_len,
                                    out_num};
-            for (u32 i = 0; i < inst.operand_count; ++i) {
-                auto val = c.get_value(inst.operands[i]);
-                const auto* ty = c.cur_fn->values[inst.operands[i].id].type;
+            for (const auto slot : arguments) {
+                const auto operand = slot.at(inst.operands);
+                auto val = c.get_value(operand);
+                const auto* ty = c.cur_fn->values[operand.id].type;
                 if (ty->kind == rir::TypeKind::Str) {
-                    args[3 + i * 2] = LLVMBuildExtractValue(c.builder, val, 0, "json.arg.ptr");
-                    args[4 + i * 2] = LLVMBuildExtractValue(c.builder, val, 1, "json.arg.len");
+                    const auto pair_offset = slot.scaled_by<2>();
+                    (range_constant<3>() + pair_offset).at(args) =
+                        LLVMBuildExtractValue(c.builder, val, 0, "json.arg.ptr");
+                    (range_constant<4>() + pair_offset).at(args) =
+                        LLVMBuildExtractValue(c.builder, val, 1, "json.arg.len");
                 } else if (ty->kind == rir::TypeKind::I64)
                     args[9] = val;
                 else if (ty->kind == rir::TypeKind::I32)
@@ -4089,6 +4098,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
         case rir::Opcode::HashDigest: {
+            checked_index_range<2> arguments;
+            if (!decltype(arguments)::try_make(inst.operand_count, &arguments)) {
+                c.failed = true;
+                break;
+            }
             LLVMValueRef has = LLVMBuildAlloca(c.builder, c.i8_ty, "hash.has");
             LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "hash.ptr");
             LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "hash.len");
@@ -4099,11 +4113,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                      LLVMConstInt(c.i64_ty, 0, 0),
                                      LLVMConstNull(c.ptr_ty),
                                      LLVMConstInt(c.i64_ty, 0, 0)};
-            for (u32 i = 0; i < inst.operand_count; ++i) {
-                LLVMValueRef value = c.get_value(inst.operand(i));
-                const u32 kOffset = 2 * i;
-                input[kOffset] = LLVMBuildExtractValue(c.builder, value, 0, "hash.input.ptr");
-                input[kOffset + 1] = LLVMBuildExtractValue(c.builder, value, 1, "hash.input.len");
+            for (const auto slot : arguments) {
+                LLVMValueRef value = c.get_value(slot.at(inst.operands));
+                const auto offset = slot.scaled_by<2>();
+                offset.at(input) = LLVMBuildExtractValue(c.builder, value, 0, "hash.input.ptr");
+                (offset + range_constant<1>()).at(input) =
+                    LLVMBuildExtractValue(c.builder, value, 1, "hash.input.len");
             }
             LLVMTypeRef available_params[] = {c.ptr_ty, c.ptr_ty};
             LLVMTypeRef available_type = LLVMFunctionType(c.i8_ty, available_params, 2, 0);
