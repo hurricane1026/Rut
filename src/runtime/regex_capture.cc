@@ -181,11 +181,13 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
 
     AllocationSize allocation_size;
     if (!allocation_size.try_set(final_size.value() ? final_size.value() : 1)) return 0;
+    using SubjectSlot = range_int<0, kStringInputLimit>;
+    using OutputSlot = range_int<0, kStringOutputLimit>;
     struct CopyPlan {
-        SubjectSize source;
+        SubjectSlot source;
         SubjectSize length;
-        OutputOffset output;
-        OutputOffset replacement_output;
+        OutputSlot output;
+        OutputSlot replacement_output;
     };
     FixedVec<CopyPlan, 64> copies;
     OutputOffset written_output;
@@ -197,12 +199,22 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
             return 0;
         const auto replacement_end = replacement_output + replacement_len;
         if (replacement_end.value() > final_size.value()) return 0;
-        if (!written_output.try_set(replacement_end.value()) ||
-            !copies.push({wide_copy.source, wide_copy.length, output_offset, replacement_output}))
+        CopyPlan copy{};
+        copy.length = wide_copy.length;
+        if ((copy.length.value() && (!copy.source.try_set(wide_copy.source.value()) ||
+                                     !copy.output.try_set(output_offset.value()))) ||
+            (replacement_len.value() &&
+             !copy.replacement_output.try_set(replacement_output.value())) ||
+            !written_output.try_set(replacement_end.value()) || !copies.push(copy))
             return 0;
     }
     const auto tail_end = written_output + tail;
-    if (tail_end.value() != final_size.value()) return 0;
+    SubjectSlot tail_source;
+    OutputSlot tail_output;
+    if (tail_end.value() != final_size.value() ||
+        (tail.value() &&
+         (!tail_source.try_set(copied.value()) || !tail_output.try_set(written_output.value()))))
+        return 0;
     const auto budget_limit = range_constant<kStringArenaBudget>();
     const auto budget_remaining = budget_limit - allocation_size;
     if (arena.space_used() > budget_remaining.to_u64() ||
@@ -213,13 +225,13 @@ u8 capture_regex_replace(void* raw, SliceArena& arena, Str subject, Str replacem
     for (const auto& copy : copies) {
         if (copy.length.value())
             __builtin_memcpy(
-                data + copy.output.to_u64(), text.ptr + copy.source.to_u64(), copy.length.to_u64());
+                data + copy.output.index(), text.ptr + copy.source.index(), copy.length.to_u64());
         if (replacement_len.value())
             __builtin_memcpy(
-                data + copy.replacement_output.to_u64(), replacement.ptr, replacement_len.to_u64());
+                data + copy.replacement_output.index(), replacement.ptr, replacement_len.to_u64());
     }
     if (tail.value())
-        __builtin_memcpy(data + written_output.to_u64(), text.ptr + copied.to_u64(), tail.to_u64());
+        __builtin_memcpy(data + tail_output.index(), text.ptr + tail_source.index(), tail.to_u64());
     *output = {data, final_size.value()};
     return 1;
 }
