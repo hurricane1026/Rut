@@ -80,7 +80,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          python3 scripts/check_uaf_inventory.py --base "$BASE_SHA"
+          python3 scripts/check_uaf_inventory.py
           if [[ -n "$BASE_SHA" ]]; then
             python3 scripts/plan_ci.py --base "$BASE_SHA" --output "$GITHUB_OUTPUT"
           else
@@ -364,8 +364,7 @@ jobs:
           python3 scripts/test_uaf_allocator_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_uaf_heap_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_uaf_cfg_gate.py build/check_u64_to_i64.so --clang clang-23
-          python3 scripts/check_uaf_inventory.py --print-args > build/uaf-args.txt
-          mapfile -t audit_args < build/uaf-args.txt
+          audit_args=()
           if ! git cat-file -e "$ARITHMETIC_PROOF_MIGRATION_BASE^{commit}"; then
             git fetch --no-tags origin "$ARITHMETIC_PROOF_MIGRATION_BASE"
           fi

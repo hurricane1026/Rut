@@ -80343,6 +80343,7 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         CHECK_EQ(parked.fd, -1);
         CHECK_FALSE(parked.http1_boundary_deferred);
         CHECK_FALSE(parked.http1_boundary_ready);
+        CHECK_EQ(parked.http1_boundary_successor_episode, 0u);
         CHECK_EQ(parked.handler_gen, 0u);
         CHECK_EQ(parked.pending_ops, pending_before + 1);
         constexpr u32 kOld = 101;
@@ -80350,6 +80351,9 @@ TEST(iouring_boundary, eof_error_and_close_before_final_cancel_without_resume) {
         loop->dispatch(
             {id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kUpstreamRetirementCancelAux, kOld});
         loop->resume_deferred_http1_boundaries();
+        CHECK_FALSE(parked.http1_boundary_deferred);
+        CHECK_FALSE(parked.http1_boundary_ready);
+        CHECK_EQ(parked.http1_boundary_successor_episode, 0u);
         CHECK_EQ(parked.handler_gen, 0u);
         close(peer);
     }

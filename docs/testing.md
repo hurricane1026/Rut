@@ -66,15 +66,13 @@ run both the runtime model and Clang 22 ASan/UBSan tests.
 The native Clang job runs the AST checks and their self-tests. Models cover
 their specified transitions and sanitizers cover the exercised code paths.
 
-The [Linux UAF baseline](../scripts/clang/uaf-baseline.json) supplies file
-exceptions for Clang and counts findings by category and path. Counts are
-diagnostics, not confirmed bugs. Linux Clang Debug is the reference build.
-When removing findings, reduce the corresponding count in the same PR.
-Remove the path when it reaches zero. CI rejects increases relative to the
-PR target, including transfers to another file. Counts do not distinguish
-replacements within one file. Keep the changed-line checks enabled.
+The [Linux UAF baseline](../scripts/clang/uaf-baseline.json) requires empty
+pointer, lease escape, heap and CFG inventories. CI rejects file exceptions
+and checks that all four reports are present and empty on Linux Clang Debug.
+A clean report covers the patterns recognized by the checks. It does not
+prove that every runtime path is free of lifetime errors.
 
-The pointer inventory must stay empty. The C++ runtime check treats
+The C++ runtime check treats
 `rut_crypto_span_v1` as a synchronous borrow. The C ABI keeps its
 `const uint8_t* data` member in [crypto_c.h](../include/rut/runtime/crypto_c.h).
 Use the descriptor in call parameters or automatic local variables. The gate
@@ -84,8 +82,8 @@ It cannot prove the lifetime of bytes passed through arbitrary callbacks.
 
 To compare a downloaded `runtime-arithmetic-Debug` artifact with the baseline,
 extract the four JSONL reports into one directory and run
-`python3 scripts/check_uaf_inventory.py --base origin/main --reports DIRECTORY`.
-Review mismatches before editing the baseline. Release and macOS results
+`python3 scripts/check_uaf_inventory.py --reports DIRECTORY`.
+Investigate any reported findings. Release and macOS results
 are checked separately and do not set these counts.
 
 ## Performance measurements
