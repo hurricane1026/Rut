@@ -308,8 +308,10 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     range_int<0, 8> pending;
     range_int<0, INT64_MAX / 8 + 1> written;
     auto emit = [&] [[nodiscard]] (u8 byte) {
-        const auto slot = written;
-        if (!written.try_set((slot + range_constant<1>()).value())) return false;
+        range_int<1, INT64_MAX / 8 + 1> next;
+        if (!next.try_set((written + range_constant<1>()).value())) return false;
+        const auto slot = next - range_constant<1>();
+        written = next;
         out[slot.index()] = byte;
         return true;
     };
