@@ -984,6 +984,15 @@ bool Engine::init(const rir::Module& module,
     CompiledRoute next_routes[kMaxRoutes]{};
     ManifestUpstream next_upstreams[kMaxUpstreams]{};
     u32 next_route_count = 0;
+    const auto copy_route_text = []<size_t Capacity>(char (&destination)[Capacity],
+                                                     const char* source,
+                                                     range_int<0, __int128_t{Capacity}> end) {
+        checked_index_range<Capacity - 1> slots;
+        if (!decltype(slots)::try_make(end.value(), &slots))
+            RUT_TRAP("Simulator route text length invariant violated");
+        for (const auto slot : slots) slot.at(destination) = source[slot.index()];
+        end.at(destination) = '\0';
+    };
     for (u32 i = 0; i < upstreams_len; i++) next_upstreams[i] = upstream_list[i];
 
     for (u32 i = 0; i < module.func_count; i++) {
@@ -1007,11 +1016,9 @@ bool Engine::init(const rir::Module& module,
         next_route_count = (route_slot + range_constant<1>()).to<decltype(next_route_count)>();
         route.method = route_method_key_from_legacy_char(fn.http_method);
         route.pattern_len = pattern_end.to<decltype(route.pattern_len)>();
-        for (i64 j = 0; j < pattern_end.value(); j++) route.pattern[j] = fn.route_pattern.ptr[j];
-        route.pattern[pattern_end.index()] = '\0';
+        copy_route_text(route.pattern, fn.route_pattern.ptr, pattern_end);
         route.host_len = host_end.to<decltype(route.host_len)>();
-        for (i64 j = 0; j < host_end.value(); j++) route.host[j] = fn.route_host.ptr[j];
-        route.host[host_end.index()] = '\0';
+        copy_route_text(route.host, fn.route_host.ptr, host_end);
         route.fn = reinterpret_cast<jit::HandlerFn>(addr);
         route.needs_req_body = rir_function_needs_req_body(fn);
         route.needs_uncaptured_transport_metadata =

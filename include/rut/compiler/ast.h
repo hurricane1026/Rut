@@ -999,8 +999,11 @@ struct AstFile {
     }
 
     bool add_response_body(const u8* bytes, u32 len, Str& out) {
-        if ((bytes == nullptr && len != 0) || len > kMaxStrictLocalResponseBodyLen) return false;
-        const auto body_len = range_int{len};
+        range_int<0, __int128_t{kMaxStrictLocalResponseBodyLen} + 1> body_len;
+        if ((bytes == nullptr && len != 0) || !body_len.try_set(len)) return false;
+        constexpr auto kOne = range_constant<1>();
+        const auto last_body_slot = body_len - kOne;
+        using BodySlot = range_int<0, kMaxStrictLocalResponseBodyLen>;
         using PoolOffset = range_int<0, kResponseBodyPoolBytes + 1>;
         PoolOffset used;
         if (!used.try_set(response_body_pool.len)) return false;
@@ -1013,11 +1016,14 @@ struct AstFile {
             if (!start.try_set(entry.offset) || start + body_len > used.value()) return false;
             const auto* stored = response_body_pool.data + start.index();
             bool same = true;
-            for (i64 j = 0; j < body_len.value(); j++) {
-                if (stored[j] != bytes[j]) {
-                    same = false;
-                    break;
-                }
+            if (body_len != 0) {
+                BodySlot slot;
+                do {
+                    if (stored[slot.index()] != bytes[slot.index()]) {
+                        same = false;
+                        break;
+                    }
+                } while (slot.try_set_at_most(slot + kOne, last_body_slot));
             }
             if (same) {
                 out = {reinterpret_cast<const char*>(stored), len};
@@ -1027,8 +1033,11 @@ struct AstFile {
         if (response_body_entries.len >= kMaxStmtPool) return false;
         const auto start = used;
         if (start + body_len > kResponseBodyPoolBytes) return false;
-        for (i64 i = 0; i < body_len.value(); i++) {
-            if (!response_body_pool.push(bytes[i])) return false;
+        if (body_len != 0) {
+            BodySlot slot;
+            do {
+                if (!response_body_pool.push(bytes[slot.index()])) return false;
+            } while (slot.try_set_at_most(slot + kOne, last_body_slot));
         }
         if (!response_body_entries.push({start.to<decltype(ResponseBodyEntry::offset)>(), len}))
             return false;
