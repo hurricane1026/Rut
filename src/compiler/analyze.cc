@@ -10492,8 +10492,14 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         HirExpr result{};
         bool have_result = false;
 
-        for (auto ai = range_int{ast_arms.len}; ai.try_decrement();) {
-            const auto& arm = ast_arms[ai.index()];
+        range_int<0, AstStatement::kMaxMatchArms + 1> remaining_arms;
+        if (!remaining_arms.try_set(ast_arms.len))
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        while (remaining_arms.try_decrement()) {
+            range_int<0, AstStatement::kMaxMatchArms> arm_index;
+            if (!arm_index.try_set(remaining_arms.value()))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+            const auto& arm = arm_index.at(ast_arms.data);
             if (arm.is_wildcard) {
                 if (seen_wildcard)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
@@ -11172,8 +11178,14 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             return cond;
         };
 
-        for (auto ai = range_int{stmt.match_arms.len}; ai.try_decrement();) {
-            const auto& arm = stmt.match_arms[ai.index()];
+        range_int<0, AstStatement::kMaxMatchArms + 1> remaining_arms;
+        if (!remaining_arms.try_set(stmt.match_arms.len))
+            return frontend_error(FrontendError::TooManyItems, stmt.span);
+        while (remaining_arms.try_decrement()) {
+            range_int<0, AstStatement::kMaxMatchArms> arm_index;
+            if (!arm_index.try_set(remaining_arms.value()))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+            const auto& arm = arm_index.at(stmt.match_arms.data);
             if (arm.is_wildcard) {
                 if (arm.has_guard)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
