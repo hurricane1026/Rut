@@ -7664,8 +7664,9 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
                 upgrade_response_101 = response.status_code == 101;
                 break;
             }
-            if (header == 0 || remaining == 0) break;
-            probe_data += header.index();
+            range_int<1, UINT32_MAX> start;
+            if (remaining == 0 || !start.try_set(header.value())) break;
+            probe_data += start.index();
             probe_len = remaining;
         }
     }
