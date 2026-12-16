@@ -24,26 +24,33 @@ static_assert(MirModule::kMaxFunctions >= HirModule::kMaxRoutes + HirModule::kMa
               "MIR function capacity must cover all HIR routes plus timers");
 
 namespace {
-[[nodiscard]] static bool hir_branch_has_checked_arithmetic(const HirExpr& expr, i64 depth = 0) {
-    if (depth > 128) return true;
+constexpr auto kHirProbeDepthLimit = range_constant<128>();
+using HirProbeDepth = range_int<0, kHirProbeDepthLimit.value() + 2>;
+constexpr auto kScopedReadDepthLimit = range_constant<64>();
+using ScopedReadDepth = range_int<0, kScopedReadDepthLimit.value() + 2>;
+
+[[nodiscard]] static bool hir_branch_has_checked_arithmetic(const HirExpr& expr,
+                                                            HirProbeDepth depth = {}) {
+    if (depth > kHirProbeDepthLimit.value()) return true;
     if (expr.kind == HirExprKind::BoundValue || expr.kind == HirExprKind::LocalRef) return false;
     if (expr.kind == HirExprKind::Tuple && expr.checked_arithmetic &&
         !expr.checked_arithmetic_folded)
         return true;
-    if (expr.lhs && hir_branch_has_checked_arithmetic(*expr.lhs, depth + 1)) return true;
-    if (expr.rhs && hir_branch_has_checked_arithmetic(*expr.rhs, depth + 1)) return true;
+    const auto next_depth = depth.min(kHirProbeDepthLimit) + range_constant<1>();
+    if (expr.lhs && hir_branch_has_checked_arithmetic(*expr.lhs, next_depth)) return true;
+    if (expr.rhs && hir_branch_has_checked_arithmetic(*expr.rhs, next_depth)) return true;
     for (i64 i = 0; i < range_int{expr.args.len}.index(); ++i)
-        if (expr.args[i] && hir_branch_has_checked_arithmetic(*expr.args[i], depth + 1))
+        if (expr.args[i] && hir_branch_has_checked_arithmetic(*expr.args[i], next_depth))
             return true;
     for (i64 i = 0; i < range_int{expr.field_inits.len}.index(); ++i)
         if (expr.field_inits[i].value &&
-            hir_branch_has_checked_arithmetic(*expr.field_inits[i].value, depth + 1))
+            hir_branch_has_checked_arithmetic(*expr.field_inits[i].value, next_depth))
             return true;
     return false;
 }
 
-static bool hir_has_http_call(const HirExpr& expr, u32 depth = 0) {
-    if (depth > 128) return true;
+[[nodiscard]] static bool hir_has_http_call(const HirExpr& expr, HirProbeDepth depth = {}) {
+    if (depth > kHirProbeDepthLimit.value()) return true;
     if (expr.kind == HirExprKind::BoundValue) return false;
     if (expr.kind == HirExprKind::JsonOp &&
         ((expr.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
@@ -53,12 +60,13 @@ static bool hir_has_http_call(const HirExpr& expr, u32 depth = 0) {
           expr.int_value <= range_int{u8(json::Op::NetClose)}.value()) ||
          expr.int_value == range_int{u8(json::Op::NetRelease)}.value()))
         return true;
-    if (expr.lhs && hir_has_http_call(*expr.lhs, depth + 1)) return true;
-    if (expr.rhs && hir_has_http_call(*expr.rhs, depth + 1)) return true;
+    const auto next_depth = depth.min(kHirProbeDepthLimit) + range_constant<1>();
+    if (expr.lhs && hir_has_http_call(*expr.lhs, next_depth)) return true;
+    if (expr.rhs && hir_has_http_call(*expr.rhs, next_depth)) return true;
     for (u32 i = 0; i < expr.args.len; ++i)
-        if (expr.args[i] && hir_has_http_call(*expr.args[i], depth + 1)) return true;
+        if (expr.args[i] && hir_has_http_call(*expr.args[i], next_depth)) return true;
     for (u32 i = 0; i < expr.field_inits.len; ++i)
-        if (expr.field_inits[i].value && hir_has_http_call(*expr.field_inits[i].value, depth + 1))
+        if (expr.field_inits[i].value && hir_has_http_call(*expr.field_inits[i].value, next_depth))
             return true;
     return false;
 }
@@ -2455,10 +2463,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                       i64 phase,
                                                       i64 bind_index,
                                                       auto&& self,
-                                                      i64 depth = 0) -> bool {
+                                                      ScopedReadDepth depth = {}) -> bool {
                 if (!scoped_read_visits.try_set(
                         (scoped_read_visits + range_constant<1>()).value()) ||
-                    depth > 64)
+                    depth > kScopedReadDepthLimit.value())
                     return false;
                 if (root.kind == HirExprKind::LocalRef) {
                     for (i64 li = 0; li < source_route.locals.len; ++li)
@@ -2472,17 +2480,18 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return true;
                     return false;
                 }
-                if (root.lhs != nullptr && !self(*root.lhs, phase, bind_index, self, depth + 1))
+                const auto next_depth = depth.min(kScopedReadDepthLimit) + range_constant<1>();
+                if (root.lhs != nullptr && !self(*root.lhs, phase, bind_index, self, next_depth))
                     return false;
-                if (root.rhs != nullptr && !self(*root.rhs, phase, bind_index, self, depth + 1))
+                if (root.rhs != nullptr && !self(*root.rhs, phase, bind_index, self, next_depth))
                     return false;
                 for (i64 ai = 0; ai < root.args.len; ++ai)
                     if (root.args[ai] != nullptr &&
-                        !self(*root.args[ai], phase, bind_index, self, depth + 1))
+                        !self(*root.args[ai], phase, bind_index, self, next_depth))
                         return false;
                 for (i64 fi = 0; fi < root.field_inits.len; ++fi)
                     if (root.field_inits[fi].value != nullptr &&
-                        !self(*root.field_inits[fi].value, phase, bind_index, self, depth + 1))
+                        !self(*root.field_inits[fi].value, phase, bind_index, self, next_depth))
                         return false;
                 return true;
             };
@@ -3595,22 +3604,24 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     u8 colors[HirRoute::kMaxTerminalDecisions]{};
                     range_int<0, __int128_t{HirRoute::kMaxTerminalDecisions} + 1> visited;
                     range_int<0, 17> total_arms;
+                    constexpr auto kMaxDecisionDepth = range_constant<3>();
+                    using DecisionDepth = range_int<0, kMaxDecisionDepth.value() + 2>;
                     auto validate_node = [&](i64 index,
                                              i64 owner_wait,
                                              u8 owner_arm,
-                                             i64 depth,
+                                             DecisionDepth depth,
                                              const DecisionDefs& inherited_defs,
                                              auto&& self) -> bool {
                         if (index < 0 || index >= source_route.terminal_decisions.len ||
                             index >= range_int{HirRoute::kMaxTerminalDecisions}.value() ||
-                            depth < 0 || depth >= 4)
+                            depth > kMaxDecisionDepth.value())
                             return false;
                         if (colors[index] == 1) return false;
                         if (colors[index] == 2) return false;
                         colors[index] = 1;
                         const auto& node = source_route.terminal_decisions[index];
                         if (!node.complete || node.owner_wait_index != owner_wait ||
-                            node.owner_arm != owner_arm || node.depth != depth ||
+                            node.owner_arm != owner_arm || depth != node.depth ||
                             node.subject_expr_index < 0 ||
                             node.subject_expr_index >= range_int{source_route.exprs.len}.value() ||
                             (node.kind == HirTerminalDecision::Kind::Match &&
@@ -3649,10 +3660,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         }
                         range_int<0, 4097> subject_visits;
                         const auto subject_reads_are_dominated =
-                            [&](const HirExpr& root, auto&& walk, i64 walk_depth = 0) -> bool {
+                            [&](const HirExpr& root,
+                                auto&& walk,
+                                ScopedReadDepth walk_depth = {}) -> bool {
                             if (!subject_visits.try_set(
                                     (subject_visits + range_constant<1>()).value()) ||
-                                walk_depth > 64)
+                                walk_depth > kScopedReadDepthLimit.value())
                                 return false;
                             if (root.args.len > HirExpr::kMaxArgs ||
                                 root.field_inits.len > HirExpr::kMaxFieldInits)
@@ -3669,17 +3682,19 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                                  source_route.locals[li].init);
                                 return false;
                             }
-                            if (root.lhs != nullptr && !walk(*root.lhs, walk, walk_depth + 1))
+                            const auto next_depth =
+                                walk_depth.min(kScopedReadDepthLimit) + range_constant<1>();
+                            if (root.lhs != nullptr && !walk(*root.lhs, walk, next_depth))
                                 return false;
-                            if (root.rhs != nullptr && !walk(*root.rhs, walk, walk_depth + 1))
+                            if (root.rhs != nullptr && !walk(*root.rhs, walk, next_depth))
                                 return false;
                             for (i64 arg = 0; arg < root.args.len; ++arg)
                                 if (root.args[arg] != nullptr &&
-                                    !walk(*root.args[arg], walk, walk_depth + 1))
+                                    !walk(*root.args[arg], walk, next_depth))
                                     return false;
                             for (i64 field = 0; field < root.field_inits.len; ++field)
                                 if (root.field_inits[field].value != nullptr &&
-                                    !walk(*root.field_inits[field].value, walk, walk_depth + 1))
+                                    !walk(*root.field_inits[field].value, walk, next_depth))
                                     return false;
                             return true;
                         };
@@ -3707,10 +3722,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                                i64 phase,
                                                                i64 bind_limit,
                                                                auto&& walk,
-                                                               i64 depth = 0) -> bool {
+                                                               ScopedReadDepth depth = {}) -> bool {
                                 if (!read_visits.try_set(
                                         (read_visits + range_constant<1>()).value()) ||
-                                    depth > 64)
+                                    depth > kScopedReadDepthLimit.value())
                                     return false;
                                 if (root.args.len > HirExpr::kMaxArgs ||
                                     root.field_inits.len > HirExpr::kMaxFieldInits)
@@ -3728,15 +3743,17 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                                      source_route.locals[li].init);
                                     return false;
                                 }
+                                const auto next_depth =
+                                    depth.min(kScopedReadDepthLimit) + range_constant<1>();
                                 if (root.lhs != nullptr &&
-                                    !walk(*root.lhs, phase, bind_limit, walk, depth + 1))
+                                    !walk(*root.lhs, phase, bind_limit, walk, next_depth))
                                     return false;
                                 if (root.rhs != nullptr &&
-                                    !walk(*root.rhs, phase, bind_limit, walk, depth + 1))
+                                    !walk(*root.rhs, phase, bind_limit, walk, next_depth))
                                     return false;
                                 for (i64 arg = 0; arg < root.args.len; ++arg)
                                     if (root.args[arg] != nullptr &&
-                                        !walk(*root.args[arg], phase, bind_limit, walk, depth + 1))
+                                        !walk(*root.args[arg], phase, bind_limit, walk, next_depth))
                                         return false;
                                 for (i64 field = 0; field < root.field_inits.len; ++field)
                                     if (root.field_inits[field].value != nullptr &&
@@ -3744,7 +3761,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                               phase,
                                               bind_limit,
                                               walk,
-                                              depth + 1))
+                                              next_depth))
                                         return false;
                                 return true;
                             };
@@ -3930,7 +3947,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 if (!self(child.decision_index,
                                           owner_wait,
                                           owner_arm,
-                                          depth + 1,
+                                          depth.min(kMaxDecisionDepth) + range_constant<1>(),
                                           child_defs,
                                           self))
                                     return false;
@@ -3987,7 +4004,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             !validate_node(root.decision_index,
                                            root.race_wait_index,
                                            root.race_logical_arm,
-                                           0,
+                                           range_constant<0>(),
                                            root_defs,
                                            validate_node)) {
                             return frontend_error(FrontendError::UnsupportedSyntax, root.span);
