@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/runtime/slice_pool.h"
 
 namespace rut {
@@ -187,7 +188,14 @@ struct ResponseBodyChain {
             const auto room = capacity - used;
             const auto count = remaining.min(room).max(range_constant<0>());
             const auto new_len = (used + count).min(capacity);
-            __builtin_memcpy(payload(write) + used.index(), src, count.to_u64());
+            if (count != 0) {
+                constexpr auto kMaxPayload =
+                    range_constant<SlicePool::kBulkSliceSize>() - range_constant<kHeader>();
+                range_int<0, kMaxPayload.value()> start;
+                if (!start.try_set(used.value()))
+                    RUT_TRAP("response body append starts outside the payload");
+                __builtin_memcpy(payload(write) + start.index(), src, count.to_u64());
+            }
             // n fits the reserved part of this node. Publish its packed length.
             write->len = new_len.to<u32>();
             if (write->dirty_end < write->len) write->dirty_end = write->len;

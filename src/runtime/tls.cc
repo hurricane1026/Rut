@@ -221,8 +221,12 @@ bool client_offers(const u8* in, u32 len, const char* name, u8 nlen) {
         const auto payload_start = prefix + range_constant<1>();
         Cursor next;
         if (!next.try_set_at_most(payload_start + entry_length, limit)) break;  // truncated entry
-        if (entry_length == nlen && __builtin_memcmp(in + payload_start.index(), name, nlen) == 0)
-            return true;
+        if (entry_length == nlen) {
+            if (entry_length == 0) return true;
+            range_int<0, UINT32_MAX> payload_slot;
+            if (!payload_slot.try_set(payload_start.value())) break;
+            if (__builtin_memcmp(in + payload_slot.index(), name, nlen) == 0) return true;
+        }
         cursor = next;
     }
     return false;
