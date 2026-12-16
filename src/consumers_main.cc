@@ -806,17 +806,23 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
            (kEnd == 0 || snapshot.now < kEnd);
 }
 
-[[nodiscard]] i64 policy_count_active_credentials(PolicySnapshot& snapshot, i64 consumer) {
+using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
+
+[[nodiscard]] bool policy_count_active_credentials(PolicySnapshot& snapshot,
+                                                   i64 consumer,
+                                                   PolicyCredentialCount& active) {
     auto& doc = snapshot.registry;
     const i64 kId = field(doc, consumer, lit_str("id"));
-    i64 count = 0;
+    PolicyCredentialCount count;
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
          record = doc.nodes[record].next) {
         if (equal(doc, field(doc, record, lit_str("consumerId")), doc, kId) &&
-            policy_active(snapshot, record))
-            ++count;
+            policy_active(snapshot, record) &&
+            !count.try_set((count + range_constant<1>()).value()))
+            return false;
     }
-    return count;
+    active = count;
+    return true;
 }
 
 [[nodiscard]] bool policy_minimum_active_per_consumer(PolicySnapshot& snapshot, i64 value) {
@@ -825,8 +831,9 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
     auto& doc = snapshot.registry;
     for (i64 owner = doc.nodes[snapshot.consumers].child; owner != json::kNone;
          owner = doc.nodes[owner].next) {
-        if (policy_enabled(doc, owner) &&
-            policy_count_active_credentials(snapshot, owner) < minimum)
+        if (!policy_enabled(doc, owner)) continue;
+        PolicyCredentialCount active;
+        if (!policy_count_active_credentials(snapshot, owner, active) || active < minimum)
             return false;
     }
     return true;
@@ -839,12 +846,12 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
     for (i64 owner = doc.nodes[snapshot.consumers].child; owner != json::kNone;
          owner = doc.nodes[owner].next) {
         const i64 id = field(doc, owner, lit_str("id"));
-        i32 enabled = 0;
+        PolicyCredentialCount enabled;
         for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
              record = doc.nodes[record].next) {
             if (policy_enabled(doc, record) &&
                 equal(doc, field(doc, record, lit_str("consumerId")), doc, id) &&
-                ++enabled > maximum)
+                (!enabled.try_set((enabled + range_constant<1>()).value()) || enabled > maximum))
                 return false;
         }
     }
@@ -893,11 +900,15 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
     i64 minimum = 0;
     if (!policy_quantity(snapshot.policy, value, 0, &minimum) || minimum > 64) return false;
     auto& doc = snapshot.registry;
-    i64 count = 0;
+    // The validated registry assigns each credential to one unique consumer.
+    PolicyCredentialCount count;
     for (i64 consumer = doc.nodes[snapshot.consumers].child; consumer != json::kNone;
          consumer = doc.nodes[consumer].next) {
-        if (policy_enabled(doc, consumer))
-            count += policy_count_active_credentials(snapshot, consumer);
+        if (!policy_enabled(doc, consumer)) continue;
+        PolicyCredentialCount active;
+        if (!policy_count_active_credentials(snapshot, consumer, active) ||
+            !count.try_set((count + active).value()))
+            return false;
     }
     return count >= minimum;
 }
@@ -906,7 +917,9 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
     auto& doc = snapshot.registry;
     for (i64 consumer = doc.nodes[snapshot.consumers].child; consumer != json::kNone;
          consumer = doc.nodes[consumer].next) {
-        if (policy_enabled(doc, consumer) && !policy_count_active_credentials(snapshot, consumer))
+        if (!policy_enabled(doc, consumer)) continue;
+        PolicyCredentialCount active;
+        if (!policy_count_active_credentials(snapshot, consumer, active) || active == 0)
             return false;
     }
     return true;
