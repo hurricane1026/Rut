@@ -6,26 +6,37 @@
 
 namespace rut {
 
-template <typename T, void (*Dispose)(T*) noexcept = nullptr>
+template <typename T, void (*Dispose)(T*) noexcept = nullptr, bool EnableBorrow = false>
 class RUT_BORROW_OWNER UniquePtr;
+
+template <typename T, void (*Dispose)(T*) noexcept = nullptr>
+using BorrowablePtr = UniquePtr<T, Dispose, true>;
+
+namespace detail {
+template <typename T, bool EnableBorrow>
+struct UniqueState {
+    T* ptr = nullptr;
+};
+
+template <typename T>
+struct UniqueState<T, true> {
+    T* ptr = nullptr;
+    mutable i64 readers = 0;
+};
+}  // namespace detail
 
 // A scoped, read-only view. Only its owner can create one. The owner and
 // all views must stay on the same shard. Keep derived references within
 // the view's lifetime; the counter tracks guards, not raw aliases.
 template <typename T>
 class RUT_BORROW_GUARD Borrow {
-    template <typename U, void (*Dispose)(U*) noexcept>
+    template <typename U, void (*Dispose)(U*) noexcept, bool EnableBorrow>
     friend class UniquePtr;
 
-    struct State {
-        T* ptr = nullptr;
-        mutable i64 readers = 0;
-    };
-
-    const State& state_;
+    const detail::UniqueState<T, true>& state_;
 
     template <void (*Dispose)(T*) noexcept>
-    explicit Borrow(const UniquePtr<T, Dispose>& owner) noexcept RUT_BORROW_BEGIN(owner)
+    explicit Borrow(const BorrowablePtr<T, Dispose>& owner) noexcept RUT_BORROW_BEGIN(owner)
         : state_(owner.state_) {
         if (!state_.ptr) [[unlikely]]
             RUT_TRAP("Borrow from empty UniquePtr");
@@ -49,16 +60,20 @@ public:
 
 // Single-object owner. No allocation, control block, raw release or implicit
 // pointer conversion. Empty owners can be moved, reset and destroyed.
-template <typename T, void (*Dispose)(T*) noexcept>
+// Only BorrowablePtr carries a reader count and offers scoped reads.
+template <typename T, void (*Dispose)(T*) noexcept, bool EnableBorrow>
 class UniquePtr {
     friend class Borrow<T>;
-    typename Borrow<T>::State state_{};
+    friend class UniquePtr<T, Dispose, false>;
+    detail::UniqueState<T, EnableBorrow> state_{};
 
     explicit UniquePtr(T* ptr) noexcept : state_{ptr} {}
 
     void require_unborrowed() const noexcept {
-        if (state_.readers != 0) [[unlikely]]
-            RUT_TRAP("UniquePtr has outstanding borrows");
+        if constexpr (EnableBorrow) {
+            if (state_.readers != 0) [[unlikely]]
+                RUT_TRAP("UniquePtr has outstanding borrows");
+        }
     }
 
     [[nodiscard]] T* detach() noexcept {
@@ -99,7 +114,17 @@ public:
 
     [[nodiscard]] explicit operator bool() const noexcept { return state_.ptr != nullptr; }
 
-    [[nodiscard]] Borrow<T> borrow() const& noexcept RUT_LIFETIMEBOUND RUT_BORROW_BEGIN(this) {
+    // Transfer the same object and disposer into an owner with a stable
+    // reader count. No conversion back while views might exist.
+    [[nodiscard]] BorrowablePtr<T, Dispose> into_borrowable() & noexcept
+        requires(!EnableBorrow)
+    {
+        return BorrowablePtr<T, Dispose>(detach());
+    }
+
+    [[nodiscard]] RUT_BORROW_BEGIN(this) Borrow<T> borrow() const& noexcept RUT_LIFETIMEBOUND
+        requires(EnableBorrow)
+    {
         return Borrow<T>(*this);
     }
     [[nodiscard]] Borrow<T> borrow() const&& = delete;

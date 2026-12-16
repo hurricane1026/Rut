@@ -27,9 +27,18 @@ void recycle(Slot* slot) noexcept {
     slot->occupied = false;
 }
 
-using Owner = UniquePtr<Slot, recycle>;
+using PlainOwner = UniquePtr<Slot, recycle>;
+using Owner = BorrowablePtr<Slot, recycle>;
 using SlotBorrow = Borrow<Slot>;
 
+static_assert(sizeof(UniquePtr<Slot>) == sizeof(void*));
+static_assert(sizeof(PlainOwner) == sizeof(void*));
+static_assert(sizeof(MappedUnique<Slot>) == sizeof(void*));
+static_assert(sizeof(BorrowablePtr<Slot>) == 2 * sizeof(void*));
+static_assert(sizeof(Owner) == 2 * sizeof(void*));
+static_assert(sizeof(SlotBorrow) == sizeof(void*));
+static_assert(!__is_constructible(PlainOwner, const PlainOwner&));
+static_assert(!__is_constructible(PlainOwner, Owner&&));
 static_assert(!__is_constructible(Owner, const Owner&));
 static_assert(!__is_assignable(Owner&, const Owner&));
 static_assert(__is_constructible(Owner, Owner&&));
@@ -43,6 +52,13 @@ concept CanBorrowTemporary = requires { T{}.borrow(); };
 template <typename T>
 concept CanWrite = requires(T& obj) { obj->value = 1; };
 
+template <typename T>
+concept CanBorrow = requires(const T& owner) { owner.borrow(); };
+
+static_assert(!CanBorrow<UniquePtr<Slot>>);
+static_assert(!CanBorrow<PlainOwner>);
+static_assert(!CanBorrow<MappedUnique<Slot>>);
+static_assert(CanBorrow<Owner>);
 static_assert(!CanBorrowTemporary<Owner>);
 static_assert(CanWrite<Owner>);
 static_assert(!CanWrite<SlotBorrow>);
@@ -52,7 +68,7 @@ TEST(unique_ptr, arena_destroys_object_before_storage) {
     REQUIRE(arena.init(4096).has_value());
     bool destroyed = false;
     {
-        auto owner = UniquePtr<Item>::adopt_in_place(arena.alloc_t<Item>(&destroyed, 41));
+        auto owner = BorrowablePtr<Item>::adopt_in_place(arena.alloc_t<Item>(&destroyed, 41));
         REQUIRE(owner);
         owner->value = 42;
         const auto view = owner.borrow();
@@ -61,6 +77,22 @@ TEST(unique_ptr, arena_destroys_object_before_storage) {
     }
     CHECK(destroyed);
     arena.destroy();
+}
+
+TEST(unique_ptr, opt_in_transfers_object_and_disposer) {
+    Slot slot;
+    auto plain = PlainOwner::adopt(&slot);
+    {
+        auto owner = plain.into_borrowable();
+        CHECK(!plain);
+        CHECK(owner.get() == &slot);
+        const auto view = owner.borrow();
+        CHECK_EQ(view->value, 7);
+        CHECK(slot.occupied);
+    }
+    CHECK(!slot.occupied);
+    auto empty = plain.into_borrowable();
+    CHECK(!empty);
 }
 
 TEST(unique_ptr, transfer_reset_and_replacement) {
