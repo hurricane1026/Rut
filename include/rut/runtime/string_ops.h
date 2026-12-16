@@ -48,7 +48,6 @@ inline Str trim_ascii_string(Str text) {
     if (!text_size.try_set(text.len.value()) || !needle_size.try_set(needle.len.value()) ||
         !replacement_size.try_set(replacement.len.value()))
         return false;
-    const i64 text_len = text_size.to<i64>();
     using TextSlots = checked_index_range<kStringInputLimit>;
     using NeedleSlots = checked_index_range<kStringNeedleLimit>;
     using Matched = NeedleSlots::count_type;
@@ -116,18 +115,42 @@ inline Str trim_ascii_string(Str text) {
     if (!storage) return false;
     auto* data = ::new (storage) char[allocation_size.to<u32>()];
     if (mode < 2) {
-        for (i64 i = 0; i < text_len; ++i) {
-            const u8 c = static_cast<u8>(text.ptr[i]);
-            data[i] =
-                char(mode == 0 && c >= 'a' && c <= 'z'   ? range_int{c}.template to<i64>() - 32
-                     : mode == 1 && c >= 'A' && c <= 'Z' ? range_int{c}.template to<i64>() + 32
-                                                         : c);
+        if (text_size != 0) {
+            TextSlots::body_type i;
+            const auto last = text_size - range_constant<1>();
+            constexpr auto kCaseOffset = range_constant<'a' - 'A'>();
+            do {
+                const char byte = text.ptr[i.index()];
+                const auto c = byte_value(byte);
+                const auto octet = range_int{c};
+                data[i.index()] =
+                    mode == 0 && c >= 'a' && c <= 'z'
+                        ? (octet.max(range_constant<'a'>()).min(range_constant<'z'>()) -
+                           kCaseOffset)
+                              .to<char>()
+                    : mode == 1 && c >= 'A' && c <= 'Z'
+                        ? (octet.max(range_constant<'A'>()).min(range_constant<'Z'>()) +
+                           kCaseOffset)
+                              .to<char>()
+                        : byte;
+            } while (i.try_set_at_most(i + range_constant<1>(), last));
         }
     } else {
         using OutputLength = range_int<0, __int128_t{kStringOutputLimit} + 1>;
+        using OutputSlot = range_int<0, kStringOutputLimit>;
         OutputLength result_size, written;
         if (!result_size.try_set(size)) return false;
         TextSlots::count_type copied;
+        const auto copy_text = [&] [[nodiscard]] (TextSlots::count_type amount) {
+            if (amount == 0) return true;
+            OutputSlot destination;
+            TextSlots::body_type source;
+            if (!destination.try_set(written.value()) || !source.try_set(copied.value()))
+                return false;
+            __builtin_memcpy(
+                data + destination.index(), text.ptr + source.index(), amount.to_u64());
+            return true;
+        };
         if (!scan([&](auto start, auto end) {
                 TextSlots::count_type segment;
                 OutputLength after_segment, after_replacement;
@@ -136,12 +159,13 @@ inline Str trim_ascii_string(Str text) {
                     !after_replacement.try_set_at_most(after_segment + replacement_size,
                                                        result_size))
                     return false;
-                if (segment != 0)
+                if (!copy_text(segment)) return false;
+                if (replacement_size != 0) {
+                    OutputSlot destination;
+                    if (!destination.try_set(after_segment.value())) return false;
                     __builtin_memcpy(
-                        data + written.index(), text.ptr + copied.index(), segment.to_u64());
-                if (replacement_size != 0)
-                    __builtin_memcpy(
-                        data + after_segment.index(), replacement.ptr, replacement_size.to_u64());
+                        data + destination.index(), replacement.ptr, replacement_size.to_u64());
+                }
                 copied = end;
                 written = after_replacement;
                 return true;
@@ -153,8 +177,7 @@ inline Str trim_ascii_string(Str text) {
             !final_size.try_set_at_most(written + tail, result_size) ||
             final_size != result_size.value())
             return false;
-        if (tail != 0)
-            __builtin_memcpy(data + written.index(), text.ptr + copied.index(), tail.to_u64());
+        if (!copy_text(tail)) return false;
     }
     *output = {data, size};
     return true;
