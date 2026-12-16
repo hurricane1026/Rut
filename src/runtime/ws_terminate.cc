@@ -17,6 +17,8 @@ namespace rut {
 namespace {
 using WsControlLength = range_int<0, __int128_t{kWsMaxControlPayload} + 1>;
 
+using WsBodySlot = range_int<0, INT64_MAX>;
+
 // A single call can span many frames. Keep the full i64 buffer domain and
 // derive the next position from the unused suffix, without adding to a cursor.
 struct WsWindow {
@@ -484,7 +486,9 @@ namespace {
             ws_write_header(hdr, op, true, masked, key, wire_payload.to_u64(), compressed)) ||
         !output.init(out_cap, *produced) || !output.advance(header + wire_payload, &next))
         return false;
-    u8* frame = out + output.offset.index();
+    WsBodySlot start;
+    if (!start.try_set(output.offset.value())) return false;
+    u8* frame = out + start.index();
     memcpy(frame, hdr, header.to_u64());
     u8* dst = frame + header.index();
     for (i64 i = 0; i < prefix_count.value(); ++i) dst[i] = byte_value(prefix.ptr[i]);
@@ -811,7 +815,9 @@ WsInspectStatus ws_inspect(WsInspector& st,
         if (!input.init(in_len, *consumed) || !output.init(out_cap, *produced))
             return WsInspectStatus::Error;
         if (input.available == 0) break;
-        const u8* p = in + input.offset.index();
+        WsBodySlot start;
+        if (!start.try_set(input.offset.value())) return WsInspectStatus::Error;
+        const u8* p = in + start.index();
 
         WsFrameHeader h;
         if (st.partial_data_frame) {
@@ -1251,7 +1257,9 @@ WsClosingRead ws_read_closing(
     while (*consumed < in_len) {
         WsWindow input;
         if (!input.init(in_len, *consumed)) return WsClosingRead::Error;
-        const u8* p = in + input.offset.index();
+        WsBodySlot start;
+        if (!start.try_set(input.offset.value())) return WsClosingRead::Error;
+        const u8* p = in + start.index();
         WsFrameHeader header;
         if (st.partial_data_frame) {
             header = st.partial_header;

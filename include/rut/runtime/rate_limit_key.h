@@ -121,8 +121,9 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
         if (i + range_constant<1>() < end.value() && read_request_byte(p, i.value()) == '\r' &&
             read_request_byte(p, (i + range_constant<1>()).value()) == '\n')
             break;
-        RequestLength line_start;
-        if (!line_start.try_set(i.value())) return {nullptr, 0};
+        RequestIndex line_slot;
+        if (!line_slot.try_set(i.value())) return {nullptr, 0};
+        const RequestLength line_start = line_slot;
         auto colon = line_start;
         while (colon < end.value() && read_request_byte(p, colon.value()) != ':' &&
                read_request_byte(p, colon.value()) != '\r')
@@ -135,7 +136,7 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
         if (colon < end.value() && read_request_byte(p, colon.value()) == ':') {
             RequestLength nlen;
             if (!checked_span_length(line_start, colon, &nlen)) return {nullptr, 0};
-            if (ci_eq(p + line_start.index(), nlen.value(), name, name_len)) {
+            if (ci_eq(p + line_slot.index(), nlen.value(), name, name_len)) {
                 auto vs = advance_byte(colon);
                 if (vs > line_end.value()) {
                     i = line_end + range_constant<2>();
@@ -224,7 +225,9 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     if (i >= plen.value()) return {nullptr, 0};
     i = advance_byte(i);
     while (i < plen.value() && read_request_byte(p, i.value()) != '#') {
-        const auto ks = i;
+        RequestIndex key_slot;
+        if (!key_slot.try_set(i.value())) return {nullptr, 0};
+        const RequestLength ks = key_slot;
         while (i < plen.value() && read_request_byte(p, i.value()) != '=' &&
                read_request_byte(p, i.value()) != '&' && read_request_byte(p, i.value()) != '#')
             i = advance_byte(i);
@@ -241,8 +244,8 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
             vp = p + vs.index();
             if (!checked_span_length(vs, i, &vlen)) return {nullptr, 0};
         }
-        if (Str{p + ks.index(), klen}.eq(Str{name, name_len}))
-            return {vp ? vp : p + ks.index(), vp ? vlen : RequestLength{}};
+        if (Str{p + key_slot.index(), klen}.eq(Str{name, name_len}))
+            return {vp ? vp : p + key_slot.index(), vp ? vlen : RequestLength{}};
         if (i < plen.value() && read_request_byte(p, i.value()) == '&') i = advance_byte(i);
     }
     return {nullptr, 0};
@@ -270,8 +273,9 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
             read_request_byte(p, line.value()) == '\r' &&
             read_request_byte(p, (line + range_constant<1>()).value()) == '\n')
             break;
-        RequestLength line_start;
-        if (!line_start.try_set(line.value())) return {nullptr, 0};
+        RequestIndex line_slot;
+        if (!line_slot.try_set(line.value())) return {nullptr, 0};
+        const RequestLength line_start = line_slot;
         auto colon = line_start;
         while (colon < end.value() && read_request_byte(p, colon.value()) != ':' &&
                read_request_byte(p, colon.value()) != '\r')
@@ -284,7 +288,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
         RequestLength name_size;
         if (!checked_span_length(line_start, colon, &name_size)) return {nullptr, 0};
         if (colon < end.value() && read_request_byte(p, colon.value()) == ':' &&
-            ci_eq(p + line_start.index(), name_size.value(), "Cookie", 6)) {
+            ci_eq(p + line_slot.index(), name_size.value(), "Cookie", 6)) {
             auto value_start = advance_byte(colon);
             while (value_start < line_end.value() &&
                    (read_request_byte(p, value_start.value()) == ' ' ||
