@@ -9307,7 +9307,8 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
 
 struct LexicalCallArguments {
     HirRoute* route;
-    FixedVec<HirExpr*, AstExpr::kMaxArgs + 1> initializers;
+    static constexpr i64 kInitializerSlots = AstExpr::kMaxArgs + 1;
+    FixedVec<HirExpr*, kInitializerSlots> initializers;
 
     [[nodiscard]] FrontendResult<void> bind(HirExpr& value, bool force = false) {
         // Resumable operations need a lexical initializer in ordinary routes
@@ -9347,11 +9348,17 @@ struct LexicalCallArguments {
     }
 
     FrontendResult<HirExpr> finish(HirExpr body) {
-        for (auto i = range_int{initializers.len}; i.try_decrement();) {
+        range_int<0, kInitializerSlots + 1> remaining;
+        if (!remaining.try_set(initializers.len))
+            return frontend_error(FrontendError::TooManyItems, body.span);
+        while (remaining.try_decrement()) {
+            range_int<0, kInitializerSlots> slot;
+            if (!slot.try_set(remaining.value()))
+                return frontend_error(FrontendError::TooManyItems, body.span);
             if (!route->exprs.push(body))
                 return frontend_error(FrontendError::OutOfMemory, body.span);
             body.kind = HirExprKind::LetIn;
-            body.lhs = initializers[i.index()];
+            body.lhs = slot.at(initializers.data);
             body.rhs = &route->exprs.back();
             body.args.len = 0;
             body.field_inits.len = 0;
@@ -13784,10 +13791,15 @@ struct WsJsonHelperProofs {
 
 static const WsJsonBinding* ws_json_helper_proof(const HirExpr& source,
                                                  const WsJsonHelperProofs& proofs) {
-    for (auto i = range_int{proofs.entries.len}; i.try_decrement();)
-        if (proofs.entries[i.index()].source &&
-            ws_same_json_helper_expr(source, *proofs.entries[i.index()].source))
-            return &proofs.entries[i.index()].binding;
+    constexpr i64 kProofSlots = HirWsHandler::kMaxConditionNodes;
+    range_int<0, kProofSlots + 1> remaining;
+    if (!remaining.try_set(proofs.entries.len)) return nullptr;
+    while (remaining.try_decrement()) {
+        range_int<0, kProofSlots> slot;
+        if (!slot.try_set(remaining.value())) return nullptr;
+        const auto& entry = slot.at(proofs.entries.data);
+        if (entry.source && ws_same_json_helper_expr(source, *entry.source)) return &entry.binding;
+    }
     return nullptr;
 }
 
