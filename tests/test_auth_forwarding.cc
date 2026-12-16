@@ -130,6 +130,47 @@ TEST(http2, forward_request_rejects_negative_spans_without_writes) {
     CHECK_EQ(output[0], 0x5a);
 }
 
+TEST(http2, forward_rewrite_preserves_the_connections_receive_lease) {
+    SlicePool pool;
+    REQUIRE(pool.init(2).has_value());
+    Connection conn;
+    conn.reset();
+    SliceLease storage = pool.alloc_lease();
+    if (!storage) {
+        pool.destroy();
+        REQUIRE(false);
+        return;
+    }
+    conn.bind_request_receive_buffer(storage.transfer());
+    const auto* original = conn.recv_slice.data();
+    const u8 pending[] = "pending";
+    CHECK_EQ(conn.recv_buf.write(pending, 7), 7u);
+    const u8 request[] = "GET /original HTTP/1.1\r\nHost: local\r\n\r\n";
+    const u8 rewritten[] = "GET /new HTTP/1.1\r\nHost: local\r\n\r\n";
+    conn.req_path_overridden = true;
+    conn.req_path_override = lit_str("/new");
+    u8 output[128]{};
+    i64 length = 0;
+    for (bool fail : {false, true}) {
+        conn.req_header_override_overflow = fail;
+        CHECK_EQ(h2_prepare_forward_request(
+                     conn, request, sizeof(request) - 1, output, sizeof(output), &length),
+                 !fail);
+        if (!fail) {
+            CHECK_EQ(length, sizeof(rewritten) - 1);
+            CHECK_EQ(memcmp(output, rewritten, sizeof(rewritten) - 1), 0);
+        }
+        CHECK_EQ(conn.recv_slice.data(), original);
+        CHECK_EQ(conn.recv_buf.data(), original);
+        CHECK_EQ(conn.recv_slice_capacity, SlicePool::kSliceSize);
+        CHECK_EQ(conn.recv_buf.len(), 7u);
+        CHECK_EQ(memcmp(original, pending, 7), 0);
+    }
+    conn.recv_slice.release(pool);
+    CHECK_EQ(pool.in_use(), 0u);
+    pool.destroy();
+}
+
 TEST(http2, forward_request_removes_credentials_and_reset_clears_removal_modes) {
     Connection conn;
     conn.reset();

@@ -22,7 +22,7 @@ template <typename Pool>
                          conn.recv_buf.data(),
                          range_int{used}.max(range_constant<0>()).to_u64());
     conn.recv_slice.release(pool);
-    conn.bind_request_receive_buffer(storage.release_ownership(), SlicePool::kBulkSliceSize);
+    conn.bind_request_receive_buffer(storage.transfer());
     conn.recv_buf.commit(used);
     return true;
 }

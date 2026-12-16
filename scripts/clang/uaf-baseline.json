@@ -3,11 +3,6 @@
     "include/rut/runtime/iouring_event_loop.h": 39
   },
   "escape": {
-    "include/rut/runtime/connection_base.h": 1,
-    "include/rut/runtime/epoll_event_loop.h": 1,
-    "include/rut/runtime/event_loop.h": 1,
-    "include/rut/runtime/iouring_event_loop.h": 3,
-    "include/rut/runtime/receive_headroom.h": 1,
     "include/rut/runtime/response_body_chain.h": 2,
     "src/runtime/arena.cc": 3
   },

@@ -312,7 +312,7 @@ route POST "/echo" {
     u8* original_send_slice = conn->send_slice.data();
     const u32 original_send_capacity = SmallLoop::kBufSize;
     u8 request_buffer[SlicePool::kSliceSize];
-    conn->bind_request_receive_buffer(request_buffer, sizeof(request_buffer));
+    bind_test_receive_buffer(*conn, request_buffer, sizeof(request_buffer));
     REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
                request.size());
     u8 send_buffer[SlicePool::kSliceSize];
@@ -328,7 +328,7 @@ route POST "/echo" {
                          conn->send_buf.len());
     CHECK(h1.find("HTTP/1.1 200") == 0);
     CHECK(h1.ends_with(body));
-    conn->bind_request_receive_buffer(original_recv_slice, original_recv_capacity);
+    bind_test_receive_buffer(*conn, original_recv_slice, original_recv_capacity);
     conn->send_buf.bind(original_send_slice, original_send_capacity);
 
     auto h2 = rut::make_mapped<Http2Conn>();
