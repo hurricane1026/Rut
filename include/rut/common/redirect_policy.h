@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
@@ -190,34 +191,30 @@ inline bool redirect_policy_spec_equal(const RedirectPolicySpec& a, const Redire
 }
 
 inline bool redirect_policy_table_valid(const RedirectPolicySpec* specs, u32 count) {
-    if (count > kMaxRedirectPolicies || (count != 0 && specs == nullptr)) return false;
-    range_int<0, kMaxRedirectPolicies + 1> bounded_count;
-    if (!bounded_count.try_set(count)) return false;
+    using PolicySlots = checked_index_range<kMaxRedirectPolicies>;
+    PolicySlots policies;
+    if ((count != 0 && specs == nullptr) || !PolicySlots::try_make(count, &policies)) return false;
     range_int<0, __int128_t{kRedirectPolicyBytes} + 1> total;
-    range_int<0, kMaxRedirectPolicies + 1> i;
-    while (i < bounded_count.value()) {
-        if (!redirect_policy_spec_valid(specs[i.index()])) return false;
-        const Str fields[] = {specs[i.index()].reason,
-                              specs[i.index()].server,
-                              specs[i.index()].content_type,
-                              specs[i.index()].static_authority,
-                              specs[i.index()].target_path,
-                              specs[i.index()].body};
-        range_int<0, 7> field_index;
-        while (field_index < 6) {
-            const Str field = fields[field_index.index()];
+    for (const auto i : policies) {
+        const auto& policy = specs[i.index()];
+        if (!redirect_policy_spec_valid(policy)) return false;
+        const Str fields[] = {policy.reason,
+                              policy.server,
+                              policy.content_type,
+                              policy.static_authority,
+                              policy.target_path,
+                              policy.body};
+        for (const Str field : fields) {
             range_int<0, __int128_t{kRedirectPolicyBytes} + 1> field_len;
             if (!field_len.try_set(field.len.value())) return false;
-            const auto kNext = total + field_len;
-            if (!total.try_set(kNext.value())) return false;
-            if (!field_index.try_set((field_index + range_constant<1>()).value())) return false;
+            const auto next = total + field_len;
+            if (!total.try_set(next.value())) return false;
         }
-        range_int<0, kMaxRedirectPolicies + 1> j;
-        while (j < i.value()) {
-            if (redirect_policy_spec_equal(specs[i.index()], specs[j.index()])) return false;
-            if (!j.try_set((j + range_constant<1>()).value())) return false;
+        PolicySlots prior;
+        if (!PolicySlots::try_make(i.value(), &prior)) return false;
+        for (const auto j : prior) {
+            if (redirect_policy_spec_equal(policy, specs[j.index()])) return false;
         }
-        if (!i.try_set((i + range_constant<1>()).value())) return false;
     }
     return true;
 }
