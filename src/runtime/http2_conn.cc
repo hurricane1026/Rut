@@ -784,7 +784,9 @@ struct OutWriter {
     template <i64 Size, typename Write, typename... Args>
     [[nodiscard]] bool emit(Write write, Args... args) {
         constexpr i64 kSize = Size;
-        if (!room(kSize)) return false;
+        static_assert(kSize > 0);
+        range_int<0, INT64_MAX> start;
+        if (!room(kSize) || !start.try_set(buf.len())) return false;
         write(buf.write_ptr(), args...);
         buf.commit(kSize);
         return true;
@@ -1373,6 +1375,8 @@ struct FrameResult {
         pos = range_constant<kClientPrefaceLen>();
         preface_seen = true;
         if (!our_settings_sent && w.room(64)) {
+            range_int<0, INT64_MAX> start;
+            if (!start.try_set(w.len())) return {pos.value(), true};
             const i64 written = write_settings_frame(w.write_ptr(), our_settings).value();
             if (!w.room(written)) return {pos.value(), true};
             w.commit(written);

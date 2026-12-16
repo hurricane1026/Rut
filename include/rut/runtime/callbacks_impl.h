@@ -3374,7 +3374,9 @@ template <typename Predicate>
                                                           Http1BufferExtent end,
                                                           Predicate predicate) {
     if (start >= end.value()) return start;
-    const auto* cursor = data + start.index();
+    range_int<0, UINT32_MAX> slot;
+    if (!slot.try_set(start.value())) RUT_TRAP("forward header cursor at terminal endpoint");
+    const auto* cursor = data + slot.index();
     const auto* limit = data + end.index();
     while (cursor != limit && predicate(*cursor)) ++cursor;
     if (!start.try_set(cursor - data)) RUT_TRAP("forward header cursor outside scan extent");
@@ -3386,9 +3388,11 @@ template <typename Predicate>
                                                         Http1BufferExtent end,
                                                         u8 byte) {
     if (start >= end.value()) return start;
+    range_int<0, UINT32_MAX> slot;
+    if (!slot.try_set(start.value())) RUT_TRAP("forward header cursor at terminal endpoint");
     const auto count = end - start;
     const auto* found = reinterpret_cast<const u8*>(
-        __builtin_memchr(data + start.index(), byte, count.max(range_constant<0>()).to_u64()));
+        __builtin_memchr(data + slot.index(), byte, count.max(range_constant<0>()).to_u64()));
     if (found == nullptr) return end;
     if (!start.try_set(found - data)) RUT_TRAP("forward header delimiter outside scan extent");
     return start;
@@ -7910,14 +7914,17 @@ struct RequestField {
         end = from;
         while ((end + name_length) < limit.value()) {
             start = end;
+            range_int<0, UINT32_MAX> slot;
+            if (!slot.try_set(start.value())) return false;
+            const auto* line = data + slot.index();
             const auto remaining = (limit - start).max(range_constant<0>());
-            const auto* lf = reinterpret_cast<const u8*>(
-                __builtin_memchr(data + start.index(), '\n', remaining.to_u64()));
+            const auto* lf =
+                reinterpret_cast<const u8*>(__builtin_memchr(line, '\n', remaining.to_u64()));
             if (!lf || !end.try_set(lf - data)) return false;
             const auto colon = start + name_length;
             end = (end + one).min(limit);
             if (colon < end.value() && data[colon.index()] == ':' &&
-                http_header_name_eq_ci(reinterpret_cast<const char*>(data + start.index()),
+                http_header_name_eq_ci(reinterpret_cast<const char*>(line),
                                        name.len.value(),
                                        name.ptr,
                                        name.len.value()))
