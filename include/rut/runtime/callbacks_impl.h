@@ -1079,10 +1079,12 @@ using Http1BufferExtent = range_int<0, UINT32_MAX + 1LL>;
                                                      Http1BufferExtent* consumed) {
     Http1BufferExtent offset;
     ChunkStatus status = ChunkStatus::NeedMore;
-    while (offset < length.value()) {
+    range_int<0, UINT32_MAX> start;
+    const auto last = length - range_constant<1>();
+    while (start.try_set_at_most(offset, last)) {
         i64 bytes = 0, out_start = 0, out_len = 0;
         status = parser.feed(
-            data + offset.index(), (length - offset).value(), &bytes, &out_start, &out_len);
+            data + start.index(), (length - offset).value(), &bytes, &out_start, &out_len);
         Http1BufferExtent step;
         if (status == ChunkStatus::Error || !step.try_set(bytes) ||
             !offset.try_set_at_most(offset + step, length))
@@ -3447,10 +3449,12 @@ inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_en
             const auto name = detail::scan_header_prefix(data, start, pos, detail::header_ows);
             const auto colon = detail::find_header_byte(data, name, pos, ':');
             if (colon < pos.value() && detail::trim_header_end(data, name, colon) - name == 17 &&
-                http_header_name_eq_ci(reinterpret_cast<const char*>(data + name.index()),
-                                       17,
-                                       "transfer-encoding",
-                                       17))
+                http_header_name_eq_ci(
+                    reinterpret_cast<const char*>(
+                        data + name.min(range_constant<UINT32_MAX - 1>()).index()),
+                    17,
+                    "transfer-encoding",
+                    17))
                 return true;
         }
 
@@ -4501,7 +4505,8 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
         conn.transition_to_sending(&on_response_sent<Loop>);
         const u8* src =
             conn.local_body_send_len != 0 ? conn.local_body_cursor.data() : conn.send_buf.data();
-        if (!client_send(loop, conn, src + progress.index(), (length - progress).value()) &&
+        const auto start = progress.min(range_constant<UINT32_MAX - 1>());
+        if (!client_send(loop, conn, src + start.index(), (length - progress).value()) &&
             conn.fd >= 0)
             loop->close_conn(conn);
         return;
@@ -4636,8 +4641,9 @@ void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev) {
     const auto progress = range_int{conn.send_progress};
     if (progress < length.value()) {
         conn.transition_to_sending(&on_jit_wait_send_sent<Loop>);
+        const auto start = progress.min(range_constant<UINT32_MAX - 1>());
         if (!client_send(
-                loop, conn, conn.send_buf.data() + progress.index(), (length - progress).value()) &&
+                loop, conn, conn.send_buf.data() + start.index(), (length - progress).value()) &&
             conn.fd >= 0)
             loop->close_conn(conn);
         return;
@@ -4793,8 +4799,8 @@ struct ConnectionOptions {
     [[nodiscard]] bool next(const u8* data, Str* token) {
         pos = scan_header_prefix(
             data, pos, end, [](u8 byte) { return byte == ',' || header_ows(byte); });
-        if (pos == end.value()) return false;
-        const auto item_start = pos;
+        range_int<0, UINT32_MAX> item_start;
+        if (!item_start.try_set_at_most(pos, end - range_constant<1>())) return false;
         pos = find_header_byte(data, pos, end, ',');
         const auto item_end = trim_header_end(data, item_start, pos);
         *token = {reinterpret_cast<const char*>(data + item_start.index()),
@@ -4830,11 +4836,13 @@ struct ForwardHeaderCursor {
     [[nodiscard]] bool line(const u8* data, Str* raw, Http1BufferExtent* end) {
         const auto start = pos;
         if (!end->try_set(simd::scan_header_value(data, start, length))) return false;
-        const auto lf = *end + range_constant<1>();
-        if (lf >= length.value() || data[lf.index()] != '\n' ||
-            !pos.try_set_at_most(lf + range_constant<1>(), length))
+        constexpr auto one = range_constant<1>();
+        range_int<1, UINT32_MAX> lf;
+        if (!lf.try_set_at_most(*end + one, length - one) || data[lf.index()] != '\n' ||
+            !pos.try_set_at_most(lf + one, length))
             return false;
-        *raw = {reinterpret_cast<const char*>(data + start.index()),
+        const auto slot = start.min(range_constant<UINT32_MAX - 1>());
+        *raw = {reinterpret_cast<const char*>(data + slot.index()),
                 (pos - start).max(range_constant<0>())};
         return true;
     }
@@ -4883,10 +4891,14 @@ struct ForwardHeaderCursor {
         while (slot.try_set_at_most(start, last) && bytes[slot.index()] == ' ')
             start = (slot + range_constant<1>()).min(value.end);
         constexpr auto close_size = range_constant<5>();
-        const auto after = start + close_size;
-        if (after > value.end.value()) break;
-        __builtin_memcpy(bytes + start.index(), "close", close_size.to_u64());
-        __builtin_memset(bytes + after.index(), ' ', (value.end - after).max(zero).to_u64());
+        range_int<0, UINT32_MAX> close_start;
+        if (!close_start.try_set_at_most(start, value.end - close_size)) break;
+        __builtin_memcpy(bytes + close_start.index(), "close", close_size.to_u64());
+        range_int<0, UINT32_MAX> padding_start;
+        if (padding_start.try_set_at_most(close_start + close_size, last)) {
+            const auto padding = (value.end - padding_start).max(zero);
+            __builtin_memset(bytes + padding_start.index(), ' ', padding.to_u64());
+        }
         return false;
     }
 
@@ -7891,10 +7903,14 @@ namespace detail {
         (header != 0 && !next_header.try_set((header + delta).value())))
         return false;
     if (initial > start.value() && !initial.try_set((initial + delta).value())) return false;
-    if (destination != end.value()) {
-        const auto tail = (total - end).max(range_constant<0>());
-        __builtin_memmove(
-            conn.recv_slice.data() + destination.index(), conn.recv_slice.data() + end.index(), tail.to_u64());
+    range_int<0, UINT32_MAX> source_start;
+    if (destination != end.value() &&
+        source_start.try_set_at_most(end, total - range_constant<1>())) {
+        const auto tail = (total - source_start).max(range_constant<0>());
+        const auto target_start = destination.min(range_constant<UINT32_MAX - 1>());
+        __builtin_memmove(conn.recv_slice.data() + target_start.index(),
+                          conn.recv_slice.data() + source_start.index(),
+                          tail.to_u64());
     }
     conn.recv_buf.set_len(next_total.value());
     conn.req_header_end = next_header.to<decltype(conn.req_header_end)>();
@@ -7967,7 +7983,8 @@ inline bool rewrite_request_line_path(Connection& conn) {
         !detail::splice_request_span(conn, start, pos, length))
         return false;
     conn.clear_raw_request_target_witness();
-    __builtin_memcpy(buf + start.index(), path.ptr, length.to_u64());
+    const auto target = start.min(range_constant<UINT32_MAX - 1>());
+    __builtin_memcpy(buf + target.index(), path.ptr, length.to_u64());
     return true;
 }
 
@@ -8023,7 +8040,10 @@ inline bool apply_request_header_overrides(Connection& conn) {
         // value carrying CR/LF or other control bytes (header injection), or a
         // reserved framing name (Content-Length/Transfer-Encoding/Connection) must
         // fail the request closed, never be forwarded.
-        Http1BufferExtent name_len, value_len, line_len;
+        // The admitted line has a positive name plus four fixed separator bytes.
+        range_int<1, UINT32_MAX - 3> name_len;
+        range_int<0, UINT32_MAX - 4> value_len;
+        Http1BufferExtent line_len;
         i64 size = 0;
         if (!request_header_override_line_length(name.len.value(), val.len.value(), &size) ||
             !line_len.try_set(size) || !name_len.try_set(name.len.value()) ||
@@ -8044,12 +8064,14 @@ inline bool apply_request_header_overrides(Connection& conn) {
             if (!search.try_set((match.start + line_len).value()) ||
                 !detail::splice_request_span(conn, match.start, match.end, line_len))
                 return false;
-            const auto colon = match.start + name_len;
-            const auto value = colon + two;
-            __builtin_memcpy(buf + match.start.index(), name.ptr, name_len.to_u64());
-            __builtin_memcpy(buf + colon.index(), ": ", 2);
-            if (value_len != 0) __builtin_memcpy(buf + value.index(), val.ptr, value_len.to_u64());
-            __builtin_memcpy(buf + (value + value_len).index(), "\r\n", 2);
+            const auto name_slot = match.start.min(range_constant<UINT32_MAX - 1>());
+            auto* const name_start = buf + name_slot.index();
+            auto* const separator = name_start + name_len.index();
+            __builtin_memcpy(name_start, name.ptr, name_len.to_u64());
+            __builtin_memcpy(separator, ": ", 2);
+            if (value_len != 0)
+                __builtin_memcpy(separator + two.index(), val.ptr, value_len.to_u64());
+            __builtin_memcpy(separator + (two + value_len).index(), "\r\n", 2);
         }
         while (!append && match.find(buf, search, limit(), name)) {
             if (!detail::splice_request_span(conn, match.start, match.end, {})) return false;
@@ -9784,7 +9806,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             (cl_after_host && req.has_content_length && !content_length()))
             return false;
 
-        auto cursor = first_field;
+        auto cursor = first_field.max(two).min(range_constant<UINT32_MAX - 2>());
         range_int<0, __int128_t{kMaxHeaders} + 1> count;
         while (count < req.header_count) {
             range_int<0, kMaxHeaders> slot;
@@ -9798,10 +9820,14 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                 const auto colon = cursor + name;
                 const auto start = colon + one;
                 const auto cr = start + raw;
+                constexpr auto last_byte = range_constant<UINT32_MAX - 1>();
+                const auto colon_slot = colon.min(last_byte);
+                const auto value_slot = start.min(last_byte);
                 if (name == 0 || key != data + cursor.index() ||
-                    !cursor.try_set_at_most(cr + two, header - two) || data[colon.index()] != ':' ||
-                    reinterpret_cast<const u8*>(field.raw_value.ptr) != data + start.index() ||
-                    data[cr.index()] != '\r' || data[(cr + one).index()] != '\n')
+                    !cursor.try_set_at_most(cr + two, header - two) ||
+                    data[colon_slot.index()] != ':' ||
+                    reinterpret_cast<const u8*>(field.raw_value.ptr) != data + value_slot.index() ||
+                    data[(cursor - two).index()] != '\r' || data[(cursor - one).index()] != '\n')
                     return false;
             }
             auto named = [&](Str expected) {
@@ -11053,10 +11079,13 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         const auto remaining = (received - header).max(range_constant<0>());
-        if (remaining.value() > 0 && conn.upstream_recv_slice)
+        range_int<0, UINT32_MAX> start;
+        if (start.try_set_at_most(header, received - range_constant<1>()) &&
+            conn.upstream_recv_slice) {
             __builtin_memmove(conn.upstream_recv_slice.data(),
-                              conn.upstream_recv_slice.data() + header.index(),
+                              conn.upstream_recv_slice.data() + start.index(),
                               remaining.to_u64());
+        }
         conn.upstream_recv_buf.reset();
         if (remaining.value() > 0) {
             conn.upstream_recv_buf.commit(remaining.value());
@@ -13886,7 +13915,7 @@ struct RedirectAuthorityView {
             const u8 c = byte_value(value.ptr[i.index()]);
             if (c < '0' || c > '9') return false;
             range_int<0, 10> digit;
-            if (!digit.try_set(range_int{c}.value() - '0') ||
+            if (!digit.try_set((range_int{c} - range_constant<'0'>()).value()) ||
                 !parsed_port.try_set((parsed_port.scaled_by<10>() + digit).value()))
                 return false;
             if (!i.try_set((i + range_constant<1>()).value())) break;
