@@ -186,8 +186,10 @@ ReplayResult replay_one(Loop& loop, const CaptureEntry& entry, i32 fake_fd) {
     const auto capacity = range_int{connection_capacity_of(loop)};
     range_int<0, __int128_t{UINT32_MAX} + 1> position;
     while (position < capacity.value()) {
-        if (loop.conns[position.index()].fd == fake_fd) {
-            conn = &loop.conns[position.index()];
+        range_int<0, UINT32_MAX> slot;
+        if (!slot.try_set(position.value())) break;
+        if (loop.conns[slot.index()].fd == fake_fd) {
+            conn = &loop.conns[slot.index()];
             break;
         }
         if (!position.try_set((position + range_constant<1>()).value())) break;
