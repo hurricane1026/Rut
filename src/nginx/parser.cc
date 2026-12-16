@@ -449,17 +449,17 @@ public:
                 !(range_int{diagnostic.span.end} + range_int{http_origin.start})
                      .to(&diagnostic.span.end))
                 return invalid(http_origin, lit_str("http diagnostic offset overflow"));
+            constexpr auto one = range_constant<1>();
             if (diagnostic.span.line == 1) {
                 if (http_origin.line == 0 || http_origin.col == 0 ||
-                    http_origin.col > (~u32{0}) - (diagnostic.span.col - 1u))
+                    !(range_int{diagnostic.span.col} + range_int{http_origin.col} - one)
+                         .to(&diagnostic.span.col))
                     return invalid(http_origin, lit_str("http diagnostic column overflow"));
                 diagnostic.span.line = http_origin.line;
-                diagnostic.span.col += http_origin.col - 1u;
-            } else {
-                if (http_origin.line == 0 ||
-                    http_origin.line > (~u32{0}) - (diagnostic.span.line - 1u))
-                    return invalid(http_origin, lit_str("http diagnostic line overflow"));
-                diagnostic.span.line += http_origin.line - 1u;
+            } else if (http_origin.line == 0 ||
+                       !(range_int{diagnostic.span.line} + range_int{http_origin.line} - one)
+                            .to(&diagnostic.span.line)) {
+                return invalid(http_origin, lit_str("http diagnostic line overflow"));
             }
             return core::make_unexpected(diagnostic);
         }

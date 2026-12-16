@@ -2278,20 +2278,24 @@ bool rebase_http_diagnostic(const Diagnostic& local,
     if (span.start > source_len || span.end > source_len || span.start > span.end ||
         span.line == 0 || span.col == 0)
         return false;
-    if (!is_valid_span(origin) || origin.start > ~u32{0} - span.start ||
-        origin.start > ~u32{0} - span.end)
+    decltype(Span::start) start = 0;
+    decltype(Span::end) end = 0;
+    const auto base = range_int{origin.start};
+    if (!is_valid_span(origin) || !(base + range_int{span.start}).to(&start) ||
+        !(base + range_int{span.end}).to(&end))
         return false;
     rebased = local;
-    rebased.span.start += origin.start;
-    rebased.span.end += origin.start;
+    rebased.span.start = start;
+    rebased.span.end = end;
+    constexpr auto one = range_constant<1>();
     if (span.line == 1) {
-        if (origin.line == 0 || origin.col == 0 || origin.col > ~u32{0} - (span.col - 1u))
+        if (origin.line == 0 || origin.col == 0 ||
+            !(range_int{span.col} + range_int{origin.col} - one).to(&rebased.span.col))
             return false;
         rebased.span.line = origin.line;
-        rebased.span.col += origin.col - 1u;
-    } else {
-        if (origin.line == 0 || origin.line > ~u32{0} - (span.line - 1u)) return false;
-        rebased.span.line += origin.line - 1u;
+    } else if (origin.line == 0 ||
+               !(range_int{span.line} + range_int{origin.line} - one).to(&rebased.span.line)) {
+        return false;
     }
     return true;
 }
