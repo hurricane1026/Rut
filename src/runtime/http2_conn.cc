@@ -913,8 +913,12 @@ struct OutWriter {
     if (!cursor.try_set(c.hdr_block_len) || !FragmentSlots::try_make(length.value(), &bytes) ||
         !end.try_set((cursor + bytes.size()).value()))
         return Http2Error::CompressionError;
-    u8* const fragment = c.hdr_block + cursor.index();
-    for (const auto offset : bytes) fragment[offset.index()] = p[offset.index()];
+    if (bytes.size() != 0) {
+        FragmentSlots::index_type start;
+        if (!start.try_set(cursor.value())) return Http2Error::CompressionError;
+        u8* const fragment = c.hdr_block + start.index();
+        for (const auto offset : bytes) fragment[offset.index()] = p[offset.index()];
+    }
     c.hdr_block_len = end.to<u32>();
     return Http2Error::NoError;
 }
