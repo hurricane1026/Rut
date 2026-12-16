@@ -2096,8 +2096,7 @@ public:
         if (!backend.add_recv_upstream_direct(
                 c.upstream_fd, c.id, c.upstream_episode, dst, recv_len))
             return false;
-        c.chain_direct_recv_owner = {
-            c.response_body_tail.tail, View::Borrowed::from(dst, len), c.upstream_episode, true};
+        c.chain_direct_recv_owner = {View::Borrowed::from(dst, len), c.upstream_episode, true};
         c.upstream_recv_direct_armed = true;
         c.upstream_recv_pause_rearm_pending = false;
         return true;

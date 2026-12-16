@@ -94,8 +94,8 @@ TEST(ws_bulk, negotiated_codecs_join_atomic_bulk_admission_and_reject_live_param
             CHECK_EQ(owner.pool.bulk_available(), budget);
             CHECK(owner.conn.ws_c2u_msg.data() == nullptr);
             CHECK(owner.conn.ws_u2c_out.data() == nullptr);
-            CHECK(owner.conn.ws_downstream_codec == nullptr);
-            CHECK(owner.conn.ws_upstream_codec == nullptr);
+            CHECK(owner.conn.ws_downstream_codec.get() == nullptr);
+            CHECK(owner.conn.ws_upstream_codec.get() == nullptr);
         } else {
             CHECK_EQ(owner.pool.bulk_available(), 0u);
             CHECK(owner.conn.alloc_ws_buffers(owner.pool));

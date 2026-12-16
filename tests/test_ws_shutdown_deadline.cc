@@ -657,8 +657,8 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 conn->ws_downstream_deflate.enabled = with_codecs;
                 conn->ws_upstream_deflate.enabled = with_codecs;
                 REQUIRE(loop->alloc_ws_terminate_bufs(*conn));
-                CHECK_EQ(conn->ws_downstream_codec != nullptr, with_codecs);
-                CHECK_EQ(conn->ws_upstream_codec != nullptr, with_codecs);
+                CHECK_EQ(conn->ws_downstream_codec.get() != nullptr, with_codecs);
+                CHECK_EQ(conn->ws_upstream_codec.get() != nullptr, with_codecs);
                 u8* const kOutput = conn->ws_c2u_out.data();
                 REQUIRE(kOutput != nullptr);
                 const u32 kLength = limit + kWsMaxHeaderSize;
@@ -680,8 +680,8 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 CHECK_EQ(loop->active_count(), 1u);
                 CHECK_EQ(loop->backend.count_ops(MockOp::Cancel), 1u);
                 // The parser's CPU storage is free, while both outputs remain owned.
-                CHECK(conn->ws_downstream_codec == nullptr);
-                CHECK(conn->ws_upstream_codec == nullptr);
+                CHECK(conn->ws_downstream_codec.get() == nullptr);
+                CHECK(conn->ws_upstream_codec.get() == nullptr);
                 CHECK_EQ(loop->pool.bulk_available(),
                          limit > kWsTerminateMessageCapacity ? kBulkBefore - 2u : kBulkBefore);
                 loop->dispatch(make_ev(kConnId,

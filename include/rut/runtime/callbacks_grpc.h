@@ -1713,13 +1713,12 @@ template <typename Loop>
     const RouteEntry* ws_route =
         cfg ? cfg->route_from_ref(downstream_stream->websocket_route_ref) : nullptr;
     if (kWebsocket && ws_route != nullptr && ws_route->ws_terminate) {
-        if (!ws_h2_create(loop->pool, *x, *ws_route, down) ||
+        if (!ws_h2_create(loop->pool, *x, *ws_route, down, cfg, route_index) ||
             !ws_h2_prepare_request(*x->ws(), req, &inspected_request)) {
             if (x->ws()) downstream_stream->websocket_open_error = 400;
             grpc_destroy_exchange(loop->pool, *x);
             return false;
         }
-        x->ws()->callback.request_config.set_borrowed(cfg);
         opening_request = &inspected_request;
     }
     i64 offers_len = 0;

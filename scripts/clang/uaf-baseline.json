@@ -9,12 +9,10 @@
     "include/rut/runtime/iouring_event_loop.h": 3,
     "include/rut/runtime/receive_headroom.h": 1,
     "include/rut/runtime/response_body_chain.h": 2,
-    "src/runtime/arena.cc": 3,
-    "src/runtime/ws_deflate.cc": 2
+    "src/runtime/arena.cc": 3
   },
   "heap": {},
   "pointer": {
-    "include/rut/runtime/connection_base.h": 5,
     "include/rut/runtime/crypto_c.h": 1
   }
 }
