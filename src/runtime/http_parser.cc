@@ -359,15 +359,19 @@ template <bool Response, typename Message, typename End>
         const auto end = trim_end(buf, start, cr);
         const auto name_len = colon - name;
         const auto value_len = (end - start).max(range_constant<0>());
-        const auto* name_ptr = buf + name.index();
-        const auto* value_ptr = buf + start.index();
+        constexpr auto last_byte = range_constant<UINT32_MAX - 1>();
+        const auto name_slot = name.min(last_byte);
+        const auto value_slot = start.min(last_byte);
+        const auto* name_ptr = buf + name_slot.index();
+        const auto* value_ptr = buf + value_slot.index();
         const auto slot = count;
         if (LIKELY(count.try_set((slot + range_constant<1>()).value()))) {
             const auto header_slot = slot.min(range_constant<kMaxHeaders - 1>());
+            const auto raw_slot = raw.min(last_byte);
             msg->headers[header_slot.index()] = {
                 {reinterpret_cast<const char*>(name_ptr), name_len.value()},
                 {reinterpret_cast<const char*>(value_ptr), value_len},
-                {reinterpret_cast<const char*>(buf + raw.index()), (cr - raw).value()}};
+                {reinterpret_cast<const char*>(buf + raw_slot.index()), (cr - raw).value()}};
         } else if constexpr (Response) {
             // Keep applying semantic headers after response storage fills.
             msg->headers_truncated = true;
@@ -530,7 +534,7 @@ template <bool Response, typename Message, typename End>
 
     if (UNLIKELY(len == 12)) return ParseStatus::Incomplete;
     if (buf[12] != ' ' && buf[12] != '\r') return ParseStatus::Error;
-    Offset reason = range_constant<12>();
+    range_int<12, 14> reason = range_constant<12>();
     if (buf[12] == ' ') reason = range_constant<13>();
     FieldCursor line{scan_length, reason};
     line.skip_while(buf, [](u8 ch) { return ch != '\r'; });
