@@ -59,20 +59,28 @@ template <size_t N>
     constexpr u64 kMask8 = 0x2020202020202020ULL;
     constexpr u32 kMask4 = 0x20202020U;
     const auto* literal = reinterpret_cast<const u8*>(b);
-    range_int<0, kWords + 1> offset;
-    while (offset < kWords) {
-        if ((load_u64(a + offset.index()) | kMask8) !=
-            (load_u64(literal + offset.index()) | kMask8))
-            return false;
-        if (!offset.try_set((offset + range_constant<8>()).value())) return false;
+    if constexpr (kWords > 0) {
+        range_int<0, kWords + 1> offset;
+        while (offset < kWords) {
+            range_int<0, kWords - 7> slot;
+            if (!slot.try_set(offset.value())) return false;
+            if ((load_u64(a + slot.index()) | kMask8) !=
+                (load_u64(literal + slot.index()) | kMask8))
+                return false;
+            offset = slot + range_constant<8>();
+        }
     }
     if constexpr (kTail > kWords) {
         if ((load_u32(a + kWords) | kMask4) != (load_u32(literal + kWords) | kMask4)) return false;
     }
-    range_int<0, kLength + 1> tail = range_constant<kTail>();
-    while (tail < kLength) {
-        if ((a[tail.index()] | 0x20) != (literal[tail.index()] | 0x20)) return false;
-        if (!tail.try_set((tail + range_constant<1>()).value())) return false;
+    if constexpr (kTail < kLength) {
+        range_int<kTail, kLength + 1> tail;
+        while (tail < kLength) {
+            range_int<kTail, kLength> slot;
+            if (!slot.try_set(tail.value())) return false;
+            if ((a[slot.index()] | 0x20) != (literal[slot.index()] | 0x20)) return false;
+            tail = slot + range_constant<1>();
+        }
     }
     return true;
 }
