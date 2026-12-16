@@ -106,7 +106,7 @@ void PrintBuf::put_u32(u32 val) {
 }
 
 void PrintBuf::put_i32(i32 val) {
-    put_i64(static_cast<i64>(val));
+    put_i64(range_int{val}.to<i64>());
 }
 
 void PrintBuf::put_i64(i64 val) {
@@ -115,7 +115,20 @@ void PrintBuf::put_i64(i64 val) {
 }
 
 void PrintBuf::indent(u32 level) {
-    for (u32 i = 0; i < level * 2; i++) put(' ');
+    using Count = range_int<0, __int128_t{1} << 32>;
+    Count count;
+    if (!count.try_set(range_int{level}.scaled_by<2>().value())) {
+        overflow = true;
+        return;
+    }
+    if (fd < 0) {
+        const auto available = (range_int{cap} - range_int{len}).max(range_constant<0>());
+        if (count > available.value()) {
+            count = available;
+            overflow = true;
+        }
+    }
+    while (count.try_decrement()) put(' ');
 }
 
 // ── Opcode names ────────────────────────────────────────────────────
