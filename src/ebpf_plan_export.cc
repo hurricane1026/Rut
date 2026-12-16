@@ -159,11 +159,19 @@ bool export_ebpf_bytecode(const NativeProgram& program,
         "parser.bpf", "verdict.bpf", "packet-verdict.bpf", "handoff-commit.bpf", "json"};
     const auto& code = program.ebpf_plan.bytecode;
     const auto& handoff = program.ebpf_plan.handoff;
+    constexpr i64 kInstructionBytes = sizeof(ebpf::Instruction);
+    range_int<0, sizeof(handoff.verdict) / kInstructionBytes + 1> verdict_count;
+    range_int<0, sizeof(handoff.commit) / kInstructionBytes + 1> commit_count;
+    if (!verdict_count.try_set(handoff.verdict_count) ||
+        !commit_count.try_set(handoff.commit_count)) {
+        snprintf(error, error_size, "eBPF output bytecode exceeds its storage");
+        return false;
+    }
     const void* const kData[] = {code.parser, code.verdict, handoff.verdict, handoff.commit};
-    const u32 kLengths[] = {sizeof(code.parser),
+    const u64 kLengths[] = {sizeof(code.parser),
                             sizeof(code.verdict),
-                            handoff.verdict_count * u32{sizeof(ebpf::Instruction)},
-                            handoff.commit_count * u32{sizeof(ebpf::Instruction)}};
+                            verdict_count.scaled_by<kInstructionBytes>().to_u64(),
+                            commit_count.scaled_by<kInstructionBytes>().to_u64()};
     for (u32 i = 0; i < 5; ++i) {
         const int kLength =
             snprintf(outputs.paths[i], sizeof(outputs.paths[i]), "%s.%s", prefix, kSuffixes[i]);
