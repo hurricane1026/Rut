@@ -2441,15 +2441,17 @@ void h2_on_data_cb(void* ctx,
         c.pending_body_len = (kLimit - remaining).value();
     }
     if (c.pending_buffer_body) {
-        range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> offset;
-        if (!offset.try_set(c.pending_synth_len)) {
+        using BodyLength = range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1>;
+        BodyLength offset;
+        BodyLength next;
+        if (!offset.try_set(c.pending_synth_len) || !next.try_set((offset + length).value())) {
             c.pending_overflow = true;
-        } else {
-            const auto next = offset + length;
-            if (next.value() > Http2Conn::kBodySynthCap) {
+        } else if (length != 0) {
+            range_int<0, Http2Conn::kBodySynthCap> start;
+            if (!start.try_set(offset.value())) {
                 c.pending_overflow = true;
             } else {
-                for (i64 i = 0; i < len; i++) *(c.pending_synth + offset.index() + i) = data[i];
+                __builtin_memcpy(c.pending_synth + start.index(), data, length.to_u64());
                 c.pending_synth_len = next.value();
             }
         }
